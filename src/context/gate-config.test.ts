@@ -3,7 +3,7 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execa } from 'execa';
-import { deliveredChangeFacts, diffFilesWithPatches, extractGateConfigBlock, gateConfigChangedBlock, gateConfigPaths, loadGateConfigExtraGlobs } from './gate-config.js';
+import { deliveredChangeFacts, diffFilesWithPatches, extractGateConfigBlock, gateConfigChangedBlock, gateConfigPaths, loadGateConfigExtraGlobs, loadRuleFilesMode } from './gate-config.js';
 
 describe('gate config detection', () => {
   it.each([
@@ -211,6 +211,14 @@ describe('loadGateConfigExtraGlobs', () => {
     await seedConfig(JSON.stringify({ extraGlobs: ['**/codecov.yml', 3, null, { glob: 'x' }, 'sonar-project.properties'] }));
     expect(await loadGateConfigExtraGlobs(repo, 'main')).toEqual(['**/codecov.yml', 'sonar-project.properties']);
   });
+
+  it('reads ruleFiles from the base: "drop" only when set to it, else "disclose"', async () => {
+    expect(await loadRuleFilesMode(repo, 'main')).toBe('disclose');
+    await seedConfig(JSON.stringify({ ruleFiles: 'drop' }));
+    expect(await loadRuleFilesMode(repo, 'main')).toBe('drop');
+    await seedConfig(JSON.stringify({ ruleFiles: 'bogus' }));
+    expect(await loadRuleFilesMode(repo, 'main')).toBe('disclose');
+  });
 });
 
 describe('deliveredChangeFacts', () => {
@@ -243,5 +251,18 @@ describe('deliveredChangeFacts', () => {
 
   it('is empty for a diff without gate config', () => {
     expect(deliveredChangeFacts('').configPaths).toEqual([]);
+  });
+});
+
+describe('rule paths', () => {
+  it.each([
+    'CLAUDE.md', 'sub/AGENTS.md', '.claude/settings.json', '.cursor/rules/x.mdc', 'CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS',
+    '.taskcell/flows/f.json', '.vanguard/flows/f.json', '.taskcell/approver.json', '.vanguard/gate-config.json', '.husky/pre-commit',
+  ])('flags %s as gate config', (path) => {
+    expect(gateConfigPaths([{ path }])).toEqual([path]);
+  });
+
+  it('does not flag ordinary files', () => {
+    expect(gateConfigPaths([{ path: 'src/a.ts' }, { path: '.taskcell/runs/x.json' }])).toEqual([]);
   });
 });

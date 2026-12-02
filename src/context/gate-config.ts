@@ -1,6 +1,7 @@
 import { diffSections, extractDiffFiles } from '../pipeline/conformance-gate.js';
 import { matchGlob } from '../approver/policy.js';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
+import { RULE_PATH } from './instruction-files.js';
 import { showStateFile } from '../core/state-path.js';
 
 /**
@@ -109,7 +110,7 @@ export function packageJsonScriptsChanged(patch: string): boolean {
 export function gateConfigPaths(files: readonly GateConfigDiffFile[], extraGlobs: readonly string[] = []): string[] {
   const globs = [...DEFAULT_GATE_CONFIG_GLOBS, ...extraGlobs];
   return files
-    .filter((f) => globs.some((g) => matchGlob(g, f.path)) || (PACKAGE_JSON_PATH.test(f.path) && packageJsonScriptsChanged(f.patch ?? '')))
+    .filter((f) => globs.some((g) => matchGlob(g, f.path)) || RULE_PATH.test(f.path) || (PACKAGE_JSON_PATH.test(f.path) && packageJsonScriptsChanged(f.patch ?? '')))
     .map((f) => f.path)
     .sort();
 }
@@ -182,7 +183,7 @@ export function gateConfigChangedBlock(files: readonly GateConfigDiffFile[]): st
   const content = [
     GATE_CONFIG_HEADING,
     '',
-    "This diff touches checker config the verify gate runs from the agent's own worktree (coverage thresholds, lint rules, type settings, or the verify/test/lint/typecheck scripts). Weakening a check here — lowering a threshold, disabling a rule, relaxing a type setting, loosening a script — is blocking for review unless the linked issue explicitly asked for it.",
+    "This diff touches checker config the verify gate runs from the agent's own worktree (coverage thresholds, lint rules, type settings, or the verify/test/lint/typecheck scripts) or a rule file that steers later runs and reviews (CLAUDE.md, AGENTS.md, CODEOWNERS, `.claude/`, `.cursor/`, flows, approver/gate config, `.husky/`). Weakening a check here — lowering a threshold, disabling a rule, relaxing a type setting, loosening a script — is blocking for review unless the linked issue explicitly asked for it.",
     '',
     ...fileLines,
     ...moreFiles,
@@ -226,25 +227,38 @@ export function extractGateConfigBlock(body: string): string | undefined {
  * detection back to the built-in list, never below it.
  */
 export async function loadGateConfigExtraGlobs(repoPath: string, base: string): Promise<string[]> {
+  const parsed = await loadGateConfig(repoPath, base, 'extraGlobs');
+  return Array.isArray(parsed?.extraGlobs) ? parsed.extraGlobs.filter((g): g is string => typeof g === 'string') : [];
+}
+
+/** What a factory change to a rule file (RULE_PATH) does: stay in the diff and be disclosed, or be dropped at copy-back. */
+export type RuleFilesMode = 'disclose' | 'drop';
+
+/** `ruleFiles` from the base's `.taskcell/gate-config.json`; anything but "drop" (unset, unknown, unreadable) is "disclose". */
+export async function loadRuleFilesMode(repoPath: string, base: string): Promise<RuleFilesMode> {
+  return (await loadGateConfig(repoPath, base, 'ruleFiles'))?.ruleFiles === 'drop' ? 'drop' : 'disclose';
+}
+
+/** The parsed gate-config.json at the base (see loadGateConfigExtraGlobs for the resolution and logging); `undefined` when absent or unusable. */
+async function loadGateConfig(repoPath: string, base: string, setting: string): Promise<{ extraGlobs?: unknown; ruleFiles?: unknown } | undefined> {
   let ref: string;
   try {
     ref = await resolveRemoteBaseRef(repoPath, base, { label: 'gate-config', keepLocalIfAhead: false });
   } catch (err) {
-    console.warn(`taskcell: gate-config extraGlobs — could not resolve base branch ${JSON.stringify(base)}: ${err instanceof Error ? err.message : String(err)}`);
-    return [];
+    console.warn(`taskcell: gate-config ${setting} — could not resolve base branch ${JSON.stringify(base)}: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
   }
   let raw: string;
   try {
     raw = await showStateFile(repoPath, ref, 'gate-config.json');
   } catch {
-    console.log(`taskcell: gate-config — no .taskcell/gate-config.json (or legacy .vanguard/) found at ${ref}; extraGlobs stay empty`);
-    return [];
+    console.log(`taskcell: gate-config — no .taskcell/gate-config.json (or legacy .vanguard/) found at ${ref}; ${setting} stays at its default`);
+    return undefined;
   }
   try {
-    const parsed = JSON.parse(raw) as { extraGlobs?: unknown };
-    return Array.isArray(parsed.extraGlobs) ? parsed.extraGlobs.filter((g): g is string => typeof g === 'string') : [];
+    return JSON.parse(raw) as { extraGlobs?: unknown; ruleFiles?: unknown };
   } catch (err) {
-    console.warn(`taskcell: gate-config — gate-config.json at ${ref} is unparseable, ignoring extraGlobs: ${err instanceof Error ? err.message : String(err)}`);
-    return [];
+    console.warn(`taskcell: gate-config — gate-config.json at ${ref} is unparseable, ignoring ${setting}: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
   }
 }

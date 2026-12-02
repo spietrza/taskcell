@@ -7,6 +7,7 @@ import {
   refreshSandboxCodexCli,
 } from '../sandbox/docker.js';
 import { checkCliVersions, formatCliVersions, installedCliVersions } from '../sandbox/cli-versions.js';
+import { readStateFileNoSymlink } from '../core/state-path.js';
 import type { Command } from './args.js';
 import { CliUsageError } from '../core/errors.js';
 import { fallbackProviderNames } from '../agents/registry.js';
@@ -23,6 +24,19 @@ export interface DoctorOptions extends PreflightOptions {
 /** Codex runs as the implementer, the reviewer or the implementer fallback. */
 function usesCodex(cmd: DoctorCommand): boolean {
   return [cmd.provider, cmd.reviewProvider, ...fallbackProviderNames('fallbackProvider' in cmd ? cmd.fallbackProvider : undefined)].includes('codex');
+}
+
+/** A warning line when the repo's gate-config.json does not set `ruleFiles`: factory changes to rule files are then disclosed, not dropped, by default. */
+async function ruleFilesWarning(repoPath: string): Promise<string | undefined> {
+  const raw = await readStateFileNoSymlink(repoPath, 'gate-config.json').catch(() => '');
+  let setting: unknown;
+  try {
+    setting = (JSON.parse(raw) as { ruleFiles?: unknown }).ruleFiles;
+  } catch {
+    setting = undefined;
+  }
+  if (setting === 'disclose' || setting === 'drop') return undefined;
+  return 'warn: gate-config.json does not set "ruleFiles" ("disclose" | "drop"): factory changes to rule files (CLAUDE.md, AGENTS.md, CODEOWNERS, .claude/, .cursor/, flows, approver/gate config, .husky/) are kept and disclosed in the PR. Set "drop" to keep them out of factory commits.';
 }
 
 /** Print AFK-readiness checks and fail before any task can be claimed. */
@@ -65,6 +79,8 @@ export async function doctorCommand(cmd: DoctorCommand, opts: DoctorOptions = {}
   // The report first: the version check needs Docker and the network, and must not delay it.
   for (const line of formatPreflightReport(report)) log(line);
   for (const line of formatCliVersions(await (opts.cliVersions ?? checkCliVersions)(dockerOpts))) log(line);
+  const ruleWarning = await ruleFilesWarning(cmd.repoPath);
+  if (ruleWarning !== undefined) log(ruleWarning);
   if (!report.ok) throw preflightFailed();
   if (codexFixFailed) throw new CliUsageError('doctor --fix: codex install failed');
 }

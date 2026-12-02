@@ -15,6 +15,17 @@ import type { TaskcellLogger } from '../core/logger.js';
 const INSTRUCTION_PATH =
   /(^|[\\/])(CLAUDE|CLAUDE\.local|AGENTS|AGENT)\.md$|(^|[\\/])\.claude([\\/]|$)|(^|[\\/])\.cursor([\\/]|$)|^\.mcp\.json$|^\.github[\\/]vanguard-skills([\\/]|$)/i;
 
+/**
+ * Files that set the rules for later runs and reviews: the instruction files above plus CODEOWNERS, the
+ * factory's own flows/approver/gate config and husky hooks. A factory change to one is disclosed (or,
+ * with `"ruleFiles": "drop"` in gate-config.json, dropped at copy-back). Deliberately not part of
+ * workflowPaths(): base-merge holds and approver act refusal key on that, and the factory edits skills and docs.
+ */
+export const RULE_PATH = new RegExp(
+  `${INSTRUCTION_PATH.source}|(^|[\\\\/])CODEOWNERS$|^\\.(taskcell|vanguard)[\\\\/](flows([\\\\/]|$)|approver\\.json$|gate-config\\.json$)|(^|[\\\\/])\\.husky([\\\\/]|$)`,
+  'i',
+);
+
 /** The instruction paths among `paths`, sorted. Empty ⇒ nothing to overlay. Mirrors workflowPaths(). */
 export function instructionPaths(paths: string[]): string[] {
   return paths.filter((path) => INSTRUCTION_PATH.test(path)).sort();

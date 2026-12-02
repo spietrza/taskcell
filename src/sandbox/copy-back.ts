@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { cp, lstat, open, readdir, readFile, readlink, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { RULE_PATH } from '../context/instruction-files.js';
 import { SandboxError } from '../core/errors.js';
 import type { IsolatedSandboxProvider } from './provider.js';
 
@@ -221,6 +222,8 @@ export interface CopyBackReport {
   /** CI config paths (see CI_CONFIG_RULE) whose sandbox copy is new or differs from what was already
    * in the worktree — dropped, but worth a human's attention. What synced is the worktree itself. */
   dropped: string[];
+  /** Rule files (RULE_PATH) dropped because `dropRuleFiles` was set, limited like `dropped` to ones that differ. Empty otherwise. */
+  droppedRules: string[];
   /** Deletion paths the sandbox listed that were not relative paths inside the worktree — ignored. */
   ignoredDeletions: string[];
   /** Why the deletion sync did not run (no baseline commit, or the listing failed); absent when it ran. */
@@ -233,6 +236,8 @@ export interface CopyBackReport {
 export interface ExportWorkspaceOptions {
   maxBytes?: number;
   maxFiles?: number;
+  /** Drop rule files (RULE_PATH) too, reporting them in `droppedRules` (gate-config.json `ruleFiles: "drop"`). */
+  dropRuleFiles?: boolean;
 }
 
 /** Exit code of DELETED_FILES_COMMAND when the sandbox has no "vanguard baseline" commit. */
@@ -267,6 +272,7 @@ async function syncDeletions(
   stagingDir: string,
   worktreePath: string,
   dropped: string[],
+  droppedRules?: string[],
 ): Promise<Pick<CopyBackReport, 'ignoredDeletions' | 'deletionsSkipped'>> {
   const ignoredDeletions: string[] = [];
   const res = await sandbox.exec(`cd ${workdir} && ${DELETED_FILES_COMMAND}`).catch((err: unknown) => ({ exitCode: -1, stdout: '', stderr: String(err) }));
@@ -292,6 +298,10 @@ async function syncDeletions(
     }
     if (isCiConfigPath(rel)) {
       dropped.push(rel);
+      continue;
+    }
+    if (droppedRules !== undefined && RULE_PATH.test(rel)) {
+      droppedRules.push(rel);
       continue;
     }
     // The file is gone from staging, so a stand-in lstat there can fail: treat that as no rule.
@@ -360,13 +370,14 @@ export async function exportWorkspace(
   workdir: string,
   stagingDir: string,
   worktreePath: string,
-  { maxBytes = COPY_BACK_MAX_BYTES, maxFiles = COPY_BACK_MAX_FILES }: ExportWorkspaceOptions = {},
+  { maxBytes = COPY_BACK_MAX_BYTES, maxFiles = COPY_BACK_MAX_FILES, dropRuleFiles = false }: ExportWorkspaceOptions = {},
 ): Promise<CopyBackReport> {
   await assertWorkspaceWithinCeiling(sandbox, workdir, maxBytes, maxFiles);
   const gitEntry = join(worktreePath, '.git');
   const gitBefore = await snapshotGitEntry(gitEntry);
   const gitCaseVariants = new Set(await listGitCaseVariants(sandbox, workdir));
   const dropped: string[] = [];
+  const droppedRules: string[] = [];
   let deletions: Awaited<ReturnType<typeof syncDeletions>>;
   try {
     // Skipped at the source too: pruned names never sync back and can dwarf the workspace.
@@ -376,7 +387,7 @@ export async function exportWorkspace(
     });
 
     const charge = copyBackBudget(maxBytes, maxFiles);
-    deletions = await syncDeletions(sandbox, workdir, stagingDir, worktreePath, dropped);
+    deletions = await syncDeletions(sandbox, workdir, stagingDir, worktreePath, dropped, dropRuleFiles ? droppedRules : undefined);
     await cp(stagingDir, worktreePath, {
       recursive: true,
       force: true,
@@ -385,6 +396,10 @@ export async function exportWorkspace(
         const rel = relative(stagingDir, src);
         if (rel === '') return true;
         const rule = await classifyPath(stagingDir, rel);
+        if (rule === undefined && dropRuleFiles && RULE_PATH.test(rel)) {
+          droppedRules.push(rel);
+          return false;
+        }
         if (rule !== undefined) {
           if (rule === CI_CONFIG_RULE) dropped.push(rel);
           else if (isGitCaseVariant(basename(rel))) gitCaseVariants.add(rel);
@@ -404,11 +419,14 @@ export async function exportWorkspace(
   }
 
   // A comparison that fails reports the whole dropped path, so an edit is never hidden.
-  const changed: string[] = [];
-  for (const rel of dropped) {
-    await collectChangedFiles(stagingDir, worktreePath, rel, changed).catch(() => changed.push(rel));
-  }
-  return { dropped: changed, ...deletions, gitCaseVariants: [...gitCaseVariants] };
+  const changedOf = async (paths: string[]): Promise<string[]> => {
+    const changed: string[] = [];
+    for (const rel of paths) {
+      await collectChangedFiles(stagingDir, worktreePath, rel, changed).catch(() => changed.push(rel));
+    }
+    return changed;
+  };
+  return { dropped: await changedOf(dropped), droppedRules: await changedOf(droppedRules), ...deletions, gitCaseVariants: [...gitCaseVariants] };
 }
 
 /** True when `path` is CI config by CI_CONFIG_RULE (`.github/workflows`, `.github/actions`,

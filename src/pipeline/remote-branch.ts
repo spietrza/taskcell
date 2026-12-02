@@ -156,11 +156,20 @@ const DROPPED_CI_LISTED = 20;
  * they are reduced to a plain charset that cannot add markdown or HTML.
  */
 export function droppedCiPathsNote(paths: Iterable<string> = []): string {
+  return droppedNote('changes to CI config', paths);
+}
+
+/** Same as droppedCiPathsNote, for rule files dropped under gate-config `ruleFiles: "drop"`. */
+export function droppedRulePathsNote(paths: Iterable<string> = []): string {
+  return droppedNote('rule files (`ruleFiles: "drop"` in gate-config.json)', paths);
+}
+
+function droppedNote(what: string, paths: Iterable<string>): string {
   const sorted = [...paths].sort();
   if (sorted.length === 0) return '';
   const shown = sorted.slice(0, DROPPED_CI_LISTED).map((p) => `\`${p.replace(/[^\w./ -]/g, '?')}\``);
   const more = sorted.length > DROPPED_CI_LISTED ? ` and ${sorted.length - DROPPED_CI_LISTED} more` : '';
-  return `**Not included:** changes to CI config are never copied into this branch: ${shown.join(', ')}${more}. Apply them by hand if this change needs them.`;
+  return `**Not included:** ${what} are never copied into this branch: ${shown.join(', ')}${more}. Apply them by hand if this change needs them.`;
 }
 
 export interface RebaseOntoRemoteBaseOptions {
@@ -314,7 +323,7 @@ export async function publishForReview(ctx: RunContext, opts: PublishOptions): P
     // two Authorization headers (HTTP 400). The PR itself is opened with the token below.
     await gitPush(run, ['push', '--no-verify', '-u', remote, refspec], ctx.worktreePath, undefined);
   }
-  const body = [opts.body, droppedCiPathsNote(ctx.droppedCiPaths), rebased ? rebasedNote(remote, base) : undefined]
+  const body = [opts.body, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths), rebased ? rebasedNote(remote, base) : undefined]
     .filter((part) => part !== undefined && part !== '').join('\n\n');
   // gh reads the body from a file: one argv string is capped (128 KiB on Linux) and the branch is already pushed.
   const bodyDir = tool === 'gh' ? await mkdtemp(join(tmpdir(), 'vg-pr-body-')) : undefined;

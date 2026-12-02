@@ -14,6 +14,7 @@ import { installSignalCleanup, trackSandbox, untrackSandbox } from './cleanup.js
 import { acquireSandboxSlot, releaseSandboxSlot } from './concurrency.js';
 import { SandboxError, WorkflowGuardError, WorktreeError } from './errors.js';
 import { DEFAULT_BASE_BRANCH, assertSafeBaseBranch, redactGitError, resolveRemoteBaseRef } from './base-branch.js';
+import type { RuleFilesMode } from '../context/gate-config.js';
 import { exportWorkspace, isCiConfigPath } from '../sandbox/copy-back.js';
 import { overlaySandboxInstructions, snapshotSandboxInstructions, snapshotSkillBodies, type SkillBody } from './sandbox-instructions.js';
 import type { RunOptions, RunResult, ExitReason, ReasoningEffort } from './types.js';
@@ -74,6 +75,10 @@ export interface RunContext {
   log: TaskcellLogger;
   /** CI config files the agent added or edited in the sandbox, which copy-back dropped. The PR/MR description or revision summary lists them. */
   droppedCiPaths?: Set<string>;
+  /** Rule files (RULE_PATH) copy-back dropped under `ruleFiles: "drop"`; the PR/MR description or revision summary lists them. */
+  droppedRulePaths?: Set<string>;
+  /** gate-config.json `ruleFiles` from the base; unset is "disclose". "drop" makes copy-back drop rule files. */
+  ruleFiles?: RuleFilesMode;
   /** Trusted ref (the default branch) whose instruction files every stage's agent sees instead of the worktree's. Unset: the worktree's own. */
   instructionRef?: string;
   /** Instruction files in the sandbox right after provisioning (path -> hash): the only sandbox-only ones the overlay keeps. */
@@ -326,7 +331,7 @@ const DROPPED_CI_LOGGED = 20;
 async function syncSandboxToWorktree(ctx: RunContext): Promise<string> {
   const staging = await ensureStateDir(ctx.localRepoPath, join(stateDir(ctx.localRepoPath), 'staging', ctx.taskId));
   try {
-    const { dropped, ignoredDeletions, deletionsSkipped, gitCaseVariants } = await exportWorkspace(ctx.sandbox, WORKDIR, staging, ctx.worktreePath);
+    const { dropped, droppedRules, ignoredDeletions, deletionsSkipped, gitCaseVariants } = await exportWorkspace(ctx.sandbox, WORKDIR, staging, ctx.worktreePath, { dropRuleFiles: ctx.ruleFiles === 'drop' });
     if (gitCaseVariants.length > 0) {
       ctx.log.warn(
         { taskId: ctx.taskId, count: gitCaseVariants.length, paths: gitCaseVariants.slice(0, DROPPED_CI_LOGGED) },
@@ -349,6 +354,14 @@ async function syncSandboxToWorktree(ctx: RunContext): Promise<string> {
       );
       const recorded = (ctx.droppedCiPaths ??= new Set());
       for (const path of dropped) recorded.add(path);
+    }
+    if (droppedRules.length > 0) {
+      ctx.log.warn(
+        { taskId: ctx.taskId, count: droppedRules.length, paths: droppedRules.slice(0, DROPPED_CI_LOGGED) },
+        'copy-back: dropped rule file (gate-config ruleFiles is "drop")',
+      );
+      const recorded = (ctx.droppedRulePaths ??= new Set());
+      for (const path of droppedRules) recorded.add(path);
     }
   } finally {
     await rm(staging, { recursive: true, force: true });
