@@ -633,10 +633,13 @@ export const revisionMarker = (headRefOid: string, whiteLabel = false, mergeOnly
   return writeMarker('revision', { head: headRefOid, mergeOnly }, { whiteLabel });
 };
 
+/** Feedback that mentions a conflict. Wording only: it may let a round merge the base, never decide what the round did. */
+export const isConflictItem = (item: FeedbackItem): boolean => /\bconflict/i.test(item.body);
+
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Feedback that asks for nothing but bringing the base in: after dropping hidden markers, every sentence is
+ * Feedback that asks for nothing but bringing the base in: apart from hidden markers, every sentence is
  * one of a closed set of merge/rebase/resolve-the-conflicts requests about the branch and its base (`base`,
  * `main`, `master` or `baseName`), as in the CI watch's base-conflict notice (conflictMarker). Any other
  * sentence ("This flag conflicts with `--verbose`, rename it.") makes it a code ask, never a merge-only one.
@@ -651,7 +654,7 @@ export function isBaseMergeAsk(item: FeedbackItem, baseName = ''): boolean {
     `(?:please )?(?:merge ${base}(?: into (?:it|${branch}))?|rebase (?:${branch} )?(?:on|onto) ${base})(?:,? and ${resolve})?`,
     `(?:please )?${resolve}(?: with ${base})?`,
   ].map((re) => new RegExp(`^(?:${re})[.!]?$`, 'i'));
-  const parts = item.body.replace(/<!--[\s\S]*?-->/g, '').split(/(?<=[.!])\s+|\n+/).map((s) => s.trim()).filter((s) => s !== '');
+  const parts = item.body.split(/(?<=[.!])\s+|\n+/).map((s) => s.trim()).filter((s) => s !== '' && !/^<!--[\s\S]*-->$/.test(s));
   return parts.length > 0 && parts.every((part) => sentences.some((re) => re.test(part)));
 }
 

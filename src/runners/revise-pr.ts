@@ -17,6 +17,7 @@ import {
   revisionMarker,
   buildItemReply,
   isBaseMergeAsk,
+  isConflictItem,
   buildRevisionSummary,
   buildRevisionChecklist,
   parseChecklistAnswers,
@@ -431,12 +432,13 @@ export async function runRevisePullRequest(prRef: string, deps: ReviseGithubPrDe
   // (automated or bot) leaves the cutoff undefined and the cap holds.
   const resetAt = revisionBudgetResetAt(fb, deps);
   const rounds = countRevisionRoundsFromFeedback(fb, deps, resetAt);
-  // A round whose every item asks only to bring the base in (isBaseMergeAsk: a closed set of merge/rebase
-  // requests such as the CI watch's base-conflict notice, never a code ask that merely says "conflict"; no
-  // checklist item) may still run at the cap, and skips the agent when git merges the base cleanly. Whether
-  // it WAS merge-only (uncounted, see revisionMarker) is decided below from what it changed in git.
+  // A round asked for nothing but the conflict with the base (no checklist item) may still run at the cap and
+  // merges a base that git merges cleanly. Whether it WAS merge-only (uncounted, see revisionMarker) is decided
+  // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
+  // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins);
-  const mergeOnlyAsk = checklist.length === 0 && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
+  const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
+  const strictBaseMergeAsk = mergeOnlyAsk && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
   const atCap = rounds >= maxRounds;
   const refuseAtCap = async (): Promise<ReviseGithubPrResult> => {
     await handBackWithNotice(`cap -> ${rounds} rounds`,
@@ -610,8 +612,9 @@ export async function runRevisePullRequest(prRef: string, deps: ReviseGithubPrDe
         await refreshSandboxWorkspace(ctx);
       }
 
-      // Merge-only ask that git merged cleanly: nothing for the agent to do, so no model call (verify and push still run).
-      if (mergeOnlyAsk && cleanMerged) {
+      // Strict base-merge ask that git merged cleanly: nothing for the agent to do, so no model call (verify and
+      // push still run).
+      if (strictBaseMergeAsk && cleanMerged) {
         log(`revise-pr ${target.repoSlug}#${target.number}: merge-only round merged cleanly -> agent skipped`);
       } else {
         // Override the implementer's promptTemplate with the revision prompt. It holds review comments and

@@ -2588,6 +2588,15 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(reReviewed(ghCalls)).toBe(true);
   });
 
+  it('a free-form conflict request at the cap still runs and merges the base; the agent is not skipped', async () => {
+    await cleanFeature();
+    const { result, ghCalls, parents, agentCalls } = await run({}, { body: 'Please resolve the conflicts. Thanks!', capped: true, noop: true });
+    expect(comments(ghCalls)).not.toContain('Revision cap reached');
+    expect(agentCalls).toBeGreaterThan(0); // not a strict base-merge ask: no skip
+    expect(result.pushed).toBe(true);
+    expect(parents[0]).toBe('1'); // the base was merged
+  });
+
   it('such a round is refused at the cap: nothing is pushed', async () => {
     await cleanFeature();
     const { result, ghCalls, pushed } = await run({}, { body: REAL_ASK, capped: true });
