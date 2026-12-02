@@ -167,16 +167,13 @@ export async function overlaySandboxInstructions(ctx: RunContext, ref: string): 
   const provisioned = ctx.provisionedInstructions ?? new Map<string, string>();
   const strays = extra.filter((p, i) => extraHashes[i] === undefined || provisioned.get(p) !== extraHashes[i]);
   const paths = [...new Set([...known, ...strays])].sort();
-  // Skill bodies behind the trusted pointers: anything an earlier stage added or changed goes, and every
-  // provisioned body is put back as injected (copy-back never carries them, so the restore leaves them be).
-  const bodies = await sandboxSkillBodyPaths(ctx.sandbox);
-  const bodyHashes = await probeSandbox(ctx.sandbox, bodies);
+  // Skill bodies behind the trusted pointers: every one in the sandbox goes and every provisioned body is
+  // put back from the host copy. No in-sandbox hash check: the agent controls git config and PATH there.
+  // Copy-back never carries them, so the restore leaves them be.
+  const tamperedBodies = await sandboxSkillBodyPaths(ctx.sandbox);
   const trustedBodies = ctx.provisionedSkillBodies ?? new Map<string, SkillBody>();
-  const intact = new Set(bodies.filter((p, i) => trustedBodies.get(p)?.hash === bodyHashes[i]));
-  const tamperedBodies = bodies.filter((p) => !intact.has(p));
-  const putBack = [...trustedBodies.keys()].filter((p) => !intact.has(p));
+  const putBack = [...trustedBodies.keys()];
   if ([...paths, ...tamperedBodies].some((p) => p.includes('\n'))) throw new SandboxError('Refusing to overlay instruction files: a path contains a newline');
-  if (tamperedBodies.length > 0 || putBack.length > 0) ctx.log.warn({ taskId: ctx.taskId, removed: tamperedBodies, restored: putBack }, 'instructions: skill bodies changed since provisioning — reset to the injected ones');
 
   const staging = await ensureStateDir(ctx.localRepoPath, join(stateDir(ctx.localRepoPath), 'staging', `${ctx.taskId}-instructions`));
   /** Fill a fresh staging dir with `only`, each file written by `put`; undefined when there is nothing to copy in. */

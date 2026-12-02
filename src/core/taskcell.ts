@@ -238,7 +238,8 @@ export async function prepareContext(opts: PrepareOptions, deps: RunDeps = {}): 
     await skills.injectAll(opts.sandbox, home, opts.agentName, opts.reviewAgentName, opts.fallbackAgentName);
     // Unlistable: an empty snapshot, so the overlay drops every sandbox-only instruction file (fails closed).
     const provisionedInstructions = await snapshotSandboxInstructions(opts.sandbox).catch(() => new Map<string, string>());
-    const provisionedSkillBodies = await snapshotSkillBodies(opts.sandbox).catch(() => new Map<string, SkillBody>());
+    // No fallback: an empty snapshot would silently strip every skill from the review stages.
+    const provisionedSkillBodies = await snapshotSkillBodies(opts.sandbox);
     const ctx: RunContext = {
       taskId: opts.taskId,
       sandbox: opts.sandbox,
