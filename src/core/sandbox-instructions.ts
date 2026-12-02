@@ -63,6 +63,48 @@ export async function snapshotSandboxInstructions(sandbox: IsolatedSandboxProvid
   return new Map(paths.flatMap((p, i) => (hashes[i] !== undefined && hashes[i] !== 'MISSING' ? [[p, hashes[i]!] as const] : [])));
 }
 
+/** Where the factory injects skill bodies (Codex/Cursor read them through the pointers); copy-back never carries them. */
+const SKILL_BODY_DIRS = ['.vanguard/skills', '.taskcell/skills'];
+
+/** A provisioned skill body: its sandbox hash and content, to put back if a stage changes or deletes it. */
+export interface SkillBody {
+  hash: string;
+  content: Buffer;
+}
+
+/**
+ * Every file and symlink under the skill body dirs in the sandbox. A symlinked `.vanguard`/`.taskcell` or
+ * skills dir is listed itself (never followed), so the sweep removes the link rather than reading through it.
+ */
+async function sandboxSkillBodyPaths(sandbox: IsolatedSandboxProvider): Promise<string[]> {
+  const list = SKILL_BODY_DIRS.map((d) => {
+    const [parent, dir] = [quote(d.split('/')[0]!), quote(d)];
+    return `if [ -L ${parent} ]; then printf '%s\\0' ${parent}; elif [ -L ${dir} ]; then printf '%s\\0' ${dir}; elif [ -d ${dir} ]; then find ${dir} \\( -type f -o -type l \\) -print0; fi`;
+  });
+  const res = await sandbox.exec(`cd ${WORKDIR} && ${list.join('; ')}`);
+  if (res.exitCode !== 0) throw new SandboxError(`Could not list skill bodies in the sandbox: ${res.stderr}`);
+  return [...new Set(res.stdout.split('\0').filter((p) => p !== ''))].sort();
+}
+
+/**
+ * The skill bodies the factory injected at provisioning (`.vanguard/skills/<id>/…`), path -> hash + content.
+ * The pointers to them (`.cursor/rules/<id>.mdc`, the Codex index) are trusted, so the bodies must be too:
+ * the overlay puts these back before each stage and drops any other file there. Symlinks are not trusted.
+ */
+export async function snapshotSkillBodies(sandbox: IsolatedSandboxProvider): Promise<Map<string, SkillBody>> {
+  const paths = await sandboxSkillBodyPaths(sandbox);
+  const hashes = await probeSandbox(sandbox, paths);
+  const entries = await Promise.all(
+    paths.map(async (p, i): Promise<[string, SkillBody][]> => {
+      const hash = hashes[i];
+      if (hash === undefined || !/^[0-9a-f]+$/.test(hash)) return [];
+      const res = await sandbox.exec(`cd ${WORKDIR} && base64 -w0 -- ${quote(p)}`);
+      return res.exitCode === 0 ? [[p, { hash, content: Buffer.from(res.stdout.trim(), 'base64') }]] : [];
+    }),
+  );
+  return new Map(entries.flat());
+}
+
 /** lstat of each leading component of `parts` under `root`, stopping after the first symlink or before the first missing one. */
 async function lstatChain(root: string, parts: string[]): Promise<Stats[]> {
   const stats: Stats[] = [];
@@ -125,7 +167,16 @@ export async function overlaySandboxInstructions(ctx: RunContext, ref: string): 
   const provisioned = ctx.provisionedInstructions ?? new Map<string, string>();
   const strays = extra.filter((p, i) => extraHashes[i] === undefined || provisioned.get(p) !== extraHashes[i]);
   const paths = [...new Set([...known, ...strays])].sort();
-  if (paths.some((p) => p.includes('\n'))) throw new SandboxError('Refusing to overlay instruction files: a path contains a newline');
+  // Skill bodies behind the trusted pointers: anything an earlier stage added or changed goes, and every
+  // provisioned body is put back as injected (copy-back never carries them, so the restore leaves them be).
+  const bodies = await sandboxSkillBodyPaths(ctx.sandbox);
+  const bodyHashes = await probeSandbox(ctx.sandbox, bodies);
+  const trustedBodies = ctx.provisionedSkillBodies ?? new Map<string, SkillBody>();
+  const intact = new Set(bodies.filter((p, i) => trustedBodies.get(p)?.hash === bodyHashes[i]));
+  const tamperedBodies = bodies.filter((p) => !intact.has(p));
+  const putBack = [...trustedBodies.keys()].filter((p) => !intact.has(p));
+  if ([...paths, ...tamperedBodies].some((p) => p.includes('\n'))) throw new SandboxError('Refusing to overlay instruction files: a path contains a newline');
+  if (tamperedBodies.length > 0 || putBack.length > 0) ctx.log.warn({ taskId: ctx.taskId, removed: tamperedBodies, restored: putBack }, 'instructions: skill bodies changed since provisioning — reset to the injected ones');
 
   const staging = await ensureStateDir(ctx.localRepoPath, join(stateDir(ctx.localRepoPath), 'staging', `${ctx.taskId}-instructions`));
   /** Fill a fresh staging dir with `only`, each file written by `put`; undefined when there is nothing to copy in. */
@@ -141,13 +192,18 @@ export async function overlaySandboxInstructions(ctx: RunContext, ref: string): 
     return only.length > 0 ? staging : undefined;
   };
   try {
-    const dir = await fill([...base.keys()], async (p, dest) => {
+    const dir = await fill([...base.keys(), ...putBack], async (p, dest) => {
+      const body = trustedBodies.get(p);
+      if (body !== undefined) {
+        await writeFile(dest, body.content);
+        return;
+      }
       const entry = base.get(p)!;
       const blob = await execa('git', hostGitArgs(['cat-file', 'blob', entry.oid]), { cwd: ctx.localRepoPath, encoding: 'buffer', stripFinalNewline: false });
       if (entry.symlink) await symlink(Buffer.from(blob.stdout).toString(), dest);
       else await writeFile(dest, blob.stdout);
     });
-    await replaceInSandbox(ctx, paths, dir);
+    await replaceInSandbox(ctx, [...paths, ...tamperedBodies], dir);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
