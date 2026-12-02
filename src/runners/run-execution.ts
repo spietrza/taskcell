@@ -29,7 +29,7 @@ import { resolveVerifyCommand, runVerification, renderVerificationFeedback, proo
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
-import { repairUntilGreen } from '../pipeline/repair-gate.js';
+import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
 import { deliverChange, conventionalPrTitle, scanOutgoingForSecrets } from './deliver-change.js';
 import {
   parseSpecManifest,
@@ -469,6 +469,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     let gatedBeforeReview = false;
     // The pre-review gate stayed red, so runStages never ran the reviewer: there is no verdict to publish.
     let reviewerSkipped = false;
+    // The run budget (app.json `budgetUsd`) was spent before the reviewer: runStages itself is uncapped, so
+    // this is the run budget's own pre-review check — the reviewer is skipped and the PR opens as a draft that says so.
+    let budgetSpentBeforeReview = false;
     let gateIterations = 0;
     // A secret in the tree the reviewer would see is a hard stop, never repair feedback: the implementer
     // is not resumed, the reviewer never runs and the run ends as secret-blocked (endSecretBlocked).
@@ -493,7 +496,6 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       outcomes = await runStages(ctx, pipeline, {
         agent: agents.agent,
         variables,
-        ...(deps.maxCostUsd !== undefined ? { maxCostUsd: deps.maxCostUsd } : {}),
         ...(deps.forkN !== undefined
           ? { fork: { n: deps.forkN, complete: sandboxComplete(ctx, agents.agent), ...(forkScore !== undefined ? { score: forkScore } : {}) } }
           : {}),
@@ -510,6 +512,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
           // A repair round may have written a secret of its own: the reviewer must not see that either.
           if (repair.iterations > 0 && !(await scanBeforeReview())) return { pass: false };
           reviewerSkipped = !repair.passed;
+          if (deps.maxCostUsd !== undefined && spentUsd(outcomes) >= deps.maxCostUsd) {
+            console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
+            budgetSpentBeforeReview = true;
+            reviewerSkipped = true;
+            return { pass: false };
+          }
           return {
             pass: repair.passed,
             // A repair changed the tree: the reviewer must see the repaired diff, not the implementer's.
@@ -641,6 +649,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       .filter((o) => o.primaryAuthRefused !== undefined)
       .map((o) => `> ⚠️ ${o.name} ${authFallbackNotice(o.primaryAuthRefused!, o.providerName)}`)
       .join('\n') || undefined;
+    const budgetBlock = budgetSpentBeforeReview
+      ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the review: the reviewer did not run, so this draft has no review verdict.`
+      : undefined;
     const delivery = await deliverChange(ctx, {
       taskId: task.id,
       // Default and white-label share the same type/scope logic as the PR title (conventionalPrTitle):
@@ -660,18 +671,19 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         bugLabel,
         ...(scope !== undefined ? { scope } : {}),
         // Ready for review only after verification, every configured proof and the review verdict
-        // landed: an unavailable re-review ships as a draft too.
-        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable,
+        // landed: an unavailable re-review, or a budget spent before the review, ships as a draft too.
+        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview,
         body: ({ commitLeaks, facts: { configBlock } }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel
-            ? [baseBody, configBlock, prBodyGapBlock, authFallbackBlock].filter(Boolean).join('\n\n')
+            ? [baseBody, configBlock, prBodyGapBlock, authFallbackBlock, budgetBlock].filter(Boolean).join('\n\n')
             : [
               configBlock,
               baseBody,
               commitLeaks.length > 0 ? commitLeakWarningBlock(commitLeaks) : undefined,
               prBodyGapBlock,
               authFallbackBlock,
+              budgetBlock,
               verification !== undefined ? proofBlock(verification) : verifySkippedBlock(),
               visualProof !== undefined ? visualProofBlock(visualProof) : undefined,
               reviewerOutcome !== undefined ? reviewVerdictLine(reviewVerdictOf(reviewerOutcome.result.finalText)) : undefined,

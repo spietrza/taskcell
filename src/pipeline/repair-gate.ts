@@ -29,9 +29,14 @@ import type { PipelineStage, StageOutcome } from './pipeline.js';
  *   model that actually closed the gate.
  * - The per-call budget is stageCostFraction × the run budget (`maxCostUsd`, else DEFAULT_RUN_MAX_COST_USD),
  *   floored at stageCostFloorUsd: these calls run outside runStages' accounting, where the stage budget is
- *   Infinity unless `maxCostUsd` is set. With an explicit `maxCostUsd` each call is also capped at what the
- *   run has left (the cost of every outcome so far), and no repair starts once that is spent.
+ *   Infinity (run-execution checks the run budget before the reviewer). With an explicit `maxCostUsd` each
+ *   call is also capped at what the run has left (`spentUsd`), and no repair starts once that is spent.
  */
+
+/** Every outcome's cost so far (repairs are merged into the implementer's). */
+export function spentUsd(outcomes: readonly StageOutcome[]): number {
+  return outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0);
+}
 
 export interface GateResult {
   pass: boolean;
@@ -85,10 +90,10 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
   const perCallUsd = stage?.stageCostFraction !== undefined
     ? Math.max(stage.stageCostFraction * (opts.maxCostUsd ?? DEFAULT_RUN_MAX_COST_USD), stage.stageCostFloorUsd ?? 0)
     : undefined;
-  // What the run has left: every outcome's cost so far (repairs are merged into the implementer's).
+  // What the run has left.
   const remainingUsd = (): number | undefined => opts.maxCostUsd === undefined
     ? undefined
-    : roundUsd(opts.maxCostUsd - opts.outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
+    : roundUsd(opts.maxCostUsd - spentUsd(opts.outcomes));
 
   let iterations = 0;
   for (;;) {
