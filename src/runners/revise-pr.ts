@@ -192,6 +192,8 @@ export interface ReviseForge {
   readonly labels: { revising: string; review: string; rateLimited: string; secretBlocked: string };
   /** Where a push goes when it is not `origin` on github.com (GitLab: the MR's own host and project). */
   readonly push: { host?: string; remote?: string };
+  /** The repo's default branch: the trusted source of the reviser's instruction files. */
+  defaultBranch(): Promise<string>;
   /** `ownLogin`: the login Taskcell's own notes carry, on a forge whose notes have no association (GitLab). */
   fetch(log: (line: string) => void): Promise<{ pr: PullRequestForReview; fb: PullRequestFeedback; ownLogin?: string }>;
   /** A hand-back notice (a review comment on GitHub, a note on GitLab). */
@@ -220,6 +222,7 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
     number,
     labels: { revising: TASKCELL_REVISING_LABEL, review: GITHUB_REVIEW_LABEL, rateLimited: GITHUB_RATE_LIMITED_LABEL, secretBlocked: GITHUB_SECRET_BLOCKED_LABEL },
     push: {},
+    defaultBranch: () => githubDefaultBranch(repoSlug, gh),
     fetch: async (l) => {
       const [pr, fb] = await Promise.all([
         fetchPullRequestForReview(target, gh, undefined, undefined, { linkedIssue: false }),
@@ -582,7 +585,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       }
       // The PR head's own CLAUDE.md / AGENTS.md / .claude/ must not steer the agent that revises it: the agent
       // sees the default branch's copies (sandbox only; the head's files stay in the branch and the push).
-      const instructionRef = deps._baseBranch === undefined ? await githubDefaultBranch(target.repoSlug, gh) : deps._instructionRef;
+      const instructionRef = deps._baseBranch === undefined ? await forge.defaultBranch() : deps._instructionRef;
       const skills = await skillRegistryForRun(deps.skillsDir, deps.repoPath);
       revisionStageMeta.skillIds = skills.ids();
       ctx = await session.prepare(
