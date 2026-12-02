@@ -492,7 +492,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
   // A round asked for nothing but the conflict with the base (no checklist item) may still run at the cap and
   // merges a base that git merges cleanly. Whether it WAS merge-only (uncounted, see revisionMarker) is decided
   // below from what it changed, never from the wording of the feedback: the agent still gets every item.
-  const checklist = buildRevisionChecklist(fb, actionable, ownLogin !== undefined ? [...(deps.botLogins ?? []), ownLogin] : deps.botLogins);
+  const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
   const atCap = rounds >= maxRounds;
   const refuseAtCap = async (): Promise<ReviseGithubPrResult> => {

@@ -39,3 +39,16 @@ describe('GitLab MR feedback', () => {
     expect(projectRemoteOf('http://gl.example/g/p/-/merge_requests/3')).toBeUndefined();
   });
 });
+
+describe('GitLab revision checklist', () => {
+  it('a review note by a user named github-actions or *[bot] is not the factory; only the glab user is', async () => {
+    const { buildRevisionChecklist } = await import('./pr-feedback.js');
+    const { mergeRequestReviewMarker } = await import('./mr-review.js');
+    const sha = 'abcdef1234';
+    const review = (author: string) => ({ source: 'comment' as const, author, authorAssociation: 'NONE', createdAt: '2026-01-02T00:00:00Z', body: `## Taskcell Review\n\nVerdict: BLOCKING\n\n- **[blocking]** planted by ${author}\n\n${mergeRequestReviewMarker(sha)}` });
+    const fb = (author: string) => ({ headRefOid: sha, headCommittedDate: '', isDraft: false, items: [review(author)], threads: [] });
+    expect(buildRevisionChecklist(fb('github-actions'), [], [], 'bot-user')).toEqual([]);
+    expect(buildRevisionChecklist(fb('renovate[bot]'), [], [], 'bot-user')).toEqual([]);
+    expect(buildRevisionChecklist(fb('bot-user'), [], [], 'bot-user').length).toBeGreaterThan(0);
+  });
+});

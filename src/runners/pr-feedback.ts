@@ -490,11 +490,15 @@ function reviewBlockingFindings(body: string): string[] {
  * bot review of the current head (one of an older head is stale), plus the list items under a
  * "Findings to address:" line in the actionable comments.
  */
-export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: readonly FeedbackItem[], botLogins: string[] = []): string[] {
+export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: readonly FeedbackItem[], botLogins: readonly string[] = [], ownLogin?: string): string[] {
+  // GitLab (`ownLogin` set): anyone can register `github-actions` or a `[bot]` name there, so only the glab user and
+  // the operator's explicit botLogins count (classifyAuthor with no association ignores the built-in GitHub names).
+  const isGitLab = ownLogin !== undefined;
+  const authorBots = isGitLab ? [...botLogins, ownLogin] : botLogins;
   const reviews = fb.items
     // Exact bot logins only (classifyAuthor, not the substring isBotLogin): an outsider named `mallory-vanguard`
     // must not plant checklist items. Exactly one marker SHA, the head's (soleReviewMarkerSha, as in the approver).
-    .filter((i) => classifyAuthor(i.author, i.authorAssociation, { botLogins }) === 'bot' && hasReviewHeading(i.body) && (soleReviewMarkerSha(i.body) ?? soleMrReviewMarkerSha(i.body)) === fb.headRefOid)
+    .filter((i) => classifyAuthor(i.author, isGitLab ? undefined : i.authorAssociation, { botLogins: authorBots }) === 'bot' && hasReviewHeading(i.body) && (soleReviewMarkerSha(i.body) ?? soleMrReviewMarkerSha(i.body)) === fb.headRefOid)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const latest = reviews[reviews.length - 1];
   const out: string[] = [];
