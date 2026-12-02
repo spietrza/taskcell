@@ -1,6 +1,6 @@
 import { REVIEW_TRIGGER_LABEL, labelForms } from '../core/labels.js';
 import { GITLAB_GATE_CONFIG_LABEL, GITLAB_MR_REVIEWED_LABEL, GITLAB_RATE_LIMITED_LABEL, GITLAB_REVIEW_LABEL, GITLAB_REVISING_LABEL, GITLAB_SECRET_BLOCKED_LABEL } from '../gitlab-labels.js';
-import { GitLabTaskFetcher, addMrFailureLabel, addMrGateLabel, defaultGlabRunner, neutralizeQuickActions } from '../tasks/gitlab.js';
+import { GitLabTaskFetcher, addMrFailureLabel, addMrGateLabel, defaultGlabRunner, gitlabDefaultBranch, neutralizeQuickActions } from '../tasks/gitlab.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { fetchMergeRequestFeedback, projectRemoteOf, replyAndResolveMrThread } from './mr-feedback.js';
 import { parseMergeRequestRef, postMergeRequestNote } from './mr-review.js';
@@ -30,6 +30,7 @@ export function gitlabForge(target: MergeRequestReviewTarget, glab: GlabRunner =
     number: target.iid,
     labels: { revising: GITLAB_REVISING_LABEL, review: GITLAB_REVIEW_LABEL, rateLimited: GITLAB_RATE_LIMITED_LABEL, secretBlocked: GITLAB_SECRET_BLOCKED_LABEL },
     push,
+    defaultBranch: () => gitlabDefaultBranch(target.project, glab),
     fetch: async (log) => {
       const read = await fetchMergeRequestFeedback(target, glab, log);
       // Push with GITLAB_TOKEN to the MR's own project URL: a CI checkout's origin embeds the job token, which usually may not push.
