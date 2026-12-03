@@ -1665,5 +1665,8 @@ describe('per-point revision summary — review findings', () => {
     const item = { source: 'review', author: 'bob', body: 'add the new key to .env and .gitignore' } as unknown as FeedbackItem;
     expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('.env');
     expect(classifyPoints(splitRequestPoints([item]), done, ['.env', '.gitignore']).addressed).toHaveLength(1);
+    const nested = { source: 'review', author: 'bob', body: 'set the key in config/.env' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([nested]), done, ['.env']).deferred[0]!.reason).toContain('config/.env');
+    expect(classifyPoints(splitRequestPoints([nested]), done, ['config/.env']).addressed).toHaveLength(1);
   });
 });
