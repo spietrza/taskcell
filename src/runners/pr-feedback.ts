@@ -11,6 +11,7 @@ import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
 import { mergeOnlyMarker } from './re-review.js';
+import { verifyInstruction } from '../pipeline/verify-prompt.js';
 
 export interface FeedbackItem {
   source: 'thread' | 'review' | 'comment';
@@ -283,7 +284,7 @@ export function buildRevisionPrompt(
     '<task_instructions>',
     'Address the human review feedback in <review_feedback> on the pull request described in <pr_metadata>.',
     'Apply the requested fixes in the repo. Keep changes minimal and scoped to the feedback.',
-    ...(verifyCmd !== undefined ? [neutralizePromptTags(`After making changes, run \`${verifyCmd}\` to check your work; the host runs the same command before pushing.`)] : []),
+    ...(verifyCmd !== undefined ? [verifyInstruction(verifyCmd)] : []),
     ...(merge !== undefined
       ? [
           neutralizePromptTags(`The branch is mid-${merge.rebased === true ? 'rebase onto' : 'merge with'} its base \`${merge.base}\` and these files carry git conflict markers: ${formatConflictFiles(merge.files)}.`),
