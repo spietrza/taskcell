@@ -14,7 +14,7 @@ import { installSignalCleanup, trackSandbox, untrackSandbox } from './cleanup.js
 import { acquireSandboxSlot, releaseSandboxSlot } from './concurrency.js';
 import { SandboxError, WorkflowGuardError, WorktreeError } from './errors.js';
 import { DEFAULT_BASE_BRANCH, assertSafeBaseBranch, redactGitError, resolveRemoteBaseRef } from './base-branch.js';
-import type { RuleFilesMode } from '../context/gate-config.js';
+import type { GateConfig, RuleFilesMode } from '../context/gate-config.js';
 import { exportWorkspace, isCiConfigPath } from '../sandbox/copy-back.js';
 import { overlaySandboxInstructions, snapshotSandboxInstructions, snapshotSkillBodies, type SkillBody } from './sandbox-instructions.js';
 import type { RunOptions, RunResult, ExitReason, ReasoningEffort } from './types.js';
@@ -79,6 +79,10 @@ export interface RunContext {
   droppedRulePaths?: Set<string>;
   /** gate-config.json `ruleFiles` from the base; unset is "disclose". "drop" makes copy-back drop rule files. */
   ruleFiles?: RuleFilesMode;
+  /** Why `ruleFiles` fell back to "disclose" (base unreadable or gate-config.json unparseable); the PR/MR description or revision summary says so. */
+  ruleFilesFallback?: string;
+  /** The base's gate config, loaded once per run: `extraGlobs` and `ruleFiles` both come from it. */
+  gateConfig?: GateConfig;
   /** Trusted ref (the default branch) whose instruction files every stage's agent sees instead of the worktree's. Unset: the worktree's own. */
   instructionRef?: string;
   /** Instruction files in the sandbox right after provisioning (path -> hash): the only sandbox-only ones the overlay keeps. */
@@ -331,7 +335,7 @@ const DROPPED_CI_LOGGED = 20;
 async function syncSandboxToWorktree(ctx: RunContext): Promise<string> {
   const staging = await ensureStateDir(ctx.localRepoPath, join(stateDir(ctx.localRepoPath), 'staging', ctx.taskId));
   try {
-    const { dropped, droppedRules, ignoredDeletions, deletionsSkipped, gitCaseVariants } = await exportWorkspace(ctx.sandbox, WORKDIR, staging, ctx.worktreePath, { dropRuleFiles: ctx.ruleFiles === 'drop' });
+    const { dropped, droppedRules, ignoredDeletions, deletionsSkipped, gitCaseVariants } = await exportWorkspace(ctx.sandbox, WORKDIR, staging, ctx.worktreePath, { dropRuleFiles: ctx.ruleFiles === 'drop', ...(ctx.provisionedInstructions !== undefined ? { provisionedRules: ctx.provisionedInstructions } : {}) });
     if (gitCaseVariants.length > 0) {
       ctx.log.warn(
         { taskId: ctx.taskId, count: gitCaseVariants.length, paths: gitCaseVariants.slice(0, DROPPED_CI_LOGGED) },

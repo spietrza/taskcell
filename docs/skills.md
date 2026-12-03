@@ -63,11 +63,12 @@ The verify gate runs its checkers from the agent's own worktree, so a factory ch
 ```
 
 - `extraGlobs` (string[]): more path globs to treat as gate config, on top of the built-in list. Same mini-glob syntax as the approver's `pathRules`. Additive only.
-- `ruleFiles` (`"disclose"` | `"drop"`, default `"disclose"`): what happens to *rule files*, the files that set the rules for later runs and reviews: `CLAUDE.md`, `AGENTS.md`, `CODEOWNERS`, `.claude/**`, `.cursor/**`, `.taskcell|.vanguard/{flows,approver.json,gate-config.json}`, `.husky/**`.
+- `ruleFiles` (`"disclose"` | `"drop"`, default `"disclose"`): what happens to *rule files*, the files that set the rules for later runs and reviews: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENT.md`, `.mcp.json`, `CODEOWNERS`, `.claude/**`, `.cursor/**`, `.github/vanguard-skills/**` (the repo's own skills: with `drop`, an edit to one is not kept), `.taskcell|.vanguard/{flows,approver.json,gate-config.json}`, `.husky/**`.
   - `disclose`: the change is kept and treated like gate config (PR-body block, label, approver flag, reviewer instruction).
-  - `drop`: copy-back drops those paths from implement and revise runs, and the PR body (or revision summary) gets a "Not included: rule files" note. Apply them by hand.
+  - `drop`: copy-back drops those paths from implement and revise runs, and the PR body (or revision summary) gets a "Not included: rule files" note. Apply them by hand. Skill rules the factory injects under `.cursor/rules/` are not listed unless changed.
+  - If the base's `gate-config.json` cannot be read or parsed, `ruleFiles` falls back to `disclose` and the PR body (or revision summary) says so.
 
-CI config (`.github/workflows/` and the like) is separate and always dropped. `taskcell doctor` warns when `ruleFiles` is unset.
+CI config (`.github/workflows/` and the like) is separate and always dropped. `taskcell doctor` warns when `ruleFiles` is unset; it checks the local checkout's copy (runs read the base branch's) and reports a symlinked, unreadable or invalid file separately.
 
 ## Do the skills help: `stats --skills`
 

@@ -225,6 +225,30 @@ describe('doctorCommand ruleFiles', () => {
     expect((await logsFor('', '{"extraGlobs":[]}')).some((l) => l.includes('does not set "ruleFiles"'))).toBe(true);
   });
 
+  it('says it checked the local copy and lists every rule path', async () => {
+    const warning = (await logsFor('')).find((l) => l.includes('does not set "ruleFiles"')) ?? '';
+    expect(warning).toContain('local checkout copy');
+    expect(warning).toContain('.github/vanguard-skills/');
+    const { readFile } = await import('node:fs/promises');
+    expect(await readFile('docs/skills.md', 'utf8')).toContain('.github/vanguard-skills/**');
+  });
+
+  it('gives an unparseable or symlinked gate-config.json its own message', async () => {
+    const invalid = (await logsFor('', '{ nope')).find((l) => l.includes('gate-config.json')) ?? '';
+    expect(invalid).toContain('not valid JSON');
+    expect(invalid).not.toContain('does not set');
+    const { mkdtemp, mkdir, writeFile, symlink } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'vg-doctor-'));
+    await mkdir(join(dir, '.taskcell'), { recursive: true });
+    await writeFile(join(dir, 'real.json'), '{"ruleFiles":"drop"}');
+    await symlink(join(dir, 'real.json'), join(dir, '.taskcell', 'gate-config.json'));
+    const linked = (await logsFor(dir)).find((l) => l.includes('gate-config.json')) ?? '';
+    expect(linked).toContain('could not read');
+    expect(linked).not.toContain('does not set');
+  });
+
   it('stays quiet when ruleFiles is set', async () => {
     expect((await logsFor('', '{"ruleFiles":"drop"}')).some((l) => l.includes('"ruleFiles"'))).toBe(false);
     expect((await logsFor('', '{"ruleFiles":"disclose"}')).some((l) => l.includes('"ruleFiles"'))).toBe(false);
