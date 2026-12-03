@@ -120,7 +120,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
   }
 }
 
-async function runDefaultReviewer(
+export async function runDefaultReviewer(
   pr: PullRequestForReview,
   cmd: ReviewPrCommand,
   auth: AgentAuth | undefined,
@@ -129,6 +129,8 @@ async function runDefaultReviewer(
   outcomes: SummaryOutcome[],
   gh: GhRunner,
   openSession: OpenAgentSession,
+  /** Extra trusted lines for the prompt's task instructions (the reviewer benchmark asks for a findings block). */
+  extraInstructions?: readonly string[],
 ): Promise<PullRequestReviewOutcome> {
   const session = await openSession({
     choice: cmd,
@@ -149,7 +151,7 @@ async function runDefaultReviewer(
     ...(cmd.maxTurns !== undefined ? { maxTurns: cmd.maxTurns } : {}),
     ...(cmd.reviewModel !== undefined ? { reviewModel: cmd.reviewModel } : {}),
     isRetry: opts.isRetry,
-    prompt: (overlay) => buildPullRequestReviewPrompt(pr, { retryTriage: opts.isRetry, ...(overlay !== undefined ? { instructions: overlay } : {}) }),
+    prompt: (overlay) => buildPullRequestReviewPrompt(pr, { retryTriage: opts.isRetry, ...(overlay !== undefined ? { instructions: overlay } : {}), ...(extraInstructions !== undefined ? { extraInstructions } : {}) }),
   });
   outcomes.push({ name: opts.isRetry ? 'pr-review-retry' : 'pr-review', result, ...(cmd.reviewModel !== undefined ? { model: cmd.reviewModel } : {}) });
   return {
