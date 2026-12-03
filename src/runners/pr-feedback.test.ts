@@ -1544,6 +1544,21 @@ describe('buildRevisionChecklist — Markdown review', () => {
   });
 });
 
+describe('buildRevisionPrompt verify command', () => {
+  const pr = { repoSlug: 'o/r', number: 1, headRefOid: 'sha', title: 't', diff: 'd' };
+  it('contains the exact resolved command', () => {
+    expect(buildRevisionPrompt(pr, [], undefined, [], '', 'pnpm typecheck && pnpm test')).toContain('\n```\npnpm typecheck && pnpm test\n```');
+  });
+  it('keeps redirections and backticks verbatim', () => {
+    const cmd = 'pnpm test 2>&1 < in.txt && echo `x`';
+    expect(buildRevisionPrompt(pr, [], undefined, [], '', cmd)).toContain(`\n\`\`\`\n${cmd}\n\`\`\`\n`);
+  });
+  it('has no run-tests instruction when no command resolved', () => {
+    const prompt = buildRevisionPrompt(pr, []);
+    expect(prompt).not.toMatch(/typecheck|run .*tests|After making changes, run/i);
+  });
+});
+
 describe('isBaseMergeAsk', () => {
   const ask = (body: string, base?: string): boolean =>
     isBaseMergeAsk({ source: 'comment', author: 'alice', authorAssociation: 'OWNER', body, createdAt: '' }, base);
