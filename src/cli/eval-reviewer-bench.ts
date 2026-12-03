@@ -25,6 +25,15 @@ type EvalCommand = Extract<Command, { kind: 'eval' }>;
 /** Dataset file pinned to the `data/v2` directory; override with --bench-dataset (a local path or URL). */
 export const AACR_DEFAULT_URL = `https://huggingface.co/datasets/${AACR_DATASET}/resolve/main/${AACR_VERSION}/data.jsonl`;
 
+/**
+ * The PR-review prompt asks for a Markdown review only, which `findingsOfReply` cannot score: without this
+ * every real run would read as zero findings. Blocking maps to high/critical, as `isBlocking` counts it.
+ */
+export const BENCH_FINDINGS_INSTRUCTION =
+  'End the Markdown review with every finding (blocking and non-blocking) as one JSON array in a <findings></findings> block: ' +
+  '[{"severity":"critical|high|medium|low","kind":"security|perf|correctness|style","title":"…","evidence":"path/to/file.ext:LINE …"}]. ' +
+  'Use critical or high only for blocking findings. Start each evidence with the file path and line it points at. With no findings write <findings>[]</findings>.';
+
 export interface ReviewerBenchDeps {
   readDataset?: (source: string) => Promise<string>;
   /** Review one PR on one `provider/model`; default runs the real read-only reviewer in a sandbox. */
@@ -119,7 +128,7 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
       const started = Date.now();
       // The default-branch lookup is stubbed: the bench PR's repo is not the checkout under review.
       const gh = async (): Promise<string> => JSON.stringify({ defaultBranchRef: { name: 'main' } });
-      const outcome = await runDefaultReviewer(synthPr(pr), reviewCmd, agentAuthFromEnv({ provider }), await sandboxFor(provider), { isRetry: false }, outcomes, gh, openAgentSession);
+      const outcome = await runDefaultReviewer(synthPr(pr), reviewCmd, agentAuthFromEnv({ provider }), await sandboxFor(provider), { isRetry: false }, outcomes, gh, openAgentSession, [BENCH_FINDINGS_INSTRUCTION]);
       const result = outcomes.at(-1)?.result;
       const cost = result?.costUsd ?? (result !== undefined ? estimatedCostUsd(result) : undefined);
       return {

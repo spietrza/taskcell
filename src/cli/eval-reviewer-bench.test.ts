@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readdir, rm } from 'node:fs/promises';
 import { execa } from 'execa';
-import { makeScratchRepo, makeCloseCallJudge, parseBenchModel, reviewerBenchCommand } from './eval-reviewer-bench.js';
+import { BENCH_FINDINGS_INSTRUCTION, makeScratchRepo, makeCloseCallJudge, parseBenchModel, reviewerBenchCommand } from './eval-reviewer-bench.js';
+import { buildPullRequestReviewPrompt } from '../runners/pr-review.js';
+import { findingsOfReply, locateFinding } from '../evals/reviewer-bench.js';
 import { parseCli } from './args.js';
 
 const dataset = JSON.stringify([{ id: 'p1', repo: 'o/r', diff: 'd', comments: [{ path: 'a.ts', line: 3, text: 'bug' }] }]);
@@ -41,6 +43,19 @@ describe('helpers', () => {
   });
   it('parses the eval bench flags', () => {
     expect(parseCli(['eval', '--reviewer-bench', '--bench-sample', '7', '--bench-models', 'a/b'], '/repo')).toMatchObject({ kind: 'eval', reviewerBench: true, benchSample: 7, benchModels: 'a/b' });
+  });
+});
+
+describe('findings instruction', () => {
+  it('goes into the trusted task instructions, and a reply that follows it is scorable', () => {
+    const pr = { repoSlug: 'o/r', number: 0, title: '', body: '', url: '', author: 'b', headRefName: 'h', headRefOid: 'x', baseRefName: 'main', isCrossRepository: false, headRepositoryOwner: '', diff: 'd', labels: [] };
+    const prompt = buildPullRequestReviewPrompt(pr, { extraInstructions: [BENCH_FINDINGS_INSTRUCTION] });
+    const at = prompt.indexOf(BENCH_FINDINGS_INSTRUCTION);
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(prompt.indexOf('</task_instructions>'));
+    expect(buildPullRequestReviewPrompt(pr)).not.toContain('<findings>');
+    const reply = 'Verdict: BLOCKING\n\n- bug\n\n<findings>[{"severity":"high","kind":"correctness","title":"t","evidence":"src/a.ts:12 off by one"}]</findings>';
+    expect(findingsOfReply(reply).map(locateFinding)).toMatchObject([{ file: 'src/a.ts', line: 12 }]);
   });
 });
 
