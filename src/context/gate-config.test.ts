@@ -222,15 +222,15 @@ describe('loadGateConfigExtraGlobs', () => {
 
   it('loads both settings in one read and names a drop -> disclose fallback', async () => {
     await seedConfig(JSON.stringify({ ruleFiles: 'drop', extraGlobs: ['a.cfg'] }));
-    expect(await loadGateConfig(repo, 'main')).toEqual({ extraGlobs: ['a.cfg'], ruleFiles: 'drop' });
+    expect(await loadGateConfig(repo, 'main')).toEqual({ extraGlobs: ['a.cfg'], testGlobs: [], ruleFiles: 'drop' });
     await seedConfig('{ not json');
     const broken = await loadGateConfig(repo, 'main');
-    expect(broken).toMatchObject({ extraGlobs: [], ruleFiles: 'disclose' });
+    expect(broken).toMatchObject({ extraGlobs: [], testGlobs: [], ruleFiles: 'disclose' });
     expect(broken.ruleFilesFallback).toContain('unparseable');
   });
 
   it('is no fallback when the file is simply absent', async () => {
-    expect(await loadGateConfig(repo, 'main')).toEqual({ extraGlobs: [], ruleFiles: 'disclose' });
+    expect(await loadGateConfig(repo, 'main')).toEqual({ extraGlobs: [], testGlobs: [], ruleFiles: 'disclose' });
   });
 });
 

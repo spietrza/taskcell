@@ -47,6 +47,7 @@ import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
+import { checkTestWeakening, justificationLines, testWeakeningWarningBlock } from '../pipeline/test-weakening.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
@@ -958,9 +959,11 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       const issueTaskId = extractTaskIdFromPrBody(pr.body);
       if (issueTaskId !== undefined) {
         const closeIssueOnMerge = scanCommitClosingKeywords([pr.body], issueTaskId).length > 0;
+        // A PR-body line containing "justified" and the file path clears that file; the rest keep the PR partial.
+        const weakened = checkTestWeakening(gateDiff, pr.body, ctx.gateConfig?.testGlobs ?? []);
         const rederived = reviewRequestBody(issueTaskId, {
           closeIssueOnMerge,
-          ...(verificationFailed ? { verificationFailed: true } : {}),
+          ...(verificationFailed || weakened.length > 0 ? { verificationFailed: true } : {}),
         });
         // reviewRequestBody only ever rebuilds the closing-keyword section; it knows nothing about the
         // `## Gate config changed` block the first delivery (or an earlier round) wrote into the body.
@@ -968,7 +971,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // weakening the gate already flagged (the label survives; the human-readable evidence would not).
         // Same for the required-PR-body-item block: it is the only record of a hand-applied obligation,
         // and holds whatever a human pasted into it.
-        const newBody = [rederived, extractGateConfigBlock(pr.body), await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log)]
+        const newBody = [rederived, extractGateConfigBlock(pr.body), testWeakeningWarningBlock(weakened), justificationLines(pr.body), await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log)]
           .filter((s): s is string => s !== undefined)
           .join('\n\n');
         if (newBody !== pr.body) {
