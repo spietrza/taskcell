@@ -7,7 +7,7 @@ import { BadRequestError } from '../sidecar/sidecar.js';
 import { GITHUB_CLAIMED_LABEL, GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_RESEARCHING_LABEL, GITHUB_SPEC_CLAIMED_LABEL } from '../github-labels.js';
 import { latestRateLimitedMarker } from '../core/rate-limit-marker.js';
 import type { RateLimitedMarker } from '../core/rate-limit-marker.js';
-import { hasLabel, sameLabel } from '../core/labels.js';
+import { NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL, hasLabel, labelForms, sameLabel } from '../core/labels.js';
 import { failureReason } from '../core/errors.js';
 import { httpsUrl } from '../core/links.js';
 import { columnFor, isTriggerLabel } from '../tasks/board.js';
@@ -151,6 +151,9 @@ export async function withPausedTasks(repoSlug: string, tasks: BoardTask[], gh: 
 /** Labels meaning the factory already took the issue (as start-task.ts). */
 const STARTED_LABELS: readonly string[] = [GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SPEC_CLAIMED_LABEL, GITHUB_RESEARCHING_LABEL];
 
+/** The triggers a paused pull request's marker names: a revise round, or the PR review in either spelling (as `resume-rate-limited` accepts). */
+const PR_TRIGGER_LABELS: readonly string[] = [NEEDS_REVISION_LABEL, ...labelForms(REVIEW_TRIGGER_LABEL)];
+
 /**
  * "Retry now": do what the marker comment describes — remove the rate-limited label, re-apply the recorded trigger.
  * Works on an issue or a pull request; refused when closed or already running and when there is nothing to retry with
@@ -181,8 +184,9 @@ export async function retryPausedTask(repoSlug: string, number: number, triggerL
   if (started.length > 0) throw new BadRequestError(`#${n} is already running or queued (${started.join(', ')}); nothing was changed.`);
   const marker = await ownRateLimitMarker(repoSlug, kind, number, gh);
   if (marker === undefined) throw new BadRequestError(`#${n} has no rate-limit marker from the factory, so the trigger to re-apply is unknown; re-apply it on GitHub.`);
-  const trigger = triggerLabels.find((t) => t.toLowerCase() === marker.trigger.toLowerCase());
-  if (trigger === undefined) throw new BadRequestError(`"${marker.trigger}" is not a trigger label of this project (${triggerLabels.join(', ')}); nothing was changed.`);
+  const allowed = kind === 'pr' ? PR_TRIGGER_LABELS : triggerLabels;
+  const trigger = allowed.find((t) => t.toLowerCase() === marker.trigger.toLowerCase());
+  if (trigger === undefined) throw new BadRequestError(`"${marker.trigger}" is not a trigger label of this project (${allowed.join(', ')}); nothing was changed.`);
 
   const edit = (flag: string, l: string): Promise<string> => gh([kind, 'edit', n, '--repo', repoSlug, flag, l]);
   try {
@@ -206,7 +210,7 @@ export async function retryPausedTask(repoSlug: string, number: number, triggerL
       if (!retriggered) throw new NoLongerPaused(`#${n} is no longer paused; nothing was changed.`);
       return { label: trigger };
     }
-    const stale = now.filter((name) => triggerLabels.some((candidate) => candidate.toLowerCase() === name.toLowerCase()) || isTriggerLabel(name));
+    const stale = now.filter((name) => allowed.some((candidate) => candidate.toLowerCase() === name.toLowerCase()) || isTriggerLabel(name));
     for (const label of stale) await edit('--remove-label', label);
     await edit('--add-label', trigger);
   } catch (error) {

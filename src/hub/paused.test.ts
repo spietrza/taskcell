@@ -288,9 +288,15 @@ describe('resumePathVisible', () => {
   });
 });
 
-test('Retry now works on a paused pull request: edits go through gh pr edit, the marker is read from the PR', async () => {
-  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited', 'ready for agent'], comments: [{ author: 'factory-bot', body: marker() }] });
-  expect(await retryPausedTask('o/r', 7, triggers, gh)).toEqual({ label: 'ready for agent' });
+test.each(['needs revision', 'ready for taskcell review', 'ready for vanguard review'])('Retry now works on a pull request paused with "%s": edits go through gh pr edit, the marker is read from the PR', async (trigger) => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited', trigger], repoLabels: [trigger], comments: [{ author: 'factory-bot', body: marker(trigger) }] });
+  expect(await retryPausedTask('o/r', 7, triggers, gh)).toEqual({ label: trigger });
   expect(calls.filter((c) => c[1] === 'edit').every((c) => c[0] === 'pr')).toBe(true);
-  expect(edits(calls)).toEqual([['--remove-label', 'ready for agent'], ['--add-label', 'ready for agent'], ['--remove-label', 'taskcell:rate-limited']]);
+  expect(edits(calls)).toEqual([['--remove-label', trigger], ['--add-label', trigger], ['--remove-label', 'taskcell:rate-limited']]);
+});
+
+test('Retry now refuses an issue trigger on a pull request marker before any write', async () => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited'], comments: [{ author: 'factory-bot', body: marker() }] });
+  await expect(retryPausedTask('o/r', 7, triggers, gh)).rejects.toThrow(/not a trigger label/);
+  expect(edits(calls)).toEqual([]);
 });
