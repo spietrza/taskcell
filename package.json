@@ -43,9 +43,9 @@
     }
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.330",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.332",
     "@cdktf/hcl2json": "0.21.0",
-    "better-auth": "^1.7.27",
+    "better-auth": "^1.7.29",
     "execa": "^10.2.0",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
