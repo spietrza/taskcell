@@ -17,6 +17,9 @@ const SHARED = [
   'scripts/verify-gate.ts',
   'src/core/gate-scope.ts',
 ];
+// Root toolchain config (tsconfig, vitest, eslint, npm/pnpm/node settings) changes how both apps build and test.
+const ROOT_CONFIG = /^(tsconfig[^/]*\.json|vitest\.[^/]*|eslint\.config\.[^/]*|\.npmrc|\.nvmrc|\.node-version|\.tool-versions|\.pnpmfile\.cjs|pnpm-workspace\.yaml)$/;
+// Unsure -> include: when a new cross-dependency appears (another shared root, a new root config), add it above.
 // The desktop integration test boots `src/hub/server.js`, which transitively imports most of `src/`.
 const DESKTOP = ['apps/desktop/', 'src/'];
 const MOBILE = ['apps/mobile/'];
@@ -25,7 +28,7 @@ const touches = (changed: readonly string[], prefixes: readonly string[]): boole
   changed.some((f) => prefixes.some((p) => f === p || (p.endsWith('/') && f.startsWith(p))));
 
 export function gateScope(changed: readonly string[]): GateScope {
-  const shared = touches(changed, SHARED);
+  const shared = touches(changed, SHARED) || changed.some((f) => ROOT_CONFIG.test(f));
   return { desktop: shared || touches(changed, DESKTOP), mobile: shared || touches(changed, MOBILE) };
 }
 
@@ -45,13 +48,13 @@ export async function changedFiles(git: Git): Promise<string[] | undefined> {
     for (const ref of BASE_REFS) {
       const base = await git(['merge-base', ref, 'HEAD']);
       if (base.exitCode !== 0) continue;
-      // --no-renames: a file moved out of an app dir must still list its old path.
+      // --no-renames: a moved file lists both its old and new path. -z: git would otherwise quote non-ASCII names.
       const [diff, untracked] = await Promise.all([
-        git(['diff', '--name-only', '--no-renames', base.stdout.trim()]),
-        git(['ls-files', '--others', '--exclude-standard']),
+        git(['diff', '--name-only', '--no-renames', '-z', base.stdout.trim()]),
+        git(['ls-files', '--others', '--exclude-standard', '-z']),
       ]);
       if (diff.exitCode !== 0 || untracked.exitCode !== 0) return undefined;
-      return `${diff.stdout}\n${untracked.stdout}`.split('\n').filter(Boolean);
+      return `${diff.stdout}\0${untracked.stdout}`.split('\0').filter(Boolean);
     }
     return undefined;
   } catch {
