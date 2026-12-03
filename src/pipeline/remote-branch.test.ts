@@ -276,6 +276,29 @@ describe('publishForReview', () => {
   });
 });
 
+describe('publishForReview rule files note', () => {
+  it('appends the dropped rule files to the MR description', async () => {
+    const wm = new WorktreeManager(repo, undefined, () => 'r1');
+    const ctx = await prepareContext({ taskId: 'rule-note', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
+    ctx.droppedRulePaths = new Set(['CLAUDE.md', '.husky/pre-commit']);
+    const calls: string[][] = [];
+    await publishForReview(ctx, {
+      title: 'MR',
+      body: 'desc',
+      cli: 'glab',
+      runner: async (file, args) => {
+        if (file === 'glab') calls.push(args);
+        return '';
+      },
+    });
+    const args = calls[0] ?? [];
+    const body = args[args.indexOf('--description') + 1] ?? '';
+    expect(body.startsWith('desc\n\n**Not included:** rule files')).toBe(true);
+    expect(body).toContain('`.husky/pre-commit`, `CLAUDE.md`');
+    await disposeContext(ctx);
+  });
+});
+
 describe('pushAuthEnv', () => {
   it('builds the extraheader override as GIT_CONFIG_* env with the base64-encoded token, defaulting to github.com', () => {
     const b64 = Buffer.from('x-access-token:TOK').toString('base64');
@@ -492,5 +515,16 @@ describe('tokenProvider', () => {
     expect(Object.values(envs[0] ?? {})).toContain(b64('A'));
     expect(Object.values(envs[1] ?? {})).toContain(b64('B'));
     await disposeContext(ctx);
+  });
+});
+
+describe('droppedRulePathsNote', () => {
+  it('is empty with no paths and lists sanitized paths otherwise', async () => {
+    const { droppedRulePathsNote } = await import('./remote-branch.js');
+    expect(droppedRulePathsNote()).toBe('');
+    const note = droppedRulePathsNote(['CLAUDE.md', '.husky/pre`commit']);
+    expect(note).toContain('**Not included:** rule files');
+    expect(note).toContain('`CLAUDE.md`');
+    expect(note).toContain('`.husky/pre?commit`');
   });
 });

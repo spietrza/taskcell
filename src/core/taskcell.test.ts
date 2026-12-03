@@ -659,6 +659,34 @@ describe('vanguard.run', () => {
     expect([...(warnings[0]?.obj.paths as string[])].sort()).toEqual(expected);
   });
 
+  it('drops rule files only when ctx.ruleFiles is "drop", recording them apart from CI paths', async () => {
+    const run = async (ruleFiles: 'drop' | undefined): Promise<{ ctx: Awaited<ReturnType<typeof prepareContext>>; diff: string }> => {
+      const wm = new WorktreeManager(repo);
+      const { sandbox } = makeSandbox(async (hostPath) => {
+        await mkdir(join(hostPath, '.husky'), { recursive: true });
+        await writeFile(join(hostPath, 'CLAUDE.md'), 'rules\n');
+        await writeFile(join(hostPath, '.husky', 'pre-commit'), 'true\n');
+        await writeFile(join(hostPath, 'plain.txt'), 'plain\n');
+      });
+      const ctx = await prepareContext({ taskId: `rule-${ruleFiles ?? 'default'}`, localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox }, { worktrees: wm });
+      if (ruleFiles !== undefined) ctx.ruleFiles = ruleFiles;
+      const result = await runAgent(ctx, { promptTemplate: 'p', agent: fakeAgent([{ text: 'done' }], { finalText: 'done', turns: 1 }) });
+      await disposeContext(ctx);
+      return { ctx, diff: result.diff ?? '' };
+    };
+
+    const dropped = await run('drop');
+    expect([...(dropped.ctx.droppedRulePaths ?? [])].sort()).toEqual(['.husky/pre-commit', 'CLAUDE.md']);
+    expect(dropped.ctx.droppedCiPaths).toBeUndefined();
+    expect(dropped.diff).toContain('plain.txt');
+    expect(dropped.diff).not.toContain('CLAUDE.md');
+
+    const kept = await run(undefined);
+    expect(kept.ctx.droppedRulePaths).toBeUndefined();
+    expect(kept.diff).toContain('CLAUDE.md');
+    expect(kept.diff).toContain('.husky/pre-commit');
+  });
+
   it('drops a .gitlab or .github entry that stands in for the directory, and symlinks inside one', async () => {
     const wm = new WorktreeManager(repo);
     const { sandbox } = makeSandbox(async (hostPath) => {

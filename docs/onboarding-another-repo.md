@@ -406,6 +406,10 @@ gh api -X POST repos/<owner>/<repo>/actions/policies \
 
 ---
 
+### Optional: `.taskcell/gate-config.json` — extra gate globs and rule files
+
+Commit this file on your base branch (it is read from there, never from a PR). `extraGlobs` adds paths to the gate-config list whose changes are disclosed and flagged for the approver. `ruleFiles` is `"disclose"` (default) or `"drop"`: whether factory changes to `CLAUDE.md`, `AGENTS.md`, `CODEOWNERS`, `.claude/**`, `.cursor/**`, `.taskcell/{flows,approver.json,gate-config.json}` and `.husky/**` are kept and disclosed, or dropped from the commit with a note in the PR. `taskcell doctor` warns while `ruleFiles` is unset. Details: [skills.md](skills.md#gate-config-taskcellgate-configjson).
+
 ## 3. Validate, then use it
 
 1. **Validate:** run **Taskcell Doctor** once. Green means secrets, labels, Docker, and the sandbox image are all in place.
