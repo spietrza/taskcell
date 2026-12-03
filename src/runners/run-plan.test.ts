@@ -290,9 +290,14 @@ describe('planRevision', () => {
 
   it('simplifier is skipped on a revise round at or below the diff threshold and runs above it', () => {
     const simplifier = { name: 'simplifier', promptTemplate: '' };
-    const diffOf = (n: number): string => ['--- a/f', '+++ b/f', ...Array.from({ length: n }, (_, i) => `+line ${i}`)].join('\n');
+    const diffOf = (n: number): string => ['--- a/f', '+++ b/f', `@@ -0,0 +1,${n} @@`, ...Array.from({ length: n }, (_, i) => `+line ${i}`)].join('\n');
     expect(skipSmallReviseSimplify(simplifier, diffOf(REVISE_SIMPLIFY_MIN_DIFF_LINES))).toBe(true);
     expect(skipSmallReviseSimplify(simplifier, diffOf(REVISE_SIMPLIFY_MIN_DIFF_LINES + 1))).toBe(false);
+    // Content lines starting with ++ or -- (an added `++i`, a removed `---` separator) are changes, not file headers.
+    const half = REVISE_SIMPLIFY_MIN_DIFF_LINES / 2;
+    const lookalikes = ['diff --git a/f b/f', '--- a/f', '+++ b/f', `@@ -1,${half + 1} +1,${half + 2} @@`, ' context',
+      ...Array.from({ length: half }, () => '----'), ...Array.from({ length: half + 1 }, (_, i) => `+++i${i}`)].join('\n');
+    expect(skipSmallReviseSimplify(simplifier, lookalikes)).toBe(false);
     expect(skipSmallReviseSimplify({ name: 'reviewer', promptTemplate: '' }, '')).toBe(false);
   });
 

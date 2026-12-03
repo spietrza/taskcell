@@ -404,9 +404,33 @@ export function planRevision(input: RevisionPlanInput): RevisionPlan {
  */
 export const REVISE_SIMPLIFY_MIN_DIFF_LINES = 50;
 
-/** Added + removed lines of a unified diff. */
+/** A unified-diff hunk header; captures the old and new line counts (each defaults to 1 when omitted). */
+const HUNK_SIZES = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+/**
+ * Added + removed lines of a unified diff. Only lines inside a hunk (sized by its `@@ -a,b +c,d @@` header) count, so
+ * `--- a/f` / `+++ b/f` file headers are excluded while content such as an added `++i` or a removed `---` line is not.
+ */
 function changedLineCount(diff: string): number {
-  return diff.split('\n').filter((l) => (l[0] === '+' || l[0] === '-') && !l.startsWith('+++') && !l.startsWith('---')).length;
+  let count = 0;
+  let oldLeft = 0;
+  let newLeft = 0;
+  for (const line of diff.split('\n')) {
+    if (oldLeft <= 0 && newLeft <= 0) {
+      const hunk = HUNK_SIZES.exec(line);
+      if (hunk !== null) {
+        oldLeft = Number(hunk[1] ?? '1');
+        newLeft = Number(hunk[2] ?? '1');
+      }
+      continue;
+    }
+    const marker = line[0];
+    if (marker === '\\') continue; // "\ No newline at end of file"
+    if (marker !== '+') oldLeft -= 1;
+    if (marker !== '-') newLeft -= 1;
+    if (marker === '+' || marker === '-') count += 1;
+  }
+  return count;
 }
 
 /** `skipStage` for a revise round: the simplifier is skipped when the round's diff is at or below the threshold. */
