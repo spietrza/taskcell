@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import { demoCaptureUrl, gitHostScreens, sandboxCapture, screensForFiles, screensSection, SCREENS_BRANCH, type CapturedImage, type ScreensDeps } from './ui-screens.js';
@@ -55,9 +58,9 @@ describe('screensSection', () => {
 
 describe('sandboxCapture', () => {
   it('runs the dev server and Playwright inside the sandbox, only on demo URLs', async () => {
-    const execs: { command: string; input?: string }[] = [];
+    const execs: { command: string; input?: string; loginShell?: boolean }[] = [];
     const sandbox = {
-      exec: async (command: string, o?: { input?: string }) => { execs.push({ command, ...(o?.input !== undefined ? { input: o.input } : {}) }); return { stdout: '', stderr: '', exitCode: 0 }; },
+      exec: async (command: string, o?: { input?: string; loginShell?: boolean }) => { execs.push({ command, ...(o?.input !== undefined ? { input: o.input } : {}), ...(o?.loginShell !== undefined ? { loginShell: o.loginShell } : {}) }); return { stdout: '', stderr: '', exitCode: 0 }; },
       copyFileOut: async () => {},
     } as unknown as IsolatedSandboxProvider;
     const imgs = await sandboxCapture(sandbox)('/workspace', [{ screen: 'runs' }, { screen: 'home' }]);
@@ -72,6 +75,12 @@ describe('sandboxCapture', () => {
     }
     // The script waits for the server before the first goto.
     expect(execs[0]!.input).toContain('the dev server never came up');
+    // PR code runs without the secrets wrap (non-login shell) and with a scrubbed environment.
+    expect(execs[0]!.loginShell).toBe(false);
+    expect(execs[0]!.command).toMatch(/^exec env -i PATH="\$PATH" HOME="\$HOME" sh -c /);
+    // Drives the browser the sandbox image installs.
+    expect(execs[0]!.input).toContain("executablePath: '/usr/bin/chromium'");
+    expect(await readFile(new URL('../../docker/Dockerfile', import.meta.url), 'utf8')).toMatch(/apt-get install[^\n]* chromium /);
   });
   it('turns a failing sandbox command into an error carrying its last line', async () => {
     const sandbox = { exec: async () => ({ stdout: '', stderr: 'a\nno chromium', exitCode: 1 }), copyFileOut: async () => {} } as unknown as IsolatedSandboxProvider;
@@ -88,10 +97,21 @@ describe('gitHostScreens', () => {
       if (args[0] === 'remote') return 'https://github.com/o/r.git\n';
       return 'abc123\n';
     };
-    const urls = await gitHostScreens({ repoDir: '/r', runId: 'o/r#7', tokenProvider: async () => 'TOK', run })([{ side: 'after', screen: 'home', width: 1000, path: '/tmp/a.png' }]);
+    const img = join(await mkdtemp(join(tmpdir(), 'shots-')), 'a.png');
+    await writeFile(img, 'png');
+    const urls = await gitHostScreens({ repoDir: '/r', runId: 'o/r#7', tokenProvider: async () => 'TOK', run })([{ side: 'after', screen: 'home', width: 1000, path: img }]);
     expect(urls['after-home-1000.png']).toBe('https://github.com/o/r/blob/abc123/o-r-7/after-home-1000.png?raw=true');
     const push = calls.find((c) => c.args[0] === 'push')!;
     expect(push.args).toContain(`abc123:refs/heads/${SCREENS_BRANCH}`);
+    expect(calls.find((c) => c.args[0] === 'hash-object')!.args).toContain(img);
     expect(Object.values(push.env ?? {})).toContain(`AUTHORIZATION: basic ${Buffer.from('x-access-token:TOK').toString('base64')}`);
+  });
+  it('refuses a symlinked screenshot before hashing or pushing anything', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'shots-'));
+    await writeFile(join(dir, 'secret'), 'host secret');
+    await symlink(join(dir, 'secret'), join(dir, 'home-1000.png'));
+    const run = vi.fn(async () => '');
+    await expect(gitHostScreens({ repoDir: '/r', runId: 'r', run })([{ side: 'after', screen: 'home', width: 1000, path: join(dir, 'home-1000.png') }])).rejects.toThrow(/not a regular file/);
+    expect(run).not.toHaveBeenCalled();
   });
 });

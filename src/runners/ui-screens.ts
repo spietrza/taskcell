@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -132,7 +132,7 @@ for (;;) {
   if (Date.now() > deadline) throw new Error('the dev server never came up');
   await new Promise((r) => setTimeout(r, 500));
 }
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: '/usr/bin/chromium' });
 try {
   for (const u of urls) {
     const screen = new URL(u).searchParams.get('screen') ?? 'home';
@@ -166,7 +166,10 @@ export function sandboxCapture(sandbox: IsolatedSandboxProvider): ScreensDeps['c
       '[ $rc -eq 0 ] || tail -n 5 /tmp/vite.log >&2',
       'exit $rc',
     ].join('\n');
-    const res = await sandbox.exec(script, { input: CAPTURE_SCRIPT, timeoutMs: 240_000 });
+    // PR-controlled code (vite config, plugins, app) runs here: a non-login shell skips the secrets
+    // wrap and agent-owned profiles, and `env -i` drops every other variable the container carries.
+    const clean = `exec env -i PATH="$PATH" HOME="$HOME" sh -c ${q(script)}`;
+    const res = await sandbox.exec(clean, { input: CAPTURE_SCRIPT, timeoutMs: 240_000, loginShell: false });
     if (res.exitCode !== 0) throw new Error(res.stderr.trim().split('\n').slice(-1)[0] || `capture exited ${res.exitCode}`);
     const out = await mkdtemp(join(tmpdir(), 'taskcell-shots-'));
     await sandbox.copyFileOut(SANDBOX_SHOTS, out);
@@ -228,6 +231,8 @@ export function gitHostScreens(o: HostScreensOptions): ScreensDeps['host'] {
     const env = (): Record<string, string> | undefined => (token !== undefined && token !== '' ? pushAuthEnv(token) : undefined);
     const blobs: string[] = [];
     for (const img of images) {
+      // The PNGs come out of the sandbox: a symlink (or anything but a regular file) could point at a host file.
+      if (!(await lstat(img.path)).isFile()) throw new Error(`refusing to upload ${imageName(img)}: not a regular file`);
       blobs.push(`100644 blob ${(await run('git', ['hash-object', '-w', img.path], cwd)).trim()}\t${imageName(img)}`);
     }
     const sub = (await run('git', ['mktree'], cwd, undefined, `${blobs.join('\n')}\n`)).trim();
