@@ -1,0 +1,98 @@
+name: Taskcell Approver (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      mode: { type: string, default: shadow, description: "shadow (neutral check) or enforce (success/failure); never act here" }
+      pr: { type: string, default: "", description: "PR number (workflow_dispatch)" }
+      run-pr: { type: string, default: "", description: "PR number from the workflow_run event" }
+      head-branch: { type: string, default: "", description: "Head branch from the workflow_run event" }
+
+permissions: {}
+
+jobs:
+  approve:
+    permissions:
+      contents: write
+      checks: write
+      pull-requests: write
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: taskcell-approver-${{ inputs.head-branch || inputs.pr }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the PR
+        id: pr
+        env:
+          IN_PR: ${{ inputs.pr }}
+          RUN_PR: ${{ inputs.run-pr }}
+          HEAD_BRANCH: ${{ inputs.head-branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          pr="${IN_PR:-$RUN_PR}"
+          if [ -z "$pr" ] && [ -n "$HEAD_BRANCH" ]; then
+            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$HEAD_BRANCH" --state open --json number --jq '.[0].number // empty')
+          fi
+          if ! [[ "$pr" =~ ^[1-9][0-9]*$ ]]; then
+            echo "No open PR for this run; nothing to decide."
+            exit 0
+          fi
+          base=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json baseRefName --jq .baseRefName)
+          if [ "$base" != "$DEFAULT_BRANCH" ]; then
+            echo "PR #$pr targets '$base', not '$DEFAULT_BRANCH'; nothing to decide."
+            exit 0
+          fi
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the required checks
+        if: steps.pr.outputs.number != ''
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+        run: gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --required --watch --interval 30 || true
+
+      # Fail loudly rather than let actions/checkout silently build the default branch.
+      - name: Resolve taskcell source ref
+        if: ${{ steps.pr.outputs.number != '' && (job.workflow_sha == '' || job.workflow_repository == '') }}
+        run: echo "::error::job.workflow_sha / job.workflow_repository did not resolve" && exit 1
+
+      # The CLI is built from the repo and ref that hold THIS reusable workflow, so a caller pinned @v1 runs the
+      # approver at the same revision as the YAML, never code from the caller's checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.pr.outputs.number != ''
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .vanguard-src
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.pr.outputs.number != ''
+        with:
+          package_json_file: .vanguard-src/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        if: steps.pr.outputs.number != ''
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .vanguard-src/pnpm-lock.yaml
+
+      - if: steps.pr.outputs.number != ''
+        run: pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts && pnpm build
+        working-directory: .vanguard-src
+
+      - name: Decide
+        if: steps.pr.outputs.number != ''
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          MODE: ${{ inputs.mode == 'enforce' && 'enforce' || 'shadow' }}
+          # Emergency stop: set the repo variable to any value. The in-repo switch is `enabled` in the policy.
+          TASKCELL_APPROVER_STOP: ${{ vars.TASKCELL_APPROVER_STOP || vars.VANGUARD_APPROVER_STOP }}
+        run: node .vanguard-src/dist/cli/index.js approve --pr "$PR" --github-repo "$GITHUB_REPOSITORY" --mode "$MODE"

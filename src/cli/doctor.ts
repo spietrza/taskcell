@@ -7,6 +7,7 @@ import {
   refreshSandboxCodexCli,
 } from '../sandbox/docker.js';
 import { checkCliVersions, formatCliVersions, installedCliVersions } from '../sandbox/cli-versions.js';
+import { readStateFileNoSymlink } from '../core/state-path.js';
 import type { Command } from './args.js';
 import { CliUsageError } from '../core/errors.js';
 import { fallbackProviderNames } from '../agents/registry.js';
@@ -23,6 +24,33 @@ export interface DoctorOptions extends PreflightOptions {
 /** Codex runs as the implementer, the reviewer or the implementer fallback. */
 function usesCodex(cmd: DoctorCommand): boolean {
   return [cmd.provider, cmd.reviewProvider, ...fallbackProviderNames('fallbackProvider' in cmd ? cmd.fallbackProvider : undefined)].includes('codex');
+}
+
+/**
+ * A warning line about the repo's `ruleFiles` setting. Doctor reads the local checkout's gate-config.json
+ * (runs read the base branch's copy), and says so; an unreadable (symlinked, non-regular) or unparseable
+ * file gets its own message rather than "does not set".
+ */
+async function ruleFilesWarning(repoPath: string): Promise<string | undefined> {
+  const local = 'the local checkout copy; runs read the base branch';
+  let raw: string | undefined;
+  try {
+    raw = await readStateFileNoSymlink(repoPath, 'gate-config.json');
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return `warn: could not read gate-config.json (${local}): ${e instanceof Error ? e.message : String(e)}. Runs fall back to "disclose" if the base copy is unreadable too.`;
+    }
+  }
+  let setting: unknown;
+  if (raw !== undefined) {
+    try {
+      setting = (JSON.parse(raw) as { ruleFiles?: unknown } | null)?.ruleFiles;
+    } catch (e: unknown) {
+      return `warn: gate-config.json is not valid JSON (${local}): ${e instanceof Error ? e.message : String(e)}. Runs fall back to "disclose" for an unparseable base copy.`;
+    }
+  }
+  if (setting === 'disclose' || setting === 'drop') return undefined;
+  return `warn: gate-config.json does not set "ruleFiles" ("disclose" | "drop") (checked ${local}): factory changes to rule files (CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENT.md, .mcp.json, CODEOWNERS, .claude/, .cursor/, .github/vanguard-skills/, flows, approver/gate config, .husky/) are kept and disclosed in the PR. Set "drop" to keep them out of factory commits.`;
 }
 
 /** Print AFK-readiness checks and fail before any task can be claimed. */
@@ -65,6 +93,8 @@ export async function doctorCommand(cmd: DoctorCommand, opts: DoctorOptions = {}
   // The report first: the version check needs Docker and the network, and must not delay it.
   for (const line of formatPreflightReport(report)) log(line);
   for (const line of formatCliVersions(await (opts.cliVersions ?? checkCliVersions)(dockerOpts))) log(line);
+  const ruleWarning = await ruleFilesWarning(cmd.repoPath);
+  if (ruleWarning !== undefined) log(ruleWarning);
   if (!report.ok) throw preflightFailed();
   if (codexFixFailed) throw new CliUsageError('doctor --fix: codex install failed');
 }

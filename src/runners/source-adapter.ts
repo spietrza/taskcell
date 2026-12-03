@@ -1,3 +1,4 @@
+import type { ForgeCi } from '../pipeline/base-ci.js';
 import { readFile } from 'node:fs/promises';
 import { openAgentSession } from './agent-session.js';
 import type { CredentialDeps } from './agent-session.js';
@@ -134,6 +135,8 @@ export interface RunIssueDeps extends RunOptions, CredentialDeps {
   /** `namedSkills` is the whole hand-picked list (the hub form, which preselects the card's skills): the body's `Skills:` line is not merged in. */
   namedSkillsOnly?: boolean;
   auth?: AgentAuth;
+  /** Run budget in USD (pipeline default when unset). Hub runs: `budgetUsd` from app.json. */
+  maxCostUsd?: number;
   repoPath: string;
   /** Egress enclave + llm-proxy wiring from `startSandboxContext`; absent = direct mode. */
   sandboxContext?: SandboxWiring;
@@ -222,6 +225,8 @@ export interface Tracker {
    * is green. Best-effort: must never throw (mirrors signalSecretBlock).
    */
   signalBaseRed(issueRef: string, task: Task, body: string): Promise<void>;
+  /** Forge CI lookup for the base SHA: green there lets the run skip its own baseline verify. Absent for Linear/local. */
+  baseCi?: ForgeCi;
   /** Write the PR link back onto the source issue. */
   linkPr(issueRef: string, task: Task, prUrl: string): Promise<void>;
 }

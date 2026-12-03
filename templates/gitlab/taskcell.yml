@@ -65,6 +65,8 @@ taskcell-doctor:
 # Implement: sweeps the issues labelled `ready for agent`.
 taskcell-implement:
   extends: .taskcell-base
+  variables:
+    GIT_DEPTH: "0" # the gate scope needs the merge base with main; a shallow clone runs both apps
   rules:
     - if: '$GITLAB_USER_LOGIN == "YOUR_GITLAB_LOGIN" && $TASKCELL_SWEEP == "true"'
   script:

@@ -169,6 +169,7 @@ export async function runVerification(
   sandbox: IsolatedSandboxProvider,
   command: string,
   signal?: AbortSignal,
+  env?: Record<string, string>,
 ): Promise<VerificationResult> {
   const sh = gateExec(sandbox);
   // The counter is cumulative over the container's life (baseline, agent sessions, earlier verifies),
@@ -189,7 +190,7 @@ export async function runVerification(
       };
     }
   }
-  const res = await sh(command, { cwd: WORKDIR, ...(signal !== undefined ? { signal } : {}) });
+  const res = await sh(command, { cwd: WORKDIR, ...(env !== undefined ? { env } : {}), ...(signal !== undefined ? { signal } : {}) });
   const output = `${res.stdout}\n${res.stderr}`;
   const sha256 = createHash('sha256').update(output).digest('hex');
   const passed = res.exitCode === 0;

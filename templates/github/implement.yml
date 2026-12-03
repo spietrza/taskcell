@@ -25,6 +25,7 @@ jobs:
       pull-requests: write
       issues: write
       actions: read # the slot step counts this workflow's in-progress runs (max-parallel)
+      checks: read # the base-CI skip reads the default branch's check runs
     if: >-
       (github.event_name == 'workflow_dispatch' && github.actor == 'YOUR_LOGIN') ||
       (github.event_name == 'issues' &&

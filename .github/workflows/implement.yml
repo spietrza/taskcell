@@ -105,6 +105,10 @@ on:
         description: 'With `issue` set: at most this many runs of the calling workflow do agent work at once; a later run waits (FIFO by run id) for a slot instead of being dropped. Uses the `actions: read` every caller grants (the job declares it). Empty = no limit.'
         type: string
         default: ''
+      verify-cmd:
+        description: 'Verification command for the gate (TASKCELL_VERIFY_CMD). Empty = auto-detect from package.json.'
+        type: string
+        default: ''
       skills:
         description: 'Skills directory (--skills), relative to the workspace.'
         type: string
@@ -167,6 +171,8 @@ jobs:
         run: echo "::error::actor '$ACTOR' is not in allowed-actors" && exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the gate scope needs the merge base with main; a shallow clone runs both apps
 
       - name: Check max-tasks
         if: ${{ inputs.max-tasks != '' }}
@@ -276,6 +282,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.decision-probe && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
           CLOUDFLARE_AUTH_TOKEN: ${{ inputs.decision-probe && secrets.CLOUDFLARE_AUTH_TOKEN || '' }}
           VANGUARD_DECISION_PROBE: ${{ inputs.decision-probe && '1' || '' }}
+          # Empty = unset for resolveVerifyCommand, so auto-detect stays the default for other callers.
+          TASKCELL_VERIFY_CMD: ${{ inputs.verify-cmd }}
           IN_PROVIDER: ${{ inputs.provider }}
           IN_PROVIDER_MODEL: ${{ inputs.provider-model }}
           IN_SPEC_MODEL: ${{ inputs.spec-model }}
