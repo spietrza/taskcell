@@ -66,6 +66,7 @@ jobs:
       pull-requests: write
       issues: write
       actions: read
+      checks: read
     if: >-
       (github.event_name == 'workflow_dispatch' && github.actor == 'YOUR_LOGIN') ||
       (github.event_name == 'issues' &&
