@@ -732,13 +732,14 @@ describe('runPreflight provider combo check', () => {
       allowed_events: ['pull_request_target', 'workflow_dispatch', 'workflow_call'],
       ...over,
     });
-    const go = async (isPrivate: boolean, policies: object | 'unreadable', calls: string[] = []) => {
+    const go = async (isPrivate: boolean, policies: unknown, calls: string[] = [], repoPath = '/repo', extraEnv: Record<string, string> = {}) => {
       const base = makeRunner();
       const run: PreflightRunner = async (cmd, args, opts) => {
         if (cmd === 'gh' && args[0] === 'api') {
           calls.push(String(args[1]));
           if (args[1] === 'repos/owner/repo') return { stdout: JSON.stringify({ private: isPrivate }) };
-          if (args[1] === 'repos/owner/repo/actions/policies') {
+          if (args[1] === 'user') return { stdout: 'maintainer\n' };
+          if (args.includes('repos/owner/repo/actions/policies')) {
             if (policies === 'unreadable') throw new Error('HTTP 403');
             return { stdout: JSON.stringify(policies) };
           }
@@ -746,10 +747,10 @@ describe('runPreflight provider combo check', () => {
         }
         return base(cmd, args, opts);
       };
-      const report = await runPreflight(githubDoctor(), { env, nodeVersion: '24.11.1', run });
+      const report = await runPreflight(githubDoctor({ repoPath }), { env: { ...env, ...extraEnv }, nodeVersion: '24.11.1', run });
       return { check: report.checks.find((c) => c.name === 'actions policy'), report };
     };
-    const warned = (c?: { ok: boolean; reason?: string }): boolean => c?.ok === true && c.reason?.startsWith('warning:') === true && c.reason.includes('actions/policies');
+    const warned = (c?: { ok: boolean; warn?: string }): boolean => c?.ok === true && c.warn?.includes('actions/policies') === true;
 
     it('passes on a public repo with an active policy', async () => {
       expect((await go(false, { policies: [policy()] })).check).toEqual({ name: 'actions policy', ok: true });
@@ -772,6 +773,59 @@ describe('runPreflight provider combo check', () => {
         expect(warned(c)).toBe(true);
         expect(report.ok).toBe(true);
       }
+    });
+    const withCallers = async (): Promise<string> => {
+      const repo = await mkdtemp(join(tmpdir(), 'vg-policy-'));
+      await mkdir(join(repo, '.github', 'workflows'), { recursive: true });
+      for (const f of ['taskcell-pr-review.yml', 'taskcell-revise.yml']) await writeFile(join(repo, '.github', 'workflows', f), 'on: x\n');
+      return repo;
+    };
+    it('warns when a policy covers only the reusable workflows, not the callers present', async () => {
+      const repo = await withCallers();
+      const only = policy({ workflow_paths: ['pr-review.yml', 'revise.yml'] });
+      expect(warned((await go(false, [only], [], repo)).check)).toBe(true);
+      expect(warned((await go(false, [policy()], [], repo)).check)).toBe(false);
+    });
+    it('matches globs in workflow_path.include', async () => {
+      const repo = await withCallers();
+      for (const include of [['*.yml'], ['.github/workflows/**'], ['.github/workflows/taskcell-*.yml']]) {
+        const c = (await go(false, [policy({ workflow_paths: undefined, workflow_path: { include } })], [], repo)).check;
+        expect(c).toEqual({ name: 'actions policy', ok: true });
+      }
+      expect(warned((await go(false, [policy({ workflow_paths: undefined, workflow_path: { include: ['other-*.yml'] } })], [], repo)).check)).toBe(true);
+    });
+    it('warns when allowed_actors omits the factory App bot (from TASKCELL_APP_SLUG) or the maintainer', async () => {
+      const app = { TASKCELL_APP_SLUG: 'my-app' };
+      expect((await go(false, [policy({ allowed_actors: ['maintainer', 'my-app[bot]'] })], [], '/repo', app)).check?.warn).toBeUndefined();
+      for (const allowed_actors of [['maintainer', 'someone-app[bot]'], ['my-app[bot]'], ['maintainer', 'taskcell[bot]'], ['Maintainer', 'MY-APP[bot]']]) {
+        const c = (await go(false, [policy({ allowed_actors })], [], '/repo', app)).check;
+        expect(c?.warn?.includes('allowed_actors') ?? false).toBe(allowed_actors[0] !== 'Maintainer');
+      }
+      expect((await go(false, [policy({ allowed_actors: ['maintainer', 'someone-app[bot]'] })], [], '/repo', app)).check?.warn).toContain('my-app[bot]');
+    });
+    it('requires only the maintainer when no valid App slug is configured', async () => {
+      for (const extra of [{}, { TASKCELL_APP_SLUG: 'Bad_Slug' }]) {
+        expect((await go(false, [policy({ allowed_actors: ['maintainer'] })], [], '/repo', extra)).check?.warn).toBeUndefined();
+        expect((await go(false, [policy({ allowed_actors: ['someone'] })], [], '/repo', extra)).check?.warn).toContain('without maintainer:');
+      }
+    });
+    it('treats null optional fields as unset', async () => {
+      const c = (await go(false, [policy({ workflow_paths: null, workflow_path: { include: null }, state: null, enabled: true, allowed_actors: null })])).check;
+      expect(c).toEqual({ name: 'actions policy', ok: true });
+    });
+    it('skips as unreadable on an unknown shape or a malformed entry', async () => {
+      for (const policies of [{ foo: 1 }, 'x', [null], [policy({ workflow_paths: [3] })], [policy({ allowed_events: 'pull_request_target' })]]) {
+        const c = (await go(false, policies)).check;
+        expect(c?.reason).toContain('unreadable');
+        expect(c?.warn).toBeUndefined();
+      }
+    });
+    it('reads every slurped page and prints the warning as a separate warn: line', async () => {
+      expect((await go(false, [{ policies: [] }, { policies: [policy()] }])).check?.warn).toBeUndefined();
+      const { report } = await go(false, []);
+      const lines = formatPreflightReport(report);
+      expect(lines).toContain('preflight: actions policy ok');
+      expect(lines.some((l) => l.startsWith('warn: no active Actions policy'))).toBe(true);
     });
     it('skips a private repo without reading policies', async () => {
       const calls: string[] = [];
