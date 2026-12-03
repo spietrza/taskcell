@@ -18,6 +18,9 @@ import {
   buildItemReply,
   buildRevisionSummary,
   buildRevisionChecklist,
+  splitRequestPoints,
+  parsePointAnswers,
+  classifyPoints,
   buildRevisionDryRun,
   summaryContradictsDiff,
   parseRevisionDiff,
@@ -1579,5 +1582,93 @@ describe('isBaseMergeAsk', () => {
     // Visible text between two hidden comments is a sentence, not a marker.
     expect(ask('Resolve the merge conflicts. <!-- a --> and rename foo too <!-- b -->')).toBe(false);
     expect(ask('')).toBe(false);
+  });
+});
+
+describe('per-point revision summary (#1479 replay)', () => {
+  const body = [
+    'Please address:',
+    '1. fix src/hub/app-config.ts parsing',
+    '2. rename `app` in src/hub/app-config.ts',
+    '3. extend src/sidecar/deps.test.ts',
+    '4. document the flag in README.md',
+    '5. add a guard in src/hub/app-config.ts',
+    '6. tidy src/hub/app-config.ts exports',
+    '7. cover it in src/sidecar/deps.test.ts',
+  ].join('\n');
+  const item = { source: 'review', author: 'alice', body } as unknown as FeedbackItem;
+
+  it('yields 4 addressed and 3 deferred; a named file absent from the diff is never addressed', () => {
+    const points = splitRequestPoints([item]);
+    expect(points).toHaveLength(7);
+    // The reviser claims DONE for 3 as well, but src/sidecar/deps.test.ts is not in the diff.
+    const answers = parsePointAnswers(
+      ['1. DONE: app-config.ts:10', '2. DONE: app-config.ts:20', '3. DONE: deps.test.ts', '4. NOT DONE: out of scope', '5. DONE: app-config.ts:30', '6. DONE: app-config.ts:40', '7. NOT DONE: ran out of turns'].join('\n'),
+      7,
+    );
+    const { addressed, deferred } = classifyPoints(points, answers, ['src/hub/app-config.ts']);
+    expect(addressed).toHaveLength(4);
+    expect(deferred.map((d) => d.text)).toEqual([points[2]!.text, points[3]!.text, points[6]!.text]);
+    expect(deferred[0]!.reason).toContain('src/sidecar/deps.test.ts');
+    const text = buildRevisionSummary({ repoSlug: 'o/r', number: 1, headRefOid: 'abc', commitSha: 'def', addressed, deferred, verification: { typecheck: 'pass', test: 'pass' } });
+    expect(text).toContain('### Deferred / not addressed');
+    expect(text).not.toContain('(none)');
+    expect(text).not.toMatch(/\badded `/);
+    expect(text.match(/^- Re: @alice, point/gm)).toHaveLength(7);
+  });
+
+  it('defers unanswered points, including a single-point comment', () => {
+    const plain = { source: 'review', author: 'bob', body: 'rename x' } as unknown as FeedbackItem;
+    const points = splitRequestPoints([plain, item]);
+    expect(points).toHaveLength(8);
+    const { addressed, deferred } = classifyPoints(points, [], ['src/hub/app-config.ts']);
+    expect(addressed).toHaveLength(0);
+    expect(deferred).toHaveLength(8);
+  });
+
+  it('never addresses a point naming a file outside the diff, whatever its extension', () => {
+    const one = { source: 'review', author: 'bob', body: 'update config.toml and fix.txt' } as unknown as FeedbackItem;
+    const done = [{ done: true, detail: 'done' }];
+    expect(classifyPoints(splitRequestPoints([one]), done, ['src/a.ts']).deferred).toHaveLength(1);
+    expect(classifyPoints(splitRequestPoints([one]), done, ['config.toml', 'fix.txt']).addressed).toHaveLength(1);
+  });
+});
+
+describe('per-point revision summary — review findings', () => {
+  const done = [{ done: true, detail: 'done' }];
+
+  it('still judges a code ask that merely mentions a conflict', () => {
+    const item = { source: 'review', author: 'bob', body: '1. this flag conflicts with --verbose, rename it in src/a.ts\n2. fix b' } as unknown as FeedbackItem;
+    const points = splitRequestPoints([item], 'main');
+    expect(points.every((p) => p.judged)).toBe(true);
+    expect(classifyPoints(points, [], ['src/a.ts']).addressed).toHaveLength(0);
+  });
+
+  it('leaves a pure base-merge ask unjudged', () => {
+    const item = { source: 'comment', author: 'bob', body: 'Please merge main and resolve the conflicts.' } as unknown as FeedbackItem;
+    expect(splitRequestPoints([item], 'main').map((p) => p.judged)).toEqual([false]);
+  });
+
+  it('defers a point naming a one-character file absent from the diff', () => {
+    const item = { source: 'review', author: 'bob', body: 'rename the helper in a.ts, e.g. to foo' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/b.ts']).deferred[0]!.reason).toBe('names a.ts, which is not in the revision diff');
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).addressed).toHaveLength(1);
+  });
+
+  it('defers a point naming a file with an unlisted extension absent from the diff', () => {
+    const item = { source: 'review', author: 'bob', body: 'update schema.proto for the new field' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('schema.proto');
+    expect(classifyPoints(splitRequestPoints([item]), done, ['api/schema.proto']).addressed).toHaveLength(1);
+  });
+
+  it('defers a point naming a dotfile absent from the diff', () => {
+    const item = { source: 'review', author: 'bob', body: 'add the new key to .env and .gitignore' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('.env');
+    expect(classifyPoints(splitRequestPoints([item]), done, ['.env', '.gitignore']).addressed).toHaveLength(1);
+    const nested = { source: 'review', author: 'bob', body: 'set the key in config/.env' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([nested]), done, ['.env']).deferred[0]!.reason).toContain('config/.env');
+    expect(classifyPoints(splitRequestPoints([nested]), done, ['config/.env']).addressed).toHaveLength(1);
+    const long = { source: 'review', author: 'bob', body: 'add the icon to site.webmanifest' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([long]), done, ['a.ts']).deferred[0]!.reason).toContain('site.webmanifest');
   });
 });

@@ -22,6 +22,10 @@ import {
   isConflictItem,
   buildRevisionSummary,
   buildRevisionChecklist,
+  splitRequestPoints,
+  parsePointAnswers,
+  classifyPoints,
+  pointText,
   parseChecklistAnswers,
   buildRevisionDryRun,
   parseRevisionDiff,
@@ -501,6 +505,8 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
   // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
   // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
+  const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
+  const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
   const strictBaseMergeAsk = mergeOnlyAsk && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
   const atCap = rounds >= maxRounds;
@@ -719,7 +725,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // Lessons for the files the PR actually changes (the diff is known here), recorded on the run.
         const lessons = await loadLessonsForTask(deps.repoPath, '', { files: changedFilesOf(pr.diff) });
         const promptVerifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
-        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd));
+        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText)));
         pipeline = pipeline.map((stage) =>
           stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
         );
@@ -784,6 +790,10 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         return await failOpenItems(`Revision failed: ${unanswered.length} blocking item(s) have no answer (fixed / not fixed / disputed), nothing was pushed. This PR needs a hand fix; unanswered:\n${list}\n\nAfter fixing it by hand, re-apply \`needs revision\` to start a normal revision round.`, true);
       }
       if (implementerStop === 'maxTurns') log(`revise-pr ${id}: the implementer hit the turn cap${capLabel}; the revision may be partial`);
+      const pointAnswers = parsePointAnswers(
+        outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
+        askedPoints.length,
+      );
       const checklistAnswers = checklist.map((text, i) => ({ text, answer: answers[i]! }));
 
       // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
@@ -993,8 +1003,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         number: forge.number,
         headRefOid: pr.headRefOid,
         commitSha: sha,
-        addressed: actionable.map((item) => ({ item, point: pointFor(item) })),
-        deferred: [],
+        ...classifyPoints(requestPoints, pointAnswers, diffFiles.map((f) => f.path)),
         verification: { typecheck: verificationStatus, test: verificationStatus },
         whiteLabel,
         ...(checklistAnswers.length > 0 ? { checklist: checklistAnswers } : {}),

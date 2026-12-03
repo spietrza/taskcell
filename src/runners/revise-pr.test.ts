@@ -1417,9 +1417,8 @@ describe('runRevisePullRequest — per-item replies for non-thread feedback', ()
     // The sandbox writes fix.txt → the revision diff contains that file.
     expect(aliceBody).toContain('fix.txt');
     expect(bobBody).toContain('fix.txt');
-
-    // Final summary also carries the diff-derived points for each addressed item.
-    expect(summaryBody).toContain('fix.txt');
+    // The summary no longer carries the touched-files / token list.
+    expect(summaryBody).not.toContain('fix.txt');
   });
 });
 
@@ -3297,5 +3296,69 @@ describe('runRevisePullRequest instruction files', () => {
       _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', provider: 'claude',
     });
     expect(copies.some((c) => c.get('CLAUDE.md') === 'trunk rules' && !c.has('README.md'))).toBe(true);
+  });
+});
+
+describe('runRevisePullRequest — per-point summary (#1479 replay)', () => {
+  it('posts 4 addressed and 3 deferred for a 7-point comment, from the reviser answers and the revision diff', async () => {
+    const prCommentBodies: string[] = [];
+    const points = [
+      'fix fix.txt parsing',
+      'rename the helper in fix.txt',
+      'extend src/sidecar/deps.test.ts',
+      'document the flag',
+      'add a guard in fix.txt',
+      'tidy fix.txt exports',
+      'cover it in a test',
+    ];
+    const body = ['Please address:', ...points.map((t, i) => `${i + 1}. ${t}`)].join('\n');
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
+      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/fix.txt';
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        const query = args.find((a) => a.startsWith('query=')) ?? '';
+        if (query.includes('reviewThreads')) {
+          return makeFeedbackJson({
+            reviewThreads: { nodes: [] },
+            comments: { nodes: [{ author: { login: 'bob' }, authorAssociation: 'COLLABORATOR', body, createdAt: '2024-01-11T10:01:00Z' }] },
+          });
+        }
+        return JSON.stringify({ data: {} });
+      }
+      if (args[0] === 'pr' && args[1] === 'comment') {
+        const bodyIdx = args.indexOf('--body');
+        if (bodyIdx !== -1) prCommentBodies.push(args[bodyIdx + 1] ?? '');
+        return '';
+      }
+      return '';
+    };
+    const agent: AgentProvider = {
+      name: 'claude-code',
+      async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        yield { text: 'applying fix' };
+        // 3 claims DONE for a file the diff lacks; 4 is NOT DONE; 7 gets no answer.
+        const answers = ['1. DONE: fix.txt:1', '2. DONE: fix.txt:2', '3. DONE: deps.test.ts', '4. NOT DONE: out of scope', '5. DONE: fix.txt:5', '6. DONE: fix.txt:6'];
+        return { finalText: `<point_answers>\n${answers.join('\n')}\n</point_answers>\n<promise>COMPLETE</promise>`, turns: 1, sessionId: 'sess-1' };
+      },
+    };
+
+    await runRevisePullRequest('7', {
+      repoPath: repo,
+      repoSlug: 'o/r',
+      gh,
+      _sandbox: makeSandbox(),
+      _agent: agent,
+      _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '',
+      _baseBranch: 'feature-branch',
+      provider: 'claude',
+    });
+
+    const summary = prCommentBodies.find((b) => b.includes('## Revision Summary')) ?? '';
+    const [addressed = '', deferred = ''] = summary.split('### Deferred / not addressed');
+    expect(addressed.match(/^- Re: @bob, point/gm)).toHaveLength(4);
+    expect(deferred.match(/^- Re: @bob, point/gm)).toHaveLength(3);
+    expect(deferred).toContain('src/sidecar/deps.test.ts, which is not in the revision diff');
+    expect(deferred).toContain('no answer');
   });
 });
