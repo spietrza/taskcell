@@ -97,3 +97,21 @@ test('tauri.conf.json carries the release version (release-please bumps it with 
   expect(__APP_VERSION__).toBe(read('../../../../../package.json'));
   expect(read('../../../src-tauri/tauri.conf.json')).toBe(read('../../../../../package.json'));
 });
+
+test('a release-overridden version (bundle --config version) is what Settings shows, not the build-time one', async () => {
+  const overridden = `${__APP_VERSION__}-rc.9`;
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.mocked(getVersion).mockResolvedValue(overridden);
+  render(<SettingsScreen project="/r" fleet={null} remote={null} start="hub" />);
+  expect(await screen.findByText(`Taskcell Desktop ${overridden}`)).toBeInTheDocument();
+  expect(screen.queryByText(`Taskcell Desktop ${__APP_VERSION__}`)).not.toBeInTheDocument();
+});
+
+test('every hub origin may call getVersion, so Settings reads the same installed version About shows', () => {
+  const here = import.meta.url; // not inline: Vite rewrites `new URL(<literal>, import.meta.url)` for non-JSON files
+  const rs = readFileSync(new URL('../../../src-tauri/src/servers.rs', here), 'utf8');
+  for (const name of ['LOCAL_HUB_PERMISSIONS', 'SERVER_PERMISSIONS']) {
+    const list = new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\];`).exec(rs)?.[1];
+    expect(list, name).toContain('"core:app:allow-version"');
+  }
+});
