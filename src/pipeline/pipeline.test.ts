@@ -1635,4 +1635,8 @@ describe('canonical prompts', () => {
     expect(rev.promptTemplate).toContain('{{GATE_RESULT}}');
     expect(rev.promptTemplate).toContain('Do not run builds or tests');
   });
+  it('every implementer prompt carries the verify instruction', () => {
+    const all = [...fastStages(), ...implementReviewSimplifyStages()].filter((s) => s.name === STAGE.IMPLEMENTER);
+    for (const s of all) expect(s.promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
+  });
 });

@@ -45,6 +45,8 @@ function linearStages(): PipelineStage[] {
     'Implement it in the current repo, keeping the change minimal. If the description is too vague to',
     'write code, add or update NOTES.md summarising the issue instead.',
     '',
+    '{{VERIFY_INSTRUCTION}}',
+    '',
     retrospectiveMemoryBlock(),
     '',
     'When done, write <promise>COMPLETE</promise>.',

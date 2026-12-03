@@ -193,6 +193,7 @@ vi.mock('../pipeline/verify.js', () => ({
   proofBlock: vi.fn(() => ''),
   verifySkippedBlock: vi.fn(() => ''),
   baseRedBlock: vi.fn(() => 'base-red-block'),
+  redactVerificationOutput: vi.fn((r: unknown) => r),
 }));
 // Green base by default, so only the tests about a red base take that early return.
 vi.mock('../pipeline/baseline-verify.js', () => ({

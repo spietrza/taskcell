@@ -340,6 +340,37 @@ const isReview = (i: AgentRunInput): boolean => i.prompt.includes('REVIEW');
 /** The PR body the opened PR was created with. */
 const bodyOf = (f: Fakes): string => f.targets[0]!.body({ commitLeaks: [], facts: { configBlock: undefined } as never });
 
+describe('executeIssueRun: verify prompt wiring', () => {
+  const WIRED: PipelineStage[] = [
+    { name: 'implementer', promptTemplate: 'IMPLEMENT\n{{VERIFY_INSTRUCTION}}', maxTurns: 30, stageCostFraction: 0.6, stageCostFloorUsd: 0.25 },
+    { name: 'reviewer', promptTemplate: 'REVIEW\n{{GATE_RESULT}}', maxTurns: 20 },
+  ];
+  const CMD = 'pnpm test 2>&1 < in.txt';
+
+  it('the implementer gets the verbatim command; the reviewer gets the post-gate result', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.execExit = 0;
+    const { agent, calls } = scriptedAgent();
+    await run(f, { verifyCmd: CMD }, [], { stages: WIRED, agent });
+    const impl = calls.find((c) => !isReview(c))!.prompt;
+    expect(impl).toContain(`\n\`\`\`\n${CMD}\n\`\`\``);
+    expect(impl).not.toContain('&gt;');
+    const rev = calls.find(isReview)!.prompt;
+    expect(rev).toContain('The host already ran its verification gate');
+    expect(rev).toContain('Host verification: PASSED');
+    expect(rev).toContain('<gate_result>');
+  });
+
+  it('with no resolved command the implementer gets no run instruction', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    await run(f, {}, [], { stages: WIRED, agent });
+    expect(calls.find((c) => !isReview(c))!.prompt).not.toContain('Run exactly');
+  });
+});
+
 describe('executeIssueRun: repair loop', () => {
   it('a red verify resumes the implementer session and the reviewer then runs once, on the repaired tree', async () => {
     const f = fakes(true);
