@@ -1,4 +1,4 @@
-import { loadGateConfigExtraGlobs } from '../context/gate-config.js';
+import { loadGateConfigExtraGlobs, loadRuleFilesMode } from '../context/gate-config.js';
 import { clearStageMarker, writeStageMarker } from '../core/run-stage-marker.js';
 import { reviewVerdictLine, reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { trustedSpecText, isTrustedComment } from '../tasks/comment-trust.js';
@@ -230,6 +230,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     },
     { skills },
   );
+  ctx.ruleFiles = await loadRuleFilesMode(deps.repoPath, baseBranch);
   let outcomes: StageOutcome[] = [];
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
   // On Actions each run leaves one block in the job's Summary tab, built from the same outcomes as
