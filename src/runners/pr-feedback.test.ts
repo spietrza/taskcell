@@ -1633,3 +1633,25 @@ describe('per-point revision summary (#1479 replay)', () => {
     expect(classifyPoints(splitRequestPoints([one]), done, ['config.toml', 'fix.txt']).addressed).toHaveLength(1);
   });
 });
+
+describe('per-point revision summary — review findings', () => {
+  const done = [{ done: true, detail: 'done' }];
+
+  it('still judges a code ask that merely mentions a conflict', () => {
+    const item = { source: 'review', author: 'bob', body: '1. this flag conflicts with --verbose, rename it in src/a.ts\n2. fix b' } as unknown as FeedbackItem;
+    const points = splitRequestPoints([item], 'main');
+    expect(points.every((p) => p.judged)).toBe(true);
+    expect(classifyPoints(points, [], ['src/a.ts']).addressed).toHaveLength(0);
+  });
+
+  it('leaves a pure base-merge ask unjudged', () => {
+    const item = { source: 'comment', author: 'bob', body: 'Please merge main and resolve the conflicts.' } as unknown as FeedbackItem;
+    expect(splitRequestPoints([item], 'main').map((p) => p.judged)).toEqual([false]);
+  });
+
+  it('defers a point naming a file with an unlisted extension absent from the diff', () => {
+    const item = { source: 'review', author: 'bob', body: 'update schema.proto for the new field' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('schema.proto');
+    expect(classifyPoints(splitRequestPoints([item]), done, ['api/schema.proto']).addressed).toHaveLength(1);
+  });
+});

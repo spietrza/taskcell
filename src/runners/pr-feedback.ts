@@ -568,11 +568,14 @@ function listItems(body: string): string[] {
   return out.map(oneLine);
 }
 
-/** One entry per request: a comment with 2+ list items yields one point per list item, any other item is one point. */
-export function splitRequestPoints(actionable: readonly FeedbackItem[]): RequestPoint[] {
+/**
+ * One entry per request: a comment with 2+ list items yields one point per list item, any other item is one point.
+ * Only a pure base-merge ask (isBaseMergeAsk) goes unjudged; a code ask that merely says "conflict" is still checked.
+ */
+export function splitRequestPoints(actionable: readonly FeedbackItem[], baseName = ''): RequestPoint[] {
   return actionable.flatMap((item): RequestPoint[] => {
     const items = listItems(item.body);
-    const judged = !isConflictItem(item);
+    const judged = !isBaseMergeAsk(item, baseName);
     return items.length < 2 ? [{ item, judged }] : items.map((text) => ({ item, text, judged }));
   });
 }
@@ -591,7 +594,8 @@ export function parsePointAnswers(text: string, count: number): Array<PointAnswe
   return answers;
 }
 
-const FILE_MENTION_RE = /[\w./-]+\.(?:[cm]?[jt]sx?|json|mdx?|ya?ml|toml|txt|ini|cfg|lock|env|csv|sql|xml|svg|py|rb|go|rs|java|kt|swift|cs|php|vue|svelte|s?css|html|sh|[ch](?:pp)?)\b/g;
+/** A path-like token with any extension (`schema.proto`, `src/a.ts`); a false hit only defers a point, never addresses one. */
+const FILE_MENTION_RE = /(?<![\w./-])[\w./-]*\w\w\.[A-Za-z][A-Za-z0-9]{0,9}(?![\w(])/g;
 
 export interface ClassifiedPoints {
   addressed: Array<{ item: FeedbackItem; point: string; text?: string }>;

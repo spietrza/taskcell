@@ -505,7 +505,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
   // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
   // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
-  const requestPoints = splitRequestPoints(actionable);
+  const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
   const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
   const strictBaseMergeAsk = mergeOnlyAsk && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
