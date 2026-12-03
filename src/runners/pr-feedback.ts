@@ -12,6 +12,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
 import { mergeOnlyMarker } from './re-review.js';
 import { verifyInstruction } from '../pipeline/verify-prompt.js';
+import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
 export interface FeedbackItem {
   source: 'thread' | 'review' | 'comment';
@@ -297,6 +298,7 @@ export function buildRevisionPrompt(
           '`N. FIXED: <file/function and how>`, `N. NOT FIXED: <why>` or `N. DISPUTED: <evidence>`. An item with no answer fails the revision.',
         ]
       : []),
+    LIBRARY_DOCS_CLAUSE,
     'When done, write exactly <promise>COMPLETE</promise>.',
     '',
     '<input_handling>',
