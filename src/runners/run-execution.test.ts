@@ -666,7 +666,16 @@ describe('executeIssueRun: conformance needs a trusted spec', () => {
     await dirtyTree(f);
     const { agent, calls } = scriptedAgent();
     const log = vi.mocked(console.log);
-    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    const dir = await mkdtemp(join(tmpdir(), 'vg-conf-summary-'));
+    const summaryPath = join(dir, 'summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summaryPath);
+    try {
+      await run(f, { conformance: true }, [], { stages: STAGES, agent });
+      expect(await readFile(summaryPath, 'utf8')).toContain('conformance skipped: no spec');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
     expect(calls.some(isConformance)).toBe(false);
     expect(log.mock.calls.some(([m]) => String(m).includes('conformance skipped: no spec'))).toBe(true);
   });

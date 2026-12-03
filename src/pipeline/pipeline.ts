@@ -907,6 +907,8 @@ export interface ReviewPipelineDeps {
   noSimplify?: boolean;
   /** When true, include the conformance stage. Default false (opt-in). */
   conformance?: boolean;
+  /** False when the task has no trusted spec: the conformance stage is then left out. Default true. */
+  hasSpec?: boolean;
   /** Model override for the conformance stage only (e.g. 'opus' for planner-tier). */
   conformanceModel?: string;
   /**
@@ -961,7 +963,9 @@ export function assembleReviewPipeline(
 ): PipelineStage[] {
   // Membership first: drop the cleanup stage for --no-simplify, append optional conformance.
   let pipeline = deps.noSimplify === true ? base.filter((s) => s.name !== STAGE.SIMPLIFIER) : base;
-  if (deps.conformance === true) {
+  // Without a trusted spec no conformance stage runs, including one a repo flow supplies itself.
+  if (deps.hasSpec === false) pipeline = pipeline.filter((s) => s.name !== STAGE.CONFORMANCE);
+  if (deps.conformance === true && deps.hasSpec !== false) {
     pipeline = [...pipeline, conformanceStage()];
   }
 

@@ -49,11 +49,10 @@ describe('reviewVerdictOf', () => {
     expect(reviewVerdictOf(text)).toEqual({ verdict: 'incomplete', findings: [] });
   });
 
-  // Both conformance sentinels, and the same wrapping tolerated by the sibling extractReviewVerdict:
+  // The conformance sentinel, and the same wrapping tolerated by the sibling extractReviewVerdict:
   // markdown emphasis, trailing whitespace, CRLF line endings.
   it.each([
     ['conformance clean', 'No conformance issues.\n<promise>COMPLETE</promise>'],
-    ['conformance skip', 'No spec, conformance skipped.\n<promise>COMPLETE</promise>'],
     [
       'conformance clean after prose',
       'The diff covers every Acceptance Criterion and adds no scope drift.\n\nNo conformance issues.\n\n<promise>COMPLETE</promise>',

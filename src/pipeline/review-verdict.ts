@@ -13,15 +13,14 @@ export interface ReviewVerdictSummary {
 }
 
 // Each stage's prompt (pipeline.ts) requires one of these lines, on its own, when it has nothing to
-// report: the reviewer writes "No blocking issues.", the conformance pass "No conformance issues."
-// or — with no <tech_spec> to check against — "No spec, conformance skipped.". Anything else — an
-// empty reply, an aborted one, "Review unavailable: …" — is not a stated pass, so it must not read
-// as one (#665: such a reply was recorded as `pass`). Tolerated around the line, as in the sibling
+// report: the reviewer writes "No blocking issues.", the conformance pass "No conformance issues.".
+// Anything else — an empty reply, an aborted one, "Review unavailable: …" — is not a stated pass, so
+// it must not read as one (#665: such a reply was recorded as `pass`). Tolerated around the line, as in the sibling
 // `extractReviewVerdict`: markdown emphasis, trailing whitespace and CRLF line endings. A
 // blockquote, list or indent prefix is NOT — unlike there, this line is matched anywhere in the
 // reply rather than only as its first line, and the diff and PR body are untrusted, so a sentinel
 // quoted from them (`> …`, `- …`, an indented block) must never pass as the stage's own verdict.
-const PASS_SENTINEL_RE = /^[*_]*(?:No (?:blocking|conformance) issues|No spec, conformance skipped)\.[*_ \t]*\r?$/m;
+const PASS_SENTINEL_RE = /^[*_]*No (?:blocking|conformance) issues\.[*_ \t]*\r?$/m;
 
 /**
  * The persisted reading of one review reply. `changes` iff `hasBlockingFinding()` — the SAME
