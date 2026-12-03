@@ -1,11 +1,3 @@
-# Reusable approver workflow (to be added by a maintainer)
-
-The factory cannot write `.github/workflows/` (CLAUDE.md hard constraint), so the reusable body is kept here. A maintainer
-adds it as `.github/workflows/approver.yml`, then replaces the body of `.github/workflows/taskcell-approver.yml` with the caller
-from `templates/github/approver.yml` using `uses: ./.github/workflows/approver.yml` and `mode: shadow`. Adopters call it as
-`spietrza/taskcell/.github/workflows/approver.yml@v1` once a release tag contains it. Keep the `if:` gate in the caller.
-
-```yaml
 name: Taskcell Approver (reusable)
 
 on:
@@ -66,26 +58,41 @@ jobs:
           PR: ${{ steps.pr.outputs.number }}
         run: gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --required --watch --interval 30 || true
 
+      # Fail loudly rather than let actions/checkout silently build the default branch.
+      - name: Resolve taskcell source ref
+        if: ${{ steps.pr.outputs.number != '' && (job.workflow_sha == '' || job.workflow_repository == '') }}
+        run: echo "::error::job.workflow_sha / job.workflow_repository did not resolve" && exit 1
+
+      # The CLI is built from the repo and ref that hold THIS reusable workflow, so a caller pinned @v1 runs the
+      # approver at the same revision as the YAML, never code from the caller's checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.pr.outputs.number != ''
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .vanguard-src
+
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.pr.outputs.number != ''
+        with:
+          package_json_file: .vanguard-src/package.json
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
         if: steps.pr.outputs.number != ''
         with:
           node-version: 24
           cache: pnpm
+          cache-dependency-path: .vanguard-src/pnpm-lock.yaml
 
       - if: steps.pr.outputs.number != ''
-        run: pnpm install --frozen-lockfile --ignore-scripts && pnpm build
+        run: pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts && pnpm build
+        working-directory: .vanguard-src
 
       - name: Decide
         if: steps.pr.outputs.number != ''
         env:
           PR: ${{ steps.pr.outputs.number }}
           MODE: ${{ inputs.mode == 'enforce' && 'enforce' || 'shadow' }}
+          # Emergency stop: set the repo variable to any value. The in-repo switch is `enabled` in the policy.
           TASKCELL_APPROVER_STOP: ${{ vars.TASKCELL_APPROVER_STOP || vars.VANGUARD_APPROVER_STOP }}
-        run: node dist/cli/index.js approve --pr "$PR" --github-repo "$GITHUB_REPOSITORY" --mode "$MODE"
-```
-
-For another repo the build step must fetch the taskcell CLI (as `pr-review.yml` does with `.vanguard-src`) instead of building the
-checked-out repo; adjust when adding the file.
+        run: node .vanguard-src/dist/cli/index.js approve --pr "$PR" --github-repo "$GITHUB_REPOSITORY" --mode "$MODE"
