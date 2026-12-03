@@ -27,7 +27,7 @@ const NEW_BASES = ['changed-since-last-review', 'missed-blocking-class'] as cons
 const reReviewSchema = z.object({
   previous: z.array(
     z.object({
-      id: z.coerce.string(),
+      id: z.union([z.string(), z.number()]).transform(String),
       title: z.string(),
       blocking: z.boolean(),
       status: z.enum(PREVIOUS_STATUSES),

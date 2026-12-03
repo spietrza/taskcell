@@ -85,6 +85,13 @@ describe('applyReReviewRules', () => {
       const r = applyReReviewRules('Verdict: BLOCKING\n<rereview>{"previous":[{"id":1,"title":"t","blocking":false,"status":"resolved","evidence":"e"}],"new":[]}</rereview>', {});
       expect(r.text).toContain('| 1: t |');
     });
+    it('a null, boolean or object id is malformed and keeps the stated verdict', () => {
+      for (const id of ['null', 'true', '{}']) {
+        const r = applyReReviewRules(`Verdict: BLOCKING\nRisk: high — x\n<rereview>{"previous":[{"id":${id},"title":"real","blocking":true,"status":"resolved","evidence":"e"}],"new":[]}</rereview>`, { previousBody });
+        expect(r.text).toContain(REREVIEW_MALFORMED_NOTE);
+        expect(r.text.startsWith('Verdict: BLOCKING')).toBe(true);
+      }
+    });
     it('the tag named in inline code in a finding is not a second block', () =>
       tracked(`Verdict: BLOCKING\nRisk: high — x\n<rereview>${json}</rereview>\n- [high] F1 keep \`<rereview>\` literal`));
   });
