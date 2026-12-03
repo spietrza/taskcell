@@ -1,4 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { getVersion } from '@tauri-apps/api/app';
 import { Button, cn } from '@/ui';
 import { useNavGuardRegistry } from '../../navGuard';
 import { SETTINGS_SECTIONS, type SettingsSection } from './sections';
@@ -96,6 +98,7 @@ export function SettingsScreen({
             </section>
           )}
           <CredentialsPanel />
+          <AboutVersions />
         </div>
       ) : section === 'line' ? (
         <div className="min-h-0 flex-1 overflow-y-auto pr-4">
@@ -124,6 +127,23 @@ export function SettingsScreen({
         </div>
       )}
     </div>
+  );
+}
+
+/** The app's own release version and the hub's, for telling which build is installed. */
+function AboutVersions() {
+  const hubVersion = useCallerCapabilities()?.hubVersion;
+  // In the app, ask Tauri for the installed bundle's version (what About shows, and what a manual release input can override);
+  // elsewhere, or if that fails, the build-time version from tauri.conf.json.
+  const [appVersion, setAppVersion] = useState(__APP_VERSION__);
+  useEffect(() => {
+    if (isTauri()) getVersion().then(setAppVersion, () => undefined);
+  }, []);
+  return (
+    <section aria-label="Versions" className="space-y-1 text-sm text-muted-foreground">
+      <p>Taskcell Desktop {appVersion}</p>
+      <p>Hub {hubVersion ?? 'unknown'}</p>
+    </section>
   );
 }
 
