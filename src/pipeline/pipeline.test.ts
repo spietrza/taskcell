@@ -33,7 +33,7 @@ import {
   STAGE,
   MAX_RATE_LIMIT_WAIT_MS,
 } from './pipeline.js';
-import type { PipelineStage, StageName, StageRouting } from './pipeline.js';
+import type { PipelineStage, StageName, StageOutcome, StageRouting } from './pipeline.js';
 import type { RunEvent } from './events.js';
 import type { Complete } from '../evals/judges.js';
 import { AgentError, FallbackFailedError, ProviderLimitError } from '../core/errors.js';
@@ -222,6 +222,27 @@ describe('runBudgetedStages', () => {
       expect(result.outcomes).toHaveLength(2);
       expect(result.spentUsd).toBeCloseTo(0.06);
       expect(result.shellCommand).toContain('docker exec -it');
+    }
+    await disposeContext(ctx, { keep: true });
+  });
+
+  it('counts the cost a gate repair adds to an earlier outcome: the run freezes before the reviewer', async () => {
+    const wm = new WorktreeManager(repo);
+    const ctx = await prepareContext({ taskId: 'bud-gate', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
+    const stages: PipelineStage[] = [
+      { name: 'implementer', promptTemplate: 'do' },
+      { name: 'reviewer', promptTemplate: 'review' },
+    ];
+    // The repair folds its $0.04 into the implementer's outcome, as repairUntilGreen does.
+    const gateBeforeReview = async (outs: StageOutcome[]): Promise<{ pass: boolean }> => {
+      outs[0]!.result.costUsd = (outs[0]!.result.costUsd ?? 0) + 0.04;
+      return { pass: true };
+    };
+    const result = await runBudgetedStages(ctx, stages, { agent: costingAgent(0.03), maxCostUsd: 0.05, gateBeforeReview });
+    expect(result.status).toBe('frozen');
+    if (result.status === 'frozen') {
+      expect(result.outcomes.map((o) => o.name)).toEqual(['implementer']);
+      expect(result.spentUsd).toBeCloseTo(0.07);
     }
     await disposeContext(ctx, { keep: true });
   });
@@ -1631,6 +1652,24 @@ describe('usage cap', () => {
     expect(await runStages(ctx, [{ name: 'implementer', promptTemplate: 'x' }], { agent: capped('p1') })).toHaveLength(1);
     expect(await runStages(ctx, [{ name: 'implementer', promptTemplate: 'x' }], { agent: capped('never-seen') })).toHaveLength(1);
     await disposeContext(ctx);
+  });
+});
+
+describe('canonical prompts', () => {
+  it('system prompt mentions no unregistered tools', () => {
+    expect(defaultSystemPrompt()).not.toMatch(/run_tests|when a tool is available/);
+  });
+  it('implementer uses VERIFY_INSTRUCTION; reviewer gets GATE_RESULT and no run-tests instruction', () => {
+    const stages = implementReviewSimplifyStages();
+    const impl = stages.find((s) => s.name === STAGE.IMPLEMENTER)!;
+    const rev = stages.find((s) => s.name === STAGE.REVIEWER)!;
+    expect(impl.promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
+    expect(rev.promptTemplate).toContain('{{GATE_RESULT}}');
+    expect(rev.promptTemplate).toContain('Do not run builds or tests');
+  });
+  it('every implementer prompt carries the verify instruction', () => {
+    const all = [...fastStages(), ...implementReviewSimplifyStages()].filter((s) => s.name === STAGE.IMPLEMENTER);
+    for (const s of all) expect(s.promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
   });
 });
 

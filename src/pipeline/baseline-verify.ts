@@ -70,10 +70,11 @@ export async function resolveBaselineVerify(
   command: string,
   signal?: AbortSignal,
   secretValues?: readonly string[],
+  env?: Record<string, string>,
 ): Promise<VerificationResult> {
   const cached = await readCachedBaselineVerify(repoPath, sha);
   if (cached !== undefined && cached.command === command) return cached;
-  const result = await runVerification(sandbox, command, signal);
+  const result = await runVerification(sandbox, command, signal, env);
   if (result.passed) await writeCachedBaselineVerify(repoPath, sha, result, secretValues);
   return result;
 }

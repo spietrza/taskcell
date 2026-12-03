@@ -299,6 +299,27 @@ describe('publishForReview rule files note', () => {
   });
 });
 
+describe('publishForReview ruleFiles fallback note', () => {
+  it('states the drop -> disclose fallback in the MR description', async () => {
+    const wm = new WorktreeManager(repo, undefined, () => 'r2');
+    const ctx = await prepareContext({ taskId: 'rule-fallback', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
+    ctx.ruleFilesFallback = 'gate-config.json at origin/main is unparseable (bad)';
+    const calls: string[][] = [];
+    await publishForReview(ctx, {
+      title: 'MR',
+      body: 'desc',
+      cli: 'glab',
+      runner: async (file, args) => {
+        if (file === 'glab') calls.push(args);
+        return '';
+      },
+    });
+    const args = calls[0] ?? [];
+    expect(args[args.indexOf('--description') + 1] ?? '').toContain('fell back from "drop" to "disclose"');
+    await disposeContext(ctx);
+  });
+});
+
 describe('pushAuthEnv', () => {
   it('builds the extraheader override as GIT_CONFIG_* env with the base64-encoded token, defaulting to github.com', () => {
     const b64 = Buffer.from('x-access-token:TOK').toString('base64');
@@ -515,6 +536,16 @@ describe('tokenProvider', () => {
     expect(Object.values(envs[0] ?? {})).toContain(b64('A'));
     expect(Object.values(envs[1] ?? {})).toContain(b64('B'));
     await disposeContext(ctx);
+  });
+});
+
+describe('ruleFilesFallbackNote', () => {
+  it('is empty without a reason and states the drop -> disclose fallback with one', async () => {
+    const { ruleFilesFallbackNote } = await import('./remote-branch.js');
+    expect(ruleFilesFallbackNote()).toBe('');
+    const note = ruleFilesFallbackNote('gate-config.json at origin/main is unparseable (bad)');
+    expect(note).toContain('fell back from "drop" to "disclose"');
+    expect(note).toContain('unparseable');
   });
 });
 

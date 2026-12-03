@@ -93,3 +93,10 @@ describe('runLinearIssue review surface', () => {
     expect((await hostFor(undefined)).kind).toBe('gh');
   });
 });
+
+describe('linearTracker stages', () => {
+  it('the Linear implementer prompt carries the verify instruction', () => {
+    const impl = linearTracker(makeDeps()).stages().find((s) => s.name === 'implementer');
+    expect(impl?.promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
+  });
+});

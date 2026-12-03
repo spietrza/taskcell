@@ -291,11 +291,13 @@ The check is deliberately **not** an auto-update. Refreshing an image needs the 
 
 In a custom image, put tool paths in `ENV PATH` or `/etc/profile.d/`, not in `~/.profile`: the verify command runs in a non-login shell that reads only `/etc/profile` and ignores `$HOME` dotfiles (`~/.profile`, `~/.npmrc`, `~/.config`, `~/.gitconfig`), so the agent cannot plant one of these to forge a PASS (#1180). Keep private-registry auth in the project `.npmrc` or image `ENV`, and give tests that commit a repo-local git identity; provider secrets are not in the verify environment. Before the verify command, Taskcell also deletes every `node_modules` in the workspace and reinstalls from the lockfile (`pnpm install --frozen-lockfile`, `npm ci`, `yarn install --immutable`, or `--frozen-lockfile` for Yarn classic), so an agent-edited `node_modules/.bin/<runner>` cannot forge a PASS (#1183); a failed install fails the verify with a clear message. This needs the registry (allowlisted under `--egress`) or a warm package store; on an offline host set `TASKCELL_VERIFY_REINSTALL=0` to skip it, which brings that gap back. Projects without a lockfile are not reinstalled.
 
+## Public repos: Actions policy check
+
+GitHub blocks `pull_request_target` unless an Actions policy allows it. On a public repo `taskcell doctor` reads `GET /repos/{owner}/{repo}/actions/policies` and prints a separate `warn:` line when no active policy covers every caller workflow present in `.github/workflows/` (`taskcell-pr-review.yml`, `taskcell-revise.yml`; globs in `workflow_path.include` are honoured), or when the policy restricts `allowed_actors` without the factory App's bot (`<slug>[bot]`, from `TASKCELL_APP_SLUG`; not checked when unset) or the authenticated maintainer. Reading policies needs a token with repository administration access: a maintainer's `gh` login or PAT can; the `GITHUB_TOKEN` in `doctor.yml` most likely cannot, so doctor skips the check there ("policies unreadable with this token"). An unrecognised response is skipped the same way. See [setup](onboarding-another-repo.md#public-repositories-allow-pull_request_target-one-time).
+
 ## Cost and limits
 
 Two cost dimensions: **GitHub Actions minutes** (only when you run via Actions) and **model usage**.
-
-**Public repos:** GitHub blocks `pull_request_target` unless an Actions policy allows it; `taskcell doctor` warns when none does ([setup](onboarding-another-repo.md#public-repositories-allow-pull_request_target-one-time)).
 
 **GitHub Actions minutes.** A run builds Taskcell + the sandbox image, then runs the pipeline — about **15-20 minutes per run** on `ubuntu-latest`.
 - **Public repos: unlimited.** GitHub bills no Actions minutes for public repositories, so the Actions path has no minute ceiling there.

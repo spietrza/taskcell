@@ -1614,6 +1614,8 @@ describe('runRevisePullRequest — revise-pass verification', () => {
 
     // Green verification → no repair resume (implement/review/simplify only).
     expect(agentInputs).toHaveLength(3);
+    // The reviser is told the exact command the host verifies with.
+    expect(agentInputs[0]?.prompt).toContain(`\n\`\`\`\n${VERIFY_CMD}\n\`\`\``);
     // Body re-derived to a closing reference for the issue recovered from the PR body.
     const body = editBodies.find((b) => b.includes('o/r#42'));
     expect(body).toBeDefined();
@@ -2336,6 +2338,19 @@ describe('runRevisePullRequest — gate-config signal', () => {
       expect(summary).toContain('**Not included:** rule files');
       expect(summary).toContain('`CLAUDE.md`');
       expect(summary).not.toContain('## Gate config changed');
+    });
+
+    it('an unparseable base gate-config.json: the revision summary states the fallback to disclose', async () => {
+      const git = (args: string[]): Promise<unknown> => execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+      await mkdir(join(repo, '.taskcell'), { recursive: true });
+      await writeFile(join(repo, '.taskcell', 'gate-config.json'), '{ not json');
+      await git(['add', '.']);
+      await git(['commit', '-m', 'broken gate config']);
+      const commentBodies: string[] = [];
+      await run(makeGh([], commentBodies), ruleSandbox());
+      const summary = commentBodies.find((b) => b.includes('## Revision Summary'));
+      expect(summary).toContain('fell back from "drop" to "disclose"');
+      expect(summary).toContain('unparseable');
     });
 
     it('disclose (default): a rule file is kept and disclosed', async () => {
