@@ -11,13 +11,13 @@ flowchart LR
   end
   subgraph sandbox[Agent in Docker sandbox]
     implement["Implement<br/>writes the change"]
-    review["Review<br/>Codex, fresh context"]
     simplify["Simplify<br/>fresh context"]
     verify{"Verify<br/>verify script or tests"}
+    review["Review<br/>Codex, fresh context"]
     repair["Repair<br/>2nd: stronger model"]
   end
 
   triage --> info
-  triage --> implement --> review --> simplify --> verify
+  triage --> implement --> simplify --> verify
   verify -->|red, max 2| repair -->|re-verify| verify
-  verify -->|green, or repairs used up| scan --> pr
+  verify -->|green, or repairs used up| review --> scan --> pr
