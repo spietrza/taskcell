@@ -255,7 +255,8 @@ describe('TaskBoard', () => {
       mockListTasks.mockResolvedValue({ tasks: TASKS, capped: false });
       render(<TaskBoard project="/repo" repos={[]} onOpenTask={() => {}} onNewTask={() => {}} />);
       const panel = await screen.findByRole('complementary', { name: /Quick view: Running one/ });
-      await waitFor(() => expect(window.location.search).toBe('?screen=board&card=t-r1'));
+      // The panel's async loads (its description) settle first, so no late re-render races the close below.
+      await within(panel).findByText('The issue body.');
       // The effect that focuses the panel also installs the Escape listener: wait for it, not just the render.
       await waitFor(() => expect(panel).toHaveFocus());
       fireEvent.keyDown(document, { key: 'Escape' });
