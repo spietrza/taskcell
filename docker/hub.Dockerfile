@@ -5,7 +5,7 @@
 # Bump: `docker buildx imagetools inspect node:24-bookworm-slim` and copy the index Digest.
 FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9
 
-# docker CLI (sibling-sandbox execution), git, gh/glab (remote factory operations), xz (linear-cli install).
+# docker CLI (sibling-sandbox execution), git, gh/glab (remote factory operations).
 ARG GH_VERSION=2.106.0
 ARG GH_SHA256_AMD64=d76d387b8fe7619b9b7bfdf40883fa2b38f6e80cf773a3f4b1fcd5e8070ab346
 ARG GH_SHA256_ARM64=8951c515bd53f48b5b98803441d88673651beac96cebbc07a04c3311867148e5
