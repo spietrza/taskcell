@@ -43,13 +43,14 @@ describe('applyReReviewRules', () => {
     expect(r.text).not.toContain('<rereview>');
   });
 
-  it('keeps findings after a header block whose later closing tag makes the block unparseable', () => {
+  it('keeps findings after a header block whose later closing tag makes the block unparseable, and keeps BLOCKING', () => {
     const r = applyReReviewRules(
       'Verdict: BLOCKING\nRisk: high — x\n<rereview>{"previous":[],"new":[]}\n## Findings\n- [high] F1 real\n- [high] F2 another\n\nSummary para\n</rereview>',
       {},
     );
     expect(r.text).toContain('## Findings\n- [high] F1 real\n- [high] F2 another\n\nSummary para');
     expect(r.text).toContain(REREVIEW_MALFORMED_NOTE);
+    expect(r.text.startsWith('Verdict: BLOCKING')).toBe(true);
     expect(r.text).not.toContain('</rereview>');
   });
 
@@ -66,6 +67,31 @@ describe('applyReReviewRules', () => {
     expect(dropped.text).toContain(REREVIEW_MALFORMED_NOTE);
     const listed = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: [] })}`, { previousBody });
     expect(listed.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
+  });
+
+  describe('factory reviewer reply shapes (block must be tracked, not "malformed")', () => {
+    const previousBody = '## Taskcell Review\n\nVerdict: BLOCKING\nRisk: high — x\n\n- [high] F1 real\n\n_Linked issue checked: o/r#1._\n\n<!-- taskcell:pr-review:abc -->';
+    const tracked = (reply: string): void => {
+      const r = applyReReviewRules(reply, { previousBody });
+      expect(r.text).not.toContain(REREVIEW_MALFORMED_NOTE);
+      expect(r.text).toContain('| F1: real (blocking) | not resolved |');
+    };
+    const json = '{"previous":[{"id":"F1","title":"real","blocking":true,"status":"not resolved","evidence":"e"}],"new":[]}';
+    it('block without a closing tag', () => tracked(`Verdict: BLOCKING\nRisk: high — x\n<rereview>${json}\n\n- [high] F1 real`));
+    it('fenced block without a closing tag', () => tracked(`Verdict: BLOCKING\nRisk: high — x\n<rereview>\n\`\`\`json\n${json}\n\`\`\`\n\n- [high] F1 real`));
+    it('null file/basis on a non-blocking new finding and a numeric id', () =>
+      tracked(`Verdict: BLOCKING\nRisk: high — x\n<rereview>{"previous":[{"id":"F1","title":"real","blocking":true,"status":"not resolved","evidence":"e"}],"new":[{"title":"n","file":null,"blocking":false,"basis":null}]}</rereview>`));
+    it('a numeric id is read as text', () => {
+      const r = applyReReviewRules('Verdict: BLOCKING\n<rereview>{"previous":[{"id":1,"title":"t","blocking":false,"status":"resolved","evidence":"e"}],"new":[]}</rereview>', {});
+      expect(r.text).toContain('| 1: t |');
+    });
+    it('the tag named in inline code in a finding is not a second block', () =>
+      tracked(`Verdict: BLOCKING\nRisk: high — x\n<rereview>${json}</rereview>\n- [high] F1 keep \`<rereview>\` literal`));
+  });
+
+  it('the prompt asks for a closing tag', () => {
+    const { rules } = reReviewInstructions({ previousBody: 'x', previousSha: 'abcdef123', revisionSummaries: [] });
+    expect(rules.join('\n')).toContain('</rereview>');
   });
 
   it('a truncated block never reaches the posted comment', () => {

@@ -126,6 +126,40 @@ function makeGh(diff = 'diff'): { calls: string[][]; gh: GhRunner } {
   return { calls, gh };
 }
 
+describe('re-review on a factory PR (host retrieval -> prompt -> reply)', () => {
+  const previous = buildPullRequestReviewComment('Verdict: BLOCKING\nRisk: high — x\n\n- [high] F1 token leaks in log', 'a1b2c3d');
+  const gh: GhRunner = async (args) => {
+    if (args[0] === 'pr' && args[1] === 'view') {
+      return ghPrView({
+        body: '',
+        headRefName: 'taskcell/issue-1',
+        headRefOid: 'e4f5a6b',
+        reviews: [{ body: previous, author: { login: 'github-actions' }, submittedAt: '2025-11-21T10:00:00Z', state: 'COMMENTED' }],
+      });
+    }
+    if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/a.ts b/a.ts\n+x\n';
+    if (args[0] === 'api') return 'diff --git a/a.ts b/a.ts\n+x\n';
+    if (args[0] === 'pr' && args[1] === 'review') return '';
+    throw new Error(`unexpected gh call: ${args.join(' ')}`);
+  };
+
+  it('embeds the previous review in the prompt and tracks its findings from an unclosed reply block', async () => {
+    const prompts: string[] = [];
+    const reviewer = vi.fn(async (pr: PullRequestForReview) => {
+      prompts.push(buildPullRequestReviewPrompt(pr));
+      return { text: 'Verdict: BLOCKING\nRisk: high — x\n<rereview>{"previous":[{"id":"F1","title":"token leaks in log","blocking":true,"status":"not resolved","evidence":"still logged"}],"new":[{"title":"n","file":null,"blocking":false,"basis":null}]}\n<promise>COMPLETE</promise>', completed: true };
+    });
+
+    const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer });
+
+    expect(prompts[0]).toContain('<previous_review>');
+    expect(prompts[0]).toContain('F1 token leaks in log');
+    expect(prompts[0]).toContain('</rereview>');
+    expect(result.commentBody).toContain('| F1: token leaks in log (blocking) | not resolved |');
+    expect(result.commentBody).not.toContain(REREVIEW_MALFORMED_NOTE);
+  });
+});
+
 describe('reviewPullRequest', () => {
   it('completed first attempt posts as a normal review', async () => {
     const { calls, gh } = makeGh();
