@@ -305,6 +305,7 @@ export function planIssueSkills(plan: Pick<IssueRunPlan, 'deps' | 'namedSkills' 
 export function planIssuePipeline(
   plan: Pick<IssueRunPlan, 'deps' | 'flowPools' | 'namedSkills' | 'labelModel'>,
   agents: { agent: AgentProvider; reviewAgent?: AgentProvider; fallbackAgent?: AgentProvider },
+  hasSpec = true,
 ): PipelineStage[] {
   const { deps, labelModel } = plan;
   // Appended here, not as a template placeholder, so every flow's implementer is told (repo .hcl flows included).
@@ -316,6 +317,7 @@ export function planIssuePipeline(
   const providerForcedModel = forcedProviderModel(deps.provider ?? 'claude', deps.customProviders);
   const pipeline = assembleReviewPipeline(scopedStages, agents, {
     ...deps,
+    hasSpec,
     ...(labelModel !== undefined ? { providerModel: labelModel, providerModelIsLabel: true } : {}),
     ...(providerForcedModel !== undefined ? { providerForcedModel } : {}),
   });
