@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdtemp, readFile, rm, writeFile, mkdir, symlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -657,6 +658,51 @@ describe('vanguard.run', () => {
     const warnings = entries.filter((e) => e.msg.includes('dropped CI config path'));
     expect(warnings).toHaveLength(1);
     expect([...(warnings[0]?.obj.paths as string[])].sort()).toEqual(expected);
+  });
+
+  it('drops rule files only when ctx.ruleFiles is "drop", recording them apart from CI paths', async () => {
+    const run = async (ruleFiles: 'drop' | undefined): Promise<{ ctx: Awaited<ReturnType<typeof prepareContext>>; diff: string }> => {
+      const wm = new WorktreeManager(repo);
+      const { sandbox } = makeSandbox(async (hostPath) => {
+        await mkdir(join(hostPath, '.husky'), { recursive: true });
+        await writeFile(join(hostPath, 'CLAUDE.md'), 'rules\n');
+        await writeFile(join(hostPath, '.husky', 'pre-commit'), 'true\n');
+        await writeFile(join(hostPath, 'plain.txt'), 'plain\n');
+      });
+      const ctx = await prepareContext({ taskId: `rule-${ruleFiles ?? 'default'}`, localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox }, { worktrees: wm });
+      if (ruleFiles !== undefined) ctx.ruleFiles = ruleFiles;
+      const result = await runAgent(ctx, { promptTemplate: 'p', agent: fakeAgent([{ text: 'done' }], { finalText: 'done', turns: 1 }) });
+      await disposeContext(ctx);
+      return { ctx, diff: result.diff ?? '' };
+    };
+
+    const dropped = await run('drop');
+    expect([...(dropped.ctx.droppedRulePaths ?? [])].sort()).toEqual(['.husky/pre-commit', 'CLAUDE.md']);
+    expect(dropped.ctx.droppedCiPaths).toBeUndefined();
+    expect(dropped.diff).toContain('plain.txt');
+    expect(dropped.diff).not.toContain('CLAUDE.md');
+
+    const kept = await run(undefined);
+    expect(kept.ctx.droppedRulePaths).toBeUndefined();
+    expect(kept.diff).toContain('CLAUDE.md');
+    expect(kept.diff).toContain('.husky/pre-commit');
+  });
+
+  it('does not list injected skill rules as dropped under "drop" unless the agent changed them', async () => {
+    const blob = (s: string): string => createHash('sha1').update(`blob ${Buffer.byteLength(s)}\0${s}`).digest('hex');
+    const wm = new WorktreeManager(repo);
+    const { sandbox } = makeSandbox(async (hostPath) => {
+      await mkdir(join(hostPath, '.cursor', 'rules'), { recursive: true });
+      await writeFile(join(hostPath, '.cursor', 'rules', 's.mdc'), 'injected\n');
+      await writeFile(join(hostPath, '.cursor', 'rules', 'e.mdc'), 'edited\n');
+      await writeFile(join(hostPath, 'plain.txt'), 'plain\n');
+    });
+    const ctx = await prepareContext({ taskId: 'rule-injected', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox }, { worktrees: wm });
+    ctx.ruleFiles = 'drop';
+    ctx.provisionedInstructions = new Map([['.cursor/rules/s.mdc', blob('injected\n')], ['.cursor/rules/e.mdc', blob('original\n')]]);
+    await runAgent(ctx, { promptTemplate: 'p', agent: fakeAgent([{ text: 'done' }], { finalText: 'done', turns: 1 }) });
+    await disposeContext(ctx);
+    expect([...(ctx.droppedRulePaths ?? [])]).toEqual(['.cursor/rules/e.mdc']);
   });
 
   it('drops a .gitlab or .github entry that stands in for the directory, and symlinks inside one', async () => {
