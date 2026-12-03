@@ -4,7 +4,13 @@ import { dirname, join } from 'node:path';
 import { execa } from 'execa';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TaskcellError } from '../core/errors.js';
-import { instructionPaths, overlayInstructionFiles } from './instruction-files.js';
+import { RULE_PATH, instructionPaths, overlayInstructionFiles } from './instruction-files.js';
+
+describe('RULE_PATH', () => {
+  it('matches the repo skills dir, .mcp.json, CLAUDE.local.md and AGENT.md (all listed in docs/skills.md and the doctor warning)', () => {
+    for (const p of ['.github/vanguard-skills/x/SKILL.md', '.mcp.json', 'CLAUDE.local.md', 'AGENT.md']) expect(RULE_PATH.test(p), p).toBe(true);
+  });
+});
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((p) => rm(p, { recursive: true, force: true }))); });

@@ -1,6 +1,6 @@
 import { hasReviewHeading } from '../core/labels.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
-import { hasMarker, lastMarkerAt, revisionRounds, writeMarker } from '../core/comment-ledger.js';
+import { hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
 import type { LedgerComment } from '../core/comment-ledger.js';
 import { hasPullRequestReviewIncompleteMarker, hasPullRequestReviewMarker, soleReviewMarkerSha } from './pr-review.js';
 import { extractFindings } from '../structured/findings.js';
@@ -11,6 +11,7 @@ import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
 import { mergeOnlyMarker } from './re-review.js';
+import { verifyInstruction } from '../pipeline/verify-prompt.js';
 
 export interface FeedbackItem {
   source: 'thread' | 'review' | 'comment';
@@ -46,6 +47,11 @@ export interface ActionableOptions {
   botLogins?: string[];
   /** Current PR head SHA — items with this SHA's marker in their body are skipped. */
   headRefOid: string;
+  /**
+   * GitLab: the login Taskcell's own notes carry. Its notes are never feedback except the CI watch's (CI-failure and
+   * base-conflict comments), which are trusted because the factory wrote them, and which a bot-named login does not drop.
+   */
+  ownLogin?: string;
   /**
    * Override for the watermark timestamp. Defaults to PullRequestFeedback.headCommittedDate.
    * Pass '' to skip the watermark filter entirely (rely on resolve-state alone).
@@ -214,11 +220,18 @@ export function partitionActionableFeedback(fb: PullRequestFeedback, opts: Actio
   const extraBots = opts.botLogins ?? [];
   const watermark = opts.headCommittedDate !== undefined ? opts.headCommittedDate : fb.headCommittedDate;
 
+  const own = opts.ownLogin?.toLowerCase();
   const actionable = fb.items.filter((item) => {
+    if (own !== undefined && item.author.toLowerCase() === own) {
+      // Own notes: only the CI watch's are asks; reviews, replies and notices are the factory talking.
+      if (!hasCiFailedMarker(item.body) && !hasConflictMarker(item.body)) return false;
+      return item.isResolved !== true && (watermark === '' || item.createdAt === '' || item.createdAt > watermark);
+    }
     if (isBotLogin(item.author, extraBots)) return false;
     if (hasPullRequestReviewMarker(item.body, opts.headRefOid)) return false;
     if (hasPullRequestReviewIncompleteMarker(item.body)) return false;
     if (hasRevisionMarker(item.body)) return false;
+    if (hasCiWatchCapMarker(item.body)) return false;
     if (item.isResolved === true) return false;
     if (watermark !== '' && item.createdAt !== '' && item.createdAt <= watermark) return false;
     if (classifyAuthor(item.author, item.authorAssociation, { allowedAuthors: opts.feedbackAuthors }) === 'untrusted') {
@@ -258,6 +271,7 @@ export function buildRevisionPrompt(
   merge?: BaseResolution,
   checklist: readonly string[] = [],
   lessons = '',
+  verifyCmd?: string,
 ): string {
   const feedbackSection =
     actionable.length === 0
@@ -269,7 +283,8 @@ export function buildRevisionPrompt(
   return [
     '<task_instructions>',
     'Address the human review feedback in <review_feedback> on the pull request described in <pr_metadata>.',
-    'Apply the requested fixes in the repo. Keep changes minimal and scoped to the feedback. Run typecheck/tests after making changes.',
+    'Apply the requested fixes in the repo. Keep changes minimal and scoped to the feedback.',
+    ...(verifyCmd !== undefined ? [verifyInstruction(verifyCmd)] : []),
     ...(merge !== undefined
       ? [
           neutralizePromptTags(`The branch is mid-${merge.rebased === true ? 'rebase onto' : 'merge with'} its base \`${merge.base}\` and these files carry git conflict markers: ${formatConflictFiles(merge.files)}.`),
@@ -448,6 +463,12 @@ function proseBlockingFindings(body: string): string[] {
   return out;
 }
 
+/** The head SHA of a GitLab MR review note (`mr-review` marker) when it carries exactly one distinct one. */
+function soleMrReviewMarkerSha(body: string): string | undefined {
+  const shas = new Set(parseMarkers<string>('mr-review', body));
+  return shas.size === 1 ? [...shas][0] : undefined;
+}
+
 /** Blocking findings of a bot review: its structured (high/critical) findings, else those in its Markdown. */
 function reviewBlockingFindings(body: string): string[] {
   const blockingVerdict = extractCommentVerdict(body) === 'blocking';
@@ -472,11 +493,15 @@ function reviewBlockingFindings(body: string): string[] {
  * bot review of the current head (one of an older head is stale), plus the list items under a
  * "Findings to address:" line in the actionable comments.
  */
-export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: readonly FeedbackItem[], botLogins: string[] = []): string[] {
+export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: readonly FeedbackItem[], botLogins: readonly string[] = [], ownLogin?: string): string[] {
+  // GitLab (`ownLogin` set): anyone can register `github-actions` or a `[bot]` name there, so only the glab user and
+  // the operator's explicit botLogins count (classifyAuthor with no association ignores the built-in GitHub names).
+  const isGitLab = ownLogin !== undefined;
+  const authorBots = isGitLab ? [...botLogins, ownLogin] : botLogins;
   const reviews = fb.items
     // Exact bot logins only (classifyAuthor, not the substring isBotLogin): an outsider named `mallory-vanguard`
     // must not plant checklist items. Exactly one marker SHA, the head's (soleReviewMarkerSha, as in the approver).
-    .filter((i) => classifyAuthor(i.author, i.authorAssociation, { botLogins }) === 'bot' && hasReviewHeading(i.body) && soleReviewMarkerSha(i.body) === fb.headRefOid)
+    .filter((i) => classifyAuthor(i.author, isGitLab ? undefined : i.authorAssociation, { botLogins: authorBots }) === 'bot' && hasReviewHeading(i.body) && (soleReviewMarkerSha(i.body) ?? soleMrReviewMarkerSha(i.body)) === fb.headRefOid)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const latest = reviews[reviews.length - 1];
   const out: string[] = [];
@@ -554,6 +579,22 @@ export const conflictMarker = (headSha: string): string => writeMarker('base-con
 /** True for a base-conflict comment, under either spelling. Such a comment never resets the revision budget. */
 export const hasConflictMarker = (body: string): boolean => hasMarker('base-conflict', body);
 
+/** Hidden marker on the CI watch's give-up comment; one per cap (`ci` or `base`) per PR. */
+export const ciWatchCapMarker = (which: 'ci' | 'base'): string => writeMarker('ci-watch-cap', which);
+
+/** True for a CI-watch give-up comment, under either spelling. It is neither feedback nor a budget reset. */
+export const hasCiWatchCapMarker = (body: string): boolean => hasMarker('ci-watch-cap', body);
+
+/** Head SHAs named by the `Revision commit:` line of revision summaries among `bodies` (callers pass trusted bodies only), oldest first. */
+export function revisionCommits(bodies: readonly string[]): string[] {
+  return bodies.filter(hasRevisionMarker).flatMap((body) => /^Revision commit: ([0-9a-f]{7,40})\s*$/im.exec(body)?.[1] ?? []);
+}
+
+/** The "what was tried" lines of a give-up notice: one per earlier revision commit. */
+export function triedLines(commits: readonly string[]): string[] {
+  return commits.length === 0 ? ['- No earlier revision rounds.'] : commits.map((sha, i) => `- Round ${i + 1}: revision commit ${sha.slice(0, 7)}`);
+}
+
 type FeedbackTrustOptions = Pick<ActionableOptions, 'feedbackAuthors' | 'botLogins'>;
 
 /** A feedback item as the ledger reads it: any author the feedback trust rules do not drop is trusted. */
@@ -578,6 +619,11 @@ export function countRevisionRoundsFromFeedback(
   return revisionRounds(fb.items.map((item) => ledgerItem(item, opts)), afterCreatedAt);
 }
 
+/** Earlier revision commits on the PR, from trusted summaries. */
+export function revisionCommitsFromFeedback(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}): string[] {
+  return revisionCommits(fb.items.filter((item) => ledgerItem(item, opts).author !== 'untrusted').map((item) => item.body));
+}
+
 /**
  * When the most recent round-cap notice was followed by a new comment from a trusted human (OWNER,
  * MEMBER, COLLABORATOR, or explicitly allowed — never a bot or an untrusted author), returns that
@@ -593,7 +639,7 @@ export function revisionBudgetResetAt(fb: PullRequestFeedback, opts: FeedbackTru
   for (const item of fb.items) {
     if (item.createdAt === '' || item.createdAt <= lastCapNoticeAt) continue;
     if (isBotLogin(item.author, opts.botLogins)) continue;
-    if (hasCiFailedMarker(item.body) || hasConflictMarker(item.body)) continue;
+    if (hasCiFailedMarker(item.body) || hasConflictMarker(item.body) || hasCiWatchCapMarker(item.body)) continue;
     const trust = classifyFeedbackAuthor(item, opts);
     if (trust !== 'association' && trust !== 'allowed') continue;
     if (resetAt === undefined || item.createdAt < resetAt) resetAt = item.createdAt;
@@ -613,6 +659,28 @@ export const revisionMarker = (headRefOid: string, whiteLabel = false, mergeOnly
 
 /** Feedback that mentions a conflict. Wording only: it may let a round merge the base, never decide what the round did. */
 export const isConflictItem = (item: FeedbackItem): boolean => /\bconflict/i.test(item.body);
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Feedback that asks for nothing but bringing the base in: apart from hidden markers, every sentence is
+ * one of a closed set of merge/rebase/resolve-the-conflicts requests about the branch and its base (`base`,
+ * `main`, `master` or `baseName`), as in the CI watch's base-conflict notice (conflictMarker). Any other
+ * sentence ("This flag conflicts with `--verbose`, rename it.") makes it a code ask, never a merge-only one.
+ */
+export function isBaseMergeAsk(item: FeedbackItem, baseName = ''): boolean {
+  const base = `(?:the )?(?:base(?: branch)?|main|master${baseName === '' ? '' : `|\`?${escapeRegExp(baseName)}\`?`})`;
+  const branch = '(?:the |this )?(?:branch|pr|pull request)';
+  const resolve = '(?:fix|resolve) (?:the |all |any )?(?:merge )?conflicts?';
+  const sentences = [
+    `#+ conflicts with ${base} on [0-9a-f]{7,40}`,
+    `${branch} (?:has (?:merge )?conflicts with|conflicts with|is out of date with|is behind) ${base}`,
+    `(?:please )?(?:merge ${base}(?: into (?:it|${branch}))?|rebase (?:${branch} )?(?:on|onto) ${base})(?:,? and ${resolve})?`,
+    `(?:please )?${resolve}(?: with ${base})?`,
+  ].map((re) => new RegExp(`^(?:${re})[.!]?$`, 'i'));
+  const parts = item.body.split(/(?<=[.!])\s+|\n+/).map((s) => s.trim()).filter((s) => s !== '' && !/^<!--(?:(?!-->)[\s\S])*-->$/.test(s));
+  return parts.length > 0 && parts.every((part) => sentences.some((re) => re.test(part)));
+}
 
 const REFERENCE_KIND: Record<FeedbackItem['source'], string> = {
   review: 'review',
@@ -720,6 +788,20 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
   if (input.baseCheckSkipped !== undefined) {
     lines.push('', '### Merged base', '', `- Could not check this branch against \`${input.baseCheckSkipped.base}\` (${input.baseCheckSkipped.reason.replace(/[\r\n]+/g, ' ')}); confirm it merges cleanly.`);
   }
+
+  lines.push(
+    '',
+    '### Undo',
+    '',
+    `- Previous head: \`${input.headRefOid}\``,
+    `- Compare: https://github.com/${input.repoSlug}/compare/${input.headRefOid}...${input.commitSha}`,
+    '- To restore the branch to that state (works after a merge or rebase round, unlike `git revert`), run this from the repo root on the PR branch, then commit and push:',
+    '',
+    '```',
+    `git fetch origin ${input.headRefOid}`,
+    `git restore --source=${input.headRefOid} --staged --worktree :/`,
+    '```',
+  );
 
   lines.push(
     '',

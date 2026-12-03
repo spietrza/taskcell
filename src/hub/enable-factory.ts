@@ -11,7 +11,7 @@ import { execa } from 'execa';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { BadRequestError } from '../sidecar/sidecar.js';
-import { readEnv } from '../core/env.js';
+import { appBotLogin, readEnv } from '../core/env.js';
 import { REVIEW_TRIGGER_LABEL, labelForms } from '../core/labels.js';
 import { packageManagerOf, resolveVerifyCommand } from '../pipeline/verify.js';
 import { listRemoteRuns } from './remote.js';
@@ -47,12 +47,11 @@ const LOGIN_PLACEHOLDER = 'YOUR_LOGIN';
 
 /** The revise gate's optional App-bot author entry: filled from TASKCELL_APP_SLUG, dropped when unset/invalid. */
 const APP_BOT_ENTRY = ',"YOUR_APP_SLUG[bot]"';
-const APP_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
 /** Fill a caller template's placeholders: the gh login, and the App bot entry (kept only for a valid slug). */
 export function fillCaller(raw: string, login: string, appSlug: string | undefined): string {
-  const bot = appSlug !== undefined && APP_SLUG_PATTERN.test(appSlug) ? `,"${appSlug}[bot]"` : '';
-  return raw.replaceAll(APP_BOT_ENTRY, bot).replaceAll(LOGIN_PLACEHOLDER, login);
+  const bot = appBotLogin(appSlug);
+  return raw.replaceAll(APP_BOT_ENTRY, bot === undefined ? '' : `,"${bot}"`).replaceAll(LOGIN_PLACEHOLDER, login);
 }
 
 /** Injectable shell-out, defaulting to the real `execa` — tests pass a fake (no network, no git). */
