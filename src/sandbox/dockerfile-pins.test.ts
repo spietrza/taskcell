@@ -85,3 +85,23 @@ describe('controller images install glab', () => {
     expect(runner.join('\n')).toContain('dpkg -i /tmp/glab.deb');
   });
 });
+
+describe('controller images install gh', () => {
+  it('installs the same sha256-pinned gh .deb in runner and hub images, with no unpinned apt keyring', async () => {
+    const lines = async (f: string): Promise<string[]> => (await read(f)).split('\n').filter((l) => /GH_|gh\.deb|gh_sha/.test(l) && !l.startsWith('#'));
+    const runner = await lines('runner.Dockerfile');
+    expect(runner).toEqual(await lines('hub.Dockerfile'));
+    expect(runner.join('\n')).toMatch(/GH_SHA256_AMD64=[a-f0-9]{64}/);
+    expect(runner.join('\n')).toMatch(/GH_SHA256_ARM64=[a-f0-9]{64}/);
+    expect(runner.join('\n')).toContain('dpkg -i /tmp/gh.deb');
+    for (const f of ['runner.Dockerfile', 'hub.Dockerfile']) {
+      const flat = (await read(f)).replace(/\\\r?\n/g, ' ');
+      const check = flat.indexOf('echo "$gh_sha  /tmp/gh.deb" | sha256sum -c -');
+      expect(check, `${f} verifies gh.deb`).toBeGreaterThan(-1);
+      expect(check, `${f} verifies before dpkg`).toBeLessThan(flat.indexOf('dpkg -i /tmp/gh.deb'));
+    }
+    for (const f of ['runner.Dockerfile', 'hub.Dockerfile']) {
+      expect(await read(f)).not.toContain('githubcli-archive-keyring');
+    }
+  });
+});

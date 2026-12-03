@@ -162,7 +162,9 @@ describe('refreshSandboxCodexCli', () => {
       return { stdout: args.at(-1) === '{{.Config.User}}' ? 'agent' : args.at(-1) === '{{.Config.WorkingDir}}' ? '/workspace' : '' };
     };
     expect(await refreshSandboxCodexCli({ cwd: '/repo', image: 'img:1', run })).toBe(SANDBOX_CODEX_VERSION);
-    expect(calls.some((a) => a.includes('npm') && a.includes(`@openai/codex@${SANDBOX_CODEX_VERSION}`))).toBe(true);
+    expect(calls.some((a) => a[0] === 'create' && a.at(-1)?.includes('mkdir -p /opt/cli') && a.at(-1)?.includes('npm ci --prefix /opt/cli/codex'))).toBe(true);
+    expect(calls.some((a) => a[0] === 'cp' && a[1]!.endsWith('/docker/cli/codex/.') && a[2] === 'vg-cli-refresh:/tmp/vg-cli-codex')).toBe(true);
+    expect(calls.some((a) => a.includes('install'))).toBe(false);
     expect(calls.find((a) => a[0] === 'commit')).toEqual(expect.arrayContaining(['USER agent', 'WORKDIR /workspace', 'img:1']));
   });
 });
