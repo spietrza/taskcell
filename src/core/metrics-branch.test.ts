@@ -48,7 +48,9 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   // A fake git stub that ignores SIGTERM must not outlive its test, even when an assertion failed.
   const stubPid = Number(await readFile(join(root, 'fake-git.pid'), 'utf8').then((t) => t.trim(), () => ''));
-  if (stubPid > 0) {
+  // Only while the pid is still this test's stub: it may have died and been reused by an unrelated process.
+  const stillStub = stubPid > 0 && (await execa('ps', ['-o', 'command=', '-p', String(stubPid)], { reject: false })).stdout.includes(root);
+  if (stillStub) {
     for (const target of [-stubPid, stubPid]) {
       try {
         process.kill(target, 'SIGKILL');
