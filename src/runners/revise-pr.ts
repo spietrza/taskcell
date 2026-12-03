@@ -39,6 +39,7 @@ import { loadLessonsForTask } from '../core/lessons.js';
 import { changedFilesOf } from './re-review.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
+import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
@@ -761,7 +762,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         await repairUntilGreen(ctx, {
           label: id,
           gate: async () => {
-            verification = await runVerification(ctx.sandbox, cmd);
+            verification = await runVerification(ctx.sandbox, cmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
             return { pass: verification.passed, feedback: verification.passed ? '' : renderVerificationFeedback(verification) };
           },
           agent: agents.agent,

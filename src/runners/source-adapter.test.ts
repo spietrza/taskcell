@@ -1219,7 +1219,7 @@ describe('runSourcedIssue', () => {
     const result = await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter);
 
     expect(resolveBaselineVerify).not.toHaveBeenCalled();
-    expect(runVerification).toHaveBeenCalledWith(expect.anything(), 'pnpm typecheck && pnpm test');
+    expect(runVerification).toHaveBeenCalledWith(expect.anything(), 'pnpm typecheck && pnpm test', undefined, expect.anything());
     expect(result.prUrl).toBe(MR_URL);
   });
 
@@ -1259,7 +1259,7 @@ describe('runSourcedIssue', () => {
     await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter);
 
     expect(resolveBaselineVerify).not.toHaveBeenCalled();
-    expect(runVerification).toHaveBeenCalledWith(expect.anything(), 'npm test');
+    expect(runVerification).toHaveBeenCalledWith(expect.anything(), 'npm test', undefined, expect.anything());
   });
 
   it('an incomplete implementer (max-turns/timeout) fails the gate and resumes its session — never a straight PR of residue (dogfood #352)', async () => {

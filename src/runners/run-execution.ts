@@ -30,6 +30,7 @@ import { loadLessonsForTask } from '../core/lessons.js';
 import { loadRetrospectiveMemory, refreshRetrospectiveMemory } from '../core/retrospective-memory.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback, proofBlock, redactVerificationOutput, verifySkippedBlock, baseRedBlock } from '../pipeline/verify.js';
 import { verifyInstruction, gateResultBlock } from '../pipeline/verify-prompt.js';
+import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
@@ -375,7 +376,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       notes.push(`baseline: taken from ${forgeGreen}`);
     } else if (baselineCmd !== undefined) {
       const verifyCmd = baselineCmd;
-      const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues());
+      const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues(), await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
       if (!baselineVerify.passed) {
         console.log(
           `taskcell: ${task.id} base branch is red — \`${verifyCmd}\` already fails on ${ctx.baseBranch}@${ctx.startRef.slice(0, 7)} (exit ${baselineVerify.exitCode}); stopping before implementing instead of starting a repair loop.`,
@@ -439,7 +440,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       gateDiff = manifest !== undefined ? await ctx.wm.diff(ctx.worktreePath) : '';
       conformance = checkConformance(manifest, gateDiff);
       gatedTree = await ctx.wm.outgoingDiff(ctx.worktreePath);
-      verification = verifyCmd !== undefined ? await runVerification(ctx.sandbox, verifyCmd) : undefined;
+      verification = verifyCmd !== undefined ? await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch)) : undefined;
       variables.VERIFY_INSTRUCTION = verifyInstruction(verifyCmd);
       variables.GATE_RESULT = gateResultBlock(verification === undefined ? undefined : redactVerificationOutput(verification, credentials.secretValues()), true);
       // Completion is part of the gate (dogfood #352): an implementer that hit its turn cap or timeout

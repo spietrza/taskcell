@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { execa } from 'execa';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -674,5 +676,79 @@ describe('executeIssueRun: conformance needs a trusted spec', () => {
     const { agent, calls } = scriptedAgent();
     await run(f, { conformance: true }, [], { stages: STAGES, agent });
     expect(calls.some(isConformance)).toBe(true);
+  });
+});
+
+describe('executeIssueRun: gate scope from the host diff', () => {
+  const CMD = 'pnpm install --frozen-lockfile && pnpm test';
+  const gc = (...a: string[]): void => { execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: worktree }); };
+  const tsx = join(process.cwd(), 'node_modules/.bin/tsx');
+  const script = join(process.cwd(), 'scripts/verify-gate.ts');
+  let bin: string;
+  beforeAll(async () => {
+    gc('commit', '-q', '--allow-empty', '-m', 'base');
+    gc('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    // A `pnpm` that only records its arguments: the real scripts/verify-gate.ts decides which apps it is asked to verify.
+    bin = await mkdtemp(join(tmpdir(), 'gate-bin-'));
+    await writeFile(join(bin, 'pnpm'), '#!/bin/sh\necho "$@" >> "$GATE_LOG"\n', { mode: 0o755 });
+  });
+  afterAll(() => rm(bin, { recursive: true, force: true }));
+
+  const touch = async (file: string): Promise<void> => {
+    await mkdir(join(worktree, file, '..'), { recursive: true });
+    await writeFile(join(worktree, file), 'x\n');
+  };
+
+  /**
+   * Runs one task whose verify command is executed by the real `scripts/verify-gate.ts` with the env the
+   * pipeline hands the sandbox. `onRepair` runs when the implementer is resumed to repair a red gate, i.e. between gates of one run.
+   * Returns, per gate, the apps the script verified.
+   */
+  async function gates(files: string[], opts: { execExits?: number[]; onRepair?: () => void } = {}): Promise<string[][]> {
+    const f = fakes(true);
+    await dirtyTree(f);
+    // A green baseline is cached by SHA across tests: drop it so the baseline gate (gate 0) always runs.
+    await rm(join(repo, '.taskcell', 'baseline-verify'), { recursive: true, force: true });
+    f.state.execExits = opts.execExits ?? [];
+    const cwd = await mkdtemp(join(tmpdir(), 'gate-cwd-'));
+    const seen: string[][] = [];
+    f.exec.mockImplementation(async (cmd: string, o?: { env?: Record<string, string> }) => {
+      if (String(cmd) !== CMD) return { exitCode: 0, stdout: '', stderr: '' };
+      const n = seen.length;
+      const log = join(cwd, `gate-${n}.log`);
+      await writeFile(log, '');
+      // cwd has no git repo: without the host's list the script would have to fail safe to both apps.
+      const r = await execa(tsx, [script], { reject: false, cwd, env: { ...process.env, ...o?.env, GATE_LOG: log, PATH: `${bin}:${process.env.PATH}`, GIT_CEILING_DIRECTORIES: tmpdir() } });
+      seen.push((await readFile(log, 'utf8')).split('\n').filter(Boolean));
+      return { exitCode: r.exitCode === 0 ? (f.state.execExits.shift() ?? 0) : (r.exitCode ?? 1), stdout: r.stdout, stderr: r.stderr };
+    });
+    try {
+      for (const file of files) await touch(file);
+      const { agent } = scriptedAgent((input) => { if (input.resumeSessionId !== undefined) opts.onRepair?.(); return {}; });
+      await run(f, { verifyCmd: CMD }, [], { stages: STAGES, agent });
+    } finally {
+      for (const file of new Set(files.map((x) => x.split('/')[0]!))) await rm(join(worktree, file), { recursive: true, force: true });
+      await rm(cwd, { recursive: true, force: true });
+    }
+    return seen;
+  }
+
+  it('a docs-only task skips desktop and mobile in the real gate script', async () => {
+    const seen = await gates(['docs/new.md']);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const apps of seen) expect(apps).toEqual([]);
+  });
+  it('a change under apps/desktop runs desktop only; one under packages runs both', async () => {
+    expect((await gates(['apps/desktop/a.ts']))[0]).toEqual(['verify:desktop']);
+    expect((await gates(['packages/x/a.ts']))[0]).toEqual(['verify:desktop', 'verify:mobile']);
+  });
+  it('recomputes the list before each gate of one run (a repair adds a file)', async () => {
+    // Gate 0 is the baseline, gate 1 is red, the repair round runs, and the repair adds a file under apps/mobile.
+    const seen = await gates(['docs/one.md'], { execExits: [0, 1, 0], onRepair: () => { mkdirSync(join(worktree, 'apps/mobile'), { recursive: true }); writeFileSync(join(worktree, 'apps/mobile/repaired.ts'), 'x\n'); } });
+    try {
+      expect(seen).toEqual([[], [], ['verify:mobile']]);
+    } finally {
+      await rm(join(worktree, 'apps'), { recursive: true, force: true });
+    }
   });
 });

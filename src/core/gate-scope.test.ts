@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import { describe, expect, it } from 'vitest';
-import { changedFiles, gateScope, resolveGateScope, type Git } from './gate-scope.js';
+import { changedFiles, gateChangedFilesEnv, GATE_CHANGED_FILES_ENV, gateScope, resolveGateScope, type Git } from './gate-scope.js';
 
 describe('gateScope', () => {
   it('skips both apps for changes outside src, packages and the apps', () => {
@@ -142,5 +142,52 @@ describe('changedFiles against a real repo', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('resolveGateScope with a host-provided list', () => {
+  const both = { desktop: true, mobile: true };
+  it('uses the list instead of the checkout git', async () => {
+    const git = fakeGit({});
+    expect(await resolveGateScope(git, JSON.stringify(['docs/a.md']))).toEqual({ desktop: false, mobile: false });
+    expect(await resolveGateScope(git, JSON.stringify(['apps/desktop/a.ts']))).toEqual({ desktop: true, mobile: false });
+    expect(git.calls).toEqual([]);
+  });
+  it('runs both apps for an empty or unreadable list', async () => {
+    for (const raw of ['[]', '', 'not json', '{"a":1}', '[1]', '[""]']) expect(await resolveGateScope(fakeGit(FULL), raw)).toEqual(both);
+  });
+  it('without a list behaves as before', async () => {
+    expect(await resolveGateScope(fakeGit(FULL), undefined)).toEqual({ desktop: false, mobile: true });
+  });
+});
+
+describe('gateChangedFilesEnv', () => {
+  const setup = async (): Promise<{ dir: string; run: (...a: string[]) => Promise<void> }> => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-env-'));
+    const run = async (...a: string[]): Promise<void> => { await execa('git', a, { cwd: dir }); };
+    await run('init', '-q', '-b', 'main');
+    await run('config', 'user.email', 't@t'); await run('config', 'user.name', 't'); await run('config', 'commit.gpgsign', 'false');
+    writeFileSync(join(dir, 'a.txt'), 'x\n');
+    await run('add', '.'); await run('commit', '-qm', 'base');
+    return { dir, run };
+  };
+  it('lists renames (both paths), deletions, untracked and non-ASCII files against origin/<base>', async () => {
+    const { dir, run } = await setup();
+    try {
+      await run('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      await run('mv', 'a.txt', 'b.txt');
+      writeFileSync(join(dir, 'café.md'), 'x');
+      const env = await gateChangedFilesEnv(dir, 'main');
+      expect(JSON.parse(env[GATE_CHANGED_FILES_ENV]!)).toEqual(expect.arrayContaining(['a.txt', 'b.txt', 'café.md']));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('is empty (fail-safe) with no origin ref, no changes, or a non-repo', async () => {
+    const { dir, run } = await setup();
+    try {
+      expect(await gateChangedFilesEnv(dir, 'main')).toEqual({});
+      await run('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      expect(await gateChangedFilesEnv(dir, 'main')).toEqual({});
+      expect(await gateChangedFilesEnv(join(dir, 'missing'), 'main')).toEqual({});
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
