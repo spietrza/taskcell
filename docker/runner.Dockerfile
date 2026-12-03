@@ -5,8 +5,8 @@
 # Bump: `docker buildx imagetools inspect node:24-bookworm-slim` and copy the index Digest.
 FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9
 
-# docker CLI (control sibling sandboxes), git, gh (GitHub source + PRs), glab (GitLab source + MRs),
-# xz (linear-cli install). glab: same pinned release and checksums as docker/hub.Dockerfile.
+# docker CLI (control sibling sandboxes), git, gh (GitHub source + PRs), glab (GitLab source + MRs).
+# glab: same pinned release and checksums as docker/hub.Dockerfile.
 ARG GLAB_VERSION=1.50.0
 ARG GLAB_SHA256_AMD64=15bd7b19ea416091dae4adc6578ef39df88020044136c0de23fc2315d3b0e9ee
 ARG GLAB_SHA256_ARM64=0caa82900bb0719a6dfe8f40a4060a02b68ed88ba689e7b0a4c811f91ed16f5a
@@ -29,9 +29,9 @@ RUN apt-get update \
 # cannot drift (dockerfile-pins.test.ts). pnpm stays on 10.x: pnpm 12 rejects the root pnpm-lock.yaml
 # under --frozen-lockfile ("overrides" mismatch).
 COPY docker/cli/pnpm /opt/cli/pnpm
-COPY docker/cli/linear /opt/cli/linear
-RUN npm ci --prefix /opt/cli/pnpm && npm ci --prefix /opt/cli/linear \
- && ln -s /opt/cli/pnpm/node_modules/.bin/* /opt/cli/linear/node_modules/.bin/* /usr/local/bin/
+COPY docker/linear.mjs /usr/local/bin/linear
+RUN npm ci --prefix /opt/cli/pnpm \
+ && ln -s /opt/cli/pnpm/node_modules/.bin/* /usr/local/bin/
 
 WORKDIR /app
 COPY . .
