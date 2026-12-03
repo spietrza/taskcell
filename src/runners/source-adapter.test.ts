@@ -208,14 +208,17 @@ vi.mock('../pipeline/pipeline.js', async (importActual) => {
   return {
     ...actual,
     // Mirrors runBudgetedStages: the gate runs once before the first reviewer; a red gate drops the
-    // reviewer (and everything after it) from the outcomes.
-    runStages: async (...args: unknown[]) => {
-      const outcomes = (await runStages(...(args as []))) as Array<{ name: string }>;
-      const opts = args[2] as { gateBeforeReview?: (o: unknown[]) => Promise<{ pass: boolean }> };
+    // reviewer (and everything after it) from the outcomes; a spent finite budget freezes the run before it.
+    runBudgetedStages: async (...args: unknown[]) => {
+      const outcomes = (await runStages(...(args as []))) as Array<{ name: string; result: { costUsd?: number } }>;
+      const opts = args[2] as { maxCostUsd?: number; gateBeforeReview?: (o: unknown[]) => Promise<{ pass: boolean }> };
       const at = outcomes.findIndex((o) => o.name === 'reviewer');
-      if (at === -1 || opts.gateBeforeReview === undefined) return outcomes;
+      if (at === -1) return { status: 'completed', outcomes };
+      const spent = outcomes.slice(0, at).reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0);
+      if (opts.maxCostUsd !== undefined && spent >= opts.maxCostUsd) return { status: 'frozen', reason: 'budget_exceeded', outcomes: outcomes.slice(0, at) };
+      if (opts.gateBeforeReview === undefined) return { status: 'completed', outcomes };
       const gate = await opts.gateBeforeReview(outcomes);
-      return gate.pass ? outcomes : outcomes.slice(0, at);
+      return { status: 'completed', outcomes: gate.pass ? outcomes : outcomes.slice(0, at) };
     },
     commitStage: (...args: unknown[]) => commitStage(...(args as [])),
     reviewFinalDiff: (...args: unknown[]) => reviewFinalDiff(...(args as [])),
@@ -284,8 +287,8 @@ describe('runSourcedIssue', () => {
     const order: string[] = [];
     const adapter = fakeAdapter(order, STAGES);
     const result = await runSourcedIssue('group/project#1', { repoPath: '/repo', maxCostUsd }, adapter);
-    // Stages stay uncapped: the run budget is checked before the reviewer, not inside runStages.
-    expect(runStages.mock.calls[0]?.[2]).not.toHaveProperty('maxCostUsd');
+    // The stages themselves run under the run budget.
+    expect(runStages.mock.calls[0]?.[2]).toMatchObject({ maxCostUsd });
     expect(result.prUrl).toBe(MR_URL);
     expect(runAgent).not.toHaveBeenCalled();
     const pr = publishForReview.mock.calls[0]?.[1] as { draft: boolean; body: string };
@@ -294,6 +297,30 @@ describe('runSourcedIssue', () => {
     // No verdict to publish (the reviewer never ran); the issue is still linked.
     expect(adapter.publishVerdict).not.toHaveBeenCalled();
     expect(order).toEqual(['linkPr']);
+  });
+
+  describe.each([
+    { implementerCost: 0.3, remaining: 0.5, reReviewed: true },
+    { implementerCost: 0.9, remaining: 0, reReviewed: false },
+  ])('re-review after a review repair, implementer cost $implementerCost of a $1 run budget', ({ implementerCost, remaining, reReviewed }) => {
+    it(reReviewed ? 'gets only the remaining budget' : 'is skipped and the PR opens as a draft', async () => {
+      vi.mocked(resolveVerifyCommand).mockResolvedValue('npm test');
+      vi.mocked(runVerification).mockResolvedValue({ passed: true } as never);
+      const implementer = stageOutcome('implementer', 'sess-1');
+      implementer.result.costUsd = implementerCost;
+      const reviewer = stageOutcome('reviewer');
+      reviewer.result.finalText = '- [high] a real bug';
+      runStages.mockResolvedValueOnce([implementer, reviewer]);
+      runAgent.mockResolvedValue({ sessionId: 'sess-1', completed: true, exitReason: 'completed', turns: 1, costUsd: 0.2 } as never);
+      await runSourcedIssue('group/project#1', { repoPath: '/repo', maxCostUsd: 1 }, fakeAdapter([], STAGES));
+      const pr = publishForReview.mock.calls[0]?.[1] as { draft: boolean };
+      if (reReviewed) {
+        expect(reviewFinalDiff.mock.calls[0]?.[2]).toMatchObject({ maxBudgetUsd: remaining });
+      } else {
+        expect(reviewFinalDiff).not.toHaveBeenCalled();
+        expect(pr.draft).toBe(true);
+      }
+    });
   });
 
   it('an implementer cost under the run budget still runs the reviewer and opens a ready PR', async () => {
@@ -306,6 +333,7 @@ describe('runSourcedIssue', () => {
     const adapter = fakeAdapter(order, STAGES);
     await runSourcedIssue('group/project#1', { repoPath: '/repo', maxCostUsd: 1 }, adapter);
     const pr = publishForReview.mock.calls[0]?.[1] as { draft: boolean; body: string };
+    expect(runStages.mock.calls[0]?.[2]).toMatchObject({ maxCostUsd: 1 });
     expect(pr.draft).toBe(false);
     expect(pr.body).not.toContain('run budget');
     expect(order).toEqual(['publishVerdict', 'linkPr']);
@@ -1577,11 +1605,11 @@ describe('runHubTask with app.json run settings', () => {
     expect(reviewer?.provider).toBeUndefined();
   });
 
-  it('the run budget caps each gate repair; the stages stay uncapped', async () => {
+  it('the run budget caps the stages and each gate repair', async () => {
     vi.mocked(runVerification).mockResolvedValueOnce({ passed: false } as never).mockResolvedValue({ passed: true } as never);
     runAgent.mockResolvedValue({ sessionId: 'sess-1', completed: true, exitReason: 'completed', turns: 1 } as never);
     await runHubTask(stored, { repoPath: '/repo', verifyCmd: 'make check', maxCostUsd: 1 });
-    expect(runStages.mock.calls[0]?.[2]).not.toHaveProperty('maxCostUsd');
+    expect(runStages.mock.calls[0]?.[2]).toMatchObject({ maxCostUsd: 1 });
     expect(runAgent).toHaveBeenCalled();
     // 0.6 × $1 — not 0.6 × the $5 default.
     expect(runAgent.mock.calls[0]?.[1]).toMatchObject({ maxBudgetUsd: 0.6 });
@@ -1591,7 +1619,8 @@ describe('runHubTask with app.json run settings', () => {
     vi.mocked(runVerification).mockResolvedValueOnce({ passed: false } as never).mockResolvedValue({ passed: true } as never);
     runAgent.mockResolvedValue({ sessionId: 'sess-1', completed: true, exitReason: 'completed', turns: 1 } as never);
     await runHubTask(stored, { repoPath: '/repo', verifyCmd: 'make check' });
-    expect(runStages.mock.calls[0]?.[2]).not.toHaveProperty('maxCostUsd');
+    // Infinity = what runStages passes: no run-wide cap, as before.
+    expect(runStages.mock.calls[0]?.[2]).toMatchObject({ maxCostUsd: Number.POSITIVE_INFINITY });
     // 0.6 × the $5 DEFAULT_RUN_MAX_COST_USD.
     expect(runAgent.mock.calls[0]?.[1]).toMatchObject({ maxBudgetUsd: 3 });
   });

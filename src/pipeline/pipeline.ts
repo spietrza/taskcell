@@ -752,6 +752,8 @@ export interface ReviewFinalDiffOptions {
   agent: AgentProvider;
   variables?: Record<string, string>;
   signal?: AbortSignal;
+  /** USD left of the run budget; the re-review is capped to it. */
+  maxBudgetUsd?: number;
 }
 
 /**
@@ -786,6 +788,7 @@ export async function reviewFinalDiff(
     ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
     ...instructionRefFor(ctx, stage.name),
     ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
+    ...(opts.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
   });
 }

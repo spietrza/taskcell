@@ -780,6 +780,12 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
     }
   });
 
+  it('an unknown reviewProvider in a legacy repo names .vanguard/app.json', async () => {
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    const repoPath = await repoCfg('.vanguard', { reviewProvider: 'bogus' });
+    await expect(productionDeps().createRun({ issueRef: 'o/r#1', repoPath }, () => {})).rejects.toThrow(/set in the project's \.vanguard\/app\.json/);
+  });
+
   it('an unknown reviewProvider fails the run as bad-request, naming .taskcell/app.json', async () => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
     const repoPath = await repoCfg('.taskcell', { reviewProvider: 'bogus' });
@@ -788,6 +794,14 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
     await expect(run).rejects.toThrow(/reviewProvider "bogus" is set in the project's \.taskcell\/app\.json/);
     expect(beginRun).not.toHaveBeenCalled();
     expect(runGithubIssue).not.toHaveBeenCalled();
+  });
+});
+
+describe('createRun budgetUsd above the ceiling', () => {
+  it('is ignored like any unusable value: no maxCostUsd reaches the run', async () => {
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath: await repoCfg('.taskcell', { budgetUsd: 1000 }) }, () => {});
+    expect(runGithubIssue.mock.calls[0]?.[1]).not.toHaveProperty('maxCostUsd');
   });
 });
 

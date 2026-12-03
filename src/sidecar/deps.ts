@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { capabilities } from '../api/capabilities.js';
 import { assertFlowResolvable, deleteRepoFlow, listRepoFlows, readRepoFlow, writeRepoFlow } from '../flows/repo.js';
 import { fetchTaskSpec, listBoardTasks } from '../tasks/board-list.js';
@@ -5,6 +6,7 @@ import { listRepoFiles, readRepoFile } from '../tasks/repo-files.js';
 import { listRuns as listRunSummaries, readRun as readRunDetail, runsRoot } from '../core/run-store.js';
 import { TaskcellError } from '../core/errors.js';
 import { loadCustomProviders } from '../agents/custom.js';
+import { stateDir } from '../core/state-path.js';
 import {
   assertProvidersResolvable,
   customEgressHosts,
@@ -100,7 +102,7 @@ async function resolveRunChoice(params: CreateRunParams, { reviewProvider }: Run
     if (error instanceof AgentError) {
       // The reviewer comes from the repo's config, not the request: say where to fix it.
       const fromAppJson = reviewProvider !== undefined && error.message.includes(`"${reviewProvider}"`);
-      throw new BadRequestError(fromAppJson ? `${error.message} (reviewProvider "${reviewProvider}" is set in the project's .taskcell/app.json)` : error.message);
+      throw new BadRequestError(fromAppJson ? `${error.message} (reviewProvider "${reviewProvider}" is set in the project's ${basename(stateDir(params.repoPath))}/app.json)` : error.message);
     }
     throw error;
   }

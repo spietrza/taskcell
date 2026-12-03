@@ -57,8 +57,12 @@ export interface RunAppSettings {
   maxCostUsd?: number;
 }
 
-/** Normalise the run settings: `verifyCmd` / `reviewProvider` count when a non-blank string (trimmed); `budgetUsd` when finite and
- * > 0 — 0 is the editor's placeholder, so it falls back to the pipeline's default cap. */
+/** Hard ceiling for `budgetUsd` from a repo's app.json: a non-owner who can edit the file cannot raise the run budget past it. */
+export const MAX_RUN_BUDGET_USD = 25;
+
+/** Normalise the run settings: `verifyCmd` / `reviewProvider` count when a non-blank string (trimmed); `budgetUsd` when finite,
+ * > 0 and <= MAX_RUN_BUDGET_USD — 0 is the editor's placeholder and an over-the-ceiling value is rejected like any unusable one,
+ * so both fall back to the pipeline's default cap. */
 export function runAppSettings(cfg: AppConfig): RunAppSettings {
   const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
   const verifyCmd = text(cfg.verifyCmd);
@@ -67,7 +71,7 @@ export function runAppSettings(cfg: AppConfig): RunAppSettings {
   return {
     ...(verifyCmd !== undefined ? { verifyCmd } : {}),
     ...(reviewProvider !== undefined ? { reviewProvider } : {}),
-    ...(typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? { maxCostUsd: budget } : {}),
+    ...(typeof budget === 'number' && Number.isFinite(budget) && budget > 0 && budget <= MAX_RUN_BUDGET_USD ? { maxCostUsd: budget } : {}),
   };
 }
 
