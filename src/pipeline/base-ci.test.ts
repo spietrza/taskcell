@@ -85,11 +85,13 @@ describe('githubForgeCi', () => {
 describe('gitlabForgeCi', () => {
   const opts = { currentPipelineId: '' };
   const pl = (id: number, status: string, source = 'push'): { id: number; status: string; source: string } => ({ id, status, source });
-  /** Routes pipeline list pages and per-pipeline variables. */
-  const glabFor = (pages: unknown[][], vars: Record<number, string[]> = {}) =>
+  /** Routes pipeline list pages, per-pipeline variables and per-pipeline jobs. */
+  const glabFor = (pages: unknown[][], vars: Record<number, string[]> = {}, jobs: Record<number, string[]> = {}) =>
     vi.fn(async (args: string[]) => {
       const m = /pipelines\/(\d+)\/variables/.exec(args[1]!);
       if (m) return JSON.stringify((vars[Number(m[1])] ?? []).map((key) => ({ key })));
+      const j = /pipelines\/(\d+)\/jobs/.exec(args[1]!);
+      if (j) return JSON.stringify((jobs[Number(j[1])] ?? []).map((name) => ({ name })));
       const page = Number(/[&?]page=(\d+)/.exec(args[1]!)?.[1] ?? 1);
       return JSON.stringify(pages[page - 1] ?? []);
     });
@@ -102,6 +104,10 @@ describe('gitlabForgeCi', () => {
     const glab = glabFor([[pl(50, 'running'), pl(49, 'success', 'schedule'), pl(48, 'success', 'web'), pl(47, 'success')]],
       { 49: ['TASKCELL_SWEEP'], 48: ['TASKCELL_DOCTOR'] });
     expect(await gitlabForgeCi('g/p', glab, { currentPipelineId: '50' }).greenOn('abc')).toBe('GitLab pipeline 47 on abc');
+  });
+  it('a scheduled sweep (schedule variables not returned by the API) is recognised by its taskcell jobs', async () => {
+    const glab = glabFor([[pl(49, 'failed', 'schedule'), pl(47, 'success')]], {}, { 49: ['taskcell-implement', 'taskcell-review'] });
+    expect(await gitlabForgeCi('g/p', glab, opts).greenOn('abc')).toBe('GitLab pipeline 47 on abc');
   });
   it('a failed newer project nightly is not reported green from an older push success', async () => {
     const glab = glabFor([[pl(49, 'failed', 'schedule'), pl(47, 'success')]]);

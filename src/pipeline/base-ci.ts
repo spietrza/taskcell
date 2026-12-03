@@ -79,6 +79,8 @@ export interface GitlabPipeline { id?: number; status?: string; source?: string 
 const GITLAB_PAGE_SIZE = 100;
 const GITLAB_MAX_PAGES = 5;
 const TASKCELL_VARS = new Set(['TASKCELL_SWEEP', 'TASKCELL_DOCTOR']);
+/** Jobs of the CI template (templates/gitlab/taskcell.yml); they only run in Taskcell's own pipelines. */
+const TASKCELL_JOBS = new Set(['taskcell-doctor', 'taskcell-implement', 'taskcell-review']);
 
 /** GitLab: the newest pipeline for the SHA, ignoring the current one and Taskcell's own, has status `success`. */
 export function gitlabForgeCi(
@@ -92,17 +94,21 @@ export function gitlabForgeCi(
       try {
         const cancelSignal = AbortSignal.timeout(opts.timeoutMs ?? FORGE_TIMEOUT_MS);
         const base = `projects/${encodeProject(project)}/pipelines`;
+        const api = async <T>(path: string): Promise<T> => JSON.parse(await glab(['api', path], { cancelSignal })) as T;
         // Taskcell's sweep/doctor pipelines carry TASKCELL_SWEEP/TASKCELL_DOCTOR; a project's own
-        // schedule/api/web pipelines do not, so source alone cannot tell them apart.
+        // schedule/api/web pipelines do not, so source alone cannot tell them apart. The pipeline
+        // variables endpoint omits a schedule's variables, so a scheduled sweep is recognised by its
+        // taskcell-* jobs instead.
         const isTaskcell = async (p: GitlabPipeline): Promise<boolean> => {
           if (current !== undefined && current !== '' && String(p.id) === current) return true;
           if (p.source !== 'schedule' && p.source !== 'api' && p.source !== 'web') return false;
-          const vars = JSON.parse(await glab(['api', `${base}/${p.id}/variables`], { cancelSignal })) as { key?: string }[];
-          return vars.some((v) => TASKCELL_VARS.has(v.key ?? ''));
+          const vars = await api<{ key?: string }[]>(`${base}/${p.id}/variables`);
+          if (vars.some((v) => TASKCELL_VARS.has(v.key ?? ''))) return true;
+          const jobs = await api<{ name?: string }[]>(`${base}/${p.id}/jobs?per_page=${GITLAB_PAGE_SIZE}`);
+          return jobs.some((j) => TASKCELL_JOBS.has(j.name ?? ''));
         };
         for (let page = 1; page <= GITLAB_MAX_PAGES; page++) {
-          const out = await glab(['api', `${base}?sha=${sha}&order_by=id&sort=desc&per_page=${GITLAB_PAGE_SIZE}&page=${page}`], { cancelSignal });
-          const pipelines = JSON.parse(out) as GitlabPipeline[];
+          const pipelines = await api<GitlabPipeline[]>(`${base}?sha=${sha}&order_by=id&sort=desc&per_page=${GITLAB_PAGE_SIZE}&page=${page}`);
           for (const p of pipelines) {
             if (await isTaskcell(p)) continue;
             return p.status === 'success' ? `GitLab pipeline ${p.id} on ${sha}` : undefined;
