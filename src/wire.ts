@@ -428,6 +428,8 @@ export interface PausedState {
   until?: string;
   /** The label the retry re-applies. */
   trigger?: string;
+  /** The hub saw a path that retries it: the resume caller workflow on the default branch, the local hub worker, or a self-hosted watch worker. Absent/false ⇒ nothing will retry it on its own. */
+  autoRetry?: boolean;
 }
 
 /** The reviewer's persisted verdict: `changes` ⇔ the merge gate would request changes. */
