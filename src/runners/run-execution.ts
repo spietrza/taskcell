@@ -35,6 +35,7 @@ import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
+import { prNotesSection } from './pr-notes.js';
 import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
 import { roundUsd } from '../core/usd.js';
 import { deliverChange, conventionalPrTitle, scanOutgoingForSecrets } from './deliver-change.js';
@@ -689,6 +690,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const budgetBlock = budgetSpentBeforeReview
       ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the review: the reviewer did not run, so this draft has no review verdict.`
       : undefined;
+    const prNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+    if (prNotes?.withheld) console.error(`taskcell: <pr_notes> for ${task.id} withheld from the PR body — it matched the secret scan`);
     const delivery = await deliverChange(ctx, {
       taskId: task.id,
       // Default and white-label share the same type/scope logic as the PR title (conventionalPrTitle):
@@ -714,7 +717,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         body: ({ commitLeaks, facts: { configBlock } }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel
-            ? [baseBody, configBlock, prBodyGapBlock, authFallbackBlock, budgetBlock].filter(Boolean).join('\n\n')
+            ? [baseBody, configBlock, prBodyGapBlock, authFallbackBlock, budgetBlock, prNotes?.block].filter(Boolean).join('\n\n')
             : [
               configBlock,
               baseBody,
@@ -722,6 +725,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
               prBodyGapBlock,
               authFallbackBlock,
               budgetBlock,
+              prNotes?.block,
               verification !== undefined ? proofBlock(verification) : verifySkippedBlock(),
               visualProof !== undefined ? visualProofBlock(visualProof) : undefined,
               reviewerOutcome !== undefined ? reviewVerdictLine(reviewVerdictOf(reviewerOutcome.result.finalText)) : undefined,

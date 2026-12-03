@@ -57,7 +57,7 @@ interface Fakes {
 }
 
 /** `openPr`: deliver as a real new-pr target over a recording command runner (nothing is pushed), else a local branch. */
-function fakes(openPr = false): Fakes {
+function fakes(openPr = false, cli: 'gh' | 'glab' = 'gh'): Fakes {
   const targets: NewPrTarget[] = [];
   const prCreates: string[][] = [];
   const state: Fakes['state'] = { dirty: false, diff: '', execExit: 0, execExits: [] };
@@ -73,7 +73,7 @@ function fakes(openPr = false): Fakes {
     linkPr: vi.fn(async () => {}),
   };
   const runner = async (file: string, args: string[]): Promise<string> => {
-    if (file === 'gh' && args[0] === 'pr') {
+    if ((file === 'gh' && args[0] === 'pr') || (file === 'glab' && args[0] === 'mr')) {
       prCreates.push(args);
       return `${PR_URL}\n`;
     }
@@ -83,7 +83,7 @@ function fakes(openPr = false): Fakes {
     kind: 'gh',
     newPrTarget: (pr) => {
       targets.push(pr);
-      return openPr ? { kind: 'new-pr', ...pr, cli: 'gh', runner } : { kind: 'local-branch' };
+      return openPr ? { kind: 'new-pr', ...pr, cli, runner } : { kind: 'local-branch' };
     },
     publishVerdict: vi.fn(async () => {}),
     addFailureLabel: vi.fn(async () => {}),
@@ -761,5 +761,53 @@ describe('executeIssueRun: gate scope from the host diff', () => {
     } finally {
       await rm(join(worktree, 'apps'), { recursive: true, force: true });
     }
+  });
+});
+
+describe('executeIssueRun: <pr_notes>', () => {
+  const NOTES = '<pr_notes>Add this workflow by hand: `name: gate`</pr_notes>';
+  const implementerSays = (finalText: string) => scriptedAgent((input) => (input.prompt.includes('REVIEW') ? {} : { finalText: `${finalText} <promise>COMPLETE</promise>` })).agent;
+
+  it('puts the implementer notes in the PR body under the heading', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    await run(f, {}, [], { stages: STAGES, agent: implementerSays(NOTES) });
+    const body = bodyOf(f);
+    expect(body).toContain('## Notes from the run');
+    expect(body).toContain('name: gate');
+    expect(body).toContain(`Closes ${task.id}`);
+  });
+
+  it('reaches a GitLab MR description through mr create, quick actions defused', async () => {
+    const f = fakes(true, 'glab');
+    await dirtyTree(f);
+    await run(f, {}, [], { stages: STAGES, agent: implementerSays('<pr_notes>\n/merge\nname: gate\n</pr_notes>') });
+    const create = f.prCreates.find((a) => a[0] === 'mr' && a[1] === 'create');
+    const description = create?.[create.indexOf('--description') + 1] ?? '';
+    expect(description).toContain('## Notes from the run');
+    expect(description).toContain('name: gate');
+    expect(description).toContain('\\/merge');
+  });
+
+  it('also lands in a white-label body, without attribution', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    await run(f, { commitAuthor: { name: 'A', email: 'a@x' } }, [], { stages: STAGES, agent: implementerSays(NOTES) });
+    const body = bodyOf(f);
+    expect(body).toContain('## Notes from the run');
+    expect(body).not.toMatch(/Taskcell|Vanguard/);
+  });
+
+  it('withholds notes that trip the secret scan and says so', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const token = `ghp_${'a'.repeat(36)}`;
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await run(f, {}, [], { stages: STAGES, agent: implementerSays(`<pr_notes>${token}</pr_notes>`) });
+    const body = bodyOf(f);
+    expect(body).not.toContain(token);
+    expect(body).toContain('withheld');
+    expect(err.mock.calls.some((c) => String(c[0]).includes('<pr_notes>'))).toBe(true);
+    err.mockRestore();
   });
 });

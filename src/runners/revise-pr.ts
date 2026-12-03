@@ -46,6 +46,7 @@ import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
+import { extractPrNotesBlock, preservedBodyRest, prNotesSection, withPrNotes } from './pr-notes.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
@@ -754,6 +755,9 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // Every checklist item needs an answer from the agent; a missing one fails the revision rather than
       // reporting success. Only the implementer is given the checklist: a reviewer or simplifier line shaped
       // like an answer must not stand in for one. --out is a dry run and never posts.
+      // This round's `<pr_notes>`: replaces the notes section; without one the previous section stays.
+      const roundNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+      if (roundNotes?.withheld) log(`revise-pr ${id}: <pr_notes> withheld from the PR body — it matched the secret scan`);
       const answers = parseChecklistAnswers(
         outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
         checklist.length,
@@ -927,6 +931,11 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         if (checklist.length > 0) {
           return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
         }
+        // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
+        if (roundNotes !== undefined && deps.out === undefined) {
+          const updated = withPrNotes(pr.body, roundNotes.block);
+          if (updated !== pr.body) await forge.setBody(updated);
+        }
         log(`revise-pr ${id}: no changes — skipping push`);
         await stepSummary('no-changes');
         return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
@@ -965,13 +974,23 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // weakening the gate already flagged (the label survives; the human-readable evidence would not).
         // Same for the required-PR-body-item block: it is the only record of a hand-applied obligation,
         // and holds whatever a human pasted into it.
-        const newBody = [rederived, extractGateConfigBlock(pr.body), await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log)]
-          .filter((s): s is string => s !== undefined)
+        // The notes section is replaced by this round's `<pr_notes>`; without one the previous section stays.
+        const gateBlock = extractGateConfigBlock(pr.body);
+        const itemsBlock = extractPrBodyItemsBlock(pr.body);
+        const oldNotes = extractPrNotesBlock(pr.body);
+        // Everything else the body already carries (proof of work, verdict line, guided review, ...) stays as it was.
+        const rest = preservedBodyRest(pr.body, [gateBlock, itemsBlock, oldNotes]);
+        const newBody = [rederived, gateBlock, await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log), rest, roundNotes?.block ?? oldNotes]
+          .filter((s): s is string => s !== undefined && s !== '')
           .join('\n\n');
         if (newBody !== pr.body) {
           log(`revise-pr ${id}: body -> re-derived (${verificationFailed ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
           await forge.setBody(newBody);
         }
+      } else if (roundNotes !== undefined) {
+        // No issue reference to re-derive from: only the notes section changes, in place.
+        const updated = withPrNotes(pr.body, roundNotes.block);
+        if (updated !== pr.body) await forge.setBody(updated);
       }
 
       // Reply to and resolve each addressed thread (one reply per unique thread).

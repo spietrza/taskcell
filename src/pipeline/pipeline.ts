@@ -18,6 +18,7 @@ import type { AgentProvider } from '../agents/provider.js';
 import type { Complete } from '../evals/judges.js';
 import type { EvalVerdict } from '../evals/types.js';
 import type { RunEvent } from './events.js';
+import { PR_NOTES_INSTRUCTION } from '../runners/pr-notes.js';
 
 /** Single source of truth for all canonical pipeline stage names. String values are stable. */
 export const STAGE = {
@@ -655,7 +656,7 @@ export function fastStages(): PipelineStage[] {
     {
       name: STAGE.IMPLEMENTER,
       promptTemplate:
-        'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\nWhen done, write exactly <promise>COMPLETE</promise>.',
+        'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\n' + PR_NOTES_INSTRUCTION + '\n\nWhen done, write exactly <promise>COMPLETE</promise>.',
       effort: 'low',
       model: 'haiku',
       maxTurns: 12,
@@ -676,7 +677,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       promptTemplate:
         'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nContext from the ticket comments (includes any Taskcell Tech Spec):\n{{COMMENTS}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\n' +
         retrospectiveMemoryBlock() +
-        `\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\nWhen done, write exactly <promise>COMPLETE</promise>.`,
+        `\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\n${PR_NOTES_INSTRUCTION}\n\nWhen done, write exactly <promise>COMPLETE</promise>.`,
       maxTurns: 30,
       stageCostFraction: 0.6,
       stageCostFloorUsd: 0.25,
@@ -1045,7 +1046,7 @@ export function planImplementReviewStages(): PipelineStage[] {
       maxTurns: 30,
       resumePrevious: false,
       promptTemplate:
-        `Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\nWhen done, write <promise>COMPLETE</promise>.`,
+        `Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\n${PR_NOTES_INSTRUCTION}\n\nWhen done, write <promise>COMPLETE</promise>.`,
     },
     {
       name: STAGE.REVIEWER,
@@ -1176,7 +1177,7 @@ export function planImplementAdversaryStages(): PipelineStage[] {
       resumePrevious: false,
       systemPrompt,
       promptTemplate:
-        'Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n' + PR_NOTES_INSTRUCTION + '\n\nWhen done, write <promise>COMPLETE</promise>.',
     },
     {
       name: STAGE.ADVERSARY,
