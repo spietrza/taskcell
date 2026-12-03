@@ -47,6 +47,7 @@ describe('direct TASKCELL_* / VANGUARD_* environment access', () => {
     'hub/slack.ts: TASKCELL_SLACK_BOT_TOKEN', // new: no old name
     'hub/slack.ts: VANGUARD_SLACK_APP_TOKEN', // deleted only
     'hub/slack.ts: VANGUARD_SLACK_BOT_TOKEN', // deleted only, so a stray copy never reaches a child
+    'pipeline/base-ci.ts: TASKCELL_BASE_CI_CHECKS', // new: no old name
   ];
 
   it('happens only in env.ts and the listed places', () => {
