@@ -10,6 +10,7 @@ import {
   ciFailedMarker,
   ciWatchCapMarker,
   conflictMarker,
+  isBaseMergeAsk,
   revisionCapMarker,
   revisionMarker,
   hasRevisionMarker,
@@ -1546,10 +1547,37 @@ describe('buildRevisionChecklist — Markdown review', () => {
 describe('buildRevisionPrompt verify command', () => {
   const pr = { repoSlug: 'o/r', number: 1, headRefOid: 'sha', title: 't', diff: 'd' };
   it('contains the exact resolved command', () => {
-    expect(buildRevisionPrompt(pr, [], undefined, [], '', 'pnpm typecheck && pnpm test')).toContain('`pnpm typecheck && pnpm test`');
+    expect(buildRevisionPrompt(pr, [], undefined, [], '', 'pnpm typecheck && pnpm test')).toContain('\n```\npnpm typecheck && pnpm test\n```');
+  });
+  it('keeps redirections and backticks verbatim', () => {
+    const cmd = 'pnpm test 2>&1 < in.txt && echo `x`';
+    expect(buildRevisionPrompt(pr, [], undefined, [], '', cmd)).toContain(`\n\`\`\`\n${cmd}\n\`\`\`\n`);
   });
   it('has no run-tests instruction when no command resolved', () => {
     const prompt = buildRevisionPrompt(pr, []);
     expect(prompt).not.toMatch(/typecheck|run .*tests|After making changes, run/i);
+  });
+});
+
+describe('isBaseMergeAsk', () => {
+  const ask = (body: string, base?: string): boolean =>
+    isBaseMergeAsk({ source: 'comment', author: 'alice', authorAssociation: 'OWNER', body, createdAt: '' }, base);
+
+  it('accepts the CI watch base-conflict notice and plain merge/rebase asks', () => {
+    expect(ask(['## Conflicts with main on abc1234', '', 'This branch conflicts with main. Merge the base into it and resolve the conflicts.', '', conflictMarker('abc1234')].join('\n'))).toBe(true);
+    expect(ask('The branch conflicts with main. Rebase on main and resolve the conflicts.')).toBe(true);
+    expect(ask('Please merge `develop` and resolve the conflicts', 'develop')).toBe(true);
+    expect(ask('Resolve the merge conflicts.')).toBe(true);
+  });
+
+  it('rejects any code ask, even one that says "conflict"', () => {
+    expect(ask('This flag conflicts with `--verbose`, rename it.')).toBe(false);
+    expect(ask('The branch conflicts with main. Also rename the flag.')).toBe(false);
+    expect(ask('Resolve the conflict with main in a.ts')).toBe(false);
+    expect(ask('Merge `develop`.', 'main')).toBe(false);
+    expect(ask(conflictMarker('abc1234'))).toBe(false);
+    // Visible text between two hidden comments is a sentence, not a marker.
+    expect(ask('Resolve the merge conflicts. <!-- a --> and rename foo too <!-- b -->')).toBe(false);
+    expect(ask('')).toBe(false);
   });
 });
