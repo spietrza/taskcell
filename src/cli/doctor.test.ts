@@ -202,3 +202,31 @@ describe('doctorCommand --fix', () => {
     expect(calls.some((c) => c.includes('npm install'))).toBe(false);
   });
 });
+
+describe('doctorCommand ruleFiles', () => {
+  const base = { env: { TASKCELL_CLI_VERSION_CHECK: 'off', GH_TOKEN: 'gh', CLAUDE_CODE_OAUTH_TOKEN: 'token' }, nodeVersion: '24.11.1' };
+
+  async function logsFor(repoPath: string, config?: string): Promise<string[]> {
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = repoPath === '' ? await mkdtemp(join(tmpdir(), 'vg-doctor-')) : repoPath;
+    if (config !== undefined) {
+      await mkdir(join(dir, '.taskcell'), { recursive: true });
+      await writeFile(join(dir, '.taskcell', 'gate-config.json'), config);
+    }
+    const logs: string[] = [];
+    await doctorCommand({ ...cmd, repoPath: dir }, { ...base, run: runner, log: (l) => logs.push(l), cliVersions: async () => ({ enabled: false, clis: [] }) });
+    return logs;
+  }
+
+  it('warns when ruleFiles is unset', async () => {
+    expect((await logsFor('')).some((l) => l.includes('does not set "ruleFiles"'))).toBe(true);
+    expect((await logsFor('', '{"extraGlobs":[]}')).some((l) => l.includes('does not set "ruleFiles"'))).toBe(true);
+  });
+
+  it('stays quiet when ruleFiles is set', async () => {
+    expect((await logsFor('', '{"ruleFiles":"drop"}')).some((l) => l.includes('"ruleFiles"'))).toBe(false);
+    expect((await logsFor('', '{"ruleFiles":"disclose"}')).some((l) => l.includes('"ruleFiles"'))).toBe(false);
+  });
+});

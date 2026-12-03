@@ -33,6 +33,17 @@ export const STAGE = {
   TECH_SPEC: 'tech-spec',
 } as const;
 
+/**
+ * Stages that judge the implementer's change. Their agent reads instruction files from the base, never from
+ * the files the change under review may have edited (CLAUDE.md, AGENTS.md, .claude/, .cursor/).
+ */
+const REVIEW_TIER: ReadonlySet<string> = new Set([STAGE.REVIEWER, STAGE.ADVERSARY, STAGE.CONFORMANCE]);
+
+/** The trusted instruction ref for `stageName`: set for review-tier stages, else whatever the run context pins. */
+function instructionRefFor(ctx: RunContext, stageName: string): { instructionRef?: string } {
+  return REVIEW_TIER.has(stageName) ? { instructionRef: ctx.instructionRef ?? ctx.baseBranch } : {};
+}
+
 /** Stages whose flow-pinned model (opus) survives --provider-model: they plan/red-team, not implement. */
 const PLANNER_TIER: ReadonlySet<string> = new Set([STAGE.PLANNER, STAGE.ADVERSARY]);
 
@@ -422,6 +433,7 @@ export async function runBudgetedStages(
       ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
       ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
+      ...instructionRefFor(ctx, stage.name),
       ...(isFiniteCap ? { maxBudgetUsd: effectiveCap, stageCapUsd: effectiveCap } : {}),
       ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
       ...(isFiniteGlobal ? { remainingBudgetUsd: remainingGlobal } : {}),
@@ -645,7 +657,10 @@ export function fastStages(): PipelineStage[] {
   ];
 }
 
-/** Canonical Implementer -> Reviewer -> Simplifier stages (Merger is commitStage). */
+/**
+ * Canonical Implementer -> Simplifier -> Reviewer stages (Merger is commitStage). The simplifier runs
+ * first so the pre-review gate verifies the simplified tree and verify runs once when review changes nothing.
+ */
 export function implementReviewSimplifyStages(): PipelineStage[] {
   const systemPrompt = defaultSystemPrompt();
   const stages: PipelineStage[] = [
@@ -660,6 +675,17 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       stageCostFloorUsd: 0.25,
       timeoutMs: 25 * 60 * 1000,
       onStageBudgetExceeded: 'continue',
+    },
+    {
+      name: STAGE.SIMPLIFIER,
+      resumePrevious: false,
+      promptTemplate:
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{PREVIOUS_DIFF}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+      maxTurns: 20,
+      stageCostFraction: 0.15,
+      stageCostFloorUsd: 0.25,
+      timeoutMs: 15 * 60 * 1000,
+      onStageBudgetExceeded: 'skip',
     },
     {
       name: STAGE.REVIEWER,
@@ -681,17 +707,6 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       timeoutMs: 15 * 60 * 1000,
       onStageBudgetExceeded: 'continue',
     },
-    {
-      name: STAGE.SIMPLIFIER,
-      resumePrevious: false,
-      promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{PREVIOUS_DIFF}}\n\nWhen done, write <promise>COMPLETE</promise>.',
-      maxTurns: 20,
-      stageCostFraction: 0.15,
-      stageCostFloorUsd: 0.25,
-      timeoutMs: 15 * 60 * 1000,
-      onStageBudgetExceeded: 'skip',
-    },
   ];
   return stages.map((stage) => ({ systemPrompt, ...stage }));
 }
@@ -710,11 +725,7 @@ export function conformanceStage(): PipelineStage {
     promptTemplate: [
       'You are an independent conformance reviewer. Do not edit any files.',
       '',
-      'If the context below contains no <tech_spec> block, write exactly:',
-      'No spec, conformance skipped.',
-      'then <promise>COMPLETE</promise> and stop.',
-      '',
-      'Otherwise, compare the diff against the spec Acceptance Criteria. Flag exactly three classes of issues:',
+      'Compare the diff against the spec Acceptance Criteria. Flag exactly three classes of issues:',
       '1. Unmet or partially-met Acceptance Criteria',
       '2. Scope drift or scope creep (changes outside the spec)',
       '3. Silently dropped requirements',
@@ -773,6 +784,7 @@ export async function reviewFinalDiff(
     ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
     ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
     ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
+    ...instructionRefFor(ctx, stage.name),
     ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
   });

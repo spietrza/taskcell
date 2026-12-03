@@ -724,6 +724,70 @@ describe('runPreflight provider combo check', () => {
     expect(unreadable.checks.find((c) => c.name === 'pr-create setting')).toBeUndefined();
   });
 
+  describe('actions policy (pull_request_target on public repos)', () => {
+    const env = { GH_TOKEN: 'gh', CLAUDE_CODE_OAUTH_TOKEN: 'token' };
+    const policy = (over: object = {}): object => ({
+      state: 'active',
+      workflow_paths: ['.github/workflows/taskcell-pr-review.yml', 'pr-review.yml', 'taskcell-revise.yml', 'revise.yml', 'taskcell-lessons.yml'],
+      allowed_events: ['pull_request_target', 'workflow_dispatch', 'workflow_call'],
+      ...over,
+    });
+    const go = async (isPrivate: boolean, policies: object | 'unreadable', calls: string[] = []) => {
+      const base = makeRunner();
+      const run: PreflightRunner = async (cmd, args, opts) => {
+        if (cmd === 'gh' && args[0] === 'api') {
+          calls.push(String(args[1]));
+          if (args[1] === 'repos/owner/repo') return { stdout: JSON.stringify({ private: isPrivate }) };
+          if (args[1] === 'repos/owner/repo/actions/policies') {
+            if (policies === 'unreadable') throw new Error('HTTP 403');
+            return { stdout: JSON.stringify(policies) };
+          }
+          throw new Error('unreadable');
+        }
+        return base(cmd, args, opts);
+      };
+      const report = await runPreflight(githubDoctor(), { env, nodeVersion: '24.11.1', run });
+      return { check: report.checks.find((c) => c.name === 'actions policy'), report };
+    };
+    const warned = (c?: { ok: boolean; reason?: string }): boolean => c?.ok === true && c.reason?.startsWith('warning:') === true && c.reason.includes('actions/policies');
+
+    it('passes on a public repo with an active policy', async () => {
+      expect((await go(false, { policies: [policy()] })).check).toEqual({ name: 'actions policy', ok: true });
+    });
+    it('accepts a bare-array response and a policy covering only some callers', async () => {
+      expect((await go(false, [policy({ workflow_paths: ['revise.yml'] })])).check).toEqual({ name: 'actions policy', ok: true });
+    });
+    it('treats a policy without workflow_paths as covering every workflow, and honours the enabled fallback', async () => {
+      expect((await go(false, [{ enabled: true, allowed_events: ['pull_request_target'] }])).check?.reason).toBeUndefined();
+      expect(warned((await go(false, [{ enabled: false, allowed_events: ['pull_request_target'] }])).check)).toBe(true);
+    });
+    it('warns (does not fail doctor) on a public repo without a covering policy', async () => {
+      for (const policies of [
+        [],
+        [policy({ state: 'disabled' })],
+        [policy({ allowed_events: ['workflow_dispatch'] })],
+        [policy({ workflow_paths: ['taskcell-lessons.yml', 'other.yml'] })],
+      ]) {
+        const { check: c, report } = await go(false, { policies });
+        expect(warned(c)).toBe(true);
+        expect(report.ok).toBe(true);
+      }
+    });
+    it('skips a private repo without reading policies', async () => {
+      const calls: string[] = [];
+      const { check: c } = await go(true, [], calls);
+      expect(c?.ok).toBe(true);
+      expect(c?.reason).toContain('skipped');
+      expect(calls).not.toContain('repos/owner/repo/actions/policies');
+    });
+    it('skips when the policies endpoint is unreadable', async () => {
+      const { check: c, report } = await go(false, 'unreadable');
+      expect(c?.ok).toBe(true);
+      expect(c?.reason).toContain('skipped');
+      expect(report.ok).toBe(true);
+    });
+  });
+
   it.each([
     ['doctor', githubDoctor({ specOnly: true })],
     ['watch', githubWatch({ specLabel: 'ready for spec', agentLabel: 'ready for agent', needsInfoLabel: 'needs info', specOnly: true })],
@@ -843,5 +907,18 @@ describe('runPreflight with S6 custom providers', () => {
     });
     expect(report.ok).toBe(false);
     expect(report.checks.find((c) => c.name === 'provider combo')).toMatchObject({ ok: false });
+  });
+});
+
+describe('runPreflight approver checks', () => {
+  it('only doctor runs them, so an unreadable approver policy never stops watch', async () => {
+    const repoPath = await mkdtemp(join(tmpdir(), 'vg-pf-approver-'));
+    await mkdir(join(repoPath, '.github', 'workflows'), { recursive: true });
+    await writeFile(join(repoPath, '.github', 'workflows', 'taskcell-approver.yml'), 'name: x\n');
+    const opts = { env: { GH_TOKEN: 'gh', CLAUDE_CODE_OAUTH_TOKEN: 'token' }, nodeVersion: '24.11.1', run: makeRunner() };
+    const doctor = await runPreflight(githubDoctor({ repoPath }), opts);
+    expect(doctor.checks.find((c) => c.name === 'approver policy')).toMatchObject({ ok: false });
+    const watch = await runPreflight(githubWatch({ repoPath }), opts);
+    expect(watch.checks.some((c) => c.name.startsWith('approver'))).toBe(false);
   });
 });

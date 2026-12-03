@@ -1,4 +1,4 @@
-import { loadGateConfigExtraGlobs } from '../context/gate-config.js';
+import { loadGateConfigExtraGlobs, loadRuleFilesMode } from '../context/gate-config.js';
 import { clearStageMarker, writeStageMarker } from '../core/run-stage-marker.js';
 import { reviewVerdictLine, reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { trustedSpecText, isTrustedComment } from '../tasks/comment-trust.js';
@@ -13,6 +13,7 @@ import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import { recordCooldown, entryKey, cooldownUntil } from '../core/model-pool.js';
 import type { StagePick } from './model-pool-routing.js';
 import { decisionDiffScorer } from '../evals/decision-judge.js';
+import { SPEC_TAG } from '../tasks/triage.js';
 import { runStages, sandboxComplete, reviewFinalDiff, STAGE } from '../pipeline/pipeline.js';
 import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review-publish.js';
 import { stripReviewMarkers } from './review-prompt.js';
@@ -229,6 +230,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     },
     { skills },
   );
+  ctx.ruleFiles = await loadRuleFilesMode(deps.repoPath, baseBranch);
   let outcomes: StageOutcome[] = [];
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
   // On Actions each run leaves one block in the job's Summary tab, built from the same outcomes as
@@ -253,7 +255,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     if (labelModel !== undefined) {
       console.log(`taskcell: ${task.id} pins the implementer model to ${labelModel} via label (overrides --provider-model)`);
     }
-    const pipeline = planIssuePipeline(plan, agents);
+    const plannedPipeline = planIssuePipeline(plan, agents);
     const probe = await probePromise;
     if (probe !== undefined && deps.signal?.aborted !== true) {
       await persistDecisionProbe(deps.repoPath, runTaskId, probe).catch(() => undefined);
@@ -266,10 +268,19 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // a reviewer-less one (flow-b: adversary+repairer) it would run, cost money, and publish nothing.
     // Fail at assembly rather than surface nothing the user explicitly asked for. Giving conformance
     // its own standalone comment would need its own body format + dedupe marker; this error is that TODO.
-    if (pipeline.some((s) => s.name === STAGE.CONFORMANCE) && !pipeline.some((s) => s.name === STAGE.REVIEWER)) {
+    const hasConformance = plannedPipeline.some((s) => s.name === STAGE.CONFORMANCE);
+    if (hasConformance && !plannedPipeline.some((s) => s.name === STAGE.REVIEWER)) {
       throw new Error(
         `--conformance needs a flow with a reviewer stage (its verdict rides on the review comment); flow "${flow ?? 'default'}" has none`,
       );
+    }
+    // The host decides "is there a spec?": a trusted comment carrying the tag. Without one the agent
+    // session would only write "skipped", so drop the stage and say so here instead.
+    const conformanceSkipped = hasConformance && !specText.includes(`<${SPEC_TAG}`);
+    const pipeline = conformanceSkipped ? plannedPipeline.filter((s) => s.name !== STAGE.CONFORMANCE) : plannedPipeline;
+    if (conformanceSkipped) {
+      notes.push('conformance skipped: no spec');
+      console.log(`taskcell: ${task.id} conformance skipped: no spec`);
     }
     const imageDigest = await ctx.sandbox.imageDigest?.();
     const runMeta = {
@@ -350,7 +361,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const skipBaseline = deps.reuse === true || hasLabel(task.labels, BASE_RED_OK_LABEL);
     const resolvedBase = skipBaseline ? undefined : await resolveVerifyCommand(ctx.worktreePath, verifyOpts);
     const baselineCmd = resolvedBase !== undefined && SELF_INSTALLING_VERIFY_RE.test(resolvedBase) ? resolvedBase : undefined;
-    if (baselineCmd !== undefined) {
+    // Green forge CI on the base SHA stands in for the baseline run (a fresh runner never hits the SHA cache).
+    const forgeGreen = baselineCmd !== undefined ? await tracker.baseCi?.greenOn(ctx.startRef) : undefined;
+    if (forgeGreen !== undefined) {
+      console.log(`taskcell: ${task.id} baseline taken from ${forgeGreen}; skipping the baseline verify`);
+      notes.push(`baseline: taken from ${forgeGreen}`);
+    } else if (baselineCmd !== undefined) {
       const verifyCmd = baselineCmd;
       const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues());
       if (!baselineVerify.passed) {
@@ -530,7 +546,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         // No reviewer stage: nothing to run the gate ahead of, so it runs on the final tree.
         gatePassed = (await repairUntilGreen(ctx, { ...repairOpts(), gate })).passed;
       } else if (await ctx.wm.outgoingDiff(ctx.worktreePath) !== gatedTree) {
-        // Reviewer fixes or the simplifier changed files after the first pass: verify the final tree,
+        // Reviewer-driven repairs changed files after the first pass: verify the final tree,
         // so the proof stamped into the PR body is the one for what ships.
         const final = await repairUntilGreen(ctx, { ...repairOpts(gateIterations), gate });
         gatePassed = final.passed;

@@ -474,3 +474,36 @@ describe('exportWorkspace dropped CI config comparison', () => {
     }
   });
 });
+
+describe('exportWorkspace ruleFiles', () => {
+  const RULES = ['CLAUDE.md', 'docs/AGENTS.md', '.claude/settings.json', '.cursor/mcp.json', '.github/CODEOWNERS', '.taskcell/flows/x.json', '.vanguard/approver.json', '.taskcell/gate-config.json', '.husky/pre-commit'];
+  const files = { 'README.md': '# r\n', 'src/a.ts': 'x\n', ...Object.fromEntries(RULES.map((p) => [p, 'changed\n'])) };
+
+  const run = async (dropRuleFiles?: boolean): Promise<{ report: Awaited<ReturnType<typeof exportWorkspace>>; landed: string[] }> => {
+    const worktree = await mkdtemp(join(tmpdir(), 'vg-copyback-wt-'));
+    const staging = await mkdtemp(join(tmpdir(), 'vg-copyback-staging-'));
+    try {
+      await seedRepo(worktree);
+      const report = await exportWorkspace(fakeSandbox(files), '/workspace', staging, worktree, dropRuleFiles === undefined ? {} : { dropRuleFiles });
+      const landed: string[] = [];
+      for (const p of RULES) if (await stat(join(worktree, p)).then(() => true, () => false)) landed.push(p);
+      return { report, landed };
+    } finally {
+      await rm(worktree, { recursive: true, force: true });
+      await rm(staging, { recursive: true, force: true });
+    }
+  };
+
+  it('keeps every rule path by default', async () => {
+    const { report, landed } = await run();
+    expect(report.droppedRules).toEqual([]);
+    expect(landed).toEqual(RULES);
+  });
+
+  it('drops every rule path family under dropRuleFiles and reports them', async () => {
+    const { report, landed } = await run(true);
+    expect(landed).toEqual([]);
+    expect(report.droppedRules).toEqual(expect.arrayContaining(RULES));
+    expect(report.dropped).toEqual([]);
+  });
+});
