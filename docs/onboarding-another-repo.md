@@ -37,15 +37,17 @@ Things to know before copying:
 
 Each reusable workflow's job declares the permissions it needs, as a ceiling: it never gets more, and GitHub refuses to start it (`The nested job … is requesting …`) when the calling job grants less. Grant them on the calling job and keep the workflow-level block at `permissions: {}` — OpenSSF Scorecard (Token-Permissions) scores write permissions at workflow level as high risk. What each one needs:
 
-| Reusable workflow | `contents` | `pull-requests` | `issues` | `actions` |
-|---|---|---|---|---|
-| `implement.yml` | write | write | write | read (the `max-parallel` slot step) |
-| `doctor.yml` | read | read | write | — |
-| `pr-review.yml` | read | write | write | — |
-| `research.yml` | read | — | write | — |
-| `revise.yml` | write (pushes the revision commit) | write | write | — |
+| Reusable workflow | `contents` | `pull-requests` | `issues` | `actions` | `checks` |
+|---|---|---|---|---|---|
+| `implement.yml` | write | write | write | read (the `max-parallel` slot step) | read (the base-CI skip reads check runs on the base SHA) |
+| `doctor.yml` | read | read | write | — | — |
+| `pr-review.yml` | read | write | write | — | — |
+| `research.yml` | read | — | write | — | — |
+| `revise.yml` | write (pushes the revision commit) | write | write | — | — |
 
 **Required from 1.16.1:** an `implement` caller must grant `actions: read`, even without `max-parallel` — GitHub checks the declared permissions before the job starts, so a caller without it fails with `The nested job 'implement' is requesting 'actions: read', but is only allowed 'actions: none'`. Add it before moving to a `v1` that includes 1.16.1. Any other caller with a workflow-level block keeps working as long as it grants every scope above.
+
+**Required from 1.17.7:** an `implement` caller must also grant `checks: read`. Without it the run fails at startup with `The nested job 'implement' is requesting 'checks: read', but is only allowed 'checks: none'`. Add it before moving to a `v1` that includes 1.17.7.
 
 
 ### `.github/workflows/taskcell-implement.yml` — does the work

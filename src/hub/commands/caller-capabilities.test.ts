@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import type { CallerCapabilities } from '../../wire.js';
 import { saveTeams } from '../teams.js';
@@ -40,4 +41,10 @@ test('a hub admin may add a project (clone), a plain member may not', async () =
   expect(admin.canAddProject.allowed).toBe(true);
   const member = (await dispatchRpc(ctx, 'caller_capabilities', undefined, { user, owner: false })) as CallerCapabilities;
   expect(member.canAddProject).toMatchObject({ allowed: false, reason: expect.stringContaining('hub admin') });
+});
+
+test('caller_capabilities reports the hub release version (package.json)', async () => {
+  const { ctx } = await makeCtx(await tmpRepo());
+  const caps = (await dispatchRpc(ctx, 'caller_capabilities', undefined)) as CallerCapabilities;
+  expect(caps.hubVersion).toBe((JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }).version);
 });

@@ -6,7 +6,6 @@
 import { z } from 'zod';
 import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { MergeOnlyPayload } from '../core/comment-ledger.js';
-import { extractJson } from '../structured/extract.js';
 import { neutralizePromptTags } from '../context/escape.js';
 import { DIFF_GIT_HEADER_RE, extractReviewVerdict, RISK_RE, VERDICT_RE } from './review-prompt.js';
 
@@ -28,7 +27,7 @@ const NEW_BASES = ['changed-since-last-review', 'missed-blocking-class'] as cons
 const reReviewSchema = z.object({
   previous: z.array(
     z.object({
-      id: z.string(),
+      id: z.union([z.string(), z.number()]).transform(String),
       title: z.string(),
       blocking: z.boolean(),
       status: z.enum(PREVIOUS_STATUSES),
@@ -41,9 +40,9 @@ const reReviewSchema = z.object({
     z
       .object({
         title: z.string(),
-        file: z.string().optional(),
+        file: z.string().nullish().transform((f) => f ?? undefined),
         blocking: z.boolean(),
-        basis: z.enum(NEW_BASES).optional(),
+        basis: z.enum(NEW_BASES).nullish().transform((b) => b ?? undefined),
       })
       .refine((f) => !f.blocking || f.basis !== undefined, { message: 'a blocking new finding needs a basis' }),
   ),
@@ -93,7 +92,7 @@ function namesAnyOf(file: string | undefined, paths: readonly string[]): boolean
 export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; untrusted: string[] } {
   const rules = [
     `This is a RE-REVIEW: the PR was already reviewed at head ${ctx.previousSha.slice(0, 7)}. Reviews must converge, so:`,
-    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit a <rereview> JSON block at the start of a line, not inside a quote or code fence (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"changed-since-last-review"|"missed-blocking-class"}]}. List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
+    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"changed-since-last-review"|"missed-blocking-class"}]}. List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
     '- A finding the previous review rated non-blocking keeps that rating on code that did not change since. Never re-rate unchanged code.',
     '- A NEW blocking finding is allowed only for code changed since the last reviewed head (basis `changed-since-last-review`, `file` must be a file in the diff since that head), or for a blocking-class problem per the repository review guidelines that the previous review missed (basis `missed-blocking-class`). Anything else is non-blocking. The host downgrades a new blocking finding that does not meet this.',
     '- The verdict is BLOCKING only if at least one blocking finding is not resolved; the host recomputes it from the <rereview> block.',
@@ -112,7 +111,6 @@ export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; u
 /** Tags of the untrusted re-review blocks, for the input_handling note. */
 export const RE_REVIEW_UNTRUSTED_TAGS = '<previous_review>, <revision_summaries>, <diff_since_last_review>';
 
-const REREVIEW_OPEN_RE = /<rereview>/gi;
 export const REREVIEW_MALFORMED_NOTE = '_Re-review: the re-review block was missing, repeated or malformed, so previous findings were not tracked and the verdict above is the reviewer\'s own._';
 
 const cell = (s: string): string => s.replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ').trim();
@@ -182,6 +180,15 @@ const BLOCK_CLOSE_TAG = '</rereview>';
 const BLOCK_TAG_RE = /(?<!`)<rereview>/gi;
 const CONTENT_BOUNDARY_RE = /\n(?=(?:#{1,6}[ \t]+|[ \t]*(?:(?:[-*]|\d+[.)])[ \t]+)?\[(?:critical|high|medium|low)\](?:[ \t]|$)))/i;
 
+/** Where the balanced JSON object of a block starts and ends, if it opens with one. */
+function jsonSpan(block: string): { start: number; end: number } | undefined {
+  const open = BLOCK_OPEN_RE.exec(block);
+  if (open === null) return undefined;
+  const start = open[0].length - 1;
+  const end = balancedJsonEnd(block, start);
+  return end === undefined ? undefined : { start, end };
+}
+
 /**
  * Length of the block that `block` opens with. A JSON object that balances before the first closing tag ends the
  * block (with the closing tag or fence directly after it), so findings written before a late closing tag are kept.
@@ -190,15 +197,28 @@ const CONTENT_BOUNDARY_RE = /\n(?=(?:#{1,6}[ \t]+|[ \t]*(?:(?:[-*]|\d+[.)])[ \t]
  */
 function blockLength(block: string): number {
   const close = block.toLowerCase().indexOf(BLOCK_CLOSE_TAG);
-  const jsonPrefix = BLOCK_OPEN_RE.exec(block);
-  const jsonEnd = jsonPrefix === null ? undefined : balancedJsonEnd(block, jsonPrefix[0].length - 1);
-  if (jsonPrefix !== null && jsonEnd !== undefined && (close === -1 || jsonEnd <= close)) {
+  const json = jsonSpan(block);
+  if (json !== undefined && (close === -1 || json.end <= close)) {
     // No closing tag: a fenced block's closing fence goes with it, or it would open a code block over the findings.
-    const closing = BLOCK_CLOSE_RE.exec(block.slice(jsonEnd)) ?? (jsonPrefix[0].includes('```') ? /^[ \t\r\n]*```/.exec(block.slice(jsonEnd)) : null);
-    return jsonEnd + (closing?.[0].length ?? 0);
+    const rest = block.slice(json.end);
+    const closing = BLOCK_CLOSE_RE.exec(rest) ?? (block.slice(0, json.start).includes('```') ? /^[ \t\r\n]*```/.exec(rest) : null);
+    return json.end + (closing?.[0].length ?? 0);
   }
   if (close !== -1) return close + BLOCK_CLOSE_TAG.length;
   return CONTENT_BOUNDARY_RE.exec(block)?.index ?? block.length;
+}
+
+/**
+ * The JSON of a block at its fixed position. The closing tag is optional (the host strips an unclosed block just the
+ * same, and the prompt used not to ask for one), as is a code fence inside the tag.
+ */
+function parseBlock(block: string): z.infer<typeof reReviewSchema> | undefined {
+  const json = jsonSpan(block);
+  if (json === undefined) return undefined;
+  // A closing tag later than the JSON means findings sit inside the block: that stays malformed (verdict as stated).
+  if (block.toLowerCase().includes(BLOCK_CLOSE_TAG) && !BLOCK_CLOSE_RE.test(block.slice(json.end))) return undefined;
+  const result = reReviewSchema.safeParse(JSON.parse(block.slice(json.start, json.end)));
+  return result.success ? result.data : undefined;
 }
 
 /** Remove every <rereview> block, wherever it sits: none may reach the posted comment. A tag named in inline code stays. */
@@ -252,7 +272,7 @@ export function applyReReviewRules(
   let parsed: z.infer<typeof reReviewSchema> | undefined;
   try {
     const block = headerBlock(text);
-    if (block !== undefined && (text.match(REREVIEW_OPEN_RE) ?? []).length === 1) parsed = extractJson(block, 'rereview', reReviewSchema);
+    if (block !== undefined && (text.match(BLOCK_TAG_RE) ?? []).length === 1) parsed = parseBlock(block);
   } catch {
     parsed = undefined;
   }

@@ -39,21 +39,15 @@ const PROMISE_RE = /<promise>\s*COMPLETE\s*<\/promise>/gi;
 const CONFORMANCE_INCOMPLETE_NOTICE =
   '⚠️ Conformance pass did not complete (large diff / turn budget) — treat as unverified.';
 
-/** Sentinel the conformance stage emits when the task has no <tech_spec> to check against. */
-const CONFORMANCE_SKIP_SENTINEL = 'No spec, conformance skipped.';
-
 /**
- * Build the body of the ## Conformance comment section for a conformance outcome, or undefined to
- * suppress the section entirely. Incomplete → unverified notice; the no-spec skip sentinel →
- * suppressed (a near-empty section is just noise); otherwise the structured <findings> block
- * rendered as a bullet list, falling back to the cleaned prose when no findings are present.
+ * Build the body of the ## Conformance comment section for a conformance outcome. Incomplete → unverified notice; otherwise the structured
+ * <findings> block rendered as a bullet list, falling back to the cleaned prose when no findings are present.
  */
-export function renderConformanceSection(result: RunResult): string | undefined {
+export function renderConformanceSection(result: RunResult): string {
   if (result.completed === false) return CONFORMANCE_INCOMPLETE_NOTICE;
   // The section lands in the bot's review note, so a marker quoted from the diff must not survive:
   // strip the prose, and the rendered findings too, since parsed evidence can put one on its own line.
   const cleaned = stripReviewMarkers(result.finalText.replace(PROMISE_RE, '')).trim();
-  if (cleaned === CONFORMANCE_SKIP_SENTINEL) return undefined;
   try {
     const { findings } = extractFindings(cleaned);
     if (findings.length > 0) {
@@ -88,10 +82,7 @@ export async function publishReviewVerdict(input: PublishReviewVerdictInput): Pr
 
   const conformanceResult = input.conformanceOutcome?.result;
   if (conformanceResult !== undefined) {
-    const section = renderConformanceSection(conformanceResult);
-    if (section !== undefined) {
-      commentBody = `${commentBody}\n\n## Conformance\n\n${section}`;
-    }
+    commentBody = `${commentBody}\n\n## Conformance\n\n${renderConformanceSection(conformanceResult)}`;
   }
 
   // Gate on blocking findings in the reviewer verdict or a completed conformance pass (incomplete is
