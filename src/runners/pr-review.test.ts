@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { MAX_INLINE_DIFF_CHARS } from '../context/diff-summary.js';
 import { describe, it, expect, vi } from 'vitest';
 import { postPullRequestReview, soleReviewRunStampSha } from './pr-review.js';
@@ -126,6 +127,51 @@ function makeGh(diff = 'diff'): { calls: string[][]; gh: GhRunner } {
   };
   return { calls, gh };
 }
+
+describe('re-review on a factory PR (host retrieval -> prompt -> reply)', () => {
+  // The previous review is the verbatim factory review posted on PR #1154 (bold-numbered findings, no `[high]` tags).
+  const previous = readFileSync(new URL('./fixtures/review-1154.md', import.meta.url), 'utf8');
+  const gh: GhRunner = async (args) => {
+    if (args[0] === 'pr' && args[1] === 'view') {
+      return ghPrView({
+        body: '',
+        headRefName: 'taskcell/issue-1131',
+        headRefOid: 'e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3',
+        reviews: [{ body: previous, author: { login: 'github-actions' }, submittedAt: '2025-11-21T10:00:00Z', state: 'COMMENTED' }],
+      });
+    }
+    if ((args[0] === 'pr' && args[1] === 'diff') || args[0] === 'api') return 'diff --git a/src/cli/preflight.ts b/src/cli/preflight.ts\n+x\n';
+    if (args[0] === 'pr' && args[1] === 'review') return '';
+    throw new Error(`unexpected gh call: ${args.join(' ')}`);
+  };
+
+  it('embeds the previous review in the prompt and tracks its numbered findings from a fenced, unclosed reply block', async () => {
+    const prompts: string[] = [];
+    // A reply to that review in the shapes the base rejected as malformed: its numbered findings reused as numeric
+    // ids, a fenced block with no closing tag, and null file/basis on a non-blocking new finding.
+    const block = {
+      previous: [
+        { id: 1, title: 'watch refuses a --fallback-provider list', blocking: true, status: 'resolved', evidence: 'collectProviders splits the list' },
+        { id: 2, title: 'skip out-of-quota entries only partly implemented', blocking: true, status: 'not resolved', evidence: 'still one fallback per run' },
+        { id: 3, title: 'healthy entries get cooled with no failure', blocking: true, status: 'resolved', evidence: 'finally compares the stage provider' },
+      ],
+      new: [{ title: 'n', file: null, blocking: false, basis: null }],
+    };
+    const reviewer = vi.fn(async (pr: PullRequestForReview) => {
+      prompts.push(buildPullRequestReviewPrompt(pr));
+      return { text: `Verdict: BLOCKING\nRisk: medium — x\n<rereview>\n\`\`\`json\n${JSON.stringify(block)}\n\`\`\`\n\n## Blocking\n\n**2. Only one fallback per run**\n- x\n<promise>COMPLETE</promise>`, completed: true };
+    });
+
+    const result = await reviewPullRequest('1154', { repoSlug: 'o/r', gh, reviewer });
+
+    expect(prompts[0]).toContain('<previous_review>');
+    expect(prompts[0]).toContain('**1. `watch` refuses a `--fallback-provider` list');
+    expect(prompts[0]).toContain('</rereview>');
+    expect(result.commentBody).toContain('| 2: skip out-of-quota entries only partly implemented (blocking) | not resolved |');
+    expect(result.commentBody).toContain('Verdict: BLOCKING');
+    expect(result.commentBody).not.toContain(REREVIEW_MALFORMED_NOTE);
+  });
+});
 
 describe('reviewPullRequest', () => {
   it('completed first attempt posts as a normal review', async () => {
