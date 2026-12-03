@@ -2,7 +2,6 @@
 // Minimal fetch-based stand-in for the `linear` CLI (replaces @schpet/linear-cli, whose npm-shrinkwrap
 // pins vulnerable axios & co.). No dependencies. Covers what Taskcell and the sandbox skills need:
 //   linear --version
-//   linear auth token
 //   linear issue view <ID> [--json] [--no-comments]
 //   linear issue update <ID> --state <name>
 //   linear issue comment add <ID> --body <text>
@@ -47,8 +46,6 @@ const [cmd, sub, ...rest] = process.argv.slice(2);
 
 if (cmd === '--version' || cmd === '-V') {
   console.log(VERSION);
-} else if (cmd === 'auth' && sub === 'token') {
-  console.log(token());
 } else if (cmd === 'issue' && sub === 'view') {
   const id = rest.find((a) => !a.startsWith('--'));
   if (id === undefined) fail('issue view needs an issue id');
