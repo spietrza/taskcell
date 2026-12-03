@@ -29,6 +29,7 @@ import {
   techSpecStage,
   retrospectiveMemoryBlock,
   assembleReviewPipeline,
+  conformanceStage,
   resolveRouting,
   STAGE,
   MAX_RATE_LIMIT_WAIT_MS,
@@ -1265,6 +1266,13 @@ describe('assembleReviewPipeline', () => {
       'conformance',
     ]);
     expect(result.find((s) => s.name === 'conformance')?.copyBack).toBe(false);
+  });
+
+  it('omits conformance, including a flow-supplied one, when hasSpec is false', () => {
+    const withCustom = [...base, conformanceStage()];
+    expect(assembleReviewPipeline(withCustom, { agent }, { hasSpec: false }).map((s) => s.name)).not.toContain('conformance');
+    expect(assembleReviewPipeline(base, { agent }, { conformance: true, hasSpec: false }).map((s) => s.name)).not.toContain('conformance');
+    expect(assembleReviewPipeline(withCustom, { agent }, { hasSpec: true }).map((s) => s.name)).toContain('conformance');
   });
 
   it('keeps conformance after reviewer when simplifier is disabled and applies its model override', () => {

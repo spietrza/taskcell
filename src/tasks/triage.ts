@@ -92,7 +92,12 @@ export function hasRealAcceptanceCriteria(text: string): boolean {
  * @returns `true` when the body contains the Taskcell `<tech_spec` marker; `false` otherwise.
  */
 export function isTaskcellSpec(comment: TaskComment): boolean {
-  return comment.body.includes(`<${SPEC_TAG}`);
+  return hasSpecTag(comment.body);
+}
+
+/** True when `text` contains the `<tech_spec` opening tag (a single comment body or joined trusted text). */
+export function hasSpecTag(text: string): boolean {
+  return text.includes(`<${SPEC_TAG}`);
 }
 
 /**
