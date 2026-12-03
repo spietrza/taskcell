@@ -26,6 +26,7 @@ const lesson = (rule: string, paths: string[] = [], ts = '2026-11-12T10:00:00.00
   why: 'why',
   evidence: 'https://github.com/o/r/pull/1',
   paths,
+  violations: 1,
   repo: 'o/r',
   prNumber: 1,
   timestamp: ts,
@@ -108,6 +109,28 @@ describe('selection by files and cap ordering', () => {
     expect(capLessons(selectLessons([broad, exact], '', ['src/wire.ts']), 100).map((l) => l.rule)).toEqual(['exact']);
   });
 
+  it('counts distinct PRs, not records, and merges differently phrased rules', () => {
+    const line = (rule: string, pr: number, ts: string): string => JSON.stringify({ ...lesson(rule), violations: undefined, prNumber: pr, timestamp: ts });
+    // two records from the same PR are still one PR
+    const samePr = parseLessons([line('Pin it', 1, '2026-11-12T10:00:00.000Z'), line('Pin it', 1, '2026-11-12T11:00:00.000Z')].join('\n'));
+    expect(samePr).toHaveLength(1);
+    expect(samePr[0]!.violations).toBe(0);
+    expect(selectLessons(samePr, '')).toEqual([]);
+    const twice = parseLessons([line('Pin it', 1, '2026-11-12T10:00:00.000Z'), line('Pin it', 2, '2026-11-13T10:00:00.000Z')].join('\n'));
+    expect(twice).toHaveLength(1);
+    expect(twice[0]!.prNumber).toBe(2);
+    expect(selectLessons(twice, '').map((l) => l.rule)).toEqual(['Pin it']);
+    // the same pattern in other words on another PR is a repeat; an unrelated rule is not
+    const similar = parseLessons(
+      [
+        line('Always pin the action versions in the workflow', 1, '2026-11-12T10:00:00.000Z'),
+        line('Pin action versions in the workflow, always', 2, '2026-11-13T10:00:00.000Z'),
+        line('Regenerate the mirrored wire copy', 3, '2026-11-14T10:00:00.000Z'),
+      ].join('\n'),
+    );
+    expect(similar).toHaveLength(2);
+    expect(selectLessons(similar, '').map((l) => l.rule)).toEqual(['Pin action versions in the workflow, always']);
+  });
   it('cuts repo-wide lessons first under the cap', () => {
     const ranked = selectLessons([lesson('repo-wide'), wire], '', ['src/wire.ts']).map((l) => l.rule);
     expect(ranked).toEqual(['wire', 'repo-wide']);
@@ -159,6 +182,9 @@ describe('metrics-branch round trip', () => {
     const docs = lesson('Update docs/cli.md with every new flag', ['docs/**']);
     expect((await appendLessonRecords(repo, [core, docs])).pushed).toBe(2);
     expect((await appendLessonRecords(repo, [core])).pushed).toBe(0);
+    // one PR: stored, not injected; a second PR repeating the rule makes it live
+    expect((await loadLessonsForTask(repo, 'Bug in src/core/state-path.ts')).ids).toEqual([]);
+    expect((await appendLessonRecords(repo, [{ ...core, prNumber: 2 }, { ...docs, prNumber: 2 }])).pushed).toBe(2);
     expect(await readLessons(repo)).toHaveLength(2);
 
     const memory = await loadRetrospectiveMemory(repo, { taskText: 'Bug in src/core/state-path.ts' });
@@ -173,7 +199,7 @@ describe('metrics-branch round trip', () => {
 
   it('injects a lesson by planned file and reports the injected ids', async () => {
     const wire = lesson('Regenerate the mirrored wire copy', ['src/wire.ts']);
-    await appendLessonRecords(repo, [wire]);
+    await appendLessonRecords(repo, [wire, { ...wire, prNumber: 2 }]);
     let ids: string[] = [];
     const memory = await loadRetrospectiveMemory(repo, { taskText: 'Rename the label', files: ['src/wire.ts'], onLessons: (got) => (ids = got) });
     expect(memory).toContain('Regenerate the mirrored wire copy');

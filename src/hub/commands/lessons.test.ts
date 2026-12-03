@@ -6,8 +6,13 @@ const append = vi.hoisted(() => vi.fn(async () => ({ branch: 'vanguard-metrics',
 vi.mock('../../core/metrics-branch.js', async (orig) => ({ ...(await orig<typeof import('../../core/metrics-branch.js')>()), readBranchFile: async () => file.text }));
 vi.mock('../../core/lessons.js', async (orig) => ({ ...(await orig<typeof import('../../core/lessons.js')>()), appendLessonRecords: append }));
 
+// Two PRs per rule: a lesson is only live once a second PR repeats it.
 const lesson = (id: string, paths: string[], timestamp: string): string =>
-  JSON.stringify({ kind: 'lesson', id, rule: `rule ${id}`, why: 'because', evidence: `https://github.com/o/r/pull/${id}`, paths, repo: 'o/r', prNumber: 1, timestamp });
+  [1, 2]
+    .map((prNumber) =>
+      JSON.stringify({ kind: 'lesson', id, rule: `rule number ${id}${id}${id}`, why: 'because', evidence: `https://github.com/o/r/pull/${prNumber}`, paths, repo: 'o/r', prNumber, timestamp }),
+    )
+    .join('\n');
 
 test('list_lessons returns live lessons newest first, without dismissed ones, and narrows by task text', async () => {
   const repo = await tmpGitRepo('https://github.com/allowed/repo.git');

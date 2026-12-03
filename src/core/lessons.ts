@@ -31,7 +31,10 @@ export interface Lesson {
   /** Path globs the lesson applies to; empty = repo-wide. */
   paths: string[];
   stage?: LessonStage;
-  /** How many later PRs repeated the mistake (default 0): ranks lessons when more match than fit. */
+  /**
+   * How many later PRs repeated the mistake (default 0): derived on read as distinct PRs carrying this
+   * rule minus one. A lesson is injected only at `>= 1` (see `MIN_LESSON_PRS`); it also ranks lessons when more match than fit.
+   */
   violations?: number;
   repo: string;
   prNumber: number;
@@ -43,6 +46,12 @@ export interface LessonDismissal {
   id: string;
   timestamp: string;
 }
+
+/** A lesson is injected only once its rule has been seen on at least this many distinct PRs. */
+export const MIN_LESSON_PRS = 2;
+
+/** Rules whose word sets overlap at least this much (Jaccard) count as the same pattern. */
+const RULE_SIMILARITY = 0.6;
 
 const RULE_MAX = 240;
 const WHY_MAX = 240;
@@ -125,13 +134,37 @@ function asLesson(r: Record<string, unknown>): Lesson | undefined {
   };
 }
 
-/** Live lessons from `lessons.jsonl` text: malformed lines dropped, dismissed ids removed, newest first. */
+const ruleWords = (rule: string): Set<string> => new Set(rule.toLowerCase().match(/[a-z0-9_./-]{3,}/g) ?? []);
+
+/** Same pattern, phrased differently: the rules' word sets overlap (Jaccard) by at least `RULE_SIMILARITY`. */
+function similarRules(a: string, b: string): boolean {
+  const wa = ruleWords(a);
+  const wb = ruleWords(b);
+  const shared = [...wa].filter((w) => wb.has(w)).length;
+  const union = wa.size + wb.size - shared;
+  return union > 0 && shared / union >= RULE_SIMILARITY;
+}
+
+/**
+ * Live lessons from `lessons.jsonl` text: malformed lines dropped, dismissed ids removed, records with the
+ * same id or a similar rule (word overlap) merged into the newest one with `violations` = distinct PRs - 1, newest first.
+ */
 export function parseLessons(text: string): Lesson[] {
   const records = parseJsonlLines(text);
   const dismissed = new Set(records.filter((r) => r.kind === 'dismiss' && typeof r.id === 'string').map((r) => r.id as string));
-  return records
-    .map(asLesson)
-    .filter((l): l is Lesson => l !== undefined && !dismissed.has(l.id))
+  const clusters: { newest: Lesson; prs: Set<string> }[] = [];
+  for (const l of records.map(asLesson)) {
+    if (l === undefined || dismissed.has(l.id)) continue;
+    const prKey = `${l.repo}#${l.prNumber}`;
+    const cur = clusters.find((c) => c.newest.id === l.id || similarRules(c.newest.rule, l.rule));
+    if (cur === undefined) clusters.push({ newest: l, prs: new Set([prKey]) });
+    else {
+      cur.prs.add(prKey);
+      if (l.timestamp.localeCompare(cur.newest.timestamp) > 0) cur.newest = l;
+    }
+  }
+  return clusters
+    .map(({ newest, prs }) => ({ ...newest, violations: prs.size - 1 }))
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
 
@@ -149,6 +182,7 @@ const globSpecificity = (glob: string): number => glob.replace(/[*?[\]{}!,]/g, '
  * or a directory prefix of one (`src/core/**` for `src/core/x.ts`). Ranked for the cap: the most specific
  * matching glob first, then the most violated (`violations` on the stored lesson), then the newest.
  * A repo-wide lesson has specificity 0, so it is the first to be cut when the cap bites.
+ * Lessons seen on fewer than `MIN_LESSON_PRS` distinct PRs are stored but not selected.
  */
 export function selectLessons(lessons: readonly Lesson[], taskText: string, files: readonly string[] = []): Lesson[] {
   const paths = [...mentionedPaths(taskText), ...files];
@@ -157,6 +191,7 @@ export function selectLessons(lessons: readonly Lesson[], taskText: string, file
       ? 0
       : Math.max(-1, ...l.paths.filter((glob) => paths.some((p) => matchGlob(glob, p) || matchGlob(glob, `${p}/x`))).map(globSpecificity));
   return lessons
+    .filter((l) => (l.violations ?? 0) >= MIN_LESSON_PRS - 1)
     .map((l) => ({ l, s: score(l) }))
     .filter(({ s }) => s >= 0)
     .sort((a, b) => b.s - a.s || (b.l.violations ?? 0) - (a.l.violations ?? 0) || b.l.timestamp.localeCompare(a.l.timestamp))
@@ -188,9 +223,9 @@ export function renderLessons(lessons: readonly Lesson[], maxBytes: number = DEF
 }
 
 const lessonKey = (r: Record<string, unknown>): string | undefined =>
-  typeof r.id !== 'string' ? undefined : r.kind === 'lesson' ? `lesson:${r.id}` : r.kind === 'dismiss' ? `dismiss:${r.id}` : undefined;
+  typeof r.id !== 'string' ? undefined : r.kind === 'lesson' ? `lesson:${r.id}:${String(r.repo)}#${String(r.prNumber)}` : r.kind === 'dismiss' ? `dismiss:${r.id}` : undefined;
 
-/** Append lessons/dismissals to the metrics branch; a rule already stored (same id) is skipped. */
+/** Append lessons/dismissals to the metrics branch; a rule already stored for the same PR is skipped (the same rule from another PR is kept: it is what counts repeats). */
 export async function appendLessonRecords(
   repoPath: string,
   records: ReadonlyArray<Lesson | LessonDismissal>,
