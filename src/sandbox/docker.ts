@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile, rm, mkdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { SandboxError } from '../core/errors.js';
 import { ownerLabelArgs, resolveSandboxProfile } from './limits.js';
@@ -118,12 +119,12 @@ export function resolveSandboxImageVia(run: DockerRunner, cwd: string, env: Node
 
 /** Install the pinned claude CLI into an existing sandbox image, in place; see `refreshSandboxNpmCli`. */
 export async function refreshSandboxClaudeCli(opts: SandboxRefreshOptions): Promise<string> {
-  return refreshSandboxNpmCli({ ...opts, pkg: '@anthropic-ai/claude-code', version: SANDBOX_CLAUDE_VERSION });
+  return refreshSandboxNpmCli({ ...opts, pkg: '@anthropic-ai/claude-code', dir: 'claude', version: SANDBOX_CLAUDE_VERSION });
 }
 
 /** Same in-place refresh for the pinned codex CLI. */
 export async function refreshSandboxCodexCli(opts: SandboxRefreshOptions): Promise<string> {
-  return refreshSandboxNpmCli({ ...opts, pkg: '@openai/codex', version: SANDBOX_CODEX_VERSION });
+  return refreshSandboxNpmCli({ ...opts, pkg: '@openai/codex', dir: 'codex', version: SANDBOX_CODEX_VERSION });
 }
 
 interface SandboxRefreshOptions {
@@ -140,7 +141,7 @@ interface SandboxRefreshOptions {
  * original USER/WorkingDir are read first and restored, or the image would silently start running as
  * root and the CLI would then refuse to launch at all.
  */
-async function refreshSandboxNpmCli(opts: SandboxRefreshOptions & { pkg: string; version: string }): Promise<string> {
+async function refreshSandboxNpmCli(opts: SandboxRefreshOptions & { pkg: string; dir: string; version: string }): Promise<string> {
   const run = opts.run ?? defaultDockerRunner;
   const { cwd } = opts;
   // Resolve through the same fallback as a sandbox start: `doctor --fix` is what both the preflight
@@ -166,8 +167,16 @@ async function refreshSandboxNpmCli(opts: SandboxRefreshOptions & { pkg: string;
 
   await run('docker', ['rm', '-f', helper], { cwd }).catch(() => undefined);
   try {
-    // --force: an image built with `npm ci` has this CLI's bin symlinked into /usr/local/bin, which npm would not overwrite.
-    await run('docker', ['run', '--name', helper, '-u', '0', image, 'npm', 'install', '-g', '--force', `${opts.pkg}@${opts.version}`], { cwd });
+    // Same install as the image build: `npm ci` from the committed docker/cli/<dir> lockfile, so transitive
+    // dependencies are hash-checked rather than floating. `ln -sf` re-points the bins npm would not overwrite.
+    const cliDir = `/opt/cli/${opts.dir}`;
+    // Staged under /tmp and moved in by the script: a custom image may have no /opt/cli, and `docker cp` needs the destination's parent.
+    const staged = `/tmp/vg-cli-${opts.dir}`;
+    const script = `mkdir -p /opt/cli && rm -rf ${cliDir} && mv ${staged} ${cliDir} && npm ci --prefix ${cliDir} && ln -sf ${cliDir}/node_modules/.bin/* /usr/local/bin/`;
+    await run('docker', ['create', '--name', helper, '-u', '0', image, 'sh', '-c', script], { cwd });
+    const lockDir = fileURLToPath(new URL(`../../docker/cli/${opts.dir}/`, import.meta.url));
+    await run('docker', ['cp', `${lockDir}.`, `${helper}:${staged}`], { cwd });
+    await run('docker', ['start', '-a', helper], { cwd });
     const changes = [
       ...(user !== '' ? ['--change', `USER ${user}`] : []),
       ...(workdir !== '' ? ['--change', `WORKDIR ${workdir}`] : []),

@@ -7,22 +7,22 @@ FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9
 
 # docker CLI (control sibling sandboxes), git, gh (GitHub source + PRs), glab (GitLab source + MRs).
 # glab: same pinned release and checksums as docker/hub.Dockerfile.
+ARG GH_VERSION=2.106.0
+ARG GH_SHA256_AMD64=d76d387b8fe7619b9b7bfdf40883fa2b38f6e80cf773a3f4b1fcd5e8070ab346
+ARG GH_SHA256_ARM64=8951c515bd53f48b5b98803441d88673651beac96cebbc07a04c3311867148e5
 ARG GLAB_VERSION=1.50.0
 ARG GLAB_SHA256_AMD64=15bd7b19ea416091dae4adc6578ef39df88020044136c0de23fc2315d3b0e9ee
 ARG GLAB_SHA256_ARM64=0caa82900bb0719a6dfe8f40a4060a02b68ed88ba689e7b0a4c811f91ed16f5a
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates curl gnupg xz-utils docker.io \
- && install -m 0755 -d /etc/apt/keyrings \
- && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
- && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
- && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
- && apt-get update && apt-get install -y --no-install-recommends gh \
  && arch="$(dpkg --print-architecture)" \
- && case "$arch" in amd64) glab_sha="$GLAB_SHA256_AMD64" ;; arm64) glab_sha="$GLAB_SHA256_ARM64" ;; *) echo "unsupported architecture: $arch" >&2; exit 1 ;; esac \
+ && case "$arch" in amd64) gh_sha="$GH_SHA256_AMD64"; glab_sha="$GLAB_SHA256_AMD64" ;; arm64) gh_sha="$GH_SHA256_ARM64"; glab_sha="$GLAB_SHA256_ARM64" ;; *) echo "unsupported architecture: $arch" >&2; exit 1 ;; esac \
+ && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.deb" -o /tmp/gh.deb \
+ && echo "$gh_sha  /tmp/gh.deb" | sha256sum -c - \
  && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${arch}.deb" -o /tmp/glab.deb \
  && echo "$glab_sha  /tmp/glab.deb" | sha256sum -c - \
- && dpkg -i /tmp/glab.deb \
- && rm /tmp/glab.deb \
+ && dpkg -i /tmp/gh.deb && dpkg -i /tmp/glab.deb \
+ && rm /tmp/gh.deb /tmp/glab.deb \
  && rm -rf /var/lib/apt/lists/*
 
 # The same committed manifests + lockfiles as docker/Dockerfile (hash-checked by `npm ci`), so the pins
