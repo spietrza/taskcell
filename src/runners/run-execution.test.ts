@@ -33,6 +33,9 @@ beforeAll(async () => {
   repo = await mkdtemp(join(tmpdir(), 'run-exec-repo-'));
   worktree = await mkdtemp(join(tmpdir(), 'run-exec-wt-'));
   execFileSync('git', ['init', '-q'], { cwd: worktree });
+  // The review stages read instruction files from the base branch, so it must resolve.
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
 });
 afterAll(async () => {
   await rm(repo, { recursive: true, force: true });
@@ -199,6 +202,15 @@ describe('executeIssueRun', () => {
     const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
     expect(result).toEqual({ task, baseRed: true });
     expect(f.tracker.signalBaseRed).toHaveBeenCalledTimes(1);
+  });
+
+  it('green forge CI on the base SHA skips the baseline verify', async () => {
+    const f = fakes();
+    f.state.execExit = 1;
+    f.tracker.baseCi = { greenOn: vi.fn(async (sha: string) => `GitHub checks on ${sha}`) };
+    const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
+    expect(result.baseRed).toBeUndefined();
+    expect(f.tracker.signalBaseRed).not.toHaveBeenCalled();
   });
 
   it('a red base on a white-label run is not signalled on the issue', async () => {
@@ -584,5 +596,32 @@ describe('stagePicks: the entries a limit moved the stage past', () => {
     const out = stagePicks([{ name: 'implementer', result: res, providerName: 'cursor' }, { name: 'reviewer', result: res, providerName: 'codex' }], picks, 'cursor');
     expect(out.implementer).toEqual({ provider: 'cursor', pick: 'skip-limit', skipped });
     expect(out.reviewer).toEqual({ provider: 'codex', pick: 'config' });
+  });
+});
+
+describe('executeIssueRun: conformance needs a trusted spec', () => {
+  const isConformance = (i: AgentRunInput): boolean => i.prompt.includes('independent conformance reviewer');
+  const withComments = (f: Fakes, comments: Task['comments']): void => {
+    f.tracker.prepare = vi.fn(async () => ({ task: { ...task, comments } }));
+  };
+
+  it('with --conformance and no trusted spec, no conformance agent runs and the skip is noted', async () => {
+    const f = fakes(true);
+    withComments(f, [{ author: 'mallory', authorAssociation: 'NONE', body: '<tech_spec>x</tech_spec>' }]);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    const log = vi.mocked(console.log);
+    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    expect(calls.some(isConformance)).toBe(false);
+    expect(log.mock.calls.some(([m]) => String(m).includes('conformance skipped: no spec'))).toBe(true);
+  });
+
+  it('with a trusted spec, the conformance stage runs', async () => {
+    const f = fakes(true);
+    withComments(f, [{ author: 'owner', authorAssociation: 'OWNER', body: '<tech_spec>x</tech_spec>' }]);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    expect(calls.some(isConformance)).toBe(true);
   });
 });
