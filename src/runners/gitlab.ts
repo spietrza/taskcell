@@ -101,10 +101,7 @@ export async function publishGitlabVerdict(project: string, input: PublishVerdic
 
   const conformanceResult = input.conformanceOutcome?.result;
   if (conformanceResult !== undefined) {
-    const section = renderConformanceSection(conformanceResult);
-    if (section !== undefined) {
-      commentBody = `${commentBody}\n\n## Conformance\n\n${section}`;
-    }
+    commentBody = `${commentBody}\n\n## Conformance\n\n${renderConformanceSection(conformanceResult)}`;
   }
 
   // Gate degrades to a plain note on GitLab — no --request-changes equivalent.
