@@ -123,6 +123,32 @@ test('Tests in a live run: running once Code is done, passed with its time once 
   expect(withGateSteps(st, { ...proof, passed: false }, undefined, 7000)[1]).toMatchObject({ phase: 'failed', note: 'Failed' });
 });
 
+test('Tests sit between the simplifier and the reviewer (implementer, simplifier, gate, reviewer)', () => {
+  const idx: Record<string, number> = { implementer: 0, simplifier: 1, reviewer: 2 };
+  const t = (n: string, s: string, e?: string): LoggedEvent[] => [
+    ev(`2026-11-16T10:00:${s}.000Z`, { type: 'stage-start', name: n, index: idx[n]!, of: 3 }),
+    ...(e ? [ev(`2026-11-16T10:00:${e}.000Z`, { type: 'stage-end', name: n, index: idx[n]!, of: 3, outcome: 'completed' })] : []),
+  ];
+  const newStart = ev('2026-11-16T10:00:00.000Z', { type: 'run-start', taskId: 'gh-r-3', stages: ['implementer', 'simplifier', 'reviewer'] });
+  const names = (x: ReturnType<typeof withPendingGateSteps>): string[] => x.map((s) => `${s.name}:${s.phase}`);
+  // Simplifier still running: Tests stay pending, not running.
+  const simplifying = foldRunEvents([newStart, ...t('implementer', '05', '35'), ...t('simplifier', '36')]);
+  expect(names(withPendingGateSteps(simplifying.stages))).toEqual(['implementer:done', 'simplifier:running', 'tests:pending', 'reviewer:pending', 'pr:pending']);
+  // Simplifier done: the gate runs from the simplifier's end.
+  const gating = foldRunEvents([newStart, ...t('implementer', '05', '35'), ...t('simplifier', '36', '40')]);
+  expect(withPendingGateSteps(gating.stages)[2]).toEqual({ name: 'tests', label: 'Gates', phase: 'running', startedAt: Date.parse('2026-11-16T10:00:40.000Z') });
+  // Reviewer started: the gate time is the gap after the simplifier.
+  const reviewing = foldRunEvents([newStart, ...t('implementer', '05', '35'), ...t('simplifier', '36', '40'), ...t('reviewer', '47')]);
+  expect(gateMs(reviewing.stages)).toBe(7000);
+  expect(names(withPendingGateSteps(reviewing.stages))).toEqual(['implementer:done', 'simplifier:done', 'tests:done', 'reviewer:running', 'pr:pending']);
+  // Finished run records: Tests go before the reviewer.
+  const rec = (stage: string) => ({ record: { taskId: 't', completed: true, exitReason: 'x', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: '', timestamp: 't', stage } });
+  const proof = { command: 'pnpm test', exitCode: 0, passed: true, sha256: 'x', outputTail: '' };
+  const done = withGateSteps(stagesFromRecords([rec('implementer'), rec('simplifier'), rec('reviewer')]), proof, undefined, 7000);
+  expect(done.map((s) => s.name)).toEqual(['implementer', 'simplifier', 'tests', 'reviewer']);
+  expect(done[2]).toMatchObject({ phase: 'done', ms: 7000 });
+});
+
 test('the flow the run-start event names is read, and absent when it names none', () => {
   expect(foldRunEvents([ev('2026-11-16T10:00:00.000Z', { type: 'run-start', taskId: 't', flow: 'plan', stages: ['implement'] })]).flow).toBe('plan');
   expect(foldRunEvents([start]).flow).toBeUndefined();

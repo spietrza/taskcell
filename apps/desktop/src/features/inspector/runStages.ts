@@ -102,31 +102,41 @@ export function foldRunEvents(events: LoggedEvent[]): RunTimeline {
 }
 
 /**
- * How long the tests ran, from the event log: the gate runs between the last implementing stage's end and the
- * reviewer's start (the pipeline's gateBeforeReview). Undefined without a reviewer or before it started.
+ * Where the gate sits: right before the reviewer (the pipeline's gateBeforeReview), whichever stage precedes it
+ * (the simplifier, else the implementer); without a reviewer, after the last implementing stage. -1 when neither.
  */
-export function gateMs(stages: PaneStage[]): number | undefined {
+function gateIndex(stages: PaneStage[]): number {
+  const rev = stages.findIndex((s) => s.name === 'reviewer');
+  if (rev > 0) return rev;
   const at = stages.map((s) => /implement/i.test(s.name)).lastIndexOf(true);
-  const impl = stages[at];
-  const next = stages[at + 1];
-  if (at < 0 || impl?.endedAt === undefined || next?.name !== 'reviewer' || next.startedAt === undefined) return undefined;
-  return Math.max(0, next.startedAt - impl.endedAt);
+  return at < 0 ? -1 : at + 1;
 }
 
 /**
- * A live run's Tests and PR cards (Tests after the last implementing stage, PR last). No event marks the gate,
- * so Tests runs once the implementing stage is done and has passed once the reviewer started (it runs only on a green gate).
+ * How long the tests ran, from the event log: the gate runs between the end of the stage before the reviewer and
+ * the reviewer's start. Undefined without a reviewer or before it started.
+ */
+export function gateMs(stages: PaneStage[]): number | undefined {
+  const next = stages[gateIndex(stages)];
+  const prev = stages[gateIndex(stages) - 1];
+  if (next?.name !== 'reviewer' || prev?.endedAt === undefined || next.startedAt === undefined) return undefined;
+  return Math.max(0, next.startedAt - prev.endedAt);
+}
+
+/**
+ * A live run's Tests and PR cards (Tests before the reviewer, else after the implementing stage; PR last). No event
+ * marks the gate, so Tests runs once the stage before it is done and has passed once the reviewer started (it runs only on a green gate).
  */
 export function withPendingGateSteps(stages: PaneStage[]): PaneStage[] {
   const out = [...stages];
-  const at = out.map((s) => /implement/i.test(s.name)).lastIndexOf(true);
-  const impl = out[at];
+  const at = gateIndex(out);
+  const prev = out[at - 1];
   const ms = gateMs(stages);
   const tests: PaneStage =
     ms !== undefined ? { name: 'tests', label: 'Gates', phase: 'done', ms }
-    : impl?.phase === 'done' && impl.endedAt !== undefined && (out[at + 1] === undefined || out[at + 1]!.phase === 'pending') ? { name: 'tests', label: 'Gates', phase: 'running', startedAt: impl.endedAt }
+    : prev?.phase === 'done' && prev.endedAt !== undefined && (out[at] === undefined || out[at]!.phase === 'pending') ? { name: 'tests', label: 'Gates', phase: 'running', startedAt: prev.endedAt }
     : { name: 'tests', label: 'Gates', phase: 'pending' };
-  out.splice(at < 0 ? out.length : at + 1, 0, tests);
+  out.splice(at < 0 ? out.length : at, 0, tests);
   out.push({ name: 'pr', label: 'PR', phase: 'pending' });
   return out;
 }
@@ -137,15 +147,15 @@ export function stagesFromRecords(stages: StageDetail[]): PaneStage[] {
 }
 
 /**
- * The gate steps the records show: Tests (the verify gate's proof of work) right after the last implementing
- * stage (else at the end), then PR when the run opened one. A step whose record is absent is left out. A gate
+ * The gate steps the records show: Tests (the verify gate's proof of work) right before the reviewer
+ * (else after the last implementing stage, else at the end), then PR when the run opened one. A step whose record is absent is left out. A gate
  * has no record of its own: a passed one shows the time the event log gives it (`testsMs`), else its outcome.
  */
 export function withGateSteps(stages: PaneStage[], proof: Proof | undefined, prUrl: string | undefined, testsMs?: number): PaneStage[] {
   const out = [...stages];
   if (proof) {
-    const at = out.map((s) => /implement/i.test(s.name)).lastIndexOf(true);
-    out.splice(at < 0 ? out.length : at + 1, 0, { name: 'tests', label: 'Gates', phase: proof.passed ? 'done' : 'failed', ...(proof.passed && testsMs !== undefined ? { ms: testsMs } : { note: proof.passed ? 'Passed' : 'Failed' }) });
+    const at = gateIndex(out);
+    out.splice(at < 0 ? out.length : at, 0, { name: 'tests', label: 'Gates', phase: proof.passed ? 'done' : 'failed', ...(proof.passed && testsMs !== undefined ? { ms: testsMs } : { note: proof.passed ? 'Passed' : 'Failed' }) });
   }
   if (prUrl !== undefined) {
     const n = /(\d+)\/?$/.exec(prUrl)?.[1];
