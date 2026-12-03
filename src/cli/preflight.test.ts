@@ -450,7 +450,7 @@ describe('runPreflight', () => {
     const report = await runPreflight(linearDoctor, { env: { CLAUDE_CODE_OAUTH_TOKEN: 'token', LINEAR_API_KEY: 'lin', GH_TOKEN: 'gh' }, nodeVersion: '24.11.1', run });
     const cli = report.checks.find((c) => c.name === 'sandbox linear cli');
     expect(cli?.ok).toBe(false);
-    expect(cli?.reason).toContain('LINEAR_RETRY=1');
+    expect(cli?.reason).toContain('./docker/build.sh');
 
     const github = await runPreflight(githubDoctor(), { env: { GH_TOKEN: 'gh', CLAUDE_CODE_OAUTH_TOKEN: 'token' }, nodeVersion: '24.11.1', run });
     expect(github.checks.find((c) => c.name === 'sandbox linear cli')).toBeUndefined();
