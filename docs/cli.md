@@ -295,6 +295,8 @@ In a custom image, put tool paths in `ENV PATH` or `/etc/profile.d/`, not in `~/
 
 Two cost dimensions: **GitHub Actions minutes** (only when you run via Actions) and **model usage**.
 
+**Public repos:** GitHub blocks `pull_request_target` unless an Actions policy allows it; `taskcell doctor` warns when none does ([setup](onboarding-another-repo.md#public-repositories-allow-pull_request_target-one-time)).
+
 **GitHub Actions minutes.** A run builds Taskcell + the sandbox image, then runs the pipeline — about **15-20 minutes per run** on `ubuntu-latest`.
 - **Public repos: unlimited.** GitHub bills no Actions minutes for public repositories, so the Actions path has no minute ceiling there.
 - **Private repos: 2000 min/month** on the Free plan (then paid). At ~15-20 min/run that is roughly **100-130 runs/month**.
