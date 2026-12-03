@@ -399,6 +399,22 @@ export function planRevision(input: RevisionPlanInput): RevisionPlan {
 }
 
 /**
+ * A revise round runs the simplifier only when its diff changes more than this many lines (added +
+ * removed); smaller rounds (CI fixes, conflict resolutions, nits) skip it.
+ */
+export const REVISE_SIMPLIFY_MIN_DIFF_LINES = 50;
+
+/** Added + removed lines of a unified diff. */
+function changedLineCount(diff: string): number {
+  return diff.split('\n').filter((l) => (l[0] === '+' || l[0] === '-') && !l.startsWith('+++') && !l.startsWith('---')).length;
+}
+
+/** `skipStage` for a revise round: the simplifier is skipped when the round's diff is at or below the threshold. */
+export function skipSmallReviseSimplify(stage: PipelineStage, previousDiff: string): boolean {
+  return stage.name === STAGE.SIMPLIFIER && changedLineCount(previousDiff) <= REVISE_SIMPLIFY_MIN_DIFF_LINES;
+}
+
+/**
  * The revision's stages: implement → simplify → review, with the review on its own provider, the
  * effective model and the review model applied, and the fallbacks wired.
  */

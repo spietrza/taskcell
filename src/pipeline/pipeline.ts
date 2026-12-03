@@ -202,6 +202,8 @@ export interface RunStagesOptions {
    * gate's repairs changed the tree. Never called when the pipeline has no reviewer stage.
    */
   gateBeforeReview?: (outcomes: StageOutcome[]) => Promise<{ pass: boolean; diff?: string }>;
+  /** Decides, from the diff the previous stages left, that a stage does not run at all (no outcome is recorded for it). */
+  skipStage?: (stage: PipelineStage, previousDiff: string) => boolean;
   /**
    * True when a provider limit on this provider should leave the stage instead of moving to its fallback: the run's
    * credential rotation has another account of that provider with quota, and accounts are exhausted before the fallback.
@@ -336,6 +338,7 @@ export async function runBudgetedStages(
     if (spentUsd >= maxCostUsd) {
       return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
     }
+    if (opts.skipStage?.(stage, previousDiff) === true) continue;
     if (stage.name === STAGE.REVIEWER && !gated && opts.gateBeforeReview !== undefined) {
       gated = true;
       const gate = await opts.gateBeforeReview(outcomes);
