@@ -58,6 +58,7 @@ export function githubForgeCi(
       try {
         // One timeout signal for both calls (it kills a hung `gh` child), so the whole lookup is bounded.
         const cancelSignal = AbortSignal.timeout(opts.timeoutMs ?? FORGE_TIMEOUT_MS);
+        // Needs checks:read on the token; without it the call fails and the baseline verify runs.
         const checks = await gh([
           'api', `repos/${repoSlug}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--jq', '.check_runs[]',
         ], undefined, { cancelSignal });
