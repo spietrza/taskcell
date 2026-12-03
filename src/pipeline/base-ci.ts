@@ -78,6 +78,7 @@ export interface GitlabPipeline { id?: number; status?: string; source?: string 
 
 const GITLAB_PAGE_SIZE = 100;
 const GITLAB_MAX_PAGES = 5;
+const GITLAB_MAX_JOB_PAGES = 100;
 const TASKCELL_VARS = new Set(['TASKCELL_SWEEP', 'TASKCELL_DOCTOR']);
 /** Jobs of the CI template (templates/gitlab/taskcell.yml); they only run in Taskcell's own pipelines. */
 const TASKCELL_JOBS = new Set(['taskcell-doctor', 'taskcell-implement', 'taskcell-review']);
@@ -104,8 +105,15 @@ export function gitlabForgeCi(
           if (p.source !== 'schedule' && p.source !== 'api' && p.source !== 'web') return false;
           const vars = await api<{ key?: string }[]>(`${base}/${p.id}/variables`);
           if (vars.some((v) => TASKCELL_VARS.has(v.key ?? ''))) return true;
-          const jobs = await api<{ name?: string }[]>(`${base}/${p.id}/jobs?per_page=${GITLAB_PAGE_SIZE}`);
-          return jobs.some((j) => TASKCELL_JOBS.has(j.name ?? ''));
+          // Page through every job (like pipelineJobs in src/hub/enable-factory-gitlab.ts): the taskcell-*
+          // jobs may sit beyond page 1 of a large pipeline.
+          for (let page = 1; page <= GITLAB_MAX_JOB_PAGES; page++) {
+            const jobs = await api<{ name?: string }[]>(`${base}/${p.id}/jobs?per_page=${GITLAB_PAGE_SIZE}&page=${page}`);
+            if (jobs.some((j) => TASKCELL_JOBS.has(j.name ?? ''))) return true;
+            if (jobs.length < GITLAB_PAGE_SIZE) return false;
+          }
+          // Too many jobs to read them all: not known, so run the baseline.
+          throw new Error('pipeline job list too long');
         };
         for (let page = 1; page <= GITLAB_MAX_PAGES; page++) {
           const pipelines = await api<GitlabPipeline[]>(`${base}?sha=${sha}&order_by=id&sort=desc&per_page=${GITLAB_PAGE_SIZE}&page=${page}`);

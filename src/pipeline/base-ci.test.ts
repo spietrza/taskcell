@@ -90,9 +90,9 @@ describe('gitlabForgeCi', () => {
     vi.fn(async (args: string[]) => {
       const m = /pipelines\/(\d+)\/variables/.exec(args[1]!);
       if (m) return JSON.stringify((vars[Number(m[1])] ?? []).map((key) => ({ key })));
-      const j = /pipelines\/(\d+)\/jobs/.exec(args[1]!);
-      if (j) return JSON.stringify((jobs[Number(j[1])] ?? []).map((name) => ({ name })));
       const page = Number(/[&?]page=(\d+)/.exec(args[1]!)?.[1] ?? 1);
+      const j = /pipelines\/(\d+)\/jobs/.exec(args[1]!);
+      if (j) return JSON.stringify((jobs[Number(j[1])] ?? []).slice((page - 1) * 100, page * 100).map((name) => ({ name })));
       return JSON.stringify(pages[page - 1] ?? []);
     });
   it('green: newest real pipeline success', async () => {
@@ -108,6 +108,12 @@ describe('gitlabForgeCi', () => {
   it('a scheduled sweep (schedule variables not returned by the API) is recognised by its taskcell jobs', async () => {
     const glab = glabFor([[pl(49, 'failed', 'schedule'), pl(47, 'success')]], {}, { 49: ['taskcell-implement', 'taskcell-review'] });
     expect(await gitlabForgeCi('g/p', glab, opts).greenOn('abc')).toBe('GitLab pipeline 47 on abc');
+  });
+  it('a scheduled sweep whose taskcell job is beyond the first page of jobs is still recognised', async () => {
+    const many = [...Array.from({ length: 250 }, (_, i) => `build-${i}`), 'taskcell-implement'];
+    const glab = glabFor([[pl(49, 'success', 'schedule'), pl(47, 'failed')]], {}, { 49: many });
+    expect(await gitlabForgeCi('g/p', glab, opts).greenOn('abc')).toBeUndefined();
+    expect(glab.mock.calls.some((c) => c[0][1]!.includes('pipelines/49/jobs?per_page=100&page=3'))).toBe(true);
   });
   it('a failed newer project nightly is not reported green from an older push success', async () => {
     const glab = glabFor([[pl(49, 'failed', 'schedule'), pl(47, 'success')]]);
