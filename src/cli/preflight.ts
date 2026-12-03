@@ -11,6 +11,7 @@ import { labelForms } from '../core/labels.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
 import { approverDoctorChecks } from '../approver/doctor.js';
 import { CliUsageError } from '../core/errors.js';
+import { appBotLogin, readEnv } from '../core/env.js';
 import type { Command } from './args.js';
 
 type WatchCommand = Extract<Command, { kind: 'watch' }>;
@@ -283,7 +284,7 @@ const normActor = (a: string): string => a.toLowerCase().replace(/^app\//, '');
  * revise runs end in startup_failure. Advisory: a missing policy or actor is a warning (the check stays ok, so it never fails doctor — it may live at org level, which this endpoint does not show). Best-effort: a private repo, or a token that
  * cannot read the repo or its policies (or returns something unrecognisable), is skipped with a note rather than failed.
  */
-async function actionsPolicyOk(run: PreflightRunner, cwd: string, repoSlug: string): Promise<PreflightCheck | undefined> {
+async function actionsPolicyOk(run: PreflightRunner, cwd: string, repoSlug: string, env: NodeJS.ProcessEnv): Promise<PreflightCheck | undefined> {
   const name = 'actions policy';
   const repo = await runOk(run, cwd, 'gh', ['api', `repos/${repoSlug}`]);
   if (!repo.ok) return undefined; // cannot read the repo: no check rather than a false failure
@@ -315,10 +316,12 @@ async function actionsPolicyOk(run: PreflightRunner, cwd: string, repoSlug: stri
   const covering = (ws: string[]): ActionsPolicy[] => usable.filter((p) => p.paths.length === 0 || p.paths.some((g) => ws.some((w) => pathCovers(g, w))));
   if (!requirements.every((ws) => covering(ws).length > 0)) return { ...check(name, true), warn: policyFix(repoSlug) };
 
-  // Actors: a restricting policy must list the factory bot (its PRs run as `<app>[bot]`) and the maintainer.
-  const bot = 'taskcell[bot]';
+  // Actors: a restricting policy must list the factory App's bot (its PRs run as `<slug>[bot]`, slug from TASKCELL_APP_SLUG;
+  // without an App the factory's GITHUB_TOKEN events start no workflow) and the maintainer.
+  const bot = appBotLogin(readEnv('TASKCELL_APP_SLUG', env));
   const login = await runOk(run, cwd, 'gh', ['api', 'user', '--jq', '.login']);
-  const wanted = [bot, ...(login.ok && login.stdout.trim() !== '' ? [login.stdout.trim()] : [])];
+  const maintainer = login.ok ? login.stdout.trim() : '';
+  const wanted = [bot, maintainer].filter((a): a is string => a !== undefined && a !== '');
   const missing = wanted.filter((actor) => !requirements.every((ws) => covering(ws).some((p) => p.actors.length === 0 || p.actors.some((a) => normActor(a) === normActor(actor)))));
   return missing.length === 0
     ? check(name, true)
@@ -552,7 +555,7 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
         if (prCreate !== undefined) checks.push(prCreate);
         // Policy and approver readiness are advisory for the loop: only `doctor` runs them, so a problem never stops `watch`.
         if (cmd.kind === 'doctor') {
-          const policy = specOnly ? undefined : await actionsPolicyOk(run, cmd.repoPath, repoSlug);
+          const policy = specOnly ? undefined : await actionsPolicyOk(run, cmd.repoPath, repoSlug, env);
           if (policy !== undefined) checks.push(policy);
           checks.push(...(await approverDoctorChecks(run, cmd.repoPath, repoSlug)));
         }

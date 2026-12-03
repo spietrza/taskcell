@@ -732,7 +732,7 @@ describe('runPreflight provider combo check', () => {
       allowed_events: ['pull_request_target', 'workflow_dispatch', 'workflow_call'],
       ...over,
     });
-    const go = async (isPrivate: boolean, policies: unknown, calls: string[] = [], repoPath = '/repo') => {
+    const go = async (isPrivate: boolean, policies: unknown, calls: string[] = [], repoPath = '/repo', extraEnv: Record<string, string> = {}) => {
       const base = makeRunner();
       const run: PreflightRunner = async (cmd, args, opts) => {
         if (cmd === 'gh' && args[0] === 'api') {
@@ -747,7 +747,7 @@ describe('runPreflight provider combo check', () => {
         }
         return base(cmd, args, opts);
       };
-      const report = await runPreflight(githubDoctor({ repoPath }), { env, nodeVersion: '24.11.1', run });
+      const report = await runPreflight(githubDoctor({ repoPath }), { env: { ...env, ...extraEnv }, nodeVersion: '24.11.1', run });
       return { check: report.checks.find((c) => c.name === 'actions policy'), report };
     };
     const warned = (c?: { ok: boolean; warn?: string }): boolean => c?.ok === true && c.warn?.includes('actions/policies') === true;
@@ -794,11 +794,19 @@ describe('runPreflight provider combo check', () => {
       }
       expect(warned((await go(false, [policy({ workflow_paths: undefined, workflow_path: { include: ['other-*.yml'] } })], [], repo)).check)).toBe(true);
     });
-    it('warns when allowed_actors omits the factory bot or the maintainer', async () => {
-      expect((await go(false, [policy({ allowed_actors: ['maintainer', 'taskcell[bot]'] })])).check?.warn).toBeUndefined();
-      for (const allowed_actors of [['maintainer', 'someone-app[bot]'], ['taskcell[bot]'], ['Maintainer', 'TASKCELL[bot]']]) {
-        const c = (await go(false, [policy({ allowed_actors })])).check;
+    it('warns when allowed_actors omits the factory App bot (from TASKCELL_APP_SLUG) or the maintainer', async () => {
+      const app = { TASKCELL_APP_SLUG: 'my-app' };
+      expect((await go(false, [policy({ allowed_actors: ['maintainer', 'my-app[bot]'] })], [], '/repo', app)).check?.warn).toBeUndefined();
+      for (const allowed_actors of [['maintainer', 'someone-app[bot]'], ['my-app[bot]'], ['maintainer', 'taskcell[bot]'], ['Maintainer', 'MY-APP[bot]']]) {
+        const c = (await go(false, [policy({ allowed_actors })], [], '/repo', app)).check;
         expect(c?.warn?.includes('allowed_actors') ?? false).toBe(allowed_actors[0] !== 'Maintainer');
+      }
+      expect((await go(false, [policy({ allowed_actors: ['maintainer', 'someone-app[bot]'] })], [], '/repo', app)).check?.warn).toContain('my-app[bot]');
+    });
+    it('requires only the maintainer when no valid App slug is configured', async () => {
+      for (const extra of [{}, { TASKCELL_APP_SLUG: 'Bad_Slug' }]) {
+        expect((await go(false, [policy({ allowed_actors: ['maintainer'] })], [], '/repo', extra)).check?.warn).toBeUndefined();
+        expect((await go(false, [policy({ allowed_actors: ['someone'] })], [], '/repo', extra)).check?.warn).toContain('without maintainer:');
       }
     });
     it('treats null optional fields as unset', async () => {
