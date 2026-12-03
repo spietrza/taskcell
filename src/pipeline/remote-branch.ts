@@ -164,6 +164,11 @@ export function droppedRulePathsNote(paths: Iterable<string> = []): string {
   return droppedNote('rule files (`ruleFiles: "drop"` in gate-config.json)', paths);
 }
 
+/** Disclosure for a `ruleFiles: "drop"` that could not be honoured: the config was unreadable, so rule files were kept and disclosed instead. */
+export function ruleFilesFallbackNote(reason?: string): string {
+  return reason === undefined ? '' : `> ⚠️ \`ruleFiles\` fell back from "drop" to "disclose": ${reason.replace(/[^\w./ :"'(),-]/g, '?')}. Rule files in this change were kept and disclosed, not dropped.`;
+}
+
 function droppedNote(what: string, paths: Iterable<string>): string {
   const sorted = [...paths].sort();
   if (sorted.length === 0) return '';
@@ -323,7 +328,7 @@ export async function publishForReview(ctx: RunContext, opts: PublishOptions): P
     // two Authorization headers (HTTP 400). The PR itself is opened with the token below.
     await gitPush(run, ['push', '--no-verify', '-u', remote, refspec], ctx.worktreePath, undefined);
   }
-  const body = [opts.body, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths), rebased ? rebasedNote(remote, base) : undefined]
+  const body = [opts.body, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths), ruleFilesFallbackNote(ctx.ruleFilesFallback), rebased ? rebasedNote(remote, base) : undefined]
     .filter((part) => part !== undefined && part !== '').join('\n\n');
   // gh reads the body from a file: one argv string is capped (128 KiB on Linux) and the branch is already pushed.
   const bodyDir = tool === 'gh' ? await mkdtemp(join(tmpdir(), 'vg-pr-body-')) : undefined;
