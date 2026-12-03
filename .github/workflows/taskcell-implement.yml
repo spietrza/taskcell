@@ -58,6 +58,10 @@ jobs:
       # The proxy fronts the ChatGPT-plan Codex credential too (the pr-review caller already runs this way),
       # so the sandbox never holds CLAUDE_CODE_OAUTH_TOKEN or CODEX_AUTH_JSON and egress is allowlisted.
       llm-proxy: true
+      # Lighter gate for factory runs: no coverage (PR CI still enforces it via the full `pnpm verify`).
+      # Desktop/mobile are skipped only when the diff vs origin/main is readable; the sandbox has no origin/main,
+      # so today it always runs both and the saving is the dropped coverage.
+      verify-cmd: pnpm verify:gate
       provider: claude
       provider-model: sonnet
       spec-model: claude-opus-5-5
