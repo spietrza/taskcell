@@ -49,7 +49,7 @@ import type { StageOutcome } from '../pipeline/pipeline.js';
 import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
-import { extractGateConfigBlock, loadGateConfigExtraGlobs, loadRuleFilesMode } from '../context/gate-config.js';
+import { extractGateConfigBlock, loadGateConfig } from '../context/gate-config.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
 import { credentialLabel, releaseToken, tokenProviderFor } from '../core/push-token.js';
 import { resolveToken } from '../pipeline/remote-branch.js';
@@ -59,7 +59,7 @@ import { hostGitArgs } from '../worktree/host-git.js';
 import { dischargePrBodyItemsBlock, extractPrBodyItemsBlock, parseSpecManifest, extractTaskIdFromPrBody, scanCommitClosingKeywords } from '../pipeline/conformance-gate.js';
 import type { VerificationResult } from '../pipeline/verify.js';
 import { runStages, STAGE } from '../pipeline/pipeline.js';
-import { droppedCiPathsNote, droppedRulePathsNote, pushToExistingBranch } from '../pipeline/remote-branch.js';
+import { droppedCiPathsNote, droppedRulePathsNote, pushToExistingBranch, ruleFilesFallbackNote } from '../pipeline/remote-branch.js';
 import { defaultGhRunner, githubDefaultBranch, GitHubTaskFetcher } from '../tasks/github.js';
 import { modelFromLabels } from './source-adapter.js';
 import { planRevision, planRevisionPipeline } from './run-plan.js';
@@ -607,7 +607,9 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         { skills, ...(deps._worktrees !== undefined ? { worktrees: deps._worktrees } : {}) },
       );
       if (instructionRef !== undefined) ctx.instructionRef = instructionRef;
-      ctx.ruleFiles = await loadRuleFilesMode(deps.repoPath, baseBranchOrDefault(pr.baseRefName, `PR ${id}`));
+      ctx.gateConfig = await loadGateConfig(deps.repoPath, baseBranchOrDefault(pr.baseRefName, `PR ${id}`));
+      ctx.ruleFiles = ctx.gateConfig.ruleFiles;
+      if (ctx.gateConfig.ruleFilesFallback !== undefined) ctx.ruleFilesFallback = ctx.gateConfig.ruleFilesFallback;
     } catch (error) {
       await stepSummary('error', { error: String(error) });
       // --out is a dry run that touches neither the branch nor the PR.
@@ -814,6 +816,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
               'Remove the secret from the revision and re-label `needs revision`.',
               droppedCiPathsNote(ctx.droppedCiPaths),
               droppedRulePathsNote(ctx.droppedRulePaths),
+              ruleFilesFallbackNote(ctx.ruleFilesFallback),
             ].filter((part) => part !== '').join('\n\n');
             await forge.comment(notice).catch(() => undefined);
             // Same marker as the first delivery, so the board maps it to verify-failed, not to a clean hand-back.
@@ -866,7 +869,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         pushedWith = credentialLabel(token);
         return token;
       };
-      const gateConfigExtraGlobs = await loadGateConfigExtraGlobs(deps.repoPath, baseBranchOrDefault(pr.baseRefName, `PR ${id}`));
+      const gateConfigExtraGlobs = ctx.gateConfig?.extraGlobs ?? [];
       // deliverChange owns the order: secret scan on the revision diff → commit → push onto the PR branch.
       const delivery = await deliverChange(ctx, {
         taskId: id,
@@ -987,7 +990,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // or the human gate is bypassed by simply pushing it a round later. Both go out before the
       // hand-back below, so a failure to post leaves the PR in `taskcell:revising` with the round's
       // error rather than silently handing an unflagged change back for review.
-      await forge.comment([summaryText, configBlock, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths)].filter((part) => part !== '').join('\n\n'));
+      await forge.comment([summaryText, configBlock, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths), ruleFilesFallbackNote(ctx.ruleFilesFallback)].filter((part) => part !== '').join('\n\n'));
       if (configPaths.length > 0) await forge.flagGateConfig(log);
 
       await forge.markReady(tokenProvider, log);

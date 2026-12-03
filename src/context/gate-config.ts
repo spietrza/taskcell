@@ -227,8 +227,7 @@ export function extractGateConfigBlock(body: string): string | undefined {
  * detection back to the built-in list, never below it.
  */
 export async function loadGateConfigExtraGlobs(repoPath: string, base: string): Promise<string[]> {
-  const parsed = await loadGateConfig(repoPath, base, 'extraGlobs');
-  return Array.isArray(parsed?.extraGlobs) ? parsed.extraGlobs.filter((g): g is string => typeof g === 'string') : [];
+  return (await loadGateConfig(repoPath, base)).extraGlobs;
 }
 
 /** What a factory change to a rule file (RULE_PATH) does: stay in the diff and be disclosed, or be dropped at copy-back. */
@@ -236,29 +235,50 @@ export type RuleFilesMode = 'disclose' | 'drop';
 
 /** `ruleFiles` from the base's `.taskcell/gate-config.json`; anything but "drop" (unset, unknown, unreadable) is "disclose". */
 export async function loadRuleFilesMode(repoPath: string, base: string): Promise<RuleFilesMode> {
-  return (await loadGateConfig(repoPath, base, 'ruleFiles'))?.ruleFiles === 'drop' ? 'drop' : 'disclose';
+  return (await loadGateConfig(repoPath, base)).ruleFiles;
 }
 
-/** The parsed gate-config.json at the base (see loadGateConfigExtraGlobs for the resolution and logging); `undefined` when absent or unusable. */
-async function loadGateConfig(repoPath: string, base: string, setting: string): Promise<{ extraGlobs?: unknown; ruleFiles?: unknown } | undefined> {
+/** A base's gate config, read once per run and reused for `extraGlobs` and `ruleFiles`. */
+export interface GateConfig {
+  extraGlobs: string[];
+  ruleFiles: RuleFilesMode;
+  /** Set when the config could not be resolved or parsed, so `ruleFiles` fell back to "disclose" (a configured "drop" may be lost). */
+  ruleFilesFallback?: string;
+}
+
+/**
+ * The gate-config.json at the base, parsed (see loadGateConfigExtraGlobs for the resolution and
+ * logging). Never throws: an absent file gives the defaults; an unresolvable base or an unparseable
+ * file also gives the defaults, with `ruleFilesFallback` naming why.
+ */
+export async function loadGateConfig(repoPath: string, base: string): Promise<GateConfig> {
+  const defaults: GateConfig = { extraGlobs: [], ruleFiles: 'disclose' };
+  const fallback = (reason: string): GateConfig => ({ ...defaults, ruleFilesFallback: reason });
   let ref: string;
   try {
     ref = await resolveRemoteBaseRef(repoPath, base, { label: 'gate-config', keepLocalIfAhead: false });
   } catch (err) {
-    console.warn(`taskcell: gate-config ${setting} — could not resolve base branch ${JSON.stringify(base)}: ${err instanceof Error ? err.message : String(err)}`);
-    return undefined;
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`taskcell: gate-config — could not resolve base branch ${JSON.stringify(base)}: ${message}`);
+    return fallback(`could not resolve base branch ${JSON.stringify(base)} (${message})`);
   }
   let raw: string;
   try {
     raw = await showStateFile(repoPath, ref, 'gate-config.json');
   } catch {
-    console.log(`taskcell: gate-config — no .taskcell/gate-config.json (or legacy .vanguard/) found at ${ref}; ${setting} stays at its default`);
-    return undefined;
+    console.log(`taskcell: gate-config — no .taskcell/gate-config.json (or legacy .vanguard/) found at ${ref}; defaults apply`);
+    return defaults;
   }
+  let parsed: { extraGlobs?: unknown; ruleFiles?: unknown } | null;
   try {
-    return JSON.parse(raw) as { extraGlobs?: unknown; ruleFiles?: unknown };
+    parsed = JSON.parse(raw);
   } catch (err) {
-    console.warn(`taskcell: gate-config — gate-config.json at ${ref} is unparseable, ignoring ${setting}: ${err instanceof Error ? err.message : String(err)}`);
-    return undefined;
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`taskcell: gate-config — gate-config.json at ${ref} is unparseable, ignoring it: ${message}`);
+    return fallback(`gate-config.json at ${ref} is unparseable (${message})`);
   }
+  return {
+    extraGlobs: Array.isArray(parsed?.extraGlobs) ? parsed.extraGlobs.filter((g): g is string => typeof g === 'string') : [],
+    ruleFiles: parsed?.ruleFiles === 'drop' ? 'drop' : 'disclose',
+  };
 }
