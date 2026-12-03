@@ -155,12 +155,24 @@ function lastLines(text: string, n: number): string {
  * Rebuild `node_modules` from the lockfile before the gate command, so an untracked, agent-edited
  * `node_modules/.bin/<test-runner>` (absent from the PR diff) cannot forge a PASS (#1183). No lockfile:
  * nothing to do. Run in gate mode; a failure here fails the verify (closed), it is never skipped.
+ * The install trusts only what the PR diff shows (#1196): a lockfile or installer config (`.npmrc`,
+ * `.pnpmfile.cjs`, `.yarnrc*`, untracked code under `.yarn`, an untracked `yarnPath`) that git does not track fails the verify, and
+ * the package store, caches and `$HOME` are a fresh gate-only directory the agent never wrote (set up by `shellArgv` for every gate exec).
  */
 export const CLEAN_INSTALL_SCRIPT = [
+  'untracked() { [ -n "$(git ls-files --others -- "$1" 2>/dev/null)" ]; };',
+  'for f in pnpm-lock.yaml package-lock.json yarn.lock; do if [ -e "$f" ] && untracked "$f"; then echo "verify: $f is not tracked in git, so it is not trusted; commit it or delete it" >&2; exit 1; fi; done;',
+  'bad=$(find . \\( -name .git -o -name node_modules \\) -prune -o \\( -name .npmrc -o -name .pnpmfile.cjs -o -name .yarnrc -o -name .yarnrc.yml \\) -print);',
+  'for f in $bad; do if { [ -e "$f" ] || [ -L "$f" ]; } && untracked "$f"; then echo "verify: installer config $f is not tracked in git (ignored or untracked), so it is not trusted; commit it or delete it" >&2; exit 1; fi; done;',
+  // Any other untracked file under .yarn (a yarnPath release, a plugin) is code the install would run; only yarn's own state is allowed.
+  `u=$(git ls-files --others -- .yarn 2>/dev/null | grep -vE '^\\.yarn/(cache/|unplugged/|install-state\\.gz$|build-state\\.yml$)'); if [ -n "$u" ]; then echo "verify: untracked file under .yarn is not trusted: $u" >&2; exit 1; fi;`,
+  // A tracked rc file may still point yarnPath at an untracked file anywhere.
+  `for f in $(find . \\( -name .git -o -name node_modules \\) -prune -o \\( -name .yarnrc -o -name .yarnrc.yml \\) -print); do for y in $(sed -n 's/^ *\\(yarnPath\\|yarn-path\\)[: ]*//p' "$f" | tr -d "\\"'"); do if untracked "$(dirname "$f")/$y"; then echo "verify: yarnPath $y in $f is not tracked in git, so it is not trusted" >&2; exit 1; fi; done; done;`,
   'if [ -f pnpm-lock.yaml ]; then pm="pnpm install --frozen-lockfile";',
   'elif [ -f package-lock.json ]; then pm="npm ci";',
   `elif [ -f yarn.lock ]; then if grep -q '^__metadata:' yarn.lock; then pm="yarn install --immutable"; else pm="yarn install --frozen-lockfile"; fi;`,
   'else exit 0; fi;',
+  '[ -z "$(git ls-files -- .yarn/cache 2>/dev/null)" ] && rm -rf .yarn/cache;',
   `find . -name .git -prune -o -name node_modules \\( -type d -o -type l \\) -prune -exec rm -rf {} + && $pm`,
 ].join(' ');
 
