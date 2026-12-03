@@ -272,7 +272,7 @@ function capIssueBody(body: string): string {
   return body.length > MAX_ISSUE_BODY_CHARS ? `${body.slice(0, MAX_ISSUE_BODY_CHARS)}\n(issue body truncated)` : body;
 }
 
-export function buildPullRequestReviewPrompt(pr: PullRequestForReview, opts: { retryTriage?: boolean; instructions?: InstructionOverlay } = {}): string {
+export function buildPullRequestReviewPrompt(pr: PullRequestForReview, opts: { retryTriage?: boolean; instructions?: InstructionOverlay; extraInstructions?: readonly string[] } = {}): string {
   const reReview = pr.reReview !== undefined ? reReviewInstructions(pr.reReview) : undefined;
   const lines = ['<task_instructions>'];
   if (opts.retryTriage) {
@@ -291,6 +291,7 @@ export function buildPullRequestReviewPrompt(pr: PullRequestForReview, opts: { r
       : 'No linked issue could be resolved for this PR: state in the review that its acceptance criteria were not checked.',
     'If there are no blocking findings, say exactly: No blocking findings.',
     ...(reReview !== undefined ? reReview.rules : []),
+    ...(opts.extraInstructions ?? []),
     'Return Markdown only. When done, write <promise>COMPLETE</promise>.',
     '',
     '<input_handling>',
