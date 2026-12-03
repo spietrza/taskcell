@@ -1561,6 +1561,8 @@ describe('isBaseMergeAsk', () => {
     expect(ask('Resolve the conflict with main in a.ts')).toBe(false);
     expect(ask('Merge `develop`.', 'main')).toBe(false);
     expect(ask(conflictMarker('abc1234'))).toBe(false);
+    // Visible text between two hidden comments is a sentence, not a marker.
+    expect(ask('Resolve the merge conflicts. <!-- a --> and rename foo too <!-- b -->')).toBe(false);
     expect(ask('')).toBe(false);
   });
 });

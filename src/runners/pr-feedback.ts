@@ -654,7 +654,7 @@ export function isBaseMergeAsk(item: FeedbackItem, baseName = ''): boolean {
     `(?:please )?(?:merge ${base}(?: into (?:it|${branch}))?|rebase (?:${branch} )?(?:on|onto) ${base})(?:,? and ${resolve})?`,
     `(?:please )?${resolve}(?: with ${base})?`,
   ].map((re) => new RegExp(`^(?:${re})[.!]?$`, 'i'));
-  const parts = item.body.split(/(?<=[.!])\s+|\n+/).map((s) => s.trim()).filter((s) => s !== '' && !/^<!--[\s\S]*-->$/.test(s));
+  const parts = item.body.split(/(?<=[.!])\s+|\n+/).map((s) => s.trim()).filter((s) => s !== '' && !/^<!--(?:(?!-->)[\s\S])*-->$/.test(s));
   return parts.length > 0 && parts.every((part) => sentences.some((re) => re.test(part)));
 }
 
