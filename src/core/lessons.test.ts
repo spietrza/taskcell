@@ -131,6 +131,26 @@ describe('selection by files and cap ordering', () => {
     expect(similar).toHaveLength(2);
     expect(selectLessons(similar, '').map((l) => l.rule)).toEqual(['Pin action versions in the workflow, always']);
   });
+  it('does not merge opposite rules, drops a merged lesson when any of its ids is dismissed, and keeps every scope', () => {
+    const line = (l: Lesson, pr: number, ts: string): string => JSON.stringify({ ...l, violations: undefined, prNumber: pr, timestamp: ts });
+    const opposite = parseLessons(
+      [
+        line(lesson('Always pin the action versions in the workflow'), 1, '2026-11-12T10:00:00.000Z'),
+        line(lesson('Never pin the action versions in the workflow'), 2, '2026-11-13T10:00:00.000Z'),
+      ].join('\n'),
+    );
+    expect(opposite).toHaveLength(2);
+    expect(selectLessons(opposite, '')).toEqual([]);
+    const a = { ...lesson('Always pin the action versions in the workflow', ['src/**']), id: 'a' };
+    const b = { ...lesson('Pin action versions in the workflow, always', ['docs/**']), id: 'b' };
+    const merged = [line(a, 1, '2026-11-12T10:00:00.000Z'), line(a, 2, '2026-11-12T11:00:00.000Z'), line(b, 3, '2026-11-13T10:00:00.000Z')];
+    const live = parseLessons(merged.join('\n'));
+    expect(live).toHaveLength(1);
+    expect(live[0]!.paths.sort()).toEqual(['docs/**', 'src/**']);
+    expect(selectLessons(live, '', ['src/x.ts']).map((l) => l.id)).toEqual(['b']);
+    const dismiss = JSON.stringify({ kind: 'dismiss', id: 'b', timestamp: '2026-11-14T10:00:00.000Z' });
+    expect(parseLessons([...merged, dismiss].join('\n'))).toEqual([]);
+  });
   it('cuts repo-wide lessons first under the cap', () => {
     const ranked = selectLessons([lesson('repo-wide'), wire], '', ['src/wire.ts']).map((l) => l.rule);
     expect(ranked).toEqual(['wire', 'repo-wide']);

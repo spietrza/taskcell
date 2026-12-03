@@ -136,8 +136,13 @@ function asLesson(r: Record<string, unknown>): Lesson | undefined {
 
 const ruleWords = (rule: string): Set<string> => new Set(rule.toLowerCase().match(/[a-z0-9_./-]{3,}/g) ?? []);
 
-/** Same pattern, phrased differently: the rules' word sets overlap (Jaccard) by at least `RULE_SIMILARITY`. */
+/** Words that flip a rule's meaning: `Always pin X` and `Never pin X` share most words but are opposites. */
+const NEGATIONS = new Set(['never', 'not', 'no', 'dont', 'avoid', 'without', 'nor', 'cannot', 'stop']);
+const negated = (rule: string): boolean => (rule.toLowerCase().match(/[a-z']+/g) ?? []).some((w) => NEGATIONS.has(w) || w.endsWith("n't"));
+
+/** Same pattern, phrased differently: same polarity, and the rules' word sets overlap (Jaccard) by at least `RULE_SIMILARITY`. */
 function similarRules(a: string, b: string): boolean {
+  if (negated(a) !== negated(b)) return false;
   const wa = ruleWords(a);
   const wb = ruleWords(b);
   const shared = [...wa].filter((w) => wb.has(w)).length;
@@ -146,25 +151,32 @@ function similarRules(a: string, b: string): boolean {
 }
 
 /**
- * Live lessons from `lessons.jsonl` text: malformed lines dropped, dismissed ids removed, records with the
- * same id or a similar rule (word overlap) merged into the newest one with `violations` = distinct PRs - 1, newest first.
+ * Live lessons from `lessons.jsonl` text: malformed lines dropped, records with the same id or a similar rule
+ * (word overlap, same polarity) merged into the newest one with `violations` = distinct PRs - 1, newest first.
+ * A merged lesson is dropped when any of its ids is dismissed, and its scope is the union of its records'
+ * globs (repo-wide if any record is repo-wide), so merging never narrows where it applies.
  */
 export function parseLessons(text: string): Lesson[] {
   const records = parseJsonlLines(text);
   const dismissed = new Set(records.filter((r) => r.kind === 'dismiss' && typeof r.id === 'string').map((r) => r.id as string));
-  const clusters: { newest: Lesson; prs: Set<string> }[] = [];
+  const clusters: { newest: Lesson; ids: Set<string>; prs: Set<string>; paths: Set<string>; repoWide: boolean }[] = [];
   for (const l of records.map(asLesson)) {
-    if (l === undefined || dismissed.has(l.id)) continue;
+    if (l === undefined) continue;
     const prKey = `${l.repo}#${l.prNumber}`;
-    const cur = clusters.find((c) => c.newest.id === l.id || similarRules(c.newest.rule, l.rule));
-    if (cur === undefined) clusters.push({ newest: l, prs: new Set([prKey]) });
-    else {
-      cur.prs.add(prKey);
-      if (l.timestamp.localeCompare(cur.newest.timestamp) > 0) cur.newest = l;
+    let cur = clusters.find((c) => c.ids.has(l.id) || similarRules(c.newest.rule, l.rule));
+    if (cur === undefined) {
+      cur = { newest: l, ids: new Set(), prs: new Set(), paths: new Set(), repoWide: false };
+      clusters.push(cur);
     }
+    cur.ids.add(l.id);
+    cur.prs.add(prKey);
+    for (const p of l.paths) cur.paths.add(p);
+    cur.repoWide ||= l.paths.length === 0;
+    if (l.timestamp.localeCompare(cur.newest.timestamp) > 0) cur.newest = l;
   }
   return clusters
-    .map(({ newest, prs }) => ({ ...newest, violations: prs.size - 1 }))
+    .filter(({ ids }) => ![...ids].some((id) => dismissed.has(id)))
+    .map(({ newest, prs, paths, repoWide }) => ({ ...newest, paths: repoWide ? [] : [...paths], violations: prs.size - 1 }))
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
 
