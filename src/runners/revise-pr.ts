@@ -963,7 +963,10 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // forces the `Part of #N` path, and a commit-level closing keyword is downgraded to `Part of`.
       const issueTaskId = extractTaskIdFromPrBody(pr.body);
       if (issueTaskId !== undefined) {
-        const closeIssueOnMerge = scanCommitClosingKeywords([pr.body], issueTaskId).length > 0;
+        // The agent-written notes section never counts: a quoted `Closes #N` there must not turn `Part of` into `Closes`.
+        const oldNotes = extractPrNotesBlock(pr.body);
+        const scannedBody = oldNotes === undefined ? pr.body : pr.body.replace(oldNotes, () => '');
+        const closeIssueOnMerge = scanCommitClosingKeywords([scannedBody], issueTaskId).length > 0;
         const rederived = reviewRequestBody(issueTaskId, {
           closeIssueOnMerge,
           ...(verificationFailed ? { verificationFailed: true } : {}),
@@ -977,7 +980,6 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // The notes section is replaced by this round's `<pr_notes>`; without one the previous section stays.
         const gateBlock = extractGateConfigBlock(pr.body);
         const itemsBlock = extractPrBodyItemsBlock(pr.body);
-        const oldNotes = extractPrNotesBlock(pr.body);
         // Everything else the body already carries (proof of work, verdict line, guided review, ...) stays as it was.
         const rest = preservedBodyRest(pr.body, [gateBlock, itemsBlock, oldNotes]);
         const newBody = [rederived, gateBlock, await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log), rest, roundNotes?.block ?? oldNotes]

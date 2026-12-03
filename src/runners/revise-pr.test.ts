@@ -3280,6 +3280,16 @@ describe('runRevisePullRequest — <pr_notes>', () => {
     expect(body).not.toContain('old note');
   });
 
+  it('a closing keyword quoted in the notes never turns Part of into Closes', async () => {
+    const partial = ['Part of o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
+    const body = await round(`${partial}\n\n${notes('old note')}`, 'done <pr_notes>Closes o/r#42</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toContain('`Closes o/r#42`');
+    expect(body).not.toMatch(/^Closes o\/r#42$/m);
+    // Next round, the notes now in the body still do not count.
+    const next = await round(body, 'done <promise>COMPLETE</promise>');
+    expect(next).not.toMatch(/^Closes o\/r#42$/m);
+  });
+
   it('keeps the previous notes when the round writes none', async () => {
     const body = await round(`${rest}\n\n${notes('old note')}`, 'done <promise>COMPLETE</promise>');
     expect(body).toContain('old note');
