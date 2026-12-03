@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { writeMarker } from '../core/comment-ledger.js';
+import { reasonKey } from './record.js';
 import { assertShadowSafeGhArgs, commentDecision, commentOnce, publishCheckRun } from './publish.js';
 import type { Decision, DecisionRecord } from './types.js';
 
@@ -60,6 +62,24 @@ describe('publishCheckRun', () => {
     expect(create).toContain(`external_id=7:${SHA}`);
   });
 
+  it('enforce mode: success on APPROVE, failure on ESCALATE; shadow and act stay neutral for both', async () => {
+    const approve: Decision = { ...decision, verdict: 'APPROVE', rulesFired: [] };
+    const conclusion = async (d: Decision, mode?: 'shadow' | 'enforce' | 'act'): Promise<string | undefined> => {
+      const calls: string[][] = [];
+      await publishCheckRun(async (args) => {
+        calls.push(args);
+        return args.includes('--method') ? '{}' : JSON.stringify({ check_runs: [] });
+      }, 'o/r', SHA, 7, d, record, mode);
+      return calls.find((a) => a.includes('POST'))?.find((a) => a.startsWith('conclusion='));
+    };
+    expect(await conclusion(approve, 'enforce')).toBe('conclusion=success');
+    expect(await conclusion(decision, 'enforce')).toBe('conclusion=failure');
+    for (const mode of [undefined, 'shadow', 'act'] as const) {
+      expect(await conclusion(approve, mode)).toBe('conclusion=neutral');
+      expect(await conclusion(decision, mode)).toBe('conclusion=neutral');
+    }
+  });
+
   it('PATCHes the existing run for the same (PR, head SHA)', async () => {
     const calls: string[][] = [];
     await publishCheckRun(async (args) => {
@@ -99,7 +119,7 @@ describe('commentDecision', () => {
     headSha: SHA,
     signals: { files: 1, lines: 1, testFilesDeleted: 0, testCasesDelta: 0, exportsRemoved: 0, newDependency: false, paths: [] },
   } as unknown as DecisionRecord;
-  const marker = `<!-- taskcell-approver: ${SHA} -->`;
+  const marker = writeMarker('approver', `${SHA}:${reasonKey(record.policyHash)}`);
   const posted = async (comments: unknown[]): Promise<boolean> => {
     let comment = false;
     await commentDecision(async (args) => {

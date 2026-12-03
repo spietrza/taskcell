@@ -1,5 +1,53 @@
 # Changelog
 
+## [1.17.5](https://github.com/spietrza/taskcell/compare/v1.17.4...v1.17.5) (2026-11-26)
+
+
+### Features
+
+* Approver: policyHash in decision dedupe key, policy path docs, workflow actor gate (spietrza/taskcell[#1449](https://github.com/spietrza/taskcell/issues/1449)) ([#1454](https://github.com/spietrza/taskcell/issues/1454)) ([203e29d](https://github.com/spietrza/taskcell/commit/203e29da18722e1c220bc6a2c03f62c1f468f3ea))
+* CI watch: a factory PR that conflicts with its base gets needs revision (spietrza/taskcell[#1431](https://github.com/spietrza/taskcell/issues/1431)) ([#1438](https://github.com/spietrza/taskcell/issues/1438)) ([77191d7](https://github.com/spietrza/taskcell/commit/77191d78171d6638ca45b6d505f7e0b99e714235))
+* Follow-ups: CI watch conflict handling review findings (spietrza/taskcell[#1446](https://github.com/spietrza/taskcell/issues/1446)) ([#1447](https://github.com/spietrza/taskcell/issues/1447)) ([01eb8e6](https://github.com/spietrza/taskcell/commit/01eb8e6b299552d192bceb8071772f34e2373cad))
+* Post-PR loop: escalate at the CI watch cap and add an undo note to revision summaries (spietrza/taskcell[#1450](https://github.com/spietrza/taskcell/issues/1450)) ([#1457](https://github.com/spietrza/taskcell/issues/1457)) ([20df994](https://github.com/spietrza/taskcell/commit/20df994e0c675fe5fdb5b207174ab1a6cad27c8f))
+
+
+### Bug Fixes
+
+* desktop app icon uses the Doorway mark, like the phone app ([#1439](https://github.com/spietrza/taskcell/issues/1439)) ([cb0e98a](https://github.com/spietrza/taskcell/commit/cb0e98a01dd7bcefff31f9ab5240c27a53ef0af3))
+* desktop Linux release ships .deb only ([#1441](https://github.com/spietrza/taskcell/issues/1441)) ([42f9ffe](https://github.com/spietrza/taskcell/commit/42f9ffe37c8828f4b48887451cdf45e58c714384))
+* desktop release notarizes nested binaries and publishes latest.json ([#1445](https://github.com/spietrza/taskcell/issues/1445)) ([8a313a4](https://github.com/spietrza/taskcell/commit/8a313a47ec231f33fc7a9dd29e151c59950ebb83))
+* desktop updater key and notarization with an App Store Connect API key ([#1443](https://github.com/spietrza/taskcell/issues/1443)) ([5aaed36](https://github.com/spietrza/taskcell/commit/5aaed36d62af0bb5e05cf24d474e736293952d79))
+* nested desktop executables keep library validation off; latest.json version is checked ([#1459](https://github.com/spietrza/taskcell/issues/1459)) ([93905db](https://github.com/spietrza/taskcell/commit/93905db827242b5378c9d87401ded8d005872e3b))
+* signed desktop app starts its hub (JIT entitlements for bundled node) ([#1444](https://github.com/spietrza/taskcell/issues/1444)) ([e6819cf](https://github.com/spietrza/taskcell/commit/e6819cfe04de409e7a4e59811894c77712866b9d))
+
+
+### Miscellaneous
+
+* release 1.17.5 ([23e60c8](https://github.com/spietrza/taskcell/commit/23e60c8cf91e7ca321c0f52104aa6cba4dac5f65))
+
+## [1.17.4](https://github.com/spietrza/taskcell/compare/v1.17.3...v1.17.4) (2026-11-25)
+
+
+### Features
+
+* desktop release workflow; apps named Taskcell Desktop and Taskcell Mobile ([#1435](https://github.com/spietrza/taskcell/issues/1435)) ([d3d19f1](https://github.com/spietrza/taskcell/commit/d3d19f19813b7f1e1d4367c0f74e5fb519416511))
+* Factory: several Anthropic subscription tokens in CLAUDE_CODE_OAUTH_TOKEN, rotated on limits (spietrza/taskcell[#1412](https://github.com/spietrza/taskcell/issues/1412)) ([#1428](https://github.com/spietrza/taskcell/issues/1428)) ([53369ca](https://github.com/spietrza/taskcell/commit/53369cae9354386f21f1f5e6dbbf715ec1d8eda6))
+* Follow-ups: Hub fallback chain review findings (spietrza/taskcell[#1408](https://github.com/spietrza/taskcell/issues/1408)) ([#1424](https://github.com/spietrza/taskcell/issues/1424)) ([df2576d](https://github.com/spietrza/taskcell/commit/df2576d497ebcc754ad8705f4323d87fa0ebc4f0))
+* Follow-ups: revise turn-cap notice review findings (spietrza/taskcell[#1426](https://github.com/spietrza/taskcell/issues/1426)) ([#1427](https://github.com/spietrza/taskcell/issues/1427)) ([0be0bd6](https://github.com/spietrza/taskcell/commit/0be0bd6faa0f58dba80d70eeb2a9e5781d4867eb))
+* **hub:** Hub: several credentials per provider (up to 20 Anthropic accounts), rotated on limits (spietrza/taskcell[#1392](https://github.com/spietrza/taskcell/issues/1392)) ([#1398](https://github.com/spietrza/taskcell/issues/1398)) ([477d2ec](https://github.com/spietrza/taskcell/commit/477d2eca47f951253fb812f790f4205589d56258))
+* Revise: a max-turns stop is recorded as incomplete and reported as unanswered items (spietrza/taskcell[#1405](https://github.com/spietrza/taskcell/issues/1405)) ([#1414](https://github.com/spietrza/taskcell/issues/1414)) ([2f978d6](https://github.com/spietrza/taskcell/commit/2f978d6b04d89c02b8b120c1f4f08630ed5c6271))
+
+
+### Bug Fixes
+
+* desktop AppImage build on Linux runners ([#1440](https://github.com/spietrza/taskcell/issues/1440)) ([b1c6e5e](https://github.com/spietrza/taskcell/commit/b1c6e5ef30f1bbb85e0abcddbe1242f86ea1dbc1))
+* in-run reviewer checks the issue's acceptance criteria ([#1420](https://github.com/spietrza/taskcell/issues/1420)) ([92d5720](https://github.com/spietrza/taskcell/commit/92d57208a4b5f8b506519899dbbea23a2593ffee))
+
+
+### Miscellaneous
+
+* release 1.17.4 ([#1425](https://github.com/spietrza/taskcell/issues/1425)) ([ff733a2](https://github.com/spietrza/taskcell/commit/ff733a2ebce03cbac6d366031a665b25206baab7))
+
 ## [1.17.3](https://github.com/spietrza/taskcell/compare/v1.17.2...v1.17.3) (2026-11-25)
 
 

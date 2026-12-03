@@ -15,6 +15,17 @@ import type { TaskcellLogger } from '../core/logger.js';
 const INSTRUCTION_PATH =
   /(^|[\\/])(CLAUDE|CLAUDE\.local|AGENTS|AGENT)\.md$|(^|[\\/])\.claude([\\/]|$)|(^|[\\/])\.cursor([\\/]|$)|^\.mcp\.json$|^\.github[\\/]vanguard-skills([\\/]|$)/i;
 
+/**
+ * Files that set the rules for later runs and reviews: the instruction files above plus CODEOWNERS, the
+ * factory's own flows/approver/gate config and husky hooks. A factory change to one is disclosed (or,
+ * with `"ruleFiles": "drop"` in gate-config.json, dropped at copy-back). Deliberately not part of
+ * workflowPaths(): base-merge holds and approver act refusal key on that, and the factory edits skills and docs.
+ */
+export const RULE_PATH = new RegExp(
+  `${INSTRUCTION_PATH.source}|(^|[\\\\/])CODEOWNERS$|^\\.(taskcell|vanguard)[\\\\/](flows([\\\\/]|$)|approver\\.json$|gate-config\\.json$)|(^|[\\\\/])\\.husky([\\\\/]|$)`,
+  'i',
+);
+
 /** The instruction paths among `paths`, sorted. Empty ⇒ nothing to overlay. Mirrors workflowPaths(). */
 export function instructionPaths(paths: string[]): string[] {
   return paths.filter((path) => INSTRUCTION_PATH.test(path)).sort();
@@ -42,8 +53,17 @@ export interface OverlayInstructionFilesOptions {
   logger?: TaskcellLogger;
 }
 
+/** The commit the trusted instruction ref (default branch) resolves to, as origin has it. */
+export async function resolveInstructionSha(repoPath: string, ref: string, logger?: TaskcellLogger): Promise<string> {
+  assertSafeBaseBranch(ref);
+  const resolved = await resolveRemoteBaseRef(repoPath, ref, { label: 'instructions', keepLocalIfAhead: false, logger: logger ?? createLogger() });
+  const sha = (await execa('git', ['rev-parse', '--verify', '--quiet', `${resolved}^{commit}`], { cwd: repoPath, reject: false })).stdout.trim();
+  if (sha === '') throw new TaskcellError(`cannot resolve instruction ref ${ref} in ${repoPath}`);
+  return sha;
+}
+
 /** `git ls-tree -r -z --name-only <tree>` in `cwd`, split on NUL, filtered through instructionPaths(). */
-async function instructionPathsInTree(cwd: string, tree: string): Promise<string[]> {
+export async function instructionPathsInTree(cwd: string, tree: string): Promise<string[]> {
   const { stdout } = await execa('git', hostGitArgs(['ls-tree', '-r', '-z', '--name-only', '--end-of-options', tree]), { cwd });
   const paths = stdout.split('\0').filter((p) => p !== '');
   return instructionPaths(paths);
@@ -65,9 +85,7 @@ export async function overlayInstructionFiles(opts: OverlayInstructionFilesOptio
   const log = opts.logger ?? createLogger();
   assertSafeBaseBranch(opts.ref);
 
-  const resolved = await resolveRemoteBaseRef(repoPath, opts.ref, { label: 'instructions', keepLocalIfAhead: false, logger: log });
-  const sha = (await execa('git', ['rev-parse', '--verify', '--quiet', `${resolved}^{commit}`], { cwd: repoPath, reject: false })).stdout.trim();
-  if (sha === '') throw new TaskcellError(`cannot resolve instruction ref ${opts.ref} in ${repoPath}`);
+  const sha = await resolveInstructionSha(repoPath, opts.ref, log);
 
   const [defaultPaths, basePaths] = await Promise.all([
     instructionPathsInTree(repoPath, sha),

@@ -33,6 +33,17 @@ export const STAGE = {
   TECH_SPEC: 'tech-spec',
 } as const;
 
+/**
+ * Stages that judge the implementer's change. Their agent reads instruction files from the base, never from
+ * the files the change under review may have edited (CLAUDE.md, AGENTS.md, .claude/, .cursor/).
+ */
+const REVIEW_TIER: ReadonlySet<string> = new Set([STAGE.REVIEWER, STAGE.ADVERSARY, STAGE.CONFORMANCE]);
+
+/** The trusted instruction ref for `stageName`: set for review-tier stages, else whatever the run context pins. */
+function instructionRefFor(ctx: RunContext, stageName: string): { instructionRef?: string } {
+  return REVIEW_TIER.has(stageName) ? { instructionRef: ctx.instructionRef ?? ctx.baseBranch } : {};
+}
+
 /** Stages whose flow-pinned model (opus) survives --provider-model: they plan/red-team, not implement. */
 const PLANNER_TIER: ReadonlySet<string> = new Set([STAGE.PLANNER, STAGE.ADVERSARY]);
 
@@ -329,6 +340,10 @@ export async function runBudgetedStages(
       gated = true;
       const gate = await opts.gateBeforeReview(outcomes);
       if (!gate.pass) break;
+      // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
+      // reviewer's cap (and the freeze) see what the repairs spent.
+      spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
+      if (spentUsd >= maxCostUsd) return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.
         previousDiff = gate.diff;
@@ -422,6 +437,7 @@ export async function runBudgetedStages(
       ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
       ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
+      ...instructionRefFor(ctx, stage.name),
       ...(isFiniteCap ? { maxBudgetUsd: effectiveCap, stageCapUsd: effectiveCap } : {}),
       ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
       ...(isFiniteGlobal ? { remainingBudgetUsd: remainingGlobal } : {}),
@@ -616,7 +632,7 @@ export function defaultSystemPrompt(): string {
     'Make the smallest correct change that satisfies the task. Do not commit or push; the host commits and opens a pull request for human review. Keep changes scoped to the task.',
     '</policy>',
     '<guidelines>',
-    'Prefer tools over assumptions: when a tool is available (typecheck, run_tests), call it to verify instead of guessing. Read the relevant files before editing. Match the existing code style. When a knowledge or test tool is available, use it before guessing.',
+    'Read the relevant files before editing and check the code instead of guessing how it behaves. Match the existing code style.',
     '</guidelines>',
     '<tradeoffs>',
     'A wrong or sloppy change costs reviewer trust and rework, far more than the few seconds a typecheck or test run takes. An over-large change costs review time and risks regressions. Favor a minimal, verified change over a fast, unverified one.',
@@ -636,7 +652,7 @@ export function fastStages(): PipelineStage[] {
     {
       name: STAGE.IMPLEMENTER,
       promptTemplate:
-        'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nImplement the solution in the current repo. When done, write exactly <promise>COMPLETE</promise>.',
+        'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\nWhen done, write exactly <promise>COMPLETE</promise>.',
       effort: 'low',
       model: 'haiku',
       maxTurns: 12,
@@ -645,14 +661,17 @@ export function fastStages(): PipelineStage[] {
   ];
 }
 
-/** Canonical Implementer -> Reviewer -> Simplifier stages (Merger is commitStage). */
+/**
+ * Canonical Implementer -> Simplifier -> Reviewer stages (Merger is commitStage). The simplifier runs
+ * first so the pre-review gate verifies the simplified tree and verify runs once when review changes nothing.
+ */
 export function implementReviewSimplifyStages(): PipelineStage[] {
   const systemPrompt = defaultSystemPrompt();
   const stages: PipelineStage[] = [
     {
       name: STAGE.IMPLEMENTER,
       promptTemplate:
-        'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nContext from the ticket comments (includes any Taskcell Tech Spec):\n{{COMMENTS}}\n\nImplement the solution in the current repo.\n\n' +
+        'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nContext from the ticket comments (includes any Taskcell Tech Spec):\n{{COMMENTS}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\n' +
         retrospectiveMemoryBlock() +
         `\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\nWhen done, write exactly <promise>COMPLETE</promise>.`,
       maxTurns: 30,
@@ -660,6 +679,17 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       stageCostFloorUsd: 0.25,
       timeoutMs: 25 * 60 * 1000,
       onStageBudgetExceeded: 'continue',
+    },
+    {
+      name: STAGE.SIMPLIFIER,
+      resumePrevious: false,
+      promptTemplate:
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{PREVIOUS_DIFF}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+      maxTurns: 20,
+      stageCostFraction: 0.15,
+      stageCostFloorUsd: 0.25,
+      timeoutMs: 15 * 60 * 1000,
+      onStageBudgetExceeded: 'skip',
     },
     {
       name: STAGE.REVIEWER,
@@ -673,6 +703,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       promptTemplate:
         'You are an independent code reviewer of the change below — you did not write it. If a code-review skill is available, use it. Review adversarially for bugs, security, missing tests, and convention violations. Also review for over-engineering: unnecessary complexity, speculative abstractions, boilerplate, and dead code — apply the ponytail lens (would less code do the same job?) and prefer deletion. Do not edit any files. Report only — your findings go back to the implementer to fix.\n\n' +
         REVIEW_TASK_CLAUSE +
+        '\n\nDo not run builds or tests yourself.\n{{GATE_RESULT}}' +
         '\n\nTicket and spec context (if a <tech_spec> block is present, its Acceptance Criteria and Tests section are mandatory — flag as a high-severity finding any AC or spec-mandated test the diff does not cover, unless the PR body explicitly declares it deferred):\n{{COMMENTS}}\n\n{{PREVIOUS_DIFF}}\n\nAfter completing your review, emit a verdict: if there are no blocking issues, write exactly "No blocking issues." on its own line. If there are high or critical severity issues, also include a structured block: <findings>{"findings":[{"severity":"high|critical","kind":"security|perf|correctness|style","title":"...","evidence":"..."}]}</findings>.\n\nWhen done, write <promise>COMPLETE</promise>.',
       effort: 'high',
       maxTurns: 20,
@@ -680,17 +711,6 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       stageCostFloorUsd: 0.5,
       timeoutMs: 15 * 60 * 1000,
       onStageBudgetExceeded: 'continue',
-    },
-    {
-      name: STAGE.SIMPLIFIER,
-      resumePrevious: false,
-      promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{PREVIOUS_DIFF}}\n\nWhen done, write <promise>COMPLETE</promise>.',
-      maxTurns: 20,
-      stageCostFraction: 0.15,
-      stageCostFloorUsd: 0.25,
-      timeoutMs: 15 * 60 * 1000,
-      onStageBudgetExceeded: 'skip',
     },
   ];
   return stages.map((stage) => ({ systemPrompt, ...stage }));
@@ -710,11 +730,7 @@ export function conformanceStage(): PipelineStage {
     promptTemplate: [
       'You are an independent conformance reviewer. Do not edit any files.',
       '',
-      'If the context below contains no <tech_spec> block, write exactly:',
-      'No spec, conformance skipped.',
-      'then <promise>COMPLETE</promise> and stop.',
-      '',
-      'Otherwise, compare the diff against the spec Acceptance Criteria. Flag exactly three classes of issues:',
+      'Compare the diff against the spec Acceptance Criteria. Flag exactly three classes of issues:',
       '1. Unmet or partially-met Acceptance Criteria',
       '2. Scope drift or scope creep (changes outside the spec)',
       '3. Silently dropped requirements',
@@ -741,6 +757,8 @@ export interface ReviewFinalDiffOptions {
   agent: AgentProvider;
   variables?: Record<string, string>;
   signal?: AbortSignal;
+  /** USD left of the run budget; the re-review is capped to it. */
+  maxBudgetUsd?: number;
 }
 
 /**
@@ -773,7 +791,9 @@ export async function reviewFinalDiff(
     ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
     ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
     ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
+    ...instructionRefFor(ctx, stage.name),
     ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
+    ...(opts.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
   });
 }
@@ -1018,7 +1038,7 @@ export function planImplementReviewStages(): PipelineStage[] {
       maxTurns: 30,
       resumePrevious: false,
       promptTemplate:
-        `Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\nWhen done, write <promise>COMPLETE</promise>.`,
+        `Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\nWhen done, write <promise>COMPLETE</promise>.`,
     },
     {
       name: STAGE.REVIEWER,
@@ -1149,7 +1169,7 @@ export function planImplementAdversaryStages(): PipelineStage[] {
       resumePrevious: false,
       systemPrompt,
       promptTemplate:
-        'Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\nWhen done, write <promise>COMPLETE</promise>.',
     },
     {
       name: STAGE.ADVERSARY,

@@ -3,7 +3,7 @@ import { resumeRateLimited } from './resume-rate-limited.js';
 import { ciLogTail } from './ci-watch.js';
 import type { GhRunner } from '../tasks/github.js';
 
-interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[] }
+interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string }
 
 const FAIL = [{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }];
 
@@ -22,7 +22,11 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
       if (pr?.checks === 'none') throw new Error('no required checks reported on the branch');
       return JSON.stringify(pr?.checks ?? FAIL);
     }
-    if (a === 'pr' && b === 'view') return JSON.stringify({ comments: (pr?.comments ?? []).map((body) => ({ body, author: { login: 'alice' }, authorAssociation: 'OWNER' })) });
+    if (a === 'pr' && b === 'view' && !args.includes('comments')) {
+      const state = pr?.merge && pr.merge.length > 1 ? pr.merge.shift() : (pr?.merge?.[0] ?? 'CLEAN');
+      return JSON.stringify({ number: pr?.number, headRefOid: pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', baseRefName: pr?.base ?? 'main', mergeStateStatus: state });
+    }
+    if (a === 'pr' && b === 'view') return JSON.stringify({ comments: (pr?.comments ?? []).map((body) => ({ body, author: { login: 'alice' }, authorAssociation: 'OWNER' })).concat((pr?.outsider ?? []).map((body) => ({ body, author: { login: 'eve' }, authorAssociation: 'NONE' }))) });
     if (a === 'run') return 'step failed\n<!-- x -->\n```evil```';
     if (a === 'pr' && (b === 'comment' || b === 'edit')) return '';
     if (a === 'label' || a === 'api') return '[]';
@@ -35,8 +39,127 @@ const writes = (calls: string[][]): string[][] => calls.filter((c) => c[0] === '
 const run = (prs: Pr[], extra: { dryRun?: boolean; ciWatch?: boolean; login?: string } = {}) => {
   const { gh, calls } = fake(prs, extra.login);
   const logs: string[] = [];
-  return resumeRateLimited({ repoSlug: 'o/r', gh, log: (l) => logs.push(l), dryRun: extra.dryRun ?? false, ciWatch: extra.ciWatch ?? true }).then((report) => ({ report, calls, logs }));
+  return resumeRateLimited({ repoSlug: 'o/r', gh, log: (l) => logs.push(l), dryRun: extra.dryRun ?? false, sleep: async () => {}, ciWatch: extra.ciWatch ?? true }).then((report) => ({ report, calls, logs }));
 };
+
+describe('ci-watch conflicts', () => {
+  const bodyOf = (calls: string[][]): string => { const w = writes(calls)[0]; return w?.[w.indexOf('--body') + 1] ?? ''; };
+  it('DIRTY gets one conflict comment with a per-head marker and needs revision', async () => {
+    const { calls, report } = await run([{ number: 5, merge: ['DIRTY'], checks: [{ name: 'a', bucket: 'pass' }] }]);
+    const w = writes(calls);
+    expect(w).toHaveLength(2);
+    expect(bodyOf(calls)).toMatch(/^## Conflicts with main on abcdef1/);
+    expect(bodyOf(calls)).toContain('<!-- taskcell-base-conflict: abcdef1234 -->');
+    expect(w[1]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']);
+    expect(report.conflicted).toHaveLength(1);
+  });
+
+  it.each(['CLEAN', 'BEHIND'])('%s is left alone', async (m) => {
+    expect(writes((await run([{ number: 5, merge: [m], checks: [{ name: 'a', bucket: 'pass' }] }])).calls)).toEqual([]);
+  });
+
+  it('retries UNKNOWN, then acts; still UNKNOWN skips', async () => {
+    expect(writes((await run([{ number: 5, merge: ['UNKNOWN', 'UNKNOWN', 'DIRTY'] }])).calls)).toHaveLength(2);
+    const { calls, logs } = await run([{ number: 5, merge: ['UNKNOWN'], checks: [{ name: 'a', bucket: 'pass' }] }]);
+    expect(writes(calls)).toEqual([]);
+    expect(logs.some((l) => l.includes('still UNKNOWN'))).toBe(true);
+  });
+
+  it('re-adds the label on the same head without a second comment, and stops at two comments', async () => {
+    const same = await run([{ number: 5, merge: ['DIRTY'], comments: ['<!-- taskcell-base-conflict: abcdef1234 -->'] }]);
+    expect(writes(same.calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']]);
+    const two = ['<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->'];
+    const { calls, logs } = await run([{ number: 5, merge: ['DIRTY'], comments: two, checks: [{ name: 'a', bucket: 'pass' }] }]);
+    expect(writes(calls)).toHaveLength(2);
+    expect(logs.some((l) => l.includes('left to a human'))).toBe(true);
+  });
+
+  it('leaves a PR the reviser handed back to a human alone', async () => {
+    expect(writes((await run([{ number: 5, merge: ['DIRTY'], labels: ['taskcell:needs-human-review'], comments: ['<!-- taskcell-base-conflict: abcdef1234 -->'] }])).calls)).toEqual([]);
+  });
+
+  it('ignores conflict markers from outsiders when counting', async () => {
+    const two = ['<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->'];
+    expect(writes((await run([{ number: 5, merge: ['DIRTY'], outsider: two, checks: [{ name: 'a', bucket: 'pass' }] }])).calls)).toHaveLength(2);
+  });
+
+  it('after the conflict cap is escalated, a red PR gets the CI-failure comment', async () => {
+    const two = ['<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->', '<!-- taskcell-ci-watch-cap: base -->'];
+    const { calls, report } = await run([{ number: 5, merge: ['DIRTY'], comments: two }]);
+    expect(bodyOf(calls)).toMatch(/^## CI failed on/);
+    expect(report.ciFailed).toHaveLength(1);
+  });
+
+  it('a PR still UNKNOWN gets the CI check', async () => {
+    const { calls } = await run([{ number: 5, merge: ['UNKNOWN'] }]);
+    expect(bodyOf(calls)).toMatch(/^## CI failed on/);
+  });
+
+  it('uses the settled head, and skips when it moved since the list', async () => {
+    const moved = await run([{ number: 5, merge: ['DIRTY'], viewHead: '9999999abc' }]);
+    expect(writes(moved.calls)).toEqual([]);
+  });
+
+  it('escapes the base branch name in the comment', async () => {
+    const { calls } = await run([{ number: 5, merge: ['DIRTY'], base: 'x<!-- evil -->`' }]);
+    expect(bodyOf(calls)).not.toContain('<!-- evil');
+    expect(bodyOf(calls)).not.toContain('x<');
+  });
+
+  it('bounds the UNKNOWN re-reads across the sweep', async () => {
+    const prs = [1, 2, 3, 4].map((number) => ({ number, merge: ['UNKNOWN'], checks: [{ name: 'a', bucket: 'pass' }] }));
+    const { calls } = await run(prs);
+    const reads = calls.filter((c) => c[0] === 'pr' && c[1] === 'view' && c.includes('headRefOid,baseRefName,mergeStateStatus'));
+    expect(reads).toHaveLength(4 + 6);
+  });
+
+  it('conflicting and red gets one round: the conflict first', async () => {
+    const { calls, report } = await run([{ number: 5, merge: ['DIRTY'] }]);
+    expect(writes(calls)).toHaveLength(2);
+    expect(bodyOf(calls)).toMatch(/^## Conflicts with/);
+    expect(report.ciFailed).toEqual([]);
+  });
+
+  it('dry-run reports conflicted and writes nothing', async () => {
+    const dry = await run([{ number: 5, merge: ['DIRTY'] }], { dryRun: true });
+    expect(writes(dry.calls)).toEqual([]);
+    expect(dry.report.conflicted).toHaveLength(1);
+    const off = await run([{ number: 5, merge: ['DIRTY'] }], { ciWatch: false });
+    expect(writes(off.calls)).toEqual([]);
+    expect(off.report.conflicted).toEqual([]);
+  });
+});
+
+describe('ci-watch cap escalation', () => {
+  const two = ['<!-- taskcell-ci-failed: a -->', '<!-- taskcell-ci-failed: b -->'];
+  const summary = '## Revision Summary\n\nRevision commit: abc1234def\n\n<!-- taskcell-revision: abcdef1234 -->';
+  it('posts one escalation comment and the review label, never needs revision', async () => {
+    const { calls, report } = await run([{ number: 5, comments: [...two, summary] }]);
+    const w = writes(calls);
+    expect(w).toHaveLength(2);
+    const body = w[0]?.[w[0].indexOf('--body') + 1] ?? '';
+    expect(body).toContain('- test: https://github.com/o/r/actions/runs/42/job/7');
+    expect(body).toContain('revision commit abc1234');
+    expect(body).toContain('<!-- taskcell-ci-watch-cap: ci -->');
+    expect(body.toLowerCase()).not.toContain('conflict');
+    expect(w[1]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']);
+    expect(report.escalated).toHaveLength(1);
+  });
+  it('posts nothing on a second tick, and dry-run writes nothing', async () => {
+    expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([]);
+    const dry = await run([{ number: 5, comments: two }], { dryRun: true });
+    expect(dry.report.ciFailed).toEqual([]);
+    expect(writes(dry.calls)).toEqual([]);
+    expect(dry.report.escalated).toHaveLength(1);
+  });
+  it('escalates a conflict cap once', async () => {
+    const c = ['<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->'];
+    const { calls } = await run([{ number: 5, merge: ['DIRTY'], checks: [{ name: 'a', bucket: 'pass' }], comments: c }]);
+    const w = writes(calls);
+    expect(w).toHaveLength(2);
+    expect(w[0]?.[w[0].indexOf('--body') + 1]).toContain('<!-- taskcell-ci-watch-cap: base -->');
+  });
+});
 
 describe('ci-watch', () => {
   it('comments once and adds needs revision', async () => {
@@ -63,7 +186,7 @@ describe('ci-watch', () => {
   it('does not repeat on the same head, and stops at two comments', async () => {
     expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([]);
     const two = ['<!-- taskcell-ci-failed: a -->', '<!-- taskcell-ci-failed: b -->'];
-    expect(writes((await run([{ number: 5, comments: two }])).calls)).toEqual([]);
+    expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([]);
     expect(writes((await run([{ number: 5, comments: [two[0] ?? ''] }])).calls)).toHaveLength(2);
   });
 

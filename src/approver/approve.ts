@@ -14,7 +14,7 @@ import { dependencyHolds, rebaseDependents } from './dependency-order.js';
 import { actSafeGhRunner, actExclusions, reviewExact, escapeForComment, NO_DEDICATED_REVIEWER } from './act.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { TaskcellError } from '../core/errors.js';
-import type { ApproverFacts, Decision, DecisionRecord, PrFacts } from './types.js';
+import type { ApproverFacts, Decision, DecisionRecord, Mode, PrFacts } from './types.js';
 import { readEnv } from '../core/env.js';
 
 export interface RunApproverInput {
@@ -23,8 +23,8 @@ export interface RunApproverInput {
   /** The repository's node id, recorded with every decision so a rename does not orphan its history. */
   repoId?: string;
   prNumber: number;
-  /** `act` only takes effect when `.taskcell/approver.json` on the base branch also sets `act: true`; otherwise shadow. */
-  mode: 'shadow' | 'act';
+  /** `enforce` publishes the check run as success (APPROVE) / failure (ESCALATE) and never merges. `act` only takes effect when `.taskcell/approver.json` on the base branch also sets `act: true`; otherwise shadow. */
+  mode: 'shadow' | 'enforce' | 'act';
   gh?: GhRunner;
   branch?: string;
   now?: Date;
@@ -38,8 +38,25 @@ export interface RunApproverInput {
 const POLL_MS = 30_000;
 const POLL_ATTEMPTS = 60;
 /** GitHub reports `UNKNOWN` while it computes mergeability; look again a few times before leaving the PR for a human. */
-const UNKNOWN_RETRIES = 3;
-const UNKNOWN_RETRY_MS = 5_000;
+export const UNKNOWN_RETRIES = 3;
+export const UNKNOWN_RETRY_MS = 5_000;
+
+export const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Read a PR; GitHub computes mergeStateStatus lazily, so UNKNOWN is retried a few times before it counts. */
+export async function readSettledPr(
+  gh: GhRunner,
+  repoSlug: string,
+  number: number,
+  sleep: (ms: number) => Promise<void> = realSleep,
+): Promise<PrFacts> {
+  let current = await collectPrFacts(gh, repoSlug, number);
+  for (let i = 0; i < UNKNOWN_RETRIES && current.mergeStateStatus === 'UNKNOWN'; i += 1) {
+    await sleep(UNKNOWN_RETRY_MS);
+    current = await collectPrFacts(gh, repoSlug, number);
+  }
+  return current;
+}
 
 /** Error text as it may go into a comment or the log: tokens and injected secret values redacted. */
 const errorText = (err: unknown): string => redactForPublish(err instanceof Error ? err.message : String(err));
@@ -61,8 +78,11 @@ export async function runApprover(input: RunApproverInput, state: { updated: boo
   const branchOpts = input.branch !== undefined ? { branch: input.branch } : {};
 
   let acting = false;
+  // An enforced check fails closed from the start (an unreadable policy fails it); the kill switch lifts it.
+  let enforcing = input.mode === 'enforce';
+  const recordMode = (): Mode => (acting ? 'act' : enforcing ? 'enforce' : 'shadow');
   const finish = async (facts: ApproverFacts | undefined, decision: Decision, policyHash: string, publishHeadSha: string): Promise<RunApproverResult> => {
-    const record = buildDecisionRecord({ mode: acting ? 'act' : 'shadow', repo: input.repoSlug, ...(input.repoId !== undefined ? { repoId: input.repoId } : {}), prNumber: input.prNumber, headSha: publishHeadSha, facts, decision, policyHash, timestamp });
+    const record = buildDecisionRecord({ mode: recordMode(), repo: input.repoSlug, ...(input.repoId !== undefined ? { repoId: input.repoId } : {}), prNumber: input.prNumber, headSha: publishHeadSha, facts, decision, policyHash, timestamp });
     if (input.dryRun) return { record };
     // Publish first, record last, and run every step even when one fails: a failed record append must not
     // hide the check run, and no failure is swallowed — they are reported together once all three ran.
@@ -74,7 +94,7 @@ export async function runApprover(input: RunApproverInput, state: { updated: boo
         failures.push(`${step}: ${errorText(err)}`);
       }
     };
-    await attempt('check run', () => publishCheckRun(gh, input.repoSlug, publishHeadSha, input.prNumber, decision, record, acting));
+    await attempt('check run', () => publishCheckRun(gh, input.repoSlug, publishHeadSha, input.prNumber, decision, record, recordMode()));
     // In act mode the decision is in the check run and the log; a comment is posted only when a human has to act.
     if (!acting) await attempt('comment', () => commentDecision(gh, input.repoSlug, input.prNumber, decision, record));
     await attempt('decision record', () => appendDecision(input.repoPath, record, branchOpts));
@@ -84,16 +104,8 @@ export async function runApprover(input: RunApproverInput, state: { updated: boo
     return { record };
   };
 
-  const sleep = input.sleep ?? ((ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)));
-  // Read the PR again; GitHub computes mergeStateStatus lazily, so UNKNOWN is retried a few times before it counts.
-  const readPr = async (number: number = input.prNumber): Promise<PrFacts> => {
-    let current = await collectPrFacts(gh, input.repoSlug, number);
-    for (let i = 0; i < UNKNOWN_RETRIES && current.mergeStateStatus === 'UNKNOWN'; i += 1) {
-      await sleep(UNKNOWN_RETRY_MS);
-      current = await collectPrFacts(gh, input.repoSlug, number);
-    }
-    return current;
-  };
+  const sleep = input.sleep ?? realSleep;
+  const readPr = (number: number = input.prNumber): Promise<PrFacts> => readSettledPr(gh, input.repoSlug, number, sleep);
 
   // `--mode act` (whether the policy allows it is not known yet): settle the PR read first, so the base, the policy and
   // the seed all come from the read the decision is made on, and read the policy strictly from the fetched base, so
@@ -111,6 +123,7 @@ export async function runApprover(input: RunApproverInput, state: { updated: boo
 
   const stopped = policy.enabled === false || (readEnv('TASKCELL_APPROVER_STOP') ?? '') !== '';
   if (stopped) {
+    enforcing = false; // the emergency stop must never leave a required check red
     // Kill switch short-circuits before any diff/ledger collection (no head fetch, no merge-tree).
     const { reviews: _reviews, ...prWithoutReviews } = prFacts;
     const stoppedFacts: ApproverFacts = {

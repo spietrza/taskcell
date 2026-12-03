@@ -8,6 +8,9 @@ import {
   countRevisionRoundsFromFeedback,
   revisionBudgetResetAt,
   ciFailedMarker,
+  ciWatchCapMarker,
+  conflictMarker,
+  isBaseMergeAsk,
   revisionCapMarker,
   revisionMarker,
   hasRevisionMarker,
@@ -1272,12 +1275,53 @@ describe('CI-failure comments', () => {
     ] });
     expect(partitionActionableFeedback(fb, { headRefOid: 'abc123' }).actionable).toHaveLength(1);
   });
+  it('does not reset the revision budget after a conflict comment', () => {
+    const fb = makeFeedback({ items: [
+      commentItem({ author: 'github-actions', body: revisionCapMarker(), createdAt: '2024-01-11T10:00:00Z' }),
+      commentItem({ author: 'alice', authorAssociation: 'OWNER', body: `## Conflicts\n\n${conflictMarker('abc123')}`, createdAt: '2024-01-11T11:00:00Z' }),
+    ] });
+    expect(revisionBudgetResetAt(fb)).toBeUndefined();
+  });
   it('does not reset the revision budget after a cap notice', () => {
     const fb = makeFeedback({ items: [
       commentItem({ author: 'github-actions', body: revisionCapMarker(), createdAt: '2024-01-11T10:00:00Z' }),
       commentItem({ author: 'alice', authorAssociation: 'OWNER', body, createdAt: '2024-01-11T11:00:00Z' }),
     ] });
     expect(revisionBudgetResetAt(fb)).toBeUndefined();
+  });
+});
+
+describe('CI-watch cap comment', () => {
+  const body = `## CI watch stopped on abc1234\n\n${ciWatchCapMarker('ci')}`;
+  it('is not actionable feedback', () => {
+    const fb = makeFeedback({ headCommittedDate: '2024-01-01T00:00:00Z', items: [
+      commentItem({ author: 'alice', authorAssociation: 'OWNER', body, createdAt: '2024-01-02T00:00:00Z' }),
+    ] });
+    expect(partitionActionableFeedback(fb, { headRefOid: 'abc123' }).actionable).toHaveLength(0);
+  });
+  it('does not reset the revision budget', () => {
+    const fb = makeFeedback({ items: [
+      commentItem({ author: 'github-actions', body: revisionCapMarker(), createdAt: '2024-01-11T10:00:00Z' }),
+      commentItem({ author: 'alice', authorAssociation: 'OWNER', body, createdAt: '2024-01-11T11:00:00Z' }),
+    ] });
+    expect(revisionBudgetResetAt(fb)).toBeUndefined();
+  });
+});
+
+describe('revision summary undo section', () => {
+  const base = { repoSlug: 'o/r', number: 1, headRefOid: 'a1b2c3d', commitSha: 'e4f5a6b', addressed: [], deferred: [], verification: { typecheck: 'pass' as const, test: 'pass' as const } };
+  const cases: [string, Partial<Parameters<typeof buildRevisionSummary>[0]>][] = [
+    ['plain', {}],
+    ['merge', { mergeOnly: true, mergedBase: { base: 'main', files: [] } }],
+    ['rebase', { mergedBase: { base: 'main', files: ['a.ts'], rebased: true } }],
+  ];
+  it.each(cases)('has Undo for a %s round, no branding in white-label', (_n, extra) => {
+    const text = buildRevisionSummary({ ...base, ...extra, whiteLabel: true });
+    expect(text).toContain('### Undo');
+    expect(text).toContain('compare/a1b2c3d...e4f5a6b');
+    expect(text).toContain('git restore --source=a1b2c3d');
+    expect(text.toLowerCase()).not.toContain('vanguard');
+    expect(text.toLowerCase()).not.toContain('taskcell');
   });
 });
 
@@ -1497,5 +1541,43 @@ describe('buildRevisionChecklist — Markdown review', () => {
   it('lists nothing for a clean review', () => {
     const fb = makeFeedback({ items: [review('Verdict: NO BLOCKING FINDINGS\n\n- [non-blocking] style')] });
     expect(buildRevisionChecklist(fb, [])).toEqual([]);
+  });
+});
+
+describe('buildRevisionPrompt verify command', () => {
+  const pr = { repoSlug: 'o/r', number: 1, headRefOid: 'sha', title: 't', diff: 'd' };
+  it('contains the exact resolved command', () => {
+    expect(buildRevisionPrompt(pr, [], undefined, [], '', 'pnpm typecheck && pnpm test')).toContain('\n```\npnpm typecheck && pnpm test\n```');
+  });
+  it('keeps redirections and backticks verbatim', () => {
+    const cmd = 'pnpm test 2>&1 < in.txt && echo `x`';
+    expect(buildRevisionPrompt(pr, [], undefined, [], '', cmd)).toContain(`\n\`\`\`\n${cmd}\n\`\`\`\n`);
+  });
+  it('has no run-tests instruction when no command resolved', () => {
+    const prompt = buildRevisionPrompt(pr, []);
+    expect(prompt).not.toMatch(/typecheck|run .*tests|After making changes, run/i);
+  });
+});
+
+describe('isBaseMergeAsk', () => {
+  const ask = (body: string, base?: string): boolean =>
+    isBaseMergeAsk({ source: 'comment', author: 'alice', authorAssociation: 'OWNER', body, createdAt: '' }, base);
+
+  it('accepts the CI watch base-conflict notice and plain merge/rebase asks', () => {
+    expect(ask(['## Conflicts with main on abc1234', '', 'This branch conflicts with main. Merge the base into it and resolve the conflicts.', '', conflictMarker('abc1234')].join('\n'))).toBe(true);
+    expect(ask('The branch conflicts with main. Rebase on main and resolve the conflicts.')).toBe(true);
+    expect(ask('Please merge `develop` and resolve the conflicts', 'develop')).toBe(true);
+    expect(ask('Resolve the merge conflicts.')).toBe(true);
+  });
+
+  it('rejects any code ask, even one that says "conflict"', () => {
+    expect(ask('This flag conflicts with `--verbose`, rename it.')).toBe(false);
+    expect(ask('The branch conflicts with main. Also rename the flag.')).toBe(false);
+    expect(ask('Resolve the conflict with main in a.ts')).toBe(false);
+    expect(ask('Merge `develop`.', 'main')).toBe(false);
+    expect(ask(conflictMarker('abc1234'))).toBe(false);
+    // Visible text between two hidden comments is a sentence, not a marker.
+    expect(ask('Resolve the merge conflicts. <!-- a --> and rename foo too <!-- b -->')).toBe(false);
+    expect(ask('')).toBe(false);
   });
 });

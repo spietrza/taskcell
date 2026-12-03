@@ -33,6 +33,9 @@ beforeAll(async () => {
   repo = await mkdtemp(join(tmpdir(), 'run-exec-repo-'));
   worktree = await mkdtemp(join(tmpdir(), 'run-exec-wt-'));
   execFileSync('git', ['init', '-q'], { cwd: worktree });
+  // The review stages read instruction files from the base branch, so it must resolve.
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
 });
 afterAll(async () => {
   await rm(repo, { recursive: true, force: true });
@@ -119,6 +122,9 @@ interface RunOptions {
   exhausted?: Set<string>;
 }
 
+/** The context the last run() handed to executeIssueRun. */
+let lastCtx: RunContext | undefined;
+
 async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[] = [], opts: RunOptions = {}): Promise<Awaited<ReturnType<typeof executeIssueRun>>> {
   const all: RunIssueDeps = { repoPath: repo, onEvent: (e) => events.push(e), ...deps };
   const exhausted = opts.exhausted ?? new Set<string>();
@@ -157,6 +163,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
     credentials: runCredentialContext(all),
     prepare: async () => {
       f.prepare();
+      lastCtx = ctx;
       return ctx;
     },
   };
@@ -186,6 +193,22 @@ describe('executeIssueRun', () => {
     expect(events.map((e) => e.type)).toEqual(['run-start', 'run-end']);
   });
 
+  it('sets ctx.ruleFiles from the base branch gate-config: "disclose" by default, "drop" when set', async () => {
+    await run(fakes());
+    expect(lastCtx?.ruleFiles).toBe('disclose');
+    const git = (...args: string[]): void => void execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+    await mkdir(join(repo, '.taskcell'), { recursive: true });
+    await writeFile(join(repo, '.taskcell', 'gate-config.json'), JSON.stringify({ ruleFiles: 'drop' }));
+    git('add', '.');
+    git('commit', '-q', '-m', 'gate config');
+    try {
+      await run(fakes());
+      expect(lastCtx?.ruleFiles).toBe('drop');
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1');
+    }
+  });
+
   it('prepares the session for the planned base branch and task id', async () => {
     const f = fakes();
     const events: RunEvent[] = [];
@@ -199,6 +222,15 @@ describe('executeIssueRun', () => {
     const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
     expect(result).toEqual({ task, baseRed: true });
     expect(f.tracker.signalBaseRed).toHaveBeenCalledTimes(1);
+  });
+
+  it('green forge CI on the base SHA skips the baseline verify', async () => {
+    const f = fakes();
+    f.state.execExit = 1;
+    f.tracker.baseCi = { greenOn: vi.fn(async (sha: string) => `GitHub checks on ${sha}`) };
+    const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
+    expect(result.baseRed).toBeUndefined();
+    expect(f.tracker.signalBaseRed).not.toHaveBeenCalled();
   });
 
   it('a red base on a white-label run is not signalled on the issue', async () => {
@@ -339,6 +371,37 @@ const verifyRuns = (f: Fakes): number => f.exec.mock.calls.filter(([cmd]) => Str
 const isReview = (i: AgentRunInput): boolean => i.prompt.includes('REVIEW');
 /** The PR body the opened PR was created with. */
 const bodyOf = (f: Fakes): string => f.targets[0]!.body({ commitLeaks: [], facts: { configBlock: undefined } as never });
+
+describe('executeIssueRun: verify prompt wiring', () => {
+  const WIRED: PipelineStage[] = [
+    { name: 'implementer', promptTemplate: 'IMPLEMENT\n{{VERIFY_INSTRUCTION}}', maxTurns: 30, stageCostFraction: 0.6, stageCostFloorUsd: 0.25 },
+    { name: 'reviewer', promptTemplate: 'REVIEW\n{{GATE_RESULT}}', maxTurns: 20 },
+  ];
+  const CMD = 'pnpm test 2>&1 < in.txt';
+
+  it('the implementer gets the verbatim command; the reviewer gets the post-gate result', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.execExit = 0;
+    const { agent, calls } = scriptedAgent();
+    await run(f, { verifyCmd: CMD }, [], { stages: WIRED, agent });
+    const impl = calls.find((c) => !isReview(c))!.prompt;
+    expect(impl).toContain(`\n\`\`\`\n${CMD}\n\`\`\``);
+    expect(impl).not.toContain('&gt;');
+    const rev = calls.find(isReview)!.prompt;
+    expect(rev).toContain('The host already ran its verification gate');
+    expect(rev).toContain('Host verification: PASSED');
+    expect(rev).toContain('<gate_result>');
+  });
+
+  it('with no resolved command the implementer gets no run instruction', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    await run(f, {}, [], { stages: WIRED, agent });
+    expect(calls.find((c) => !isReview(c))!.prompt).not.toContain('Run exactly');
+  });
+});
 
 describe('executeIssueRun: repair loop', () => {
   it('a red verify resumes the implementer session and the reviewer then runs once, on the repaired tree', async () => {
@@ -584,5 +647,32 @@ describe('stagePicks: the entries a limit moved the stage past', () => {
     const out = stagePicks([{ name: 'implementer', result: res, providerName: 'cursor' }, { name: 'reviewer', result: res, providerName: 'codex' }], picks, 'cursor');
     expect(out.implementer).toEqual({ provider: 'cursor', pick: 'skip-limit', skipped });
     expect(out.reviewer).toEqual({ provider: 'codex', pick: 'config' });
+  });
+});
+
+describe('executeIssueRun: conformance needs a trusted spec', () => {
+  const isConformance = (i: AgentRunInput): boolean => i.prompt.includes('independent conformance reviewer');
+  const withComments = (f: Fakes, comments: Task['comments']): void => {
+    f.tracker.prepare = vi.fn(async () => ({ task: { ...task, comments } }));
+  };
+
+  it('with --conformance and no trusted spec, no conformance agent runs and the skip is noted', async () => {
+    const f = fakes(true);
+    withComments(f, [{ author: 'mallory', authorAssociation: 'NONE', body: '<tech_spec>x</tech_spec>' }]);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    const log = vi.mocked(console.log);
+    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    expect(calls.some(isConformance)).toBe(false);
+    expect(log.mock.calls.some(([m]) => String(m).includes('conformance skipped: no spec'))).toBe(true);
+  });
+
+  it('with a trusted spec, the conformance stage runs', async () => {
+    const f = fakes(true);
+    withComments(f, [{ author: 'owner', authorAssociation: 'OWNER', body: '<tech_spec>x</tech_spec>' }]);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    expect(calls.some(isConformance)).toBe(true);
   });
 });
