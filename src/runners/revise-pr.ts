@@ -18,6 +18,7 @@ import {
   triedLines,
   revisionMarker,
   buildItemReply,
+  isBaseMergeAsk,
   isConflictItem,
   buildRevisionSummary,
   buildRevisionChecklist,
@@ -496,9 +497,11 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
   const rounds = countRevisionRoundsFromFeedback(fb, deps, resetAt);
   // A round asked for nothing but the conflict with the base (no checklist item) may still run at the cap and
   // merges a base that git merges cleanly. Whether it WAS merge-only (uncounted, see revisionMarker) is decided
-  // below from what it changed, never from the wording of the feedback: the agent still gets every item.
+  // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
+  // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
+  const strictBaseMergeAsk = mergeOnlyAsk && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
   const atCap = rounds >= maxRounds;
   const refuseAtCap = async (): Promise<ReviseGithubPrResult> => {
     await handBackWithNotice(`cap -> ${rounds} rounds`,
@@ -676,18 +679,23 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         await refreshSandboxWorkspace(ctx);
       }
 
-      // Override the implementer's promptTemplate with the revision prompt. It holds review comments and
-      // the diff, so it goes in as a variable and is never expanded as a template (see literalPrompt).
-      // Lessons for the files the PR actually changes (the diff is known here), recorded on the run.
-      const lessons = await loadLessonsForTask(deps.repoPath, '', { files: changedFilesOf(pr.diff) });
-      const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text));
-      pipeline = pipeline.map((stage) =>
-        stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
-      );
-
-      log(`revise-pr ${id}: agent -> implementing`);
-      if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;
-      outcomes = await runStages(ctx, pipeline, { agent: agents.agent, variables });
+      // Strict base-merge ask that git merged cleanly: nothing for the agent to do, so no model call (verify and
+      // push still run).
+      if (strictBaseMergeAsk && cleanMerged) {
+        log(`revise-pr ${id}: merge-only round merged cleanly -> agent skipped`);
+      } else {
+        // Override the implementer's promptTemplate with the revision prompt. It holds review comments and
+        // the diff, so it goes in as a variable and is never expanded as a template (see literalPrompt).
+        // Lessons for the files the PR actually changes (the diff is known here), recorded on the run.
+        const lessons = await loadLessonsForTask(deps.repoPath, '', { files: changedFilesOf(pr.diff) });
+        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text));
+        pipeline = pipeline.map((stage) =>
+          stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
+        );
+        log(`revise-pr ${id}: agent -> implementing`);
+        if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;
+        outcomes = await runStages(ctx, pipeline, { agent: agents.agent, variables });
+      }
       const stillConflicted = await filesWithConflictMarkers(ctx.worktreePath, conflicted);
       if (baseMerge.status === 'conflicted') await recordBaseMerge(conflicted, stillConflicted.length > 0 ? 'human' : 'agent');
       if (stillConflicted.length > 0) {
