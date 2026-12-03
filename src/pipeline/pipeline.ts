@@ -18,6 +18,7 @@ import type { AgentProvider } from '../agents/provider.js';
 import type { Complete } from '../evals/judges.js';
 import type { EvalVerdict } from '../evals/types.js';
 import type { RunEvent } from './events.js';
+import { DEFAULT_RUN_MAX_COST_USD } from '../wire.js';
 
 /** Single source of truth for all canonical pipeline stage names. String values are stable. */
 export const STAGE = {
@@ -145,6 +146,8 @@ export interface FrozenRun {
   shellCommand: string;
   spentUsd: number;
   outcomes: StageOutcome[];
+  /** Set when the whole-run budget froze the run (not a stage cap or a needs_human stop). */
+  byRunBudget?: true;
 }
 
 export type PipelineResult = { status: 'completed'; outcomes: StageOutcome[] } | FrozenRun;
@@ -306,8 +309,7 @@ const SPEC_RESUME_NUDGE = [
   'Then write <promise>COMPLETE</promise>.',
 ].join('\n');
 
-/** Default whole-run USD cap when the caller sets none. Shared with the gate-loop repair budget. */
-export const DEFAULT_RUN_MAX_COST_USD = 5;
+export { DEFAULT_RUN_MAX_COST_USD };
 
 export async function runBudgetedStages(
   ctx: RunContext,
@@ -334,7 +336,7 @@ export async function runBudgetedStages(
   let gated = false;
   for (const stage of stages) {
     if (spentUsd >= maxCostUsd) {
-      return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
+      return { ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true };
     }
     if (stage.name === STAGE.REVIEWER && !gated && opts.gateBeforeReview !== undefined) {
       gated = true;
@@ -343,7 +345,7 @@ export async function runBudgetedStages(
       // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
       // reviewer's cap (and the freeze) see what the repairs spent.
       spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
-      if (spentUsd >= maxCostUsd) return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
+      if (spentUsd >= maxCostUsd) return { ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true };
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.
         previousDiff = gate.diff;

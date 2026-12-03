@@ -254,7 +254,8 @@ describe('tasks', () => {
     test.each([
       [{ concurrency: -5 }, /Parallel runs must be a whole number, 1 or more/],
       [{ concurrency: 1.5 }, /Parallel runs/],
-      [{ budgetUsd: -1 }, /Budget cap per Run must be 0 or more/],
+      [{ budgetUsd: -1 }, /Budget cap per Run must be from 0 to 25/],
+      [{ budgetUsd: 30 }, /Budget cap per Run must be from 0 to 25/],
       [{ usageCapPct: 500 }, /Usage cap % must be from 1 to 100/],
       [{ concurrency: 'two' }, /Parallel runs must be a number/],
       [{ concurrency: 0, usageCapPct: 500 }, /Parallel runs must be a whole number, 1 or more\. Usage cap % must be from 1 to 100/],

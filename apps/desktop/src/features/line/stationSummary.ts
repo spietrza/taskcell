@@ -1,6 +1,7 @@
 import type { Station } from '../../stations';
 import { runLocationLabel, effectiveRunLocation, resolveTaskSource, taskSourceLabel } from '../../platform';
 import type { AppConfig } from '../../taskcell-output';
+import { DEFAULT_RUN_MAX_COST_USD } from '../../wire';
 
 /** The lines a station card shows: the saved values it owns, with what an unset value means. */
 export function stationSummary(station: Station, cfg: AppConfig): string[] {
@@ -16,7 +17,7 @@ export function stationSummary(station: Station, cfg: AppConfig): string[] {
     case 'cell':
       return [
         `engine ${cfg.provider || 'default'}`,
-        cfg.budgetUsd ? `budget $${cfg.budgetUsd}` : 'no budget cap',
+        cfg.budgetUsd ? `budget $${cfg.budgetUsd}` : `repairs capped at $${DEFAULT_RUN_MAX_COST_USD} per call`,
         `runner ${runLocationLabel(effectiveRunLocation(resolveTaskSource(cfg), cfg.runLocation))}`,
       ];
     case 'gates':

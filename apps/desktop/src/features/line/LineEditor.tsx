@@ -7,7 +7,7 @@ import { hub } from '../../transport';
 import { STATIONS, STATION_LABEL, STATION_SHORT, type Station } from '../../stations';
 import { effectiveRunLocation, resolveTaskSource, runLocationLabel, taskSourceLabel } from '../../platform';
 import { errorClause } from '../../errors';
-import { appConfigRangeErrors, fallbackChainErrors, type FallbackEntry } from '../../wire';
+import { appConfigRangeErrors, DEFAULT_RUN_MAX_COST_USD, fallbackChainErrors, MAX_RUN_BUDGET_USD, type FallbackEntry } from '../../wire';
 import { Field, Select } from '../settings/fields';
 import { useConfigForm } from '../settings/configForm';
 import { PROVIDER_CHOICES, providerLabel } from '../settings/customProviders';
@@ -143,7 +143,7 @@ export function LineEditor({ project }: { project: string }) {
             </Cell>
             <Cell>
               <Field label="Budget cap per run" error={rangeErrors.budgetUsd}>
-                <Input type="number" min={0} value={cfg.budgetUsd ?? ''} onChange={(e) => set('budgetUsd', e.target.value ? Number(e.target.value) : undefined)} className="w-full" placeholder="No cap" />
+                <Input type="number" min={0} max={MAX_RUN_BUDGET_USD} value={cfg.budgetUsd || ''} onChange={(e) => set('budgetUsd', e.target.value ? Number(e.target.value) : undefined)} className="w-full" placeholder={`$${DEFAULT_RUN_MAX_COST_USD} per repair call (default)`} />
               </Field>
             </Cell>
             <FactRow label="Runner" value={runner} note="Chosen in General (Runs on)." />

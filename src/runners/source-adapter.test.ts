@@ -212,12 +212,15 @@ vi.mock('../pipeline/pipeline.js', async (importActual) => {
     // Mirrors runBudgetedStages: the gate runs once before the first reviewer; a red gate drops the
     // reviewer (and everything after it) from the outcomes; a spent finite budget freezes the run before it.
     runBudgetedStages: async (...args: unknown[]) => {
-      const outcomes = (await runStages(...(args as []))) as Array<{ name: string; result: { costUsd?: number } }>;
+      const staged = (await runStages(...(args as []))) as Array<{ name: string; result: { costUsd?: number } }> | { status: string };
+      // A test can hand back a ready-made result (e.g. a frozen run the loop below would not produce).
+      if (!Array.isArray(staged)) return staged;
+      const outcomes = staged;
       const opts = args[2] as { maxCostUsd?: number; gateBeforeReview?: (o: unknown[]) => Promise<{ pass: boolean }> };
       const at = outcomes.findIndex((o) => o.name === 'reviewer');
       if (at === -1) return { status: 'completed', outcomes };
       const spent = outcomes.slice(0, at).reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0);
-      if (opts.maxCostUsd !== undefined && spent >= opts.maxCostUsd) return { status: 'frozen', reason: 'budget_exceeded', outcomes: outcomes.slice(0, at) };
+      if (opts.maxCostUsd !== undefined && spent >= opts.maxCostUsd) return { status: 'frozen', reason: 'budget_exceeded', byRunBudget: true, outcomes: outcomes.slice(0, at) };
       if (opts.gateBeforeReview === undefined) return { status: 'completed', outcomes };
       const gate = await opts.gateBeforeReview(outcomes);
       return { status: 'completed', outcomes: gate.pass ? outcomes : outcomes.slice(0, at) };
@@ -299,6 +302,54 @@ describe('runSourcedIssue', () => {
     // No verdict to publish (the reviewer never ran); the issue is still linked.
     expect(adapter.publishVerdict).not.toHaveBeenCalled();
     expect(order).toEqual(['linkPr']);
+  });
+
+  it('a red gate that leaves the run budget spent opens a draft saying so', async () => {
+    vi.mocked(resolveVerifyCommand).mockResolvedValue('npm test');
+    vi.mocked(runVerification).mockResolvedValue({ passed: false } as never);
+    const implementer = stageOutcome('implementer', 'sess-1');
+    implementer.result.costUsd = 0.9;
+    runStages.mockResolvedValueOnce([implementer, stageOutcome('reviewer')]);
+    runAgent.mockResolvedValue({ sessionId: 'sess-1', costUsd: 0.2 } as never);
+    await runSourcedIssue('group/project#1', { repoPath: '/repo', maxCostUsd: 1 }, fakeAdapter([], STAGES));
+    const pr = publishForReview.mock.calls[0]?.[1] as { draft: boolean; body: string };
+    expect(pr.draft).toBe(true);
+    expect(pr.body).toContain('The run budget of $1 was spent before the review');
+  });
+
+  it('a skipped review repair for lack of budget keeps the gate green and says the budget was spent', async () => {
+    vi.mocked(resolveVerifyCommand).mockResolvedValue('npm test');
+    vi.mocked(runVerification).mockResolvedValue({ passed: true } as never);
+    const implementer = stageOutcome('implementer', 'sess-1');
+    implementer.result.costUsd = 0.9;
+    const reviewer = stageOutcome('reviewer');
+    reviewer.result.finalText = '- [high] a real bug';
+    reviewer.result.costUsd = 0.2;
+    runStages.mockResolvedValueOnce([implementer, reviewer]);
+    const adapter = fakeAdapter([], STAGES);
+    await runSourcedIssue('group/project#1', { repoPath: '/repo', maxCostUsd: 1 }, adapter);
+    expect(runAgent).not.toHaveBeenCalled();
+    expect(adapter.addFailureLabel).not.toHaveBeenCalled();
+    const pr = publishForReview.mock.calls[0]?.[1] as { draft: boolean; body: string };
+    expect(pr.draft).toBe(true);
+    expect(pr.body).toContain('blocking review findings could be repaired');
+    expect(pr.body).toContain(`Part of ${task.id}`);
+    expect(pr.body).not.toContain(`Closes ${task.id}`);
+  });
+
+  it.each([
+    { name: 'a flow with no reviewer stage', stages: STAGES.slice(0, 1), cost: 1 },
+    { name: 'a stage cap rather than the run budget', stages: STAGES, cost: 0.3 },
+    { name: 'a stage cap on a stage that also overshot the run budget', stages: STAGES, cost: 1.5 },
+  ])('a frozen run without a reviewer outcome is not blamed on the run budget: $name', async ({ stages, cost }) => {
+    vi.mocked(resolveVerifyCommand).mockResolvedValue('npm test');
+    vi.mocked(runVerification).mockResolvedValue({ passed: true } as never);
+    const implementer = stageOutcome('implementer', 'sess-1');
+    implementer.result.costUsd = cost;
+    runStages.mockResolvedValueOnce({ status: 'frozen', reason: 'budget_exceeded', outcomes: [implementer] });
+    await runSourcedIssue('group/project#1', { repoPath: '/repo', maxCostUsd: 1 }, fakeAdapter([], stages));
+    const pr = publishForReview.mock.calls[0]?.[1] as { body: string };
+    expect(pr.body).not.toContain('reviewer did not run');
   });
 
   describe.each([
