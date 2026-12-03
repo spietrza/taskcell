@@ -239,8 +239,8 @@ export function NeedsYou({
                       </>
                     );
                     const box = 'group min-w-0 flex-1 rounded text-left max-md:basis-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-                    // A pull request is reviewed where it lives; a question opens its card here.
-                    if (item.kind === 'pr' && /^https?:\/\//i.test(item.url) && !isDemoLink(item.url)) {
+                    // A PR or tracker issue opens where it lives (the Board may use another source and lack it); a hub card opens here.
+                    if (item.kind !== 'card' && /^https?:\/\//i.test(item.url) && !isDemoLink(item.url)) {
                       return <a href={item.url} target="_blank" rel="noreferrer" className={`${box} cursor-pointer`}>{body}</a>;
                     }
                     const cardId = boardCardId(item);

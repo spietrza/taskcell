@@ -204,13 +204,16 @@ test('boardCardId: a hub card is its id, a tracker issue its Board id, a PR none
   expect(boardCardId({ kind: 'pr', id: 'o/r#5', number: 5, url: 'https://github.com/o/r/pull/5' })).toBeUndefined();
 });
 
-test('a question title opens its card on the Board; a PR title is the link to the PR', () => {
-  const issue: NeedsYouItem = { ...needsYouItems[0], kind: 'issue', number: 12, url: 'https://github.com/o/r/issues/12' };
+test('a hub card title opens it on the Board; a tracker issue or PR title links to where it lives', () => {
+  const card: NeedsYouItem = { ...needsYouItems[0], kind: 'card', id: 'hub-4', number: 4, url: '' };
+  // The Board may use another source (hub, Linear) and lack a GitHub issue, so the issue keeps its link.
+  const issue: NeedsYouItem = { ...needsYouItems[0], kind: 'issue', id: 'o/r#12', title: 'Tracker issue', number: 12, url: 'https://github.com/o/r/issues/12' };
   const pr: NeedsYouItem = { ...needsYouItems[1], kind: 'pr', number: 5, url: 'https://github.com/o/r/pull/5' };
   const onOpenCard = vi.fn();
-  render(<NeedsYou project="/repo" items={[issue, pr]} failures={[]} error={null} repoCount={1} onReload={() => {}} onOpenCard={onOpenCard} />);
-  fireEvent.click(screen.getByText(issue.title));
-  expect(onOpenCard).toHaveBeenCalledWith(expect.objectContaining({ id: 'gh-12' }));
+  render(<NeedsYou project="/repo" items={[card, issue, pr]} failures={[]} error={null} repoCount={1} onReload={() => {}} onOpenCard={onOpenCard} />);
+  fireEvent.click(screen.getByText(card.title));
+  expect(onOpenCard).toHaveBeenCalledWith(expect.objectContaining({ id: 'hub-4' }));
+  expect(screen.getByText(issue.title).closest('a')?.getAttribute('href')).toBe(issue.url);
   expect(screen.getByText(pr.title).closest('a')?.getAttribute('href')).toBe(pr.url);
   expect(screen.queryByText('Open in GitHub')).toBeNull();
 });
