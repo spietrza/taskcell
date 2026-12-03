@@ -1,3 +1,4 @@
+import { diffSummary } from '../context/diff-summary.js';
 import { delay } from '../core/delay.js';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
@@ -5,7 +6,7 @@ import { runAgent } from '../core/taskcell.js';
 import { mergeAttempts } from '../core/run-metric.js';
 import { forkAndSelect } from './fork-select.js';
 import { buildXmlPrompt } from '../context/xml-prompt.js';
-import { diffForPrompt } from '../context/escape.js';
+import { diffForPrompt, neutralizePromptTags } from '../context/escape.js';
 import { extractJson } from '../structured/extract.js';
 import { verdictSchema } from '../evals/judges.js';
 import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, isRateLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
@@ -373,6 +374,7 @@ export async function runBudgetedStages(
       // The diff is agent-written content (file text, quoted issue text): no `<` may open or close a prompt
       // block. diffForPrompt also prepends the escaping note, so every stage that shows the diff carries it.
       PREVIOUS_DIFF: diffForPrompt(previousDiff),
+      DIFF_SUMMARY: neutralizePromptTags(diffSummary(previousDiff, 'git diff HEAD')),
       PREVIOUS_FINAL: previous?.finalText ?? '',
       PREVIOUS_STAGE: prevName,
       PREVIOUS_STAGE_TRUNCATED: previous !== undefined && previous.exitReason !== 'completed' ? 'true' : 'false',
@@ -684,7 +686,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       name: STAGE.SIMPLIFIER,
       resumePrevious: false,
       promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{PREVIOUS_DIFF}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
       maxTurns: 20,
       stageCostFraction: 0.15,
       stageCostFloorUsd: 0.25,
