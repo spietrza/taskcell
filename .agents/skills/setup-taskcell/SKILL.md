@@ -33,16 +33,7 @@ Then say back in two lines what you will set up, and start.
 
 ## 2. Requirements (Paths A and B: on the machine that runs Taskcell)
 
-Check each, and install only what is missing, after asking:
-
-```sh
-node --version        # 24 or newer
-pnpm --version
-docker info --format '{{.ServerVersion}}'   # Docker installed and running
-git --version
-```
-
-Plus the tracker CLI, signed in: `gh auth status` for GitHub, `glab auth status` for GitLab (a self-managed GitLab also needs `GITLAB_HOST=<its host>`), `linear auth login` for Linear (or `LINEAR_API_KEY`). The Hub board needs none.
+Once Taskcell is installed (Path A), run `taskcell doctor --setup` (add `--source github|gitlab|linear` to check the tracker CLI is signed in; the Hub board needs none). It prints one `ok`/`FAIL` line per check (node, pnpm, git, Docker, sandbox image, tracker CLI) and exits non-zero on a failure. Only interpret the failures: install what is missing, after asking. A self-managed GitLab also needs `GITLAB_HOST=<its host>`; Linear can use `LINEAR_API_KEY` instead of `linear auth login`. Before Taskcell is installed, you need node 24+, pnpm, git and Docker running.
 
 ## Path A: this computer
 
@@ -54,7 +45,7 @@ docker/build.sh            # builds the sandbox image taskcell-sandbox:latest; t
 pnpm link --global         # puts taskcell on PATH
 ```
 
-**Check:** `taskcell --version` prints a version, and `docker image inspect taskcell-sandbox:latest >/dev/null && echo ok`.
+**Check:** `taskcell --version` prints a version, and `taskcell doctor --setup` passes every line.
 
 The person sets the model credential in their shell (see Rules). Then, with the source from question 3:
 
@@ -84,7 +75,7 @@ taskcell run --github owner/repo#42 --repo /path/to/their/clone --llm-proxy
 Use `scripts/hosted/setup-server.sh` on a fresh Ubuntu 24.04 server (2 vCPU and 4 GB run one task at a time). Full reference: `docs/deploy.md`, "Recipe D". Do the human steps first:
 
 1. **Server.** The person rents it and gives you its IP address and root SSH access. Do not choose or pay for one for them.
-2. **Name.** They pick a hostname (e.g. `taskcell.example.com`) and add a DNS `A` record pointing at the server's IP. **Check:** `dig +short <name>` prints that IP.
+2. **Name.** They pick a hostname (e.g. `taskcell.example.com`) and add a DNS `A` record pointing at the server's IP. They tell you the name; the DNS check runs in `taskcell doctor --setup --hub-url https://<name>` after the server script.
 3. **Sign-in app.** They create an OAuth app with the provider their team signs in with. Callback URL: `https://<name>/api/auth/callback/<github|gitlab|google>`.
    - GitHub: Settings → Developer settings → OAuth Apps → New OAuth App; homepage `https://<name>`.
    - GitLab (gitlab.com or self-managed): User Settings → Applications → Add new application, scope `read_user`.
@@ -102,11 +93,9 @@ HUB_DOMAIN=taskcell.example.com SIGNUP_ALLOW=github:alice \
 
 Use `GITLAB_CLIENT_ID`/`GITLAB_CLIENT_SECRET` or `GOOGLE_…` instead for those providers; for a self-managed GitLab add `GITLAB_ISSUER=https://gitlab.example.com` and `CLONE_HOSTS=gitlab.example.com`. To keep the secret out of shell history, put the variables in a file with mode 600 and `set -a; . ./file; set +a` before running the script.
 
-**Check:**
-- `curl -sI https://<name>/` answers `302` to `/sign-in`.
-- `curl -s -o /dev/null -w '%{http_code}' https://<name>/rpc/list_projects` prints `401`.
+**Check:** `taskcell doctor --setup --hub-url https://<name>` (from any machine with Taskcell installed). Its `hub dns`, `hub sign-in redirect` and `hub rpc auth` lines must be `ok`; interpret any failure.
 
-If HTTPS fails, the DNS record has not propagated yet or ports 80 and 443 are blocked by the provider's firewall.
+If a hub check fails, the DNS record has not propagated yet or ports 80 and 443 are blocked by the provider's firewall.
 
 **In the browser:** the person signs in, then:
 - adds the model credential under Settings → Credentials (the hub stores it encrypted; it never reaches the sandbox);

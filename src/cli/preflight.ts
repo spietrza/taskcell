@@ -56,7 +56,7 @@ export const SANDBOX_CURSOR_CLI_CHECK = 'sandbox cursor cli';
 export const SANDBOX_LINEAR_CLI_CHECK = 'sandbox linear cli';
 
 
-const defaultRunner: PreflightRunner = async (cmd, args, opts) => {
+export const defaultRunner: PreflightRunner = async (cmd, args, opts) => {
   const { stdout } = await execa(cmd, args, {
     cwd: opts.cwd,
     ...(opts.env !== undefined ? { env: opts.env, extendEnv: false } : {}),
