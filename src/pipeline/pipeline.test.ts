@@ -33,7 +33,7 @@ import {
   STAGE,
   MAX_RATE_LIMIT_WAIT_MS,
 } from './pipeline.js';
-import type { PipelineStage, StageName, StageRouting } from './pipeline.js';
+import type { PipelineStage, StageName, StageOutcome, StageRouting } from './pipeline.js';
 import type { RunEvent } from './events.js';
 import type { Complete } from '../evals/judges.js';
 import { AgentError, FallbackFailedError, ProviderLimitError } from '../core/errors.js';
@@ -222,6 +222,27 @@ describe('runBudgetedStages', () => {
       expect(result.outcomes).toHaveLength(2);
       expect(result.spentUsd).toBeCloseTo(0.06);
       expect(result.shellCommand).toContain('docker exec -it');
+    }
+    await disposeContext(ctx, { keep: true });
+  });
+
+  it('counts the cost a gate repair adds to an earlier outcome: the run freezes before the reviewer', async () => {
+    const wm = new WorktreeManager(repo);
+    const ctx = await prepareContext({ taskId: 'bud-gate', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
+    const stages: PipelineStage[] = [
+      { name: 'implementer', promptTemplate: 'do' },
+      { name: 'reviewer', promptTemplate: 'review' },
+    ];
+    // The repair folds its $0.04 into the implementer's outcome, as repairUntilGreen does.
+    const gateBeforeReview = async (outs: StageOutcome[]): Promise<{ pass: boolean }> => {
+      outs[0]!.result.costUsd = (outs[0]!.result.costUsd ?? 0) + 0.04;
+      return { pass: true };
+    };
+    const result = await runBudgetedStages(ctx, stages, { agent: costingAgent(0.03), maxCostUsd: 0.05, gateBeforeReview });
+    expect(result.status).toBe('frozen');
+    if (result.status === 'frozen') {
+      expect(result.outcomes.map((o) => o.name)).toEqual(['implementer']);
+      expect(result.spentUsd).toBeCloseTo(0.07);
     }
     await disposeContext(ctx, { keep: true });
   });

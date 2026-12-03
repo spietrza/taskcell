@@ -26,17 +26,31 @@ function usesCodex(cmd: DoctorCommand): boolean {
   return [cmd.provider, cmd.reviewProvider, ...fallbackProviderNames('fallbackProvider' in cmd ? cmd.fallbackProvider : undefined)].includes('codex');
 }
 
-/** A warning line when the repo's gate-config.json does not set `ruleFiles`: factory changes to rule files are then disclosed, not dropped, by default. */
+/**
+ * A warning line about the repo's `ruleFiles` setting. Doctor reads the local checkout's gate-config.json
+ * (runs read the base branch's copy), and says so; an unreadable (symlinked, non-regular) or unparseable
+ * file gets its own message rather than "does not set".
+ */
 async function ruleFilesWarning(repoPath: string): Promise<string | undefined> {
-  const raw = await readStateFileNoSymlink(repoPath, 'gate-config.json').catch(() => '');
-  let setting: unknown;
+  const local = 'the local checkout copy; runs read the base branch';
+  let raw: string | undefined;
   try {
-    setting = (JSON.parse(raw) as { ruleFiles?: unknown }).ruleFiles;
-  } catch {
-    setting = undefined;
+    raw = await readStateFileNoSymlink(repoPath, 'gate-config.json');
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return `warn: could not read gate-config.json (${local}): ${e instanceof Error ? e.message : String(e)}. Runs fall back to "disclose" if the base copy is unreadable too.`;
+    }
+  }
+  let setting: unknown;
+  if (raw !== undefined) {
+    try {
+      setting = (JSON.parse(raw) as { ruleFiles?: unknown } | null)?.ruleFiles;
+    } catch (e: unknown) {
+      return `warn: gate-config.json is not valid JSON (${local}): ${e instanceof Error ? e.message : String(e)}. Runs fall back to "disclose" for an unparseable base copy.`;
+    }
   }
   if (setting === 'disclose' || setting === 'drop') return undefined;
-  return 'warn: gate-config.json does not set "ruleFiles" ("disclose" | "drop"): factory changes to rule files (CLAUDE.md, AGENTS.md, CODEOWNERS, .claude/, .cursor/, flows, approver/gate config, .husky/) are kept and disclosed in the PR. Set "drop" to keep them out of factory commits.';
+  return `warn: gate-config.json does not set "ruleFiles" ("disclose" | "drop") (checked ${local}): factory changes to rule files (CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENT.md, .mcp.json, CODEOWNERS, .claude/, .cursor/, .github/vanguard-skills/, flows, approver/gate config, .husky/) are kept and disclosed in the PR. Set "drop" to keep them out of factory commits.`;
 }
 
 /** Print AFK-readiness checks and fail before any task can be claimed. */
