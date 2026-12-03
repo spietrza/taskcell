@@ -19,6 +19,8 @@ import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review
 import { generateGuidedReview } from './guided-review.js';
 import { stripReviewMarkers } from './review-prompt.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
+import { proxyCredential } from '../sandbox/llm-proxy.js';
+import type { ProxyCredential } from '../sandbox/llm-proxy.js';
 import type { RunSkills } from '../core/run-store.js';
 import type { SecretBlock } from '../core/secret-scan.js';
 import { redactForPublish } from '../core/secret-scan.js';
@@ -27,7 +29,9 @@ import { appendStepSummary, authFallbackNotice } from '../core/step-summary.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
 import { loadLessonsForTask } from '../core/lessons.js';
 import { loadRetrospectiveMemory, refreshRetrospectiveMemory } from '../core/retrospective-memory.js';
-import { resolveVerifyCommand, runVerification, renderVerificationFeedback, proofBlock, verifySkippedBlock, baseRedBlock } from '../pipeline/verify.js';
+import { resolveVerifyCommand, runVerification, renderVerificationFeedback, proofBlock, redactVerificationOutput, verifySkippedBlock, baseRedBlock } from '../pipeline/verify.js';
+import { verifyInstruction, gateResultBlock } from '../pipeline/verify-prompt.js';
+import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
@@ -296,8 +300,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.credentialName !== undefined ? { credentialName: deps.credentialName } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = (): typeof runMeta & { lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick> } => ({
+    const stageMeta = async (): Promise<typeof runMeta & { lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
       ...runMeta,
+      ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       lessonIds: [...lessonIds],
       skills: skillsRecord,
       maxRepairIterations: deps.maxRepairIterations ?? MAX_REPAIR_ITERATIONS,
@@ -343,7 +348,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       const recorded = outcomes.some((outcome) => outcome.name === activeStage && !outcome.result.completed)
         ? outcomes
         : [...outcomes, stopped];
-      await writer.writeStages(recorded.length > 0 ? recorded : [stopped], stageMeta());
+      await writer.writeStages(recorded.length > 0 ? recorded : [stopped], await stageMeta());
     };
     onEvent({
       type: 'run-start',
@@ -372,7 +377,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       notes.push(`baseline: taken from ${forgeGreen}`);
     } else if (baselineCmd !== undefined) {
       const verifyCmd = baselineCmd;
-      const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues());
+      const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues(), await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
       if (!baselineVerify.passed) {
         console.log(
           `taskcell: ${task.id} base branch is red — \`${verifyCmd}\` already fails on ${ctx.baseBranch}@${ctx.startRef.slice(0, 7)} (exit ${baselineVerify.exitCode}); stopping before implementing instead of starting a repair loop.`,
@@ -387,10 +392,14 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     }
     // One set of prompt variables for the whole run: the final-diff re-review below renders the same
     // reviewer prompt, so it must see the same task.
-    const variables = {
+    const promptVerifyCmd = skipBaseline ? await resolveVerifyCommand(ctx.worktreePath, verifyOpts) : resolvedBase;
+    // Mutable: the gate refreshes the verify variables, so the reviewer (and the final re-review) see the host gate's result.
+    const variables: Record<string, string> = {
       ...taskToVariables(task, { allowedAuthors: deps.feedbackAuthors }),
       ...(tracker.variables?.(issueRef, task) ?? {}),
       RETROSPECTIVE_MEMORY: escapePromptTags(retrospectiveMemory),
+      VERIFY_INSTRUCTION: verifyInstruction(promptVerifyCmd),
+      GATE_RESULT: '',
     };
     // Deterministic spec-manifest vs diff conformance gate, joined with the verify command into a
     // single shared-cap repair loop: either gate failing resumes the implementer's own session with a
@@ -432,7 +441,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       gateDiff = manifest !== undefined ? await ctx.wm.diff(ctx.worktreePath) : '';
       conformance = checkConformance(manifest, gateDiff);
       gatedTree = await ctx.wm.outgoingDiff(ctx.worktreePath);
-      verification = verifyCmd !== undefined ? await runVerification(ctx.sandbox, verifyCmd) : undefined;
+      verification = verifyCmd !== undefined ? await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch)) : undefined;
+      variables.VERIFY_INSTRUCTION = verifyInstruction(verifyCmd);
+      variables.GATE_RESULT = gateResultBlock(verification === undefined ? undefined : redactVerificationOutput(verification, credentials.secretValues()), true);
       // Completion is part of the gate (dogfood #352): an implementer that hit its turn cap or timeout
       // mid-task can leave residue that still typechecks and tests green. Gate on `completed`, NOT on
       // exitReason === 'maxTurns': the SDK counts internal steps as turns while vanguard counts real
@@ -502,7 +513,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     };
     const endSecretBlocked = async (block: SecretBlock): Promise<RunIssueResult> => {
       // The blocked diff holds the secret the scan caught: keep it (and the bundle) off disk.
-      await writer.writeStages(outcomes, { ...stageMeta(), omitDiff: true });
+      await writer.writeStages(outcomes, { ...await stageMeta(), omitDiff: true });
       await stepSummary('secret-blocked');
       // White-label runs keep the automation invisible in the client repo: no secret-blocked label,
       // no branded comment. The operator still gets the masked findings on stderr + run record.
@@ -721,7 +732,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     });
     if (delivery.kind === 'secret-blocked') return await endSecretBlocked(delivery.block);
     if (delivery.kind === 'no-changes') {
-      await writer.writeStages(outcomes, { ...stageMeta(), noChanges: true });
+      await writer.writeStages(outcomes, { ...await stageMeta(), noChanges: true });
       await stepSummary('no-changes');
       onEvent({ type: 'run-end' });
       return { task, ...(!implementerDone ? { implementerIncomplete: true } : {}) };
@@ -731,7 +742,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ? delivery.facts.configPaths
       : [];
     if (delivery.kind === 'delivered-local') {
-      await writer.writeStages(outcomes, { ...stageMeta(), ...(configPaths.length > 0 ? { configPaths } : {}) });
+      await writer.writeStages(outcomes, { ...await stageMeta(), ...(configPaths.length > 0 ? { configPaths } : {}) });
       await stepSummary(verificationFailed ? 'verify-failed' : 'completed');
       onEvent({ type: 'run-end' });
       return { task, branch: delivery.branch, ...(verificationFailed ? { verificationFailed: true } : {}), ...(!implementerDone ? { implementerIncomplete: true } : {}) };
@@ -758,7 +769,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         ...(deps.reviewGate === true ? { gate: true } : {}),
       });
     }
-    await writer.writeStages(outcomes, { ...stageMeta(), prUrl: pr.prUrl, ...(configPaths.length > 0 ? { configPaths } : {}) });
+    await writer.writeStages(outcomes, { ...await stageMeta(), prUrl: pr.prUrl, ...(configPaths.length > 0 ? { configPaths } : {}) });
     await stepSummary(verificationFailed ? 'verify-failed' : 'completed', { prUrl: pr.prUrl });
     if (verification !== undefined && !verification.passed) await host.addFailureLabel(pr.prUrl, 'verify');
     if (visualProofFailed) await host.addFailureLabel(pr.prUrl, 'visual-proof');

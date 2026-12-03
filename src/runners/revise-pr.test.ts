@@ -1614,6 +1614,8 @@ describe('runRevisePullRequest — revise-pass verification', () => {
 
     // Green verification → no repair resume (implement/review/simplify only).
     expect(agentInputs).toHaveLength(3);
+    // The reviser is told the exact command the host verifies with.
+    expect(agentInputs[0]?.prompt).toContain(`\n\`\`\`\n${VERIFY_CMD}\n\`\`\``);
     // Body re-derived to a closing reference for the issue recovered from the PR body.
     const body = editBodies.find((b) => b.includes('o/r#42'));
     expect(body).toBeDefined();

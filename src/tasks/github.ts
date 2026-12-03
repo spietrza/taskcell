@@ -39,10 +39,10 @@ export interface GitHubIssue {
  * Runs a `gh` subcommand and returns its stdout. Injected so unit tests never call real gh.
  * `env` is merged over the process env for this one call (e.g. a one-off GH_TOKEN override).
  */
-export type GhRunner = (args: string[], env?: Record<string, string>) => Promise<string>;
+export type GhRunner = (args: string[], env?: Record<string, string>, opts?: { cancelSignal?: AbortSignal }) => Promise<string>;
 
-export const defaultGhRunner: GhRunner = async (args, env): Promise<string> =>
-  (await execa('gh', args, env !== undefined ? { env } : {})).stdout;
+export const defaultGhRunner: GhRunner = async (args, env, opts): Promise<string> =>
+  (await execa('gh', args, { ...(env !== undefined ? { env } : {}), ...(opts?.cancelSignal !== undefined ? { cancelSignal: opts.cancelSignal } : {}) })).stdout;
 
 export interface RequiredCheck {
   name: string;

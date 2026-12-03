@@ -1655,6 +1655,24 @@ describe('usage cap', () => {
   });
 });
 
+describe('canonical prompts', () => {
+  it('system prompt mentions no unregistered tools', () => {
+    expect(defaultSystemPrompt()).not.toMatch(/run_tests|when a tool is available/);
+  });
+  it('implementer uses VERIFY_INSTRUCTION; reviewer gets GATE_RESULT and no run-tests instruction', () => {
+    const stages = implementReviewSimplifyStages();
+    const impl = stages.find((s) => s.name === STAGE.IMPLEMENTER)!;
+    const rev = stages.find((s) => s.name === STAGE.REVIEWER)!;
+    expect(impl.promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
+    expect(rev.promptTemplate).toContain('{{GATE_RESULT}}');
+    expect(rev.promptTemplate).toContain('Do not run builds or tests');
+  });
+  it('every implementer prompt carries the verify instruction', () => {
+    const all = [...fastStages(), ...implementReviewSimplifyStages()].filter((s) => s.name === STAGE.IMPLEMENTER);
+    for (const s of all) expect(s.promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
+  });
+});
+
 describe('runStages instruction files', () => {
   it("shows the review stages the base's instruction files, not the implementer's edit, and keeps the edit in the diff", async () => {
     await writeFile(join(repo, 'CLAUDE.md'), 'base rules');

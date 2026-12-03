@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { renderPrompt } from '../context/prompt-engine.js';
 import { MODEL_LABEL_PREFIX, flowOf, modelFromLabels, planIssuePipeline, planIssueRun, planIssueSkills, planRevision, planRevisionPipeline, resolveBaseStages, tierPick } from './run-plan.js';
 import type { IssueRunPlan } from './run-plan.js';
 import type { RunIssueDeps } from './source-adapter.js';
@@ -277,6 +278,14 @@ describe('planRevision', () => {
     const p = planRevision(input(deps));
     expect(p.deps).toBe(deps);
     expect(p.poolPicks).toEqual({});
+  });
+
+  it('revise reviewer prompt makes no gate claim: revise passes no GATE_RESULT (its host gate runs after the stages)', async () => {
+    const reviewer = planRevisionPipeline(revise(), { agent: agent('claude') }, undefined).find((s) => s.name === 'reviewer')!;
+    const out = await renderPrompt(reviewer.promptTemplate, { variables: { PROMPT: 'x' }, sandbox: {} as never });
+    expect(out).not.toContain('already ran');
+    expect(out).not.toContain('<gate_result>');
+    expect(out).not.toContain('{{');
   });
 
   it('pipeline: --no-simplify drops the simplifier; the model goes on every stage, but not a cross-provider reviewer', () => {

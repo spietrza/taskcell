@@ -39,6 +39,7 @@ import { loadLessonsForTask } from '../core/lessons.js';
 import { changedFilesOf } from './re-review.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
+import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
@@ -691,7 +692,8 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // the diff, so it goes in as a variable and is never expanded as a template (see literalPrompt).
         // Lessons for the files the PR actually changes (the diff is known here), recorded on the run.
         const lessons = await loadLessonsForTask(deps.repoPath, '', { files: changedFilesOf(pr.diff) });
-        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text));
+        const promptVerifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
+        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd));
         pipeline = pipeline.map((stage) =>
           stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
         );
@@ -760,7 +762,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         await repairUntilGreen(ctx, {
           label: id,
           gate: async () => {
-            verification = await runVerification(ctx.sandbox, cmd);
+            verification = await runVerification(ctx.sandbox, cmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
             return { pass: verification.passed, feedback: verification.passed ? '' : renderVerificationFeedback(verification) };
           },
           agent: agents.agent,
