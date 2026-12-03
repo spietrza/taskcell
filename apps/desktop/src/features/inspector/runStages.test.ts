@@ -146,6 +146,9 @@ test('Tests sit between the simplifier and the reviewer (implementer, simplifier
   const proof = { command: 'pnpm test', exitCode: 0, passed: true, sha256: 'x', outputTail: '' };
   const done = withGateSteps(stagesFromRecords([rec('implementer'), rec('simplifier'), rec('reviewer')]), proof, undefined, 7000);
   expect(done.map((s) => s.name)).toEqual(['implementer', 'simplifier', 'tests', 'reviewer']);
+  // A red gate stops before the reviewer: the failed gate still follows the simplifier.
+  const red = withGateSteps(stagesFromRecords([rec('implementer'), rec('simplifier')]), { ...proof, passed: false }, undefined);
+  expect(red.map((s) => s.name)).toEqual(['implementer', 'simplifier', 'tests']);
   expect(done[2]).toMatchObject({ phase: 'done', ms: 7000 });
 });
 

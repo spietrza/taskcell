@@ -103,13 +103,15 @@ export function foldRunEvents(events: LoggedEvent[]): RunTimeline {
 
 /**
  * Where the gate sits: right before the reviewer (the pipeline's gateBeforeReview), whichever stage precedes it
- * (the simplifier, else the implementer); without a reviewer, after the last implementing stage. -1 when neither.
+ * (the simplifier, else the implementer); without a reviewer (a red gate stops before it), after the last implementing
+ * stage and the simplifier right after it. -1 when neither.
  */
 function gateIndex(stages: PaneStage[]): number {
   const rev = stages.findIndex((s) => s.name === 'reviewer');
   if (rev > 0) return rev;
   const at = stages.map((s) => /implement/i.test(s.name)).lastIndexOf(true);
-  return at < 0 ? -1 : at + 1;
+  if (at < 0) return -1;
+  return stages[at + 1]?.name === 'simplifier' ? at + 2 : at + 1;
 }
 
 /**
