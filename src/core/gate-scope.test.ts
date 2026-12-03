@@ -70,13 +70,9 @@ describe('changedFiles', () => {
     expect(await changedFiles(git)).toEqual(['README.md', 'apps/mobile/a.ts', 'docs/new.md']);
     expect(git.calls).toContainEqual(['diff', '--name-only', '--no-renames', '-z', 'abc']);
   });
-  it('falls back to local main when origin/main is missing', async () => {
-    const git = fakeGit({
-      ...FULL,
-      'merge-base origin/main HEAD': fail,
-      'merge-base main HEAD': ok('abc\n'),
-    });
-    expect(await changedFiles(git)).toEqual(['README.md', 'apps/mobile/a.ts', 'docs/new.md']);
+  it('does not fall back to a local main', async () => {
+    const git = fakeGit({ ...FULL, 'merge-base origin/main HEAD': fail, 'merge-base main HEAD': ok('abc\n') });
+    expect(await changedFiles(git)).toBeUndefined();
   });
   it('returns undefined when no base ref resolves', async () => {
     expect(await changedFiles(fakeGit({ ...FULL, 'merge-base origin/main HEAD': fail }))).toBeUndefined();
@@ -118,6 +114,7 @@ describe('changedFiles against a real repo', () => {
       mkdirSync(join(dir, 'apps/desktop'), { recursive: true });
       writeFileSync(join(dir, 'apps/desktop/a.ts'), 'export const a = 1;\n'.repeat(20));
       await run('add', '.'); await run('commit', '-qm', 'base');
+      await run('update-ref', 'refs/remotes/origin/main', 'HEAD');
       await run('checkout', '-q', '-b', 'feat');
       mkdirSync(join(dir, 'docs'));
       await run('mv', 'apps/desktop/a.ts', 'docs/a.ts');
@@ -125,6 +122,22 @@ describe('changedFiles against a real repo', () => {
       writeFileSync(join(dir, 'apps/mobile/caf\u00e9.ts'), 'x');
       const changed = await changedFiles(sh(dir));
       expect(changed).toEqual(expect.arrayContaining(['apps/desktop/a.ts', 'docs/a.ts', 'apps/mobile/caf\u00e9.ts']));
+      expect(await resolveGateScope(sh(dir))).toEqual({ desktop: true, mobile: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it.each(['main', 'master'])('runs both apps in a one-commit repo with no origin (branch %s)', async (branch) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-scope-'));
+    try {
+      const run = async (...a: string[]): Promise<void> => { await execa('git', a, { cwd: dir }); };
+      await run('init', '-q', '-b', branch);
+      await run('config', 'user.email', 't@t'); await run('config', 'user.name', 't'); await run('config', 'commit.gpgsign', 'false');
+      writeFileSync(join(dir, 'README.md'), 'x');
+      await run('add', '.'); await run('commit', '-qm', 'baseline');
+      mkdirSync(join(dir, 'apps/desktop'), { recursive: true });
+      writeFileSync(join(dir, 'apps/desktop/a.ts'), 'x');
+      await run('add', '.'); await run('commit', '-qm', 'agent change');
       expect(await resolveGateScope(sh(dir))).toEqual({ desktop: true, mobile: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });

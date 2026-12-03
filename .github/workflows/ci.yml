@@ -19,7 +19,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The same gate the factory runs before it opens a PR (typecheck, lint, test:coverage), so they cannot drift.
+      # The full gate (typecheck, lint, test:coverage, desktop, mobile). The factory runs the lighter `pnpm verify:gate` (no coverage); this is what enforces the coverage thresholds.
       - run: pnpm verify
       # apps/desktop is its own pnpm project (own lockfile + workspace), so it installs separately.
       - run: pnpm --dir apps/desktop install --frozen-lockfile

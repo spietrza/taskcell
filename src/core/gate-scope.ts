@@ -12,7 +12,6 @@ const SHARED = [
   'packages/',
   'package.json',
   'pnpm-lock.yaml',
-  'pnpm-workspace.yaml',
   'scripts/gen-desktop-wire.ts',
   'scripts/verify-gate.ts',
   'src/core/gate-scope.ts',
@@ -34,7 +33,8 @@ export function gateScope(changed: readonly string[]): GateScope {
 
 export type Git = (args: readonly string[]) => Promise<{ exitCode: number; stdout: string }>;
 
-const BASE_REFS = ['origin/main', 'main'];
+// Only origin/main: a sandbox re-seeds .git as one baseline commit with no remote, where a local `main` would equal HEAD and hide commits.
+const BASE_REFS = ['origin/main'];
 
 /**
  * Files changed against the merge base with main (committed, staged, unstaged and untracked), or
