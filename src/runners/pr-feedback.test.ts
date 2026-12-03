@@ -1660,4 +1660,10 @@ describe('per-point revision summary — review findings', () => {
     expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('schema.proto');
     expect(classifyPoints(splitRequestPoints([item]), done, ['api/schema.proto']).addressed).toHaveLength(1);
   });
+
+  it('defers a point naming a dotfile absent from the diff', () => {
+    const item = { source: 'review', author: 'bob', body: 'add the new key to .env and .gitignore' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('.env');
+    expect(classifyPoints(splitRequestPoints([item]), done, ['.env', '.gitignore']).addressed).toHaveLength(1);
+  });
 });
