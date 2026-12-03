@@ -284,6 +284,13 @@ describe('hub server', () => {
     expect(rpc.status).toBe(401);
   });
 
+  test('/events refuses the cookie on a cross-site request', async () => {
+    const session = await fetch(baseUrl + '/events/session', { method: 'POST', headers: { 'x-vanguard-hub-token': hub.token, origin: baseUrl } });
+    const cookie = session.headers.get('set-cookie')!.split(';', 1)[0]!;
+    expect((await fetch(baseUrl + '/events', { headers: { cookie, 'sec-fetch-site': 'same-site' } })).status).toBe(401);
+    expect((await fetch(baseUrl + '/events', { headers: { cookie, origin: 'http://127.0.0.1:1' } })).status).toBe(401);
+  });
+
   test('state-changing routes require an Origin header', async () => {
     const rpc = await fetch(baseUrl + '/rpc/list_runs', {
       method: 'POST', headers: { 'x-vanguard-hub-token': hub.token, 'content-type': 'application/json' }, body: JSON.stringify({ repoPath: repo }),

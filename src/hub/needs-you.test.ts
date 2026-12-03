@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { listNeedsYou, mergeNeedsYou, replyNeedsYou, NEEDS_REVISION_LABEL } from './needs-you.js';
+import { ensureLabel, listNeedsYou, mergeNeedsYou, replyNeedsYou, NEEDS_REVISION_LABEL } from './needs-you.js';
 import { DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import type { GhRunner } from '../tasks/github.js';
 import { clarifyMessage } from '../runners/watch-shared.js';
@@ -415,5 +415,13 @@ describe('mergeNeedsYou', () => {
     const calls: string[][] = [];
     await expect(mergeNeedsYou('o/r', 'o/r#5', mergeGh({ checks: new Error('HTTP 401: bad credentials') }, calls))).rejects.toThrow('bad credentials');
     expect(merged(calls)).toBe(false);
+  });
+});
+
+describe('ensureLabel', () => {
+  it('passes the label after --', async () => {
+    const calls: string[][] = [];
+    await ensureLabel('o/r', '--force', (async (a: string[]) => { calls.push(a); return ''; }) as GhRunner);
+    expect(calls[0]).toEqual(['label', 'create', '--repo', 'o/r', '--', '--force']);
   });
 });

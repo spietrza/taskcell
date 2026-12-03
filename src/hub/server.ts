@@ -337,7 +337,12 @@ async function handleRequest(
 
   if (pathname === '/events') {
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET');
-    const cookieOk = eventsCookieOk(singleHeader(req.headers.cookie), auth);
+    // Cookies ignore the port, so a page on another loopback port is same-site: the cookie only counts
+    // for a same-origin request (browsers send Sec-Fetch-Site, and Origin on cross-origin fetches).
+    const site = singleHeader(req.headers['sec-fetch-site']);
+    const origin = singleHeader(req.headers.origin);
+    const sameOrigin = (site === undefined || site === 'same-origin') && (origin === undefined || origin.replace(/^[a-z]+:\/\//i, '') === singleHeader(req.headers.host));
+    const cookieOk = sameOrigin && eventsCookieOk(singleHeader(req.headers.cookie), auth);
     const user = cookieOk ? undefined : await resolveUser();
     if (!cookieOk && user === undefined) return unauthorized();
     // A signed-in team member is streamed only events of a repository of their teams; token holders

@@ -196,3 +196,15 @@ describe('listAcrossProjects', () => {
     expect(out.failures).toEqual([{ repoPath: '/r/bad', repoName: 'bad', error: 'boom' }]);
   });
 });
+
+describe('add/remove under concurrency', () => {
+  it('keeps every concurrent add and leaves no tmp file', async () => {
+    const paths = Array.from({ length: 20 }, (_, i) => `/p${i}`);
+    await Promise.all(paths.map((p) => add(cfg, p)));
+    expect((await loadPaths(cfg)).sort()).toEqual([...paths].sort());
+    await Promise.all(paths.slice(0, 10).map((p) => remove(cfg, p)));
+    expect((await loadPaths(cfg)).sort()).toEqual(paths.slice(10).sort());
+    const { readdir } = await import('node:fs/promises');
+    expect(await readdir(cfg)).toEqual(['projects.json']);
+  });
+});
