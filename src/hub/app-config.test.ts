@@ -109,3 +109,13 @@ describe('runAppSettings budgetUsd', () => {
     expect(runAppSettings({ budgetUsd: Number.POSITIVE_INFINITY })).toEqual({});
   });
 });
+
+describe('runAppSettings repair cap, escalate model and planner', () => {
+  it('passes valid values through, trimmed', () => {
+    expect(runAppSettings({ maxRepairIterations: 3, escalateModel: ' opus ', plan: true, specModel: 'sonnet' })).toEqual({ maxRepairIterations: 3, escalateModel: 'opus', plan: true });
+  });
+  it('drops unset, blank and unusable values', () => {
+    expect(runAppSettings({ maxRepairIterations: 0, escalateModel: ' ', plan: false, specModel: '' })).toEqual({});
+    expect(runAppSettings({ maxRepairIterations: 1.5 })).toEqual({});
+  });
+});

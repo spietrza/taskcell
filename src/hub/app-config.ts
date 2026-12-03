@@ -5,7 +5,7 @@ import { MAX_RUN_BUDGET_USD, type FallbackEntry } from '../wire.js';
 import { assertStatePath, readStateFileNoSymlink, ensureStateDir, stateDir } from '../core/state-path.js';
 
 /** The app's per-project config (`.taskcell/app.json`, spec §6). All optional; the CLI reads only `baseBranch`/`baseBranches`
- * (core/base-branch.ts); a hub-launched run also reads `verifyCmd`, `reviewProvider` and `budgetUsd` (sidecar/deps.ts) — the app
+ * (core/base-branch.ts); a hub-launched run also reads `verifyCmd`, `reviewProvider`, `budgetUsd`, `maxRepairIterations`, `escalateModel` and `plan` (sidecar/deps.ts) — the app
  * translates the rest into flags / a launch command. `.taskcell/*` is git-ignored by default, so a run in CI sees `baseBranch` only if the repo commits `.taskcell/app.json`. */
 export interface AppConfig {
   source?: string;
@@ -24,6 +24,14 @@ export interface AppConfig {
   /** Flow the Hub runs this project with (`--flow`); unset = the standard flow. */
   flow?: string;
   verifyCmd?: string;
+  /** `--max-repair-iterations`: the gate repair loop-back cap; unset = 2. */
+  maxRepairIterations?: number;
+  /** `--escalate-model`: the model for the 2nd and later gate repairs; unset = the implementer's. */
+  escalateModel?: string;
+  /** `--plan`: run a planner stage first; a Custom flow overrides it. */
+  plan?: boolean;
+  /** `--spec-model`: the tech-spec stage's model, emitted on the `taskcell watch` command (src/cli/commands.ts); unset = haiku, or the provider's own. */
+  specModel?: string;
   concurrency?: number;
   budgetUsd?: number;
   /** Stop starting tasks/stages at this % (1-100) of the provider's plan window; unset = no cap. */
@@ -55,6 +63,9 @@ export interface RunAppSettings {
   reviewProvider?: string;
   /** From `budgetUsd`. */
   maxCostUsd?: number;
+  maxRepairIterations?: number;
+  escalateModel?: string;
+  plan?: true;
 }
 
 /** Normalise the run settings: `verifyCmd` / `reviewProvider` count when a non-blank string (trimmed); `budgetUsd` when finite,
@@ -66,10 +77,15 @@ export function runAppSettings(cfg: AppConfig | null): RunAppSettings {
   const verifyCmd = text(cfg.verifyCmd);
   const reviewProvider = text(cfg.reviewProvider);
   const budget = cfg.budgetUsd;
+  const escalateModel = text(cfg.escalateModel);
+  const repairs = Number(cfg.maxRepairIterations);
   return {
     ...(verifyCmd !== undefined ? { verifyCmd } : {}),
     ...(reviewProvider !== undefined ? { reviewProvider } : {}),
     ...(typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? { maxCostUsd: Math.min(budget, MAX_RUN_BUDGET_USD) } : {}),
+    ...(Number.isInteger(repairs) && repairs >= 1 ? { maxRepairIterations: repairs } : {}),
+    ...(escalateModel !== undefined ? { escalateModel } : {}),
+    ...(cfg.plan === true ? { plan: true as const } : {}),
   };
 }
 

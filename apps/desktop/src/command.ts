@@ -1,5 +1,5 @@
 import type { AppConfig } from './taskcell-output';
-import { FLOW_NAME_RE } from './wire';
+import { FLOW_NAME_RE, MODEL_NAME_RE } from './wire';
 import { SOURCES } from './sources';
 
 /**
@@ -47,6 +47,22 @@ const flowArgs = (cfg: AppConfig): string[] => {
   return ['--flow', cfg.flow];
 };
 
+/**
+ * The run options Settings → Line owns, as flags (app.json is repo content: values are validated, a bad one is dropped).
+ * `--plan` is left out when a flow is chosen (the CLI refuses both, and the flow wins). `--spec-model` is a
+ * `watch` flag only: the tech-spec stage runs there, never under `run`.
+ */
+const lineArgs = (cfg: AppConfig, watch: boolean): string[] => {
+  const model = (m: string | null | undefined): m is string => typeof m === 'string' && MODEL_NAME_RE.test(m);
+  const n = Number(cfg.maxRepairIterations);
+  return [
+    ...(cfg.maxRepairIterations != null && Number.isInteger(n) && n >= 1 ? ['--max-repair-iterations', String(n)] : []),
+    ...(model(cfg.escalateModel) ? ['--escalate-model', cfg.escalateModel] : []),
+    ...(cfg.plan === true && !cfg.flow ? ['--plan'] : []),
+    ...(watch && model(cfg.specModel) ? ['--spec-model', cfg.specModel] : []),
+  ];
+};
+
 const checkSource = (source: string): string => {
   if (!SOURCES.includes(source)) {
     throw new Error(`Invalid card source "${source}" — set github / gitlab / linear in Settings.`);
@@ -56,7 +72,7 @@ const checkSource = (source: string): string => {
 
 /** Default `taskcell run` command for a New Run — `<issue>` is left for the user to fill. */
 export function runCommand(cfg: AppConfig, source: string = cfg.source ?? 'github'): string {
-  return ['taskcell run', `--${checkSource(source)}`, '<issue>', '--provider', provider(cfg), '--max-turns', String(MAX_TURNS), ...flowArgs(cfg), ...usageCapArgs(cfg)].join(' ');
+  return ['taskcell run', `--${checkSource(source)}`, '<issue>', '--provider', provider(cfg), '--max-turns', String(MAX_TURNS), ...flowArgs(cfg), ...lineArgs(cfg, false), ...usageCapArgs(cfg)].join(' ');
 }
 
 /**
@@ -80,6 +96,7 @@ export function watchArgv(
     '--max-turns',
     String(MAX_TURNS),
     ...flowArgs(cfg),
+    ...lineArgs(cfg, true),
     ...usageCapArgs(cfg),
   ];
 }

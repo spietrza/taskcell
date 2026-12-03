@@ -428,8 +428,6 @@ export interface PausedState {
   until?: string;
   /** The label the retry re-applies. */
   trigger?: string;
-  /** The hub saw a path that retries it: the resume caller workflow on the default branch, the local hub worker, or a self-hosted watch worker. Absent/false ⇒ nothing will retry it on its own. */
-  autoRetry?: boolean;
 }
 
 /** The reviewer's persisted verdict: `changes` ⇔ the merge gate would request changes. */
@@ -570,8 +568,6 @@ export interface CallerCapabilities {
   /** The hub accepts remote writes (false on a non-loopback bind without TASKCELL_HUB_ALLOW_ADD=1). */
   mutationsAllowed: boolean;
   mutationsReason?: string;
-  /** The hub's release version (its package.json); absent from a hub older than this field. */
-  hubVersion?: string;
   owner: boolean;
   /** Hub owner, hub admin or credentials admin. */
   admin: boolean;
@@ -1052,6 +1048,14 @@ export interface AppConfig {
   /** Flow the Hub runs this project with: a built-in or `.taskcell/flows/<name>.hcl`; unset = the standard flow. */
   flow?: string | null;
   verifyCmd?: string | null;
+  /** Gate repair loop-back cap (`--max-repair-iterations`); unset = 2. */
+  maxRepairIterations?: number | null;
+  /** Model for the 2nd and later gate repairs (`--escalate-model`); unset = the implementer's. */
+  escalateModel?: string | null;
+  /** Run a planner stage first (`--plan`); a Custom flow overrides it. */
+  plan?: boolean | null;
+  /** Tech-spec stage model (`--spec-model`, a `taskcell watch` flag); unset = haiku, or the provider's own. */
+  specModel?: string | null;
   concurrency?: number | null;
   budgetUsd?: number | null;
   /** Stop starting tasks/stages at this % (1-100) of the provider's plan window; unset = no cap. */
@@ -1081,7 +1085,7 @@ export interface FallbackEntry {
 export const FALLBACK_CHAIN_MAX = 8;
 
 const FALLBACK_PROVIDER_RE = /^[a-z0-9][a-z0-9._-]*$/;
-const FALLBACK_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
+export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 /** A provider's transport slot (agents/registry.ts `transport`): codex and cursor own theirs; every other built-in and repo custom drives the claude CLI. */
 export const fallbackSlot = (provider: string): string => (provider === 'codex' || provider === 'cursor' ? provider : 'claude-cli');
 
@@ -1100,7 +1104,7 @@ export function fallbackChainErrors(chain: unknown, opts: { primary: string; pro
     if (typeof provider !== 'string' || !FALLBACK_PROVIDER_RE.test(provider)) return 'Pick a provider.';
     if (provider === 'meridian') return 'meridian cannot run on a stored credential.';
     if (opts.providers !== undefined && !opts.providers.includes(provider)) return `Unknown provider "${provider}".`;
-    if (model !== undefined && model !== null && model !== '' && (typeof model !== 'string' || !FALLBACK_MODEL_RE.test(model))) return 'Invalid model name.';
+    if (model !== undefined && model !== null && model !== '' && (typeof model !== 'string' || !MODEL_NAME_RE.test(model))) return 'Invalid model name.';
     const m = typeof model === 'string' ? model : '';
     if (provider === opts.primary && m === '') return 'This is the Engine itself; pick another provider or add a model.';
     const key = `${provider}/${m}`;
@@ -1127,15 +1131,9 @@ export const NO_TASK_SOURCE_MESSAGE = 'Set a Task Source in Settings to load the
 /** The hub's refusal (400) for a GitHub/GitLab operation on a repository with no git remote. Shared so the app can tell it from a failure. */
 export const NO_REMOTE_MESSAGE = 'This repository has no git remote. Add one (git remote add origin <url>) and push, then try again.';
 
-/** Hard ceiling for `budgetUsd` from a repo's app.json: a non-owner who can edit the file cannot raise the run budget past it. */
-export const MAX_RUN_BUDGET_USD = 25;
-
-/** Default whole-run USD cap when the caller sets none. Shared with the gate-loop repair budget. */
-export const DEFAULT_RUN_MAX_COST_USD = 5;
-
 /** The numeric `AppConfig` fields that are out of range, each as a sentence naming the field and its
  * range (unset/null is always valid). One rule for the hub's `write_app_config` and the Settings form. */
-export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; budgetUsd?: string; usageCapPct?: string } {
+export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; budgetUsd?: string; usageCapPct?: string; maxRepairIterations?: string } {
   // A hand-edited file may hold a number as a string ("2"): it counts as that number, as the form shows it.
   const check = (label: string, v: unknown, ok: (n: number) => boolean, range: string): string | undefined => {
     if (v === undefined || v === null) return undefined;
@@ -1144,12 +1142,14 @@ export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; bu
     return ok(n) ? undefined : `${label} ${range}`;
   };
   const concurrency = check('Parallel runs', cfg.concurrency, (n) => Number.isInteger(n) && n >= 1, 'must be a whole number, 1 or more.');
-  const budgetUsd = check('Budget cap per Run', cfg.budgetUsd, (n) => n >= 0 && n <= MAX_RUN_BUDGET_USD, `must be from 0 to ${MAX_RUN_BUDGET_USD} (leave it empty for the $${DEFAULT_RUN_MAX_COST_USD} default).`);
+  const budgetUsd = check('Budget cap per Run', cfg.budgetUsd, (n) => n >= 0, 'must be 0 or more (leave it empty for no cap).');
+  const maxRepairIterations = check('Repair rounds', cfg.maxRepairIterations, (n) => Number.isInteger(n) && n >= 1, 'must be a whole number, 1 or more (leave it empty for 2).');
   const usageCapPct = check('Usage cap %', cfg.usageCapPct, (n) => n >= 1 && n <= 100, 'must be from 1 to 100 (leave it empty for no cap).');
   return {
     ...(concurrency !== undefined ? { concurrency } : {}),
     ...(budgetUsd !== undefined ? { budgetUsd } : {}),
     ...(usageCapPct !== undefined ? { usageCapPct } : {}),
+    ...(maxRepairIterations !== undefined ? { maxRepairIterations } : {}),
   };
 }
 

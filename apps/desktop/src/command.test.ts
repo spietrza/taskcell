@@ -97,3 +97,22 @@ describe('flow', () => {
     expect(() => runCommand({ flow: 'x; id' })).toThrow(/Invalid flow/);
   });
 });
+
+describe('Line run options', () => {
+  const cfg = { maxRepairIterations: 4, escalateModel: 'opus', plan: true, specModel: 'claude-sonnet-5-5' };
+  it('run carries the repair cap, escalate model and --plan, but not --spec-model', () => {
+    expect(runCommand(cfg)).toContain('--max-repair-iterations 4 --escalate-model opus --plan');
+    expect(runCommand(cfg)).not.toContain('--spec-model');
+  });
+  it('watch also carries --spec-model', () => {
+    expect(watchArgv(cfg, { source: 'github', concurrency: 1, loopV1: false })).toEqual(
+      expect.arrayContaining(['--max-repair-iterations', '4', '--escalate-model', 'opus', '--plan', '--spec-model', 'claude-sonnet-5-5']),
+    );
+  });
+  it('omits unset values, --plan under a flow, and drops an invalid model or cap', () => {
+    expect(runCommand({})).not.toMatch(/--(plan|escalate-model|max-repair-iterations)/);
+    expect(runCommand({ plan: true, flow: 'my-flow' })).not.toContain('--plan');
+    const bad = runCommand({ escalateModel: 'x; id', maxRepairIterations: 0 });
+    expect(bad).not.toMatch(/--(escalate-model|max-repair-iterations)/);
+  });
+});
