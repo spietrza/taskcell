@@ -33,6 +33,9 @@ beforeAll(async () => {
   repo = await mkdtemp(join(tmpdir(), 'run-exec-repo-'));
   worktree = await mkdtemp(join(tmpdir(), 'run-exec-wt-'));
   execFileSync('git', ['init', '-q'], { cwd: worktree });
+  // The review stages read instruction files from the base branch, so it must resolve.
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
 });
 afterAll(async () => {
   await rm(repo, { recursive: true, force: true });
@@ -119,6 +122,9 @@ interface RunOptions {
   exhausted?: Set<string>;
 }
 
+/** The context the last run() handed to executeIssueRun. */
+let lastCtx: RunContext | undefined;
+
 async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[] = [], opts: RunOptions = {}): Promise<Awaited<ReturnType<typeof executeIssueRun>>> {
   const all: RunIssueDeps = { repoPath: repo, onEvent: (e) => events.push(e), ...deps };
   const exhausted = opts.exhausted ?? new Set<string>();
@@ -157,6 +163,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
     credentials: runCredentialContext(all),
     prepare: async () => {
       f.prepare();
+      lastCtx = ctx;
       return ctx;
     },
   };
@@ -186,6 +193,22 @@ describe('executeIssueRun', () => {
     expect(events.map((e) => e.type)).toEqual(['run-start', 'run-end']);
   });
 
+  it('sets ctx.ruleFiles from the base branch gate-config: "disclose" by default, "drop" when set', async () => {
+    await run(fakes());
+    expect(lastCtx?.ruleFiles).toBe('disclose');
+    const git = (...args: string[]): void => void execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+    await mkdir(join(repo, '.taskcell'), { recursive: true });
+    await writeFile(join(repo, '.taskcell', 'gate-config.json'), JSON.stringify({ ruleFiles: 'drop' }));
+    git('add', '.');
+    git('commit', '-q', '-m', 'gate config');
+    try {
+      await run(fakes());
+      expect(lastCtx?.ruleFiles).toBe('drop');
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1');
+    }
+  });
+
   it('prepares the session for the planned base branch and task id', async () => {
     const f = fakes();
     const events: RunEvent[] = [];
@@ -199,6 +222,15 @@ describe('executeIssueRun', () => {
     const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
     expect(result).toEqual({ task, baseRed: true });
     expect(f.tracker.signalBaseRed).toHaveBeenCalledTimes(1);
+  });
+
+  it('green forge CI on the base SHA skips the baseline verify', async () => {
+    const f = fakes();
+    f.state.execExit = 1;
+    f.tracker.baseCi = { greenOn: vi.fn(async (sha: string) => `GitHub checks on ${sha}`) };
+    const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
+    expect(result.baseRed).toBeUndefined();
+    expect(f.tracker.signalBaseRed).not.toHaveBeenCalled();
   });
 
   it('a red base on a white-label run is not signalled on the issue', async () => {

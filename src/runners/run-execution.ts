@@ -1,4 +1,4 @@
-import { loadGateConfigExtraGlobs } from '../context/gate-config.js';
+import { loadGateConfig } from '../context/gate-config.js';
 import { clearStageMarker, writeStageMarker } from '../core/run-stage-marker.js';
 import { reviewVerdictLine, reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { trustedSpecText, isTrustedComment } from '../tasks/comment-trust.js';
@@ -230,6 +230,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     },
     { skills },
   );
+  ctx.gateConfig = await loadGateConfig(deps.repoPath, baseBranch);
+  ctx.ruleFiles = ctx.gateConfig.ruleFiles;
+  if (ctx.gateConfig.ruleFilesFallback !== undefined) ctx.ruleFilesFallback = ctx.gateConfig.ruleFilesFallback;
   let outcomes: StageOutcome[] = [];
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
   // On Actions each run leaves one block in the job's Summary tab, built from the same outcomes as
@@ -360,7 +363,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const skipBaseline = deps.reuse === true || hasLabel(task.labels, BASE_RED_OK_LABEL);
     const resolvedBase = skipBaseline ? undefined : await resolveVerifyCommand(ctx.worktreePath, verifyOpts);
     const baselineCmd = resolvedBase !== undefined && SELF_INSTALLING_VERIFY_RE.test(resolvedBase) ? resolvedBase : undefined;
-    if (baselineCmd !== undefined) {
+    // Green forge CI on the base SHA stands in for the baseline run (a fresh runner never hits the SHA cache).
+    const forgeGreen = baselineCmd !== undefined ? await tracker.baseCi?.greenOn(ctx.startRef) : undefined;
+    if (forgeGreen !== undefined) {
+      console.log(`taskcell: ${task.id} baseline taken from ${forgeGreen}; skipping the baseline verify`);
+      notes.push(`baseline: taken from ${forgeGreen}`);
+    } else if (baselineCmd !== undefined) {
       const verifyCmd = baselineCmd;
       const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues());
       if (!baselineVerify.passed) {
@@ -529,7 +537,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         // No reviewer stage: nothing to run the gate ahead of, so it runs on the final tree.
         gatePassed = (await repairUntilGreen(ctx, { ...repairOpts(), gate })).passed;
       } else if (await ctx.wm.outgoingDiff(ctx.worktreePath) !== gatedTree) {
-        // Reviewer fixes or the simplifier changed files after the first pass: verify the final tree,
+        // Reviewer-driven repairs changed files after the first pass: verify the final tree,
         // so the proof stamped into the PR body is the one for what ships.
         const final = await repairUntilGreen(ctx, { ...repairOpts(gateIterations), gate });
         gatePassed = final.passed;
@@ -636,7 +644,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // deliverChange owns the order: secret scan → commit → closing-keyword scan → rebase/push → PR.
     // The body is built after the commit so a partial result can carry commit-level `Closes #N`
     // leaks as a blocking warning. Gate-config disclosure is included in white-label mode too.
-    const extraGlobs = await loadGateConfigExtraGlobs(deps.repoPath, baseBranch);
+    const extraGlobs = ctx.gateConfig?.extraGlobs ?? [];
     const scope = primaryModuleScope(manifest);
     const bugLabel = task.labels.includes('bug');
     // The LAST reviewer outcome: after a re-review the first review is kept for the cost table only —

@@ -66,6 +66,7 @@ jobs:
       pull-requests: write
       issues: write
       actions: read
+      checks: read
     if: >-
       (github.event_name == 'workflow_dispatch' && github.actor == 'YOUR_LOGIN') ||
       (github.event_name == 'issues' &&
@@ -204,6 +205,15 @@ jobs:
 **One run per labelled PR.** The concurrency group carries the PR number and `pinned-only: true` makes each run review only its own PR. With one shared group, GitHub keeps a single pending run, so a third PR labelled while a review runs and another waits cancelled the waiting one, and that PR never got a review (#1070). A `workflow_dispatch` run has no event PR, shares the `-sweep` group and still reviews every labelled PR. Several PRs labelled at once now review in parallel (one runner each), so plan for that many concurrent model sessions. A pinned run that fails retries its own PR in the same job, up to three passes in all (the incomplete-review cap still posts its "stopped automatic review retries" comment); if the pin is still not reviewed after that, the job is red. Remove and re-add the trigger label to retry (after the cap, or a rate-limit hold, the label is not put back automatically).
 
 Inputs: `allowed-actors` (required), `pinned-only`, `provider`, `review-model`, `fallback-provider`, `fallback-model`, `author` (`--author`), `llm-proxy`, `skills` (default `.vanguard-src/skills`, as for `implement.yml`: keep the default; a custom path that does not exist fails the review step), `vanguard-ref`. Leave the fallback inputs empty for no fallback. The fallback provider is preflighted too; if its *credential* is missing the job warns (step annotation + run summary) and reviews without a fallback rather than failing before the primary provider runs, so a Codex primary keeps working while the Claude secret is unset. Any other fallback preflight failure — an unknown provider name, a malformed `CODEX_AUTH_JSON` — fails the run, as for the primary. The fallback fires whenever the first attempt exits non-zero. It keeps the event hint, so the just-labeled PR is found even when the label search lags behind the label restore the failed attempt made; a head the first attempt already reviewed no longer carries the trigger label and is skipped. The one residual: a review that posted but whose label update then failed gets a second review. Do not combine `llm-proxy` with a Codex subscription (see the Full tier below).
+
+### `.github/workflows/taskcell-approver.yml` — the approver (optional)
+
+Copy `templates/github/approver.yml`: a thin caller of the reusable `spietrza/taskcell/.github/workflows/approver.yml@v1` (`workflow_call`; the body is in `docs/approver-reusable-workflow.md` until a maintainer adds it under `.github/workflows/` and moves `@v1`; before that tag exists the caller fails at startup), triggered when `Taskcell PR Review` finishes. Needs `.taskcell/approver.json` on the default branch (see `docs/approver-policy.md`). Roll out in this order:
+
+1. **Observe** — leave `mode: shadow` for 1–2 weeks; the `vanguard/approver` check is `neutral` and decisions go to the metrics branch. Compare with `taskcell stats --approver`.
+2. **Enforce** — set `mode: enforce`; the check is `success` on APPROVE and `failure` on ESCALATE. It never merges.
+3. **Re-judge open PRs** — `taskcell approve --github-repo OWNER/REPO --rerun-open --mode enforce`.
+4. **Require** the `vanguard/approver` check in branch protection. **Before requiring it:** a required status check applies to every PR into the branch, but the approver only runs for factory PRs (`chore/taskcell-*` / `chore/vanguard-*` heads), so a human's PR never gets the check and cannot merge. Require it only where every PR is a factory PR, or use a repository ruleset that lets maintainers bypass the check (or applies it to the factory branch patterns only). `taskcell doctor` verifies the policy and that `requiredChecks` app ids match branch protection.
 
 ### `taskcell-research.yml` and `taskcell-revise.yml` (optional)
 
@@ -377,7 +387,29 @@ Instead of a PAT, the CLI can mint a short-lived GitHub App installation token r
 
 **App trust note.** The private key is more powerful than the PAT: it can mint tokens for **every** installation of the App with **all** of the App's granted permissions; the per-repo, per-permission scoping is applied by the CLI, not by GitHub. Hence a dedicated App, minimal permissions and minimal installations. The CLI reads the key once at start and removes it from its process environment, so the sandbox and the `docker`/`git`/`gh` children never inherit it; the key and every minted token are redacted from logs, comments and run records. Rotate the key from the App settings if it may have leaked.
 
+### Public repositories: allow `pull_request_target` (one-time)
+
+Since 2026-12-02 GitHub blocks `pull_request_target` in **public** repositories unless a repository (or org) Actions event policy allows it. Without one, every review, revise and lessons run ends in `startup_failure` ("GitHub restricts `pull_request_target` on public repositories by default") and labelling a PR does nothing visible. Private repositories are unaffected.
+
+UI: Settings → Actions → Policies → New policy. Set the workflow paths to `taskcell-pr-review.yml`, `pr-review.yml`, `taskcell-revise.yml`, `revise.yml` and `taskcell-lessons.yml`, the allowed events to `pull_request_target`, `workflow_dispatch` and `workflow_call`, and the allowed actors to the maintainers plus the Taskcell App. CLI:
+
+```bash
+gh api -X POST repos/<owner>/<repo>/actions/policies \
+  -f name='taskcell' \
+  -f 'workflow_paths[]=taskcell-pr-review.yml' -f 'workflow_paths[]=pr-review.yml' \
+  -f 'workflow_paths[]=taskcell-revise.yml' -f 'workflow_paths[]=revise.yml' \
+  -f 'workflow_paths[]=taskcell-lessons.yml' \
+  -f 'allowed_events[]=pull_request_target' -f 'allowed_events[]=workflow_dispatch' -f 'allowed_events[]=workflow_call' \
+  -f 'allowed_actors[]=<maintainer-login>' -f 'allowed_actors[]=<taskcell-app>[bot]'
+```
+
+`taskcell doctor` reads `GET /repos/{owner}/{repo}/actions/policies` on a public repo and warns when no active policy allows `pull_request_target` for the review/revise workflows. A private repo, or a token that cannot read policies, is skipped with a note.
+
 ---
+
+### Optional: `.taskcell/gate-config.json` — extra gate globs and rule files
+
+Commit this file on your base branch (it is read from there, never from a PR). `extraGlobs` adds paths to the gate-config list whose changes are disclosed and flagged for the approver. `ruleFiles` is `"disclose"` (default) or `"drop"`: whether factory changes to `CLAUDE.md`, `AGENTS.md`, `CODEOWNERS`, `.claude/**`, `.cursor/**`, `.taskcell/{flows,approver.json,gate-config.json}` and `.husky/**` are kept and disclosed, or dropped from the commit with a note in the PR. `taskcell doctor` warns while `ruleFiles` is unset. Details: [skills.md](skills.md#gate-config-taskcellgate-configjson).
 
 ## 3. Validate, then use it
 
@@ -485,3 +517,7 @@ The research sandbox runs under the same egress allowlist as the spec and agent 
 - General search/fetch: your preferred search API endpoint
 
 `research.yml` does not offer `--web` as an input: widening egress is a deliberate, per-host decision, not a toggle.
+
+## GitLab: the CI watch
+
+On GitLab the scheduled review sweep from the CI template (`templates/gitlab/taskcell.yml`, hub "GitLab CI"; the job that runs `watch-mrs --once` in a pipeline with `TASKCELL_SWEEP=true`) is also the CI watch: after reviewing, it asks for a revision (`needs revision` plus a `## CI failed on <sha>` or `## Conflicts with <base> on <sha>` note) on factory MRs whose latest pipeline failed or that conflict with their target. Pass `--no-ci-watch` to turn it off and `--dry-run` to preview it. A revise job runs `taskcell revise-pr <iid> --gitlab-project "$CI_PROJECT_PATH" --feedback-authors "<login>"`; only the logins in `--feedback-authors` (and the CI watch's own notes) become change requests. See [cli.md](cli.md) ("CI watch") and [hub.md](hub.md#gitlab-ci). This repo's own `.gitlab-ci.yml` and `.gitlab/` are not touched.

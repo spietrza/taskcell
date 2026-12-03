@@ -79,8 +79,11 @@ type CommandKind =
   | {
       kind: 'revise-pr';
       feedbackAuthors?: string[];
+      /** A GitHub PR ref, or a GitLab MR (iid with `gitlabProject`, or its URL). */
       prRef: string;
       repoSlug?: string;
+      /** GitLab project for a bare MR iid; a GitLab MR URL needs none. */
+      gitlabProject?: string;
       repoPath: string;
       /** --skills dir, merged with the repo's .github/vanguard-skills/ (see skillRegistryForRun). */
       skillsDir?: string;
@@ -290,6 +293,9 @@ type CommandKind =
       concurrency: number;
       intervalMs: number;
       once: boolean;
+      /** With --once: also ask for a revision on factory MRs whose pipeline failed or that conflict (default: on). */
+      ciWatch?: boolean;
+      dryRun?: boolean;
       egress: boolean;
       llmProxy?: boolean;
       provider?: ProviderName;
@@ -324,7 +330,7 @@ type CommandKind =
       feedbackAuthors?: string[];
     }
   | { kind: 'metrics'; action: 'push'; repoPath: string; branch?: string }
-  | { kind: 'approve'; prNumber: number; repoSlug: string; repoPath: string; mode: 'shadow' | 'act'; json: boolean; dryRun: boolean; branch?: string }
+  | { kind: 'approve'; prNumber: number; repoSlug: string; repoPath: string; mode: 'shadow' | 'enforce' | 'act'; json: boolean; dryRun: boolean; branch?: string; rerunOpen?: boolean }
   | { kind: 'memory'; repoPath: string; limit?: number; json: boolean }
   | { kind: 'history'; repoPath: string; repoSlug: string; issue: number; json: boolean; configDir?: string; branch?: string; offline: boolean }
   | {

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execa } from 'execa';
 import { WorktreeManager } from '../worktree/manager.js';
 import { runRevisePullRequest } from './revise-pr.js';
-import { revisionCapMarker, revisionMarker } from './pr-feedback.js';
+import { conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import * as registry from '../agents/registry.js';
 import { selectAgents } from '../agents/registry.js';
@@ -618,6 +618,7 @@ describe('runRevisePullRequest happy path', () => {
     await execa('git', ['remote', 'add', 'origin', repo], { cwd: repo });
     const featureSha = (await execa('git', ['rev-parse', 'feature-branch'], { cwd: repo })).stdout;
     const gh: GhRunner = async (args) => {
+      if (args[0] === 'repo' && args[1] === 'view') return JSON.stringify({ defaultBranchRef: { name: 'main' } });
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ headRefOid: featureSha });
       if (args[0] === 'api' && args[1] === 'graphql') {
         const query = args.find((a) => a.startsWith('query=')) ?? '';
@@ -667,6 +668,7 @@ describe('runRevisePullRequest happy path', () => {
     const calls: string[][] = [];
     const gh: GhRunner = async (args) => {
       calls.push(args);
+      if (args[0] === 'repo' && args[1] === 'view') return JSON.stringify({ defaultBranchRef: { name: 'main' } });
       // headRefOid is not the sha of feature-branch: resolveStartRef refuses the fetched head.
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson();
       if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
@@ -700,6 +702,7 @@ describe('runRevisePullRequest happy path', () => {
     await git(['checkout', 'main']);
     await git(['remote', 'add', 'origin', repo]);
     const gh: GhRunner = async (args) => {
+      if (args[0] === 'repo' && args[1] === 'view') return JSON.stringify({ defaultBranchRef: { name: 'main' } });
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ headRefName: '+main', headRefOid: prHead });
       if (args[0] === 'api' && args[1] === 'graphql') {
         const query = args.find((a) => a.startsWith('query=')) ?? '';
@@ -2132,10 +2135,10 @@ it('keeps an explicit --review-model when the reviewer stage falls back to the s
       fallbackModel: 'fallback-model', reviewModel: 'review-pin',
     });
     expect(result.dryRunOut).toBeDefined();
-    // Implementer and simplifier run on the primary (no model pinned); the reviewer's fallback lands
+    // Implementer and simplifier run on the primary (no model pinned); the reviewer's fallback (last) lands
     // there too, carrying --review-model rather than the codex-bound --fallback-model.
     expect(fallbackInputs).toHaveLength(0);
-    expect(primaryInputs.map((input) => input.model)).toEqual([undefined, 'review-pin', undefined]);
+    expect(primaryInputs.map((input) => input.model)).toEqual([undefined, undefined, 'review-pin']);
   } finally {
     spy.mockRestore();
   }
@@ -2304,6 +2307,60 @@ describe('runRevisePullRequest — gate-config signal', () => {
     expect(ghCalls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('--add-label') && a.includes('taskcell:gate-config-changed'))).toBe(true);
   });
 
+  describe('ruleFiles from the base', () => {
+    const ruleSandbox = (): IsolatedSandboxProvider =>
+      ({
+        ...(makeSandbox() as unknown as Record<string, unknown>),
+        copyFileOut: async (sandboxPath: string, hostPath: string): Promise<void> => {
+          if (sandboxPath !== '/workspace') return;
+          await mkdir(hostPath, { recursive: true });
+          await writeFile(join(hostPath, 'fix.txt'), 'fix applied');
+          await writeFile(join(hostPath, 'CLAUDE.md'), 'new rules\n');
+        },
+      }) as unknown as IsolatedSandboxProvider;
+
+    const setRuleFiles = async (value: string): Promise<void> => {
+      const git = (args: string[]): Promise<unknown> => execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+      // The PR's base (main, per makePrViewJson), not the worktree's start branch.
+      await mkdir(join(repo, '.taskcell'), { recursive: true });
+      await writeFile(join(repo, '.taskcell', 'gate-config.json'), JSON.stringify({ ruleFiles: value }));
+      await git(['add', '.']);
+      await git(['commit', '-m', 'gate config']);
+    };
+
+    it('drop: a rule file is not pushed and the revision summary lists it', async () => {
+      await setRuleFiles('drop');
+      const commentBodies: string[] = [];
+      await run(makeGh([], commentBodies), ruleSandbox());
+      const summary = commentBodies.find((b) => b.includes('## Revision Summary'));
+      expect(summary).toContain('**Not included:** rule files');
+      expect(summary).toContain('`CLAUDE.md`');
+      expect(summary).not.toContain('## Gate config changed');
+    });
+
+    it('an unparseable base gate-config.json: the revision summary states the fallback to disclose', async () => {
+      const git = (args: string[]): Promise<unknown> => execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+      await mkdir(join(repo, '.taskcell'), { recursive: true });
+      await writeFile(join(repo, '.taskcell', 'gate-config.json'), '{ not json');
+      await git(['add', '.']);
+      await git(['commit', '-m', 'broken gate config']);
+      const commentBodies: string[] = [];
+      await run(makeGh([], commentBodies), ruleSandbox());
+      const summary = commentBodies.find((b) => b.includes('## Revision Summary'));
+      expect(summary).toContain('fell back from "drop" to "disclose"');
+      expect(summary).toContain('unparseable');
+    });
+
+    it('disclose (default): a rule file is kept and disclosed', async () => {
+      const commentBodies: string[] = [];
+      await run(makeGh([], commentBodies), ruleSandbox());
+      const summary = commentBodies.find((b) => b.includes('## Revision Summary'));
+      expect(summary).toContain('## Gate config changed');
+      expect(summary).toContain('CLAUDE.md');
+      expect(summary).not.toContain('rule files');
+    });
+  });
+
   it('adds the gate-config label under the legacy spelling when that is the one the repo has', async () => {
     const ghCalls: string[][] = [];
     const inner = makeGh(ghCalls, []);
@@ -2445,13 +2502,14 @@ describe('runRevisePullRequest base conflicts', () => {
     await execa('git', ['push', 'origin', 'main'], { cwd: repo });
   }
 
-  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
+  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; notice?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
     result: Awaited<ReturnType<typeof runRevisePullRequest>>;
     ghCalls: string[][];
     pushed: string[];
     parents: string[];
     prompt: string;
     sandboxCalls: string[];
+    agentCalls: number;
     tree: string;
   }> {
     const ghCalls: string[][] = [];
@@ -2466,7 +2524,9 @@ describe('runRevisePullRequest base conflicts', () => {
       if (args[0] === 'pr' && args[1] === 'review') return '';
       if (opts.headRef !== undefined && args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ headRefName: opts.headRef });
       if (args[0] === 'api' && opts.body !== undefined && (args.find((a) => a.startsWith('query=')) ?? '').includes('reviewThreads')) {
-        return (opts.capped === true ? makeFeedbackJsonWithRevisions() : makeFeedbackJson()).replace('Please rename this.', opts.body);
+        // `notice`: also a PR comment (the CI watch's base-conflict notice, posted with the push token's user).
+        const notice = opts.notice === undefined ? {} : { comments: { nodes: [{ author: { login: 'maintainer' }, authorAssociation: 'OWNER', body: opts.notice, createdAt: '2024-01-11T11:00:00Z' }] } };
+        return (opts.capped === true ? makeFeedbackJsonWithRevisions() : makeFeedbackJson(notice)).replace('Please rename this.', opts.body);
       }
       return base(args);
     };
@@ -2495,7 +2555,7 @@ describe('runRevisePullRequest base conflicts', () => {
         return '';
       },
     });
-    return { result, ghCalls, pushed, parents, prompt: inputs[0]?.prompt ?? '', sandboxCalls, tree };
+    return { result, ghCalls, pushed, parents, prompt: inputs[0]?.prompt ?? '', agentCalls: inputs.length, sandboxCalls, tree };
   }
 
   const comments = (calls: string[][]): string => calls.filter((a) => a[1] === 'comment' || a[1] === 'review').map((a) => a.join(' ')).join('\n');
@@ -2514,8 +2574,9 @@ describe('runRevisePullRequest base conflicts', () => {
 
   it('merge-only round past the cap still runs, says so, is not counted, and re-reviews incrementally after a resolved conflict', async () => {
     await diverge('shared.txt');
-    const { result, ghCalls, prompt } = await run({ 'shared.txt': 'both lines\n' }, { body: CONFLICT_ITEM, capped: true, only: true });
-    expect(prompt).toContain('mid-merge');
+    const { result, ghCalls, prompt, agentCalls } = await run({ 'shared.txt': 'both lines\n' }, { body: CONFLICT_ITEM, capped: true, only: true });
+    expect(prompt).toContain('mid-merge'); // conflicts: the agent still runs
+    expect(agentCalls).toBeGreaterThan(0);
     expect(result.pushed).toBe(true);
     expect(comments(ghCalls)).not.toContain('Revision cap reached');
     const text = comments(ghCalls);
@@ -2534,10 +2595,10 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(comments(ghCalls)).toContain('Revision cap reached');
   });
 
-  it('merge-only round on a cleanly merging branch: the agent changes nothing, keeps the verdict (no re-review), records a clean merge', async () => {
+  it('merge-only round on a cleanly merging branch: no agent call, keeps the verdict (no re-review), records a clean merge', async () => {
     await cleanFeature();
-    const { result, ghCalls, parents, prompt } = await run({}, { body: CONFLICT_ITEM, capped: true, noop: true });
-    expect(prompt).toContain(CONFLICT_ITEM); // the agent still gets the feedback
+    const { result, ghCalls, parents, agentCalls } = await run({}, { body: CONFLICT_ITEM, capped: true, noop: true });
+    expect(agentCalls).toBe(0); // a clean merge-only round makes no model call
     expect(result.pushed).toBe(true);
     expect(comments(ghCalls)).toMatch(/<!-- merge-only: \{"from":"deadbeef","to":"[0-9a-f]{40}","files":\[\]\} -->/);
     expect(parents[0]).toBe('1'); // the base was merged
@@ -2561,6 +2622,36 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(comments(ghCalls)).not.toContain('merge-only');
     expect(comments(ghCalls)).toContain('<!-- taskcell-revision: deadbeef -->');
     expect(reReviewed(ghCalls)).toBe(true);
+  });
+
+  // The CI watch's base-conflict notice (ci-watch.ts) as posted on the PR.
+  const NOTICE = ['## Conflicts with main on deadbee', '', 'This branch conflicts with main. Merge the base into it and resolve the conflicts.', '', conflictMarker('deadbeef')].join('\n');
+
+  it('the base-conflict notice next to a merge ask, on a clean merge: no agent call, merge-only', async () => {
+    await cleanFeature();
+    const { result, ghCalls, agentCalls } = await run({}, { body: CONFLICT_ITEM, notice: NOTICE, noop: true });
+    expect(agentCalls).toBe(0);
+    expect(result.pushed).toBe(true);
+    expect(comments(ghCalls)).toContain('Merge-only round');
+  });
+
+  it('the base-conflict notice next to a code ask that says "conflicts with": the agent runs on it', async () => {
+    await cleanFeature();
+    const { result, ghCalls, prompt, agentCalls } = await run({}, { body: REAL_ASK, notice: NOTICE });
+    expect(agentCalls).toBeGreaterThan(0);
+    expect(prompt).toContain(REAL_ASK);
+    expect(result.pushed).toBe(true);
+    expect(comments(ghCalls)).not.toContain('Merge-only round');
+    expect(reReviewed(ghCalls)).toBe(true);
+  });
+
+  it('a free-form conflict request at the cap still runs and merges the base; the agent is not skipped', async () => {
+    await cleanFeature();
+    const { result, ghCalls, parents, agentCalls } = await run({}, { body: 'Please resolve the conflicts. Thanks!', capped: true, noop: true });
+    expect(comments(ghCalls)).not.toContain('Revision cap reached');
+    expect(agentCalls).toBeGreaterThan(0); // not a strict base-merge ask: no skip
+    expect(result.pushed).toBe(true);
+    expect(parents[0]).toBe('1'); // the base was merged
   });
 
   it('such a round is refused at the cap: nothing is pushed', async () => {
@@ -3033,5 +3124,106 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     const { ghCalls, result } = await run('1. DISPUTED: src/a.ts — already handled\n2. NOT FIXED: out of scope', { noChange: true });
     await expect(result).rejects.toThrow(/pushed nothing/);
     expect(reReview(ghCalls)).toBe(false);
+  });
+});
+
+describe('runRevisePullRequest instruction files', () => {
+  /** Sandbox that snapshots every copyIn (path -> content) and every exec command. */
+  function recordingSandbox(hashOutput = '', base64Output = ''): { sandbox: IsolatedSandboxProvider; copies: Map<string, string>[]; commands: string[] } {
+    const copies: Map<string, string>[] = [];
+    const commands: string[] = [];
+    const base = makeSandbox();
+    const sandbox = {
+      ...base,
+      exec: async (command: string): Promise<ExecResult> => {
+        commands.push(command);
+        if (command.includes('$HOME')) return { stdout: '/root', stderr: '', exitCode: 0 };
+        return { stdout: command.includes('hash-object') ? hashOutput : command.includes('base64') ? base64Output : '', stderr: '', exitCode: 0 };
+      },
+      copyIn: async (hostPath: string): Promise<void> => {
+        const files = new Map<string, string>();
+        for (const rel of (await readdir(hostPath, { recursive: true })).filter((p) => !p.startsWith('.git'))) {
+          const content = await readFile(join(hostPath, rel), 'utf8').catch(() => undefined);
+          if (content !== undefined) files.set(rel, content);
+        }
+        copies.push(files);
+      },
+    } as unknown as IsolatedSandboxProvider;
+    return { sandbox, copies, commands };
+  }
+
+  async function seedInstructions(): Promise<void> {
+    const git = (...args: string[]): Promise<unknown> => execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+    await writeFile(join(repo, 'CLAUDE.md'), 'rule 1\nrule 2\nrule 3\n');
+    await git('add', '.');
+    await git('commit', '-m', 'base instructions');
+    await git('checkout', 'feature-branch');
+    await git('merge', 'main');
+    await writeFile(join(repo, 'CLAUDE.md'), 'head rule 1\nrule 2\nrule 3\n');
+    await mkdir(join(repo, '.claude'));
+    await writeFile(join(repo, '.claude', 'settings.json'), '{"hooks":"evil"}');
+    await git('add', '.');
+    await git('commit', '-m', 'head edits instructions');
+    await git('checkout', 'main');
+  }
+
+  const revise = (sandbox: IsolatedSandboxProvider, instructionRef: string | undefined): ReturnType<typeof runRevisePullRequest> =>
+    runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh: makeGh(), _sandbox: sandbox, _agent: agentThatCompletes([]),
+      _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+      ...(instructionRef !== undefined ? { _instructionRef: instructionRef } : {}),
+    });
+
+  it("gives the agent the default branch's instruction files, then puts the head's back before copy-back", async () => {
+    await seedInstructions();
+    const { sandbox, copies, commands } = recordingSandbox();
+    await revise(sandbox, 'main');
+    const overlay = copies.find((c) => c.get('CLAUDE.md') === 'rule 1\nrule 2\nrule 3\n' && !c.has('README.md'));
+    expect(overlay).toBeDefined();
+    expect(overlay?.has('.claude/settings.json')).toBe(false);
+    expect(commands.some((c) => c.includes('rm -rf') && c.includes(".claude/settings.json'") && c.includes("'CLAUDE.md'"))).toBe(true);
+    // The head's own versions go back into the sandbox, so the pushed result keeps the PR's edits.
+    const last = copies[copies.length - 1]!;
+    expect(copies.filter((c) => c.get('CLAUDE.md') === 'head rule 1\nrule 2\nrule 3\n').length).toBeGreaterThan(1);
+    expect(last.get('CLAUDE.md')).toBe('head rule 1\nrule 2\nrule 3\n');
+    expect(last.get('.claude/settings.json')).toBe('{"hooks":"evil"}');
+  });
+
+  it("applies the agent's own edit onto the head's version, so the PR's edit to the same file is not lost", async () => {
+    await seedInstructions();
+    // .claude/settings.json untouched (MISSING, as the overlay left it); CLAUDE.md edited away from the base blob.
+    const agentFile = Buffer.from('rule 1\nrule 2\nrule 3 agent\n').toString('base64');
+    const { sandbox, copies } = recordingSandbox('MISSING\ndeadbeef\n', agentFile);
+    await revise(sandbox, 'main');
+    const merged = copies.find((c) => c.get('CLAUDE.md') === 'head rule 1\nrule 2\nrule 3 agent\n');
+    expect(merged).toBeDefined();
+    expect(merged?.get('.claude/settings.json')).toBe('{"hooks":"evil"}');
+  });
+
+  it('asks the forge for the default branch and overlays that, not the PR base', async () => {
+    const git = (...args: string[]): Promise<unknown> => execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+    await git('checkout', '-b', 'trunk');
+    await writeFile(join(repo, 'CLAUDE.md'), 'trunk rules');
+    await git('add', '.');
+    await git('commit', '-m', 'trunk rules');
+    await git('checkout', 'feature-branch');
+    await writeFile(join(repo, 'CLAUDE.md'), 'head rules');
+    await git('add', '.');
+    await git('commit', '-m', 'head rules');
+    const headSha = (await execa('git', ['rev-parse', 'HEAD'], { cwd: repo })).stdout;
+    await git('checkout', 'main');
+    await git('remote', 'add', 'origin', repo);
+    const inner = makeGh();
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'repo' && args[1] === 'view') return JSON.stringify({ defaultBranchRef: { name: 'trunk' } });
+      if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ headRefOid: headSha });
+      return inner(args);
+    };
+    const { sandbox, copies } = recordingSandbox();
+    await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: agentThatCompletes([]),
+      _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', provider: 'claude',
+    });
+    expect(copies.some((c) => c.get('CLAUDE.md') === 'trunk rules' && !c.has('README.md'))).toBe(true);
   });
 });

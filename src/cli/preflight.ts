@@ -7,6 +7,7 @@ import { isKnownGitlabRemote, parseGitlabProjectFromRemote, redactRemote, remote
 import { GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SPEC_CLAIMED_LABEL } from '../github-labels.js';
 import { labelForms } from '../core/labels.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
+import { approverDoctorChecks } from '../approver/doctor.js';
 import { CliUsageError } from '../core/errors.js';
 import type { Command } from './args.js';
 
@@ -200,6 +201,55 @@ async function prCreateSettingOk(run: PreflightRunner, cwd: string, repoSlug: st
   } catch {
     return undefined;
   }
+}
+
+const POLICY_WORKFLOWS = ['taskcell-pr-review.yml', 'pr-review.yml', 'taskcell-revise.yml', 'revise.yml'];
+
+interface ActionsPolicy {
+  state?: string;
+  enabled?: boolean;
+  workflow_paths?: string[];
+  allowed_events?: string[];
+}
+
+const policyFix = (repoSlug: string): string =>
+  `warning: no active Actions policy allows pull_request_target for the review/revise workflows (GitHub blocks it on public repos) — Settings > Actions > Policies, or gh api -X POST repos/${repoSlug}/actions/policies; see docs/onboarding-another-repo.md`;
+
+/**
+ * Public repos: GitHub blocks `pull_request_target` unless an Actions policy allows it, so review and
+ * revise runs end in startup_failure. Advisory: a missing policy is a warning (the check stays ok, so it never fails doctor — it may live at org level, which this endpoint does not show). Best-effort: a private repo, or a token that cannot read the
+ * repo or its policies, is skipped with a note rather than failed.
+ */
+async function actionsPolicyOk(run: PreflightRunner, cwd: string, repoSlug: string): Promise<PreflightCheck | undefined> {
+  const name = 'actions policy';
+  const repo = await runOk(run, cwd, 'gh', ['api', `repos/${repoSlug}`]);
+  if (!repo.ok) return undefined; // cannot read the repo: no check rather than a false failure
+  let isPrivate: boolean | undefined;
+  try {
+    isPrivate = (JSON.parse(repo.stdout) as { private?: boolean }).private;
+  } catch {
+    return undefined;
+  }
+  if (isPrivate === undefined) return undefined;
+  if (isPrivate) return check(name, true, 'skipped: private repo');
+  const res = await runOk(run, cwd, 'gh', ['api', `repos/${repoSlug}/actions/policies`]);
+  const unreadable = check(name, true, 'skipped: policies unreadable with this token');
+  if (!res.ok) return unreadable;
+  let policies: ActionsPolicy[];
+  try {
+    const parsed = JSON.parse(res.stdout) as ActionsPolicy[] | { policies?: ActionsPolicy[] };
+    policies = Array.isArray(parsed) ? parsed : (parsed.policies ?? []);
+  } catch {
+    return unreadable;
+  }
+  const covers = (p: ActionsPolicy): boolean => {
+    const active = p.state !== undefined ? p.state === 'active' : p.enabled !== false;
+    if (!active || !(p.allowed_events ?? []).includes('pull_request_target')) return false;
+    const paths = (p.workflow_paths ?? []).map((w) => w.split('/').pop() ?? w);
+    // No paths means every workflow; otherwise any one review/revise caller is enough (repos ship only some).
+    return paths.length === 0 || POLICY_WORKFLOWS.some((w) => paths.includes(w));
+  };
+  return policies.some(covers) ? check(name, true) : check(name, true, policyFix(repoSlug));
 }
 
 /**
@@ -427,6 +477,12 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
         const specOnly = cmd.kind !== 'doctor-prs' && cmd.specOnly === true;
         const prCreate = specOnly ? undefined : await prCreateSettingOk(run, cmd.repoPath, repoSlug);
         if (prCreate !== undefined) checks.push(prCreate);
+        // Policy and approver readiness are advisory for the loop: only `doctor` runs them, so a problem never stops `watch`.
+        if (cmd.kind === 'doctor') {
+          const policy = specOnly ? undefined : await actionsPolicyOk(run, cmd.repoPath, repoSlug);
+          if (policy !== undefined) checks.push(policy);
+          checks.push(...(await approverDoctorChecks(run, cmd.repoPath, repoSlug)));
+        }
       }
     }
 
@@ -469,7 +525,7 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
 
 export function formatPreflightReport(report: PreflightReport): string[] {
   return report.checks.map((item) => {
-    if (item.ok) return `preflight: ${item.name} ok`;
+    if (item.ok) return item.reason === undefined ? `preflight: ${item.name} ok` : `preflight: ${item.name} ok (${item.reason})`;
     return `preflight: ${item.name} ${item.reason ?? 'failed'} -> stop before claim`;
   });
 }
