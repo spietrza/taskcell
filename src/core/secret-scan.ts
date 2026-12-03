@@ -355,7 +355,22 @@ function secretVariants(value: string): string[] {
 
 /** Every encoded variant of every plausible secret value, flattened — order doesn't matter to a caller that just tests inclusion. */
 function injectedSecretVariants(secretValues: readonly string[]): string[] {
-  return secretValues.filter(isPlausibleInjectedSecret).flatMap(secretVariants);
+  return secretValues.filter(isPlausibleInjectedSecret).flatMap((value) => [...secretVariants(value), ...offsetVariants(value)]);
+}
+
+/**
+ * Hex (both cases) and the two shifted base64 alignments, i.e. the value embedded after 1 or 2 bytes.
+ * Only the characters that depend on the value alone are kept: the leading ones mixing in the prefix
+ * bytes and the trailing padded one are dropped.
+ */
+function offsetVariants(value: string): string[] {
+  const bytes = Buffer.from(value, 'utf8');
+  const hex = bytes.toString('hex');
+  const shifted = [1, 2].map((offset) => {
+    const b64 = Buffer.concat([Buffer.alloc(offset, 'x'), bytes]).toString('base64');
+    return b64.replace(/=+$/, '').slice(offset + 1, (bytes.length + offset) % 3 === 0 ? undefined : -1);
+  });
+  return [...new Set([hex, hex.toUpperCase(), ...shifted])].filter((variant) => variant.length > 0);
 }
 
 /** What redactInjectedSecrets substitutes for a known credential. Exported so a caller can count substitutions. */
@@ -422,6 +437,14 @@ export function scanForInjectedSecrets(diff: string, secretValues: readonly stri
   let currentFile = '(unknown)';
   let newLine = 0;
   let inHunk = false;
+  // A run of adjacent added lines, joined: a value split across lines is in no single line. Context
+  // lines and lines already flagged end the run, so only truly adjacent new-file lines are joined.
+  let added = '';
+  let runFirstLine = 0;
+  const endRun = (): void => {
+    if (added !== '' && carriesSecret(added)) findings.push({ file: currentFile, line: runFirstLine });
+    added = '';
+  };
   // The same path is announced by several headers (`diff --git` then `+++ b/`): report it once.
   const reported = new Set<string>();
   const notePath = (path: string): void => {
@@ -432,6 +455,7 @@ export function scanForInjectedSecrets(diff: string, secretValues: readonly stri
   };
   for (const line of diff.split('\n')) {
     if (line.startsWith(DIFF_GIT_PREFIX)) {
+      endRun();
       inHunk = false;
       // An unparseable header (a path containing ' b/' splits ambiguously): take it whole (fail closed).
       notePath(DIFF_GIT_HEADER.exec(line)?.[1] ?? line.slice(DIFF_GIT_PREFIX.length));
@@ -444,20 +468,31 @@ export function scanForInjectedSecrets(diff: string, secretValues: readonly stri
     }
     const hunk = HUNK_HEADER.exec(line);
     if (hunk !== null && hunk[1] !== undefined) {
+      endRun();
       inHunk = true;
       newLine = Number(hunk[1]);
       continue;
     }
     if (!inHunk) continue;
     if (line.startsWith('+')) {
-      if (carriesSecret(line.slice(1))) findings.push({ file: currentFile, line: newLine });
+      if (carriesSecret(line.slice(1))) {
+        endRun();
+        findings.push({ file: currentFile, line: newLine });
+      } else {
+        if (added === '') runFirstLine = newLine;
+        added += line.slice(1);
+      }
       newLine++;
       continue;
     }
     // An empty line is a context line whose leading space some producers strip; counting it keeps the
     // reported line numbers aligned with the new file version.
-    if (line.startsWith(' ') || line === '') newLine++;
+    if (line.startsWith(' ') || line === '') {
+      endRun();
+      newLine++;
+    }
   }
+  endRun();
   return findings;
 }
 
