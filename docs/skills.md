@@ -54,6 +54,21 @@ An instruction that a stage must follow on every run belongs in the stage prompt
 
 To see which skills a run used, search its transcripts in `.taskcell/runs/<taskId>/`. A Claude-family stage logs each Skill tool call as `"skill":"<id>"`. Codex and Cursor read the body from `.vanguard/skills/<id>/SKILL.md`, so search for that path instead.
 
+## Gate config: `.taskcell/gate-config.json`
+
+The verify gate runs its checkers from the agent's own worktree, so a factory change to checker config (coverage thresholds, lint rules, type settings, `scripts` in package.json) is disclosed in the PR body under "Gate config changed", labelled, and flagged for the approver (`gate-config-changed`). The file is read from the base branch, never from the PR:
+
+```json
+{ "extraGlobs": ["**/codecov.yml"], "ruleFiles": "disclose" }
+```
+
+- `extraGlobs` (string[]): more path globs to treat as gate config, on top of the built-in list. Same mini-glob syntax as the approver's `pathRules`. Additive only.
+- `ruleFiles` (`"disclose"` | `"drop"`, default `"disclose"`): what happens to *rule files*, the files that set the rules for later runs and reviews: `CLAUDE.md`, `AGENTS.md`, `CODEOWNERS`, `.claude/**`, `.cursor/**`, `.taskcell|.vanguard/{flows,approver.json,gate-config.json}`, `.husky/**`.
+  - `disclose`: the change is kept and treated like gate config (PR-body block, label, approver flag, reviewer instruction).
+  - `drop`: copy-back drops those paths from implement and revise runs, and the PR body (or revision summary) gets a "Not included: rule files" note. Apply them by hand.
+
+CI config (`.github/workflows/` and the like) is separate and always dropped. `taskcell doctor` warns when `ruleFiles` is unset.
+
 ## Do the skills help: `stats --skills`
 
 Taskcell records which installed skills each stage used and prints a comparison per skill. Nothing has to be switched on: every run writes the record.

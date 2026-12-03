@@ -66,6 +66,7 @@ jobs:
       pull-requests: write
       issues: write
       actions: read
+      checks: read
     if: >-
       (github.event_name == 'workflow_dispatch' && github.actor == 'YOUR_LOGIN') ||
       (github.event_name == 'issues' &&
@@ -386,7 +387,29 @@ Instead of a PAT, the CLI can mint a short-lived GitHub App installation token r
 
 **App trust note.** The private key is more powerful than the PAT: it can mint tokens for **every** installation of the App with **all** of the App's granted permissions; the per-repo, per-permission scoping is applied by the CLI, not by GitHub. Hence a dedicated App, minimal permissions and minimal installations. The CLI reads the key once at start and removes it from its process environment, so the sandbox and the `docker`/`git`/`gh` children never inherit it; the key and every minted token are redacted from logs, comments and run records. Rotate the key from the App settings if it may have leaked.
 
+### Public repositories: allow `pull_request_target` (one-time)
+
+Since 2026-12-02 GitHub blocks `pull_request_target` in **public** repositories unless a repository (or org) Actions event policy allows it. Without one, every review, revise and lessons run ends in `startup_failure` ("GitHub restricts `pull_request_target` on public repositories by default") and labelling a PR does nothing visible. Private repositories are unaffected.
+
+UI: Settings → Actions → Policies → New policy. Set the workflow paths to `taskcell-pr-review.yml`, `pr-review.yml`, `taskcell-revise.yml`, `revise.yml` and `taskcell-lessons.yml`, the allowed events to `pull_request_target`, `workflow_dispatch` and `workflow_call`, and the allowed actors to the maintainers plus the Taskcell App. CLI:
+
+```bash
+gh api -X POST repos/<owner>/<repo>/actions/policies \
+  -f name='taskcell' \
+  -f 'workflow_paths[]=taskcell-pr-review.yml' -f 'workflow_paths[]=pr-review.yml' \
+  -f 'workflow_paths[]=taskcell-revise.yml' -f 'workflow_paths[]=revise.yml' \
+  -f 'workflow_paths[]=taskcell-lessons.yml' \
+  -f 'allowed_events[]=pull_request_target' -f 'allowed_events[]=workflow_dispatch' -f 'allowed_events[]=workflow_call' \
+  -f 'allowed_actors[]=<maintainer-login>' -f 'allowed_actors[]=<taskcell-app>[bot]'
+```
+
+`taskcell doctor` reads `GET /repos/{owner}/{repo}/actions/policies` on a public repo and warns when no active policy allows `pull_request_target` for the review/revise workflows. A private repo, or a token that cannot read policies, is skipped with a note.
+
 ---
+
+### Optional: `.taskcell/gate-config.json` — extra gate globs and rule files
+
+Commit this file on your base branch (it is read from there, never from a PR). `extraGlobs` adds paths to the gate-config list whose changes are disclosed and flagged for the approver. `ruleFiles` is `"disclose"` (default) or `"drop"`: whether factory changes to `CLAUDE.md`, `AGENTS.md`, `CODEOWNERS`, `.claude/**`, `.cursor/**`, `.taskcell/{flows,approver.json,gate-config.json}` and `.husky/**` are kept and disclosed, or dropped from the commit with a note in the PR. `taskcell doctor` warns while `ruleFiles` is unset. Details: [skills.md](skills.md#gate-config-taskcellgate-configjson).
 
 ## 3. Validate, then use it
 
