@@ -1649,6 +1649,12 @@ describe('per-point revision summary — review findings', () => {
     expect(splitRequestPoints([item], 'main').map((p) => p.judged)).toEqual([false]);
   });
 
+  it('defers a point naming a one-character file absent from the diff', () => {
+    const item = { source: 'review', author: 'bob', body: 'rename the helper in a.ts, e.g. to foo' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/b.ts']).deferred[0]!.reason).toBe('names a.ts, which is not in the revision diff');
+    expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).addressed).toHaveLength(1);
+  });
+
   it('defers a point naming a file with an unlisted extension absent from the diff', () => {
     const item = { source: 'review', author: 'bob', body: 'update schema.proto for the new field' } as unknown as FeedbackItem;
     expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('schema.proto');

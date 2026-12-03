@@ -594,8 +594,11 @@ export function parsePointAnswers(text: string, count: number): Array<PointAnswe
   return answers;
 }
 
-/** A path-like token with any extension (`schema.proto`, `src/a.ts`); a false hit only defers a point, never addresses one. */
-const FILE_MENTION_RE = /(?<![\w./-])[\w./-]*\w\w\.[A-Za-z][A-Za-z0-9]{0,9}(?![\w(])/g;
+/**
+ * A path-like token with any extension (`schema.proto`, `src/a.ts`, `a.ts`); a false hit only defers a point, never
+ * addresses one. The abbreviations `e.g` / `i.e` are skipped so they do not defer every point that uses them.
+ */
+const FILE_MENTION_RE = /(?<![\w./-])(?!(?:e\.g|i\.e)(?![\w/-]))[\w./-]*\w\.[A-Za-z][A-Za-z0-9]{0,9}(?![\w(])/g;
 
 export interface ClassifiedPoints {
   addressed: Array<{ item: FeedbackItem; point: string; text?: string }>;
