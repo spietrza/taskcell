@@ -1,4 +1,4 @@
-import { loadGateConfigExtraGlobs } from '../context/gate-config.js';
+import { loadGateConfigExtraGlobs, loadRuleFilesMode } from '../context/gate-config.js';
 import { clearStageMarker, writeStageMarker } from '../core/run-stage-marker.js';
 import { reviewVerdictLine, reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { trustedSpecText, isTrustedComment } from '../tasks/comment-trust.js';
@@ -230,6 +230,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     },
     { skills },
   );
+  ctx.ruleFiles = await loadRuleFilesMode(deps.repoPath, baseBranch);
   let outcomes: StageOutcome[] = [];
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
   // On Actions each run leaves one block in the job's Summary tab, built from the same outcomes as
@@ -534,7 +535,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         // No reviewer stage: nothing to run the gate ahead of, so it runs on the final tree.
         gatePassed = (await repairUntilGreen(ctx, { ...repairOpts(), gate })).passed;
       } else if (await ctx.wm.outgoingDiff(ctx.worktreePath) !== gatedTree) {
-        // Reviewer fixes or the simplifier changed files after the first pass: verify the final tree,
+        // Reviewer-driven repairs changed files after the first pass: verify the final tree,
         // so the proof stamped into the PR body is the one for what ships.
         const final = await repairUntilGreen(ctx, { ...repairOpts(gateIterations), gate });
         gatePassed = final.passed;

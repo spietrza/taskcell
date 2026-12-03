@@ -2135,10 +2135,10 @@ it('keeps an explicit --review-model when the reviewer stage falls back to the s
       fallbackModel: 'fallback-model', reviewModel: 'review-pin',
     });
     expect(result.dryRunOut).toBeDefined();
-    // Implementer and simplifier run on the primary (no model pinned); the reviewer's fallback lands
+    // Implementer and simplifier run on the primary (no model pinned); the reviewer's fallback (last) lands
     // there too, carrying --review-model rather than the codex-bound --fallback-model.
     expect(fallbackInputs).toHaveLength(0);
-    expect(primaryInputs.map((input) => input.model)).toEqual([undefined, 'review-pin', undefined]);
+    expect(primaryInputs.map((input) => input.model)).toEqual([undefined, undefined, 'review-pin']);
   } finally {
     spy.mockRestore();
   }
@@ -2305,6 +2305,47 @@ describe('runRevisePullRequest — gate-config signal', () => {
     expect(summary).toContain('vitest.config.ts');
     expect(ghCalls.some((a) => a[0] === 'label' && a[1] === 'create' && a.includes('taskcell:gate-config-changed'))).toBe(true);
     expect(ghCalls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('--add-label') && a.includes('taskcell:gate-config-changed'))).toBe(true);
+  });
+
+  describe('ruleFiles from the base', () => {
+    const ruleSandbox = (): IsolatedSandboxProvider =>
+      ({
+        ...(makeSandbox() as unknown as Record<string, unknown>),
+        copyFileOut: async (sandboxPath: string, hostPath: string): Promise<void> => {
+          if (sandboxPath !== '/workspace') return;
+          await mkdir(hostPath, { recursive: true });
+          await writeFile(join(hostPath, 'fix.txt'), 'fix applied');
+          await writeFile(join(hostPath, 'CLAUDE.md'), 'new rules\n');
+        },
+      }) as unknown as IsolatedSandboxProvider;
+
+    const setRuleFiles = async (value: string): Promise<void> => {
+      const git = (args: string[]): Promise<unknown> => execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+      // The PR's base (main, per makePrViewJson), not the worktree's start branch.
+      await mkdir(join(repo, '.taskcell'), { recursive: true });
+      await writeFile(join(repo, '.taskcell', 'gate-config.json'), JSON.stringify({ ruleFiles: value }));
+      await git(['add', '.']);
+      await git(['commit', '-m', 'gate config']);
+    };
+
+    it('drop: a rule file is not pushed and the revision summary lists it', async () => {
+      await setRuleFiles('drop');
+      const commentBodies: string[] = [];
+      await run(makeGh([], commentBodies), ruleSandbox());
+      const summary = commentBodies.find((b) => b.includes('## Revision Summary'));
+      expect(summary).toContain('**Not included:** rule files');
+      expect(summary).toContain('`CLAUDE.md`');
+      expect(summary).not.toContain('## Gate config changed');
+    });
+
+    it('disclose (default): a rule file is kept and disclosed', async () => {
+      const commentBodies: string[] = [];
+      await run(makeGh([], commentBodies), ruleSandbox());
+      const summary = commentBodies.find((b) => b.includes('## Revision Summary'));
+      expect(summary).toContain('## Gate config changed');
+      expect(summary).toContain('CLAUDE.md');
+      expect(summary).not.toContain('rule files');
+    });
   });
 
   it('adds the gate-config label under the legacy spelling when that is the one the repo has', async () => {

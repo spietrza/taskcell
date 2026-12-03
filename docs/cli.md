@@ -14,7 +14,7 @@ Choose the model per stage with `model` (`'opus'`, `'sonnet'`, `'haiku'`, or a f
 
 Runs reuse the session and keep a stable prompt prefix to maximize Anthropic prompt caching; `RunResult.cacheEfficiency` reports the cached fraction of input tokens.
 
-The canonical pipeline is implement → review → simplify. The reviewer reviews for correctness **and** over-engineering (the ponytail minimalism lens — would less code do the job?), so the third simplify pass is often redundant. Pass `--no-simplify` (on `run`/`watch`) for a lean implement → review run that skips it.
+The canonical pipeline is implement → simplify → verify → review. The reviewer reviews for correctness **and** over-engineering (the ponytail minimalism lens — would less code do the job?), so the simplify pass is often redundant. Pass `--no-simplify` (on `run`/`watch`) for a lean implement → review run that skips it.
 
 An optional **conformance pass** can be appended after the reviewer with `--conformance` (on `run`/`watch`; opt-in, default off, GitHub/Linear only). It runs a fresh, report-only stage that checks the final diff against the spec's Acceptance Criteria for unmet criteria, scope drift, and silently dropped requirements; its findings post to the PR and gate the merge alongside the reviewer's. It is report-only — it never edits files (`copyBack:false`). `--conformance-model <m>` sets the model for that stage; it defaults to the implementer/`--provider-model` model, so **pass `--conformance-model opus` to run the check on a planner-tier model** (the headline use case).
 
@@ -28,7 +28,7 @@ Entry kinds: `files` (a path the diff must touch — **a doc under `docs/` is a 
 
 **`prBody` entries** cover an obligation the diff cannot carry at all — CI workflow YAML is the standard case, since copy-back drops those paths (see [CLAUDE.md](../CLAUDE.md)) — and so must reach the PR description for a human to apply by hand. `contains` is the exact text that must be supplied (a fenced `yaml` block, or a named heading); a blank `contains` never counts as satisfied. It is matched only against human-authored text, never the composed body, whose boilerplate, diff excerpts and checklist could otherwise satisfy it. The factory has no channel to write that text, so a missing required item is partial scope like any other gap: `Part of #N`, a draft PR, an unchecked checklist line, and a delimited **Required PR-body item missing** block for the human to paste the content into. Revise rounds carry that block forward verbatim, pasted content included. The pre-delivery repair loop skips the `prBody` half of the check, since the implementer cannot act on it.
 
-By default `run` uses the implement → review → simplify pipeline (the implementer plans inline). Pass `--plan` to prepend a dedicated planning stage (opus, high effort) that emits a `<plan>` for the implementer to follow — the plan → implement → review pipeline. Combine with `--review-model opus` to also review on the planner-tier model:
+By default `run` uses the implement → simplify → review pipeline (the implementer plans inline). Pass `--plan` to prepend a dedicated planning stage (opus, high effort) that emits a `<plan>` for the implementer to follow — the plan → implement → review pipeline. Combine with `--review-model opus` to also review on the planner-tier model:
 
 ```bash
 taskcell run --github o/r#1 --plan --review-model opus   # plan on opus, implement on sonnet, review on opus
@@ -255,7 +255,7 @@ Titles, comments and commit messages are untrusted: secrets are redacted, `<`/`>
 
 ## Fork-and-select
 
-`run --fork <n>` runs the implementer stage `n` times (each variant forks the same base, on a worktree reset between runs), scores each variant's diff, and keeps the best one before the review/simplify stages continue. Scoring is an LLM verdict produced by a one-shot run of the same provider in a throwaway `/tmp` cwd (the diff is supplied in the prompt, so the scorer never touches the worktree) — or, with `--fork-scorer decision`, a [decision model](#decision-models) (`clef-flash` on Workers AI or any System-One endpoint): `P(acceptable)` for each diff in ~100 ms, a calibrated probability instead of a model's self-rated JSON, with no verdict parsing to fail. The diff leaves the host for that call (outside the sandbox, `--egress` and `--llm-proxy`); on a white-label run (`--commit-author`) that is the client's diff, so it needs the same consent as the difficulty probe: `TASKCELL_DECISION_PROBE=all`. Credentials and consent are checked once at start-up, before any issue is claimed. Use it to trade tokens for quality on hard tasks:
+`run --fork <n>` runs the implementer stage `n` times (each variant forks the same base, on a worktree reset between runs), scores each variant's diff, and keeps the best one before the simplify/review stages continue. Scoring is an LLM verdict produced by a one-shot run of the same provider in a throwaway `/tmp` cwd (the diff is supplied in the prompt, so the scorer never touches the worktree) — or, with `--fork-scorer decision`, a [decision model](#decision-models) (`clef-flash` on Workers AI or any System-One endpoint): `P(acceptable)` for each diff in ~100 ms, a calibrated probability instead of a model's self-rated JSON, with no verdict parsing to fail. The diff leaves the host for that call (outside the sandbox, `--egress` and `--llm-proxy`); on a white-label run (`--commit-author`) that is the client's diff, so it needs the same consent as the difficulty probe: `TASKCELL_DECISION_PROBE=all`. Credentials and consent are checked once at start-up, before any issue is claimed. Use it to trade tokens for quality on hard tasks:
 
 ```bash
 taskcell run --linear TES-1 --fork 3
@@ -294,6 +294,8 @@ In a custom image, put tool paths in `ENV PATH` or `/etc/profile.d/`, not in `~/
 ## Cost and limits
 
 Two cost dimensions: **GitHub Actions minutes** (only when you run via Actions) and **model usage**.
+
+**Public repos:** GitHub blocks `pull_request_target` unless an Actions policy allows it; `taskcell doctor` warns when none does ([setup](onboarding-another-repo.md#public-repositories-allow-pull_request_target-one-time)).
 
 **GitHub Actions minutes.** A run builds Taskcell + the sandbox image, then runs the pipeline — about **15-20 minutes per run** on `ubuntu-latest`.
 - **Public repos: unlimited.** GitHub bills no Actions minutes for public repositories, so the Actions path has no minute ceiling there.
