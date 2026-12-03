@@ -638,20 +638,22 @@ describe('llm-proxy-server chatgpt auth kind (in-process factory, fake IdP/upstr
   });
 
   it('resets failure backoff after success and permits cached responses at the attempt cap', async () => {
+    const floorMs = 60_000;
     const behavior = { refreshStatus: 500 };
     const idp = await bootIdp(behavior);
     const { port, refreshPlaceholder } = await bootChatgpt({
-      idpPort: idp.port, refreshFloorMs: 10, refreshBackoffBaseMs: 100,
+      idpPort: idp.port, refreshFloorMs: floorMs, refreshBackoffBaseMs: 100,
       refreshBackoffMaxMs: 400, maxRefreshesPerRun: 4,
     });
     const clock = mockNow();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const call = (): Promise<{ status: number; text: string }> => postRefresh(port, refreshPlaceholder);
     try {
       expect((await call()).status).toBe(502);
       clock.advance(100);
       behavior.refreshStatus = 200;
       expect((await call()).status).toBe(200);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      vi.advanceTimersByTime(floorMs); // fires the floor timer: the cache expires deterministically
       behavior.refreshStatus = 500;
       expect((await call()).status).toBe(502);
       clock.advance(100);
@@ -659,10 +661,11 @@ describe('llm-proxy-server chatgpt auth kind (in-process factory, fake IdP/upstr
       expect((await call()).status).toBe(200);
       expect((await call()).status).toBe(200);
       expect(idp.refreshCalls()).toBe(4);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      vi.advanceTimersByTime(floorMs); // fires the floor timer: the cache expires deterministically
       expect((await call()).status).toBe(502);
       expect(idp.refreshCalls()).toBe(4);
     } finally {
+      vi.useRealTimers();
       clock.restore();
     }
   });
