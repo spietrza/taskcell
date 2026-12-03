@@ -208,7 +208,7 @@ Inputs: `allowed-actors` (required), `pinned-only`, `provider`, `review-model`, 
 
 ### `.github/workflows/taskcell-approver.yml` — the approver (optional)
 
-Copy `templates/github/approver.yml`: a thin caller of the reusable `spietrza/taskcell/.github/workflows/approver.yml@v1` (`workflow_call`; the body is in `docs/approver-reusable-workflow.md` until a maintainer adds it under `.github/workflows/` and moves `@v1`; before that tag exists the caller fails at startup), triggered when `Taskcell PR Review` finishes. Needs `.taskcell/approver.json` on the default branch (see `docs/approver-policy.md`). Roll out in this order:
+Copy `templates/github/approver.yml`: a thin caller of the reusable `spietrza/taskcell/.github/workflows/approver.yml@v1` (`workflow_call`; it builds the taskcell CLI at its own ref, so `@v1` callers run the approver at the release they are pinned to; `@v1` has it once a release containing `approver.yml` moves the tag), triggered when `Taskcell PR Review` finishes. Needs `.taskcell/approver.json` on the default branch (see `docs/approver-policy.md`). Roll out in this order:
 
 1. **Observe** — leave `mode: shadow` for 1–2 weeks; the `vanguard/approver` check is `neutral` and decisions go to the metrics branch. Compare with `taskcell stats --approver`.
 2. **Enforce** — set `mode: enforce`; the check is `success` on APPROVE and `failure` on ESCALATE. It never merges.

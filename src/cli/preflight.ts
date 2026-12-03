@@ -1,5 +1,7 @@
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { execa } from 'execa';
-import { authFromEnv } from '../agents/auth.js';
+import { authFromEnv, subscriptionTokens } from '../agents/auth.js';
 import { assertProvidersResolvable, claudeCliKeyEnv, fallbackProviderNames, llmProxyNeedsNoPrimarySidecar, needsAnthropicAuth, providerSecrets, requiresApiKey, validateProviderChoice } from '../agents/registry.js';
 import { loadCustomProviders } from '../agents/custom.js';
 import { SANDBOX_CLAUDE_VERSION, isOlderVersion, resolveSandboxImage, sandboxImage } from '../sandbox/docker.js';
@@ -9,6 +11,7 @@ import { labelForms } from '../core/labels.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
 import { approverDoctorChecks } from '../approver/doctor.js';
 import { CliUsageError } from '../core/errors.js';
+import { appBotLogin, readEnv } from '../core/env.js';
 import type { Command } from './args.js';
 
 type WatchCommand = Extract<Command, { kind: 'watch' }>;
@@ -34,6 +37,8 @@ export interface PreflightCheck {
   name: string;
   ok: boolean;
   reason?: string;
+  /** Advisory problem on a passing check: printed as a separate `warn:` line. */
+  warn?: string;
 }
 
 export interface PreflightReport {
@@ -203,24 +208,83 @@ async function prCreateSettingOk(run: PreflightRunner, cwd: string, repoSlug: st
   }
 }
 
-const POLICY_WORKFLOWS = ['taskcell-pr-review.yml', 'pr-review.yml', 'taskcell-revise.yml', 'revise.yml'];
+const POLICY_REUSABLE = ['pr-review.yml', 'revise.yml'];
+const POLICY_CALLERS = ['taskcell-pr-review.yml', 'taskcell-revise.yml'];
 
 interface ActionsPolicy {
-  state?: string;
-  enabled?: boolean;
-  workflow_paths?: string[];
-  allowed_events?: string[];
+  active: boolean;
+  allowedEvents: string[];
+  paths: string[];
+  /** Undefined or empty: unrestricted. */
+  actors: string[];
 }
 
 const policyFix = (repoSlug: string): string =>
-  `warning: no active Actions policy allows pull_request_target for the review/revise workflows (GitHub blocks it on public repos) — Settings > Actions > Policies, or gh api -X POST repos/${repoSlug}/actions/policies; see docs/onboarding-another-repo.md`;
+  `no active Actions policy allows pull_request_target for the review/revise workflows (GitHub blocks it on public repos) — Settings > Actions > Policies, or gh api -X POST repos/${repoSlug}/actions/policies; see docs/onboarding-another-repo.md`;
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+/** One raw policy entry, or undefined when malformed (a non-object, a non-string path, a non-array events/actors list). */
+function parsePolicy(raw: unknown): ActionsPolicy | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const p = raw as Record<string, unknown>;
+  const include = typeof p.workflow_path === 'object' && p.workflow_path !== null ? (p.workflow_path as { include?: unknown }).include : undefined;
+  const paths = [p.workflow_paths, include].filter((v) => v != null);
+  const events = p.allowed_events ?? [];
+  const actors = p.allowed_actors ?? [];
+  if (!paths.every(isStrings) || !isStrings(events) || !isStrings(actors)) return undefined;
+  if (p.state != null && typeof p.state !== 'string') return undefined;
+  return {
+    active: p.state != null ? p.state === 'active' : p.enabled !== false,
+    allowedEvents: events,
+    paths: paths.flat(),
+    actors,
+  };
+}
+
+/** Policies from `gh api --paginate --slurp` (an array of pages), a bare array or a `{ policies }` page; undefined for any other shape. */
+function parsePolicies(parsed: unknown): ActionsPolicy[] | undefined {
+  // A slurped page is an array or a `{ policies }` object; anything else inside an array is a policy entry (possibly malformed, checked below).
+  const isPage = (x: unknown): boolean => Array.isArray(x) || (typeof x === 'object' && x !== null && 'policies' in x);
+  const pageEntries = (page: unknown): unknown[] | undefined => {
+    if (Array.isArray(page)) {
+      const nested = page.map((x) => (isPage(x) ? pageEntries(x) : [x]));
+      return nested.every((n) => n !== undefined) ? nested.flat() : undefined;
+    }
+    const list = isPage(page) ? (page as { policies?: unknown }).policies : undefined;
+    return Array.isArray(list) ? list : undefined;
+  };
+  const entries = pageEntries(parsed);
+  if (entries === undefined) return undefined;
+  const policies = entries.map(parsePolicy);
+  return policies.every((p): p is ActionsPolicy => p !== undefined) ? policies : undefined;
+}
+
+const globToRegExp = (glob: string): RegExp =>
+  new RegExp(
+    `^${glob
+      .split(/(\*\*\/?|\*|\?)/)
+      .map((part) => (part.startsWith('**') ? (part.endsWith('/') ? '(?:.*/)?' : '.*') : part === '*' ? '[^/]*' : part === '?' ? '[^/]' : part.replace(/[.+^${}()|[\]\\]/g, '\\$&')))
+      .join('')}$`,
+  );
+
+/** Does a policy path (a name, a glob, or `.github/workflows/...`, optionally `owner/repo/...@ref`) cover this workflow file? */
+function pathCovers(pattern: string, workflow: string): boolean {
+  let p = pattern.replace(/@[^/]*$/, '').replace(/^\.\//, '').replace(/^\/+/, '');
+  const at = p.indexOf('.github/');
+  if (at > 0 && !p.slice(0, at).includes('*')) p = p.slice(at);
+  const re = globToRegExp(p);
+  return p.includes('/') ? re.test(`.github/workflows/${workflow}`) : re.test(workflow);
+}
+
+const normActor = (a: string): string => a.toLowerCase().replace(/^app\//, '');
 
 /**
  * Public repos: GitHub blocks `pull_request_target` unless an Actions policy allows it, so review and
- * revise runs end in startup_failure. Advisory: a missing policy is a warning (the check stays ok, so it never fails doctor — it may live at org level, which this endpoint does not show). Best-effort: a private repo, or a token that cannot read the
- * repo or its policies, is skipped with a note rather than failed.
+ * revise runs end in startup_failure. Advisory: a missing policy or actor is a warning (the check stays ok, so it never fails doctor — it may live at org level, which this endpoint does not show). Best-effort: a private repo, or a token that
+ * cannot read the repo or its policies (or returns something unrecognisable), is skipped with a note rather than failed.
  */
-async function actionsPolicyOk(run: PreflightRunner, cwd: string, repoSlug: string): Promise<PreflightCheck | undefined> {
+async function actionsPolicyOk(run: PreflightRunner, cwd: string, repoSlug: string, env: NodeJS.ProcessEnv): Promise<PreflightCheck | undefined> {
   const name = 'actions policy';
   const repo = await runOk(run, cwd, 'gh', ['api', `repos/${repoSlug}`]);
   if (!repo.ok) return undefined; // cannot read the repo: no check rather than a false failure
@@ -232,24 +296,36 @@ async function actionsPolicyOk(run: PreflightRunner, cwd: string, repoSlug: stri
   }
   if (isPrivate === undefined) return undefined;
   if (isPrivate) return check(name, true, 'skipped: private repo');
-  const res = await runOk(run, cwd, 'gh', ['api', `repos/${repoSlug}/actions/policies`]);
+  const res = await runOk(run, cwd, 'gh', ['api', '--paginate', '--slurp', `repos/${repoSlug}/actions/policies`]);
   const unreadable = check(name, true, 'skipped: policies unreadable with this token');
   if (!res.ok) return unreadable;
-  let policies: ActionsPolicy[];
+  let policies: ActionsPolicy[] | undefined;
   try {
-    const parsed = JSON.parse(res.stdout) as ActionsPolicy[] | { policies?: ActionsPolicy[] };
-    policies = Array.isArray(parsed) ? parsed : (parsed.policies ?? []);
+    policies = parsePolicies(JSON.parse(res.stdout));
   } catch {
     return unreadable;
   }
-  const covers = (p: ActionsPolicy): boolean => {
-    const active = p.state !== undefined ? p.state === 'active' : p.enabled !== false;
-    if (!active || !(p.allowed_events ?? []).includes('pull_request_target')) return false;
-    const paths = (p.workflow_paths ?? []).map((w) => w.split('/').pop() ?? w);
-    // No paths means every workflow; otherwise any one review/revise caller is enough (repos ship only some).
-    return paths.length === 0 || POLICY_WORKFLOWS.some((w) => paths.includes(w));
-  };
-  return policies.some(covers) ? check(name, true) : check(name, true, policyFix(repoSlug));
+  if (policies === undefined) return unreadable;
+
+  // The workflow that fires pull_request_target in a consumer repo is the caller, so every caller present must be covered;
+  // a repo with none is checked against the reusable ones (any one is enough).
+  const present = await readdir(join(cwd, '.github', 'workflows')).catch(() => [] as string[]);
+  const callers = POLICY_CALLERS.filter((w) => present.includes(w));
+  const requirements = callers.length > 0 ? callers.map((w) => [w]) : [[...POLICY_CALLERS, ...POLICY_REUSABLE]];
+  const usable = policies.filter((p) => p.active && p.allowedEvents.includes('pull_request_target'));
+  const covering = (ws: string[]): ActionsPolicy[] => usable.filter((p) => p.paths.length === 0 || p.paths.some((g) => ws.some((w) => pathCovers(g, w))));
+  if (!requirements.every((ws) => covering(ws).length > 0)) return { ...check(name, true), warn: policyFix(repoSlug) };
+
+  // Actors: a restricting policy must list the factory App's bot (its PRs run as `<slug>[bot]`, slug from TASKCELL_APP_SLUG;
+  // without an App the factory's GITHUB_TOKEN events start no workflow) and the maintainer.
+  const bot = appBotLogin(readEnv('TASKCELL_APP_SLUG', env));
+  const login = await runOk(run, cwd, 'gh', ['api', 'user', '--jq', '.login']);
+  const maintainer = login.ok ? login.stdout.trim() : '';
+  const wanted = [bot, maintainer].filter((a): a is string => a !== undefined && a !== '');
+  const missing = wanted.filter((actor) => !requirements.every((ws) => covering(ws).some((p) => p.actors.length === 0 || p.actors.some((a) => normActor(a) === normActor(actor)))));
+  return missing.length === 0
+    ? check(name, true)
+    : { ...check(name, true), warn: `Actions policy restricts allowed_actors without ${missing.join(', ')}: runs started by ${missing.length > 1 ? 'them' : 'it'} end in startup_failure — add to the policy (docs/onboarding-another-repo.md)` };
 }
 
 /**
@@ -343,11 +419,12 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
   }
   checks.push(llmAuthPresent ? check('llm auth', true) : check('llm auth', false, 'missing'));
   // CLAUDE_CODE_OAUTH_TOKEN may hold several tokens, one per line: check each (by number, never the value).
-  const rawTokens = (env.CLAUDE_CODE_OAUTH_TOKEN ?? '').split(/\r?\n/).map((t) => t.trim()).filter((t) => t !== '');
-  if (rawTokens.length > 1) {
-    const bad = rawTokens.flatMap((t, i) => (/\s/.test(t) ? [`token ${i + 1} contains whitespace (one token per line)`] : rawTokens.indexOf(t) !== i ? [`token ${i + 1} repeats token ${rawTokens.indexOf(t) + 1}`] : []));
-    checks.push(bad.length === 0 ? check(`llm auth tokens (${rawTokens.length})`, true) : check('llm auth tokens', false, bad.join('; ')));
-  }
+  // A repeated token is fine (auth dedupes it), but whitespace inside a line is a malformed separator (`A B`, a lone
+  // \r, U+2028) that would join two tokens into one, so it is flagged even in a single-line value.
+  const rawTokens = (env.CLAUDE_CODE_OAUTH_TOKEN ?? '').split(/\n/).map((t) => t.trim()).filter((t) => t !== '');
+  const bad = rawTokens.flatMap((t, i) => (/\s/.test(t) ? [`token ${i + 1} contains whitespace (one token per line)`] : []));
+  if (bad.length > 0) checks.push(check('llm auth tokens', false, bad.join('; ')));
+  else if (rawTokens.length > 1) checks.push(check(`llm auth tokens (${subscriptionTokens(env.CLAUDE_CODE_OAUTH_TOKEN).length})`, true));
 
   let usedProviders: string[];
   try {
@@ -479,7 +556,7 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
         if (prCreate !== undefined) checks.push(prCreate);
         // Policy and approver readiness are advisory for the loop: only `doctor` runs them, so a problem never stops `watch`.
         if (cmd.kind === 'doctor') {
-          const policy = specOnly ? undefined : await actionsPolicyOk(run, cmd.repoPath, repoSlug);
+          const policy = specOnly ? undefined : await actionsPolicyOk(run, cmd.repoPath, repoSlug, env);
           if (policy !== undefined) checks.push(policy);
           checks.push(...(await approverDoctorChecks(run, cmd.repoPath, repoSlug)));
         }
@@ -524,8 +601,11 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
 }
 
 export function formatPreflightReport(report: PreflightReport): string[] {
-  return report.checks.map((item) => {
-    if (item.ok) return item.reason === undefined ? `preflight: ${item.name} ok` : `preflight: ${item.name} ok (${item.reason})`;
-    return `preflight: ${item.name} ${item.reason ?? 'failed'} -> stop before claim`;
+  return report.checks.flatMap((item) => {
+    if (item.ok) {
+      const line = item.reason === undefined ? `preflight: ${item.name} ok` : `preflight: ${item.name} ok (${item.reason})`;
+      return item.warn === undefined ? [line] : [line, `warn: ${item.warn}`];
+    }
+    return [`preflight: ${item.name} ${item.reason ?? 'failed'} -> stop before claim`];
   });
 }
