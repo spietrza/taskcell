@@ -1,5 +1,44 @@
 # Changelog
 
+## [1.17.6](https://github.com/spietrza/taskcell/compare/v1.17.5...v1.17.6) (2026-12-03)
+
+
+### Features
+
+* Approver: enforce mode, rerun open PRs, reusable workflow and onboarding (spietrza/taskcell[#1452](https://github.com/spietrza/taskcell/issues/1452)) ([#1458](https://github.com/spietrza/taskcell/issues/1458)) ([107a949](https://github.com/spietrza/taskcell/commit/107a949edec90063769d92d1153d5e47c6252347))
+* Base-CI skip: GitLab paging and source filter, timeout kills process, document TASKCELL_BASE_CI_CHECKS (spietrza/taskcell[#1510](https://github.com/spietrza/taskcell/issues/1510)) ([#1513](https://github.com/spietrza/taskcell/issues/1513)) ([8b6de48](https://github.com/spietrza/taskcell/commit/8b6de4894e9e7b5ffaf0cfd15deb3007c99199de))
+* Doctor: Actions policy check must cover callers and actors (bot user), globs, malformed responses (spietrza/taskcell[#1508](https://github.com/spietrza/taskcell/issues/1508)) ([#1514](https://github.com/spietrza/taskcell/issues/1514)) ([da18c13](https://github.com/spietrza/taskcell/commit/da18c13d772c4fe154702668050475b10e45f762))
+* Factory PRs include a guided review: the diff in chapters by importance (spietrza/taskcell[#1474](https://github.com/spietrza/taskcell/issues/1474)) ([#1483](https://github.com/spietrza/taskcell/issues/1483)) ([04147c9](https://github.com/spietrza/taskcell/commit/04147c9dc2b52fb12199dbfb1c190c717aa40725))
+* Follow-ups: subscription token rotation review findings (spietrza/taskcell[#1429](https://github.com/spietrza/taskcell/issues/1429)) ([#1436](https://github.com/spietrza/taskcell/issues/1436)) ([3ff0020](https://github.com/spietrza/taskcell/commit/3ff0020b223e5c2252cb44f4a9408074967732cf))
+* GitLab: factory MRs come back to green on their own (revise for MRs, pipeline and conflict watch) (spietrza/taskcell[#1432](https://github.com/spietrza/taskcell/issues/1432)) ([#1461](https://github.com/spietrza/taskcell/issues/1461)) ([28e1412](https://github.com/spietrza/taskcell/commit/28e141294cfc4419fd8d79601a4ef1b98cf017e3))
+* Public repos: document and doctor-check the pull_request_target Actions policy (spietrza/taskcell[#1505](https://github.com/spietrza/taskcell/issues/1505)) ([#1506](https://github.com/spietrza/taskcell/issues/1506)) ([4ba7269](https://github.com/spietrza/taskcell/commit/4ba72695b4a4981e4b7af27f661a9a1c36c446f6))
+* Rule files in factory commits: disclose by default, drop opt-in (spietrza/taskcell[#1451](https://github.com/spietrza/taskcell/issues/1451)) ([#1502](https://github.com/spietrza/taskcell/issues/1502)) ([effcb49](https://github.com/spietrza/taskcell/commit/effcb49c8b54a2785c3bd1dd5b70b7bf88ee5922))
+* Rule-file drop: no false 'dropped' for injected Cursor skills, disclose fallback, docs/doctor parity (spietrza/taskcell[#1507](https://github.com/spietrza/taskcell/issues/1507)) ([#1511](https://github.com/spietrza/taskcell/issues/1511)) ([e91f451](https://github.com/spietrza/taskcell/commit/e91f451280678b5abb8dc3f2ec15b589ebe0bf85))
+* Security: revise and in-run review read instructions from the default branch (spietrza/taskcell[#1448](https://github.com/spietrza/taskcell/issues/1448)) ([#1455](https://github.com/spietrza/taskcell/issues/1455)) ([6eb052c](https://github.com/spietrza/taskcell/commit/6eb052c4b5361902048212f7d5fa162f838bad5b))
+* verify:gate: zakres desktop/mobile z hosta (w sandboxie dziś zawsze oba) (spietrza/taskcell[#1516](https://github.com/spietrza/taskcell/issues/1516)) ([#1519](https://github.com/spietrza/taskcell/issues/1519)) ([5effdc7](https://github.com/spietrza/taskcell/commit/5effdc788e8787600c2eb0e7406df18ffcc332fd))
+
+
+### Bug Fixes
+
+* desktop opens external links; Waiting for you rows open their card or PR ([#1471](https://github.com/spietrza/taskcell/issues/1471)) ([8682fd9](https://github.com/spietrza/taskcell/commit/8682fd9ae8cc41f54de589863e1c9af3f7e808b4))
+* **gate:** base-CI skip counts Taskcell's own checks as green; GitLab skip never fires in CI (spietrza/taskcell[#1503](https://github.com/spietrza/taskcell/issues/1503)) ([#1504](https://github.com/spietrza/taskcell/issues/1504)) ([56c8132](https://github.com/spietrza/taskcell/commit/56c8132aebb78e0d5302b4714f85aba64498d704))
+* **hub:** pass verifyCmd, reviewProvider and budgetUsd from app.json to runs (spietrza/taskcell[#1463](https://github.com/spietrza/taskcell/issues/1463)) ([#1479](https://github.com/spietrza/taskcell/issues/1479)) ([d8ff1ab](https://github.com/spietrza/taskcell/commit/d8ff1abdc219703ee109e4fd15fc4c7bc9b148b8))
+* **prompts:** give agents the resolved verify command instead of asking them to guess tests (spietrza/taskcell[#1464](https://github.com/spietrza/taskcell/issues/1464)) ([#1492](https://github.com/spietrza/taskcell/issues/1492)) ([bee4396](https://github.com/spietrza/taskcell/commit/bee4396dc1ec6d0355cc404c8e6b4829d0c3bdb7))
+
+
+### Performance Improvements
+
+* **ci:** lighter verify:gate for factory runs; desktop/mobile only when touched (spietrza/taskcell[#1477](https://github.com/spietrza/taskcell/issues/1477)) ([#1490](https://github.com/spietrza/taskcell/issues/1490)) ([dea2ca5](https://github.com/spietrza/taskcell/commit/dea2ca538234bbb0f2f01630fd04c493978b7600))
+* **gate:** skip the baseline verify when forge CI on the base SHA is green (GitHub + GitLab) (spietrza/taskcell[#1475](https://github.com/spietrza/taskcell/issues/1475)) ([#1488](https://github.com/spietrza/taskcell/issues/1488)) ([1135a83](https://github.com/spietrza/taskcell/commit/1135a83ec7b9a9f55a1e1963a85c10a29643f4ed))
+* **pipeline:** append the conformance stage only when a trusted spec exists (spietrza/taskcell[#1466](https://github.com/spietrza/taskcell/issues/1466)) ([#1481](https://github.com/spietrza/taskcell/issues/1481)) ([52ace08](https://github.com/spietrza/taskcell/commit/52ace08d9de6d1b8d3c66c624ff323101b55e1a5))
+* **pipeline:** run the simplifier before the pre-review gate so verify runs once (spietrza/taskcell[#1476](https://github.com/spietrza/taskcell/issues/1476)) ([#1484](https://github.com/spietrza/taskcell/issues/1484)) ([a4791e5](https://github.com/spietrza/taskcell/commit/a4791e5b35627a6f5fe22ed8e83758dd0f94cb17))
+* **revise:** skip the agent pipeline on a clean merge-only round (spietrza/taskcell[#1462](https://github.com/spietrza/taskcell/issues/1462)) ([#1480](https://github.com/spietrza/taskcell/issues/1480)) ([ec4cb28](https://github.com/spietrza/taskcell/commit/ec4cb282e80506e6655af5a09d569d560bcd52c3))
+
+
+### Miscellaneous
+
+* release 1.17.6 ([a944037](https://github.com/spietrza/taskcell/commit/a944037077fc793e736b0bfbefcff101224f4c7a))
+
 ## [1.17.5](https://github.com/spietrza/taskcell/compare/v1.17.4...v1.17.5) (2026-11-26)
 
 

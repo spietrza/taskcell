@@ -25,10 +25,10 @@ export interface GitLabIssue {
 }
 
 /** Runs a `glab` subcommand and returns its stdout. Injected so unit tests never call real glab. */
-export type GlabRunner = (args: string[]) => Promise<string>;
+export type GlabRunner = (args: string[], opts?: { cancelSignal?: AbortSignal }) => Promise<string>;
 
-export const defaultGlabRunner: GlabRunner = async (args: string[]): Promise<string> =>
-  (await execa('glab', args)).stdout;
+export const defaultGlabRunner: GlabRunner = async (args: string[], opts): Promise<string> =>
+  (await execa('glab', args, opts?.cancelSignal !== undefined ? { cancelSignal: opts.cancelSignal } : {})).stdout;
 
 /** Strips an optional `group/project#` prefix, returning just the numeric IID part. */
 export function issueIID(ref: string): string {

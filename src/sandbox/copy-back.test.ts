@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -472,5 +473,55 @@ describe('exportWorkspace dropped CI config comparison', () => {
       await rm(worktree, { recursive: true, force: true });
       await rm(staging, { recursive: true, force: true });
     }
+  });
+});
+
+describe('exportWorkspace ruleFiles', () => {
+  const RULES = ['CLAUDE.md', 'docs/AGENTS.md', '.claude/settings.json', '.cursor/mcp.json', '.github/CODEOWNERS', '.taskcell/flows/x.json', '.vanguard/approver.json', '.taskcell/gate-config.json', '.husky/pre-commit'];
+  const files = { 'README.md': '# r\n', 'src/a.ts': 'x\n', ...Object.fromEntries(RULES.map((p) => [p, 'changed\n'])) };
+
+  const run = async (dropRuleFiles?: boolean): Promise<{ report: Awaited<ReturnType<typeof exportWorkspace>>; landed: string[] }> => {
+    const worktree = await mkdtemp(join(tmpdir(), 'vg-copyback-wt-'));
+    const staging = await mkdtemp(join(tmpdir(), 'vg-copyback-staging-'));
+    try {
+      await seedRepo(worktree);
+      const report = await exportWorkspace(fakeSandbox(files), '/workspace', staging, worktree, dropRuleFiles === undefined ? {} : { dropRuleFiles });
+      const landed: string[] = [];
+      for (const p of RULES) if (await stat(join(worktree, p)).then(() => true, () => false)) landed.push(p);
+      return { report, landed };
+    } finally {
+      await rm(worktree, { recursive: true, force: true });
+      await rm(staging, { recursive: true, force: true });
+    }
+  };
+
+  it('keeps every rule path by default', async () => {
+    const { report, landed } = await run();
+    expect(report.droppedRules).toEqual([]);
+    expect(landed).toEqual(RULES);
+  });
+
+  it('does not report injected skill rules as dropped unless the agent changed them', async () => {
+    const hash = (s: string): string => createHash('sha1').update(`blob ${Buffer.byteLength(s)}\0${s}`).digest('hex');
+    const worktree = await mkdtemp(join(tmpdir(), 'vg-copyback-wt-'));
+    const staging = await mkdtemp(join(tmpdir(), 'vg-copyback-staging-'));
+    try {
+      await seedRepo(worktree);
+      const sandbox = fakeSandbox({ 'README.md': '# r\n', '.cursor/rules/a.mdc': 'inj-a\n', '.cursor/rules/b.mdc': 'agent edit\n' });
+      const provisionedRules = new Map([['.cursor/rules/a.mdc', hash('inj-a\n')], ['.cursor/rules/b.mdc', hash('inj-b\n')]]);
+      const report = await exportWorkspace(sandbox, '/workspace', staging, worktree, { dropRuleFiles: true, provisionedRules });
+      expect(report.droppedRules).toEqual(['.cursor/rules/b.mdc']);
+      expect(await stat(join(worktree, '.cursor')).then(() => true, () => false)).toBe(false);
+    } finally {
+      await rm(worktree, { recursive: true, force: true });
+      await rm(staging, { recursive: true, force: true });
+    }
+  });
+
+  it('drops every rule path family under dropRuleFiles and reports them', async () => {
+    const { report, landed } = await run(true);
+    expect(landed).toEqual([]);
+    expect(report.droppedRules).toEqual(expect.arrayContaining(RULES));
+    expect(report.dropped).toEqual([]);
   });
 });

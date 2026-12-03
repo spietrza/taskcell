@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { execa } from 'execa';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,6 +35,9 @@ beforeAll(async () => {
   repo = await mkdtemp(join(tmpdir(), 'run-exec-repo-'));
   worktree = await mkdtemp(join(tmpdir(), 'run-exec-wt-'));
   execFileSync('git', ['init', '-q'], { cwd: worktree });
+  // The review stages read instruction files from the base branch, so it must resolve.
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
 });
 afterAll(async () => {
   await rm(repo, { recursive: true, force: true });
@@ -102,6 +107,8 @@ function scriptedAgent(reply: (input: AgentRunInput, n: number) => Reply = () =>
   const agent: AgentProvider = {
     name: 'claude',
     async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      // The guided-review call (one extra model call at delivery) is not a pipeline stage: not recorded.
+      if (input.prompt.includes('writing a guided review')) return { finalText: 'no chapters', turns: 1 };
       const n = calls.push(input) - 1;
       const r = reply(input, n);
       if (r instanceof Error) throw r;
@@ -118,6 +125,9 @@ interface RunOptions {
   skillIds?: string[];
   exhausted?: Set<string>;
 }
+
+/** The context the last run() handed to executeIssueRun. */
+let lastCtx: RunContext | undefined;
 
 async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[] = [], opts: RunOptions = {}): Promise<Awaited<ReturnType<typeof executeIssueRun>>> {
   const all: RunIssueDeps = { repoPath: repo, onEvent: (e) => events.push(e), ...deps };
@@ -157,6 +167,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
     credentials: runCredentialContext(all),
     prepare: async () => {
       f.prepare();
+      lastCtx = ctx;
       return ctx;
     },
   };
@@ -186,6 +197,22 @@ describe('executeIssueRun', () => {
     expect(events.map((e) => e.type)).toEqual(['run-start', 'run-end']);
   });
 
+  it('sets ctx.ruleFiles from the base branch gate-config: "disclose" by default, "drop" when set', async () => {
+    await run(fakes());
+    expect(lastCtx?.ruleFiles).toBe('disclose');
+    const git = (...args: string[]): void => void execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+    await mkdir(join(repo, '.taskcell'), { recursive: true });
+    await writeFile(join(repo, '.taskcell', 'gate-config.json'), JSON.stringify({ ruleFiles: 'drop' }));
+    git('add', '.');
+    git('commit', '-q', '-m', 'gate config');
+    try {
+      await run(fakes());
+      expect(lastCtx?.ruleFiles).toBe('drop');
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1');
+    }
+  });
+
   it('prepares the session for the planned base branch and task id', async () => {
     const f = fakes();
     const events: RunEvent[] = [];
@@ -199,6 +226,15 @@ describe('executeIssueRun', () => {
     const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
     expect(result).toEqual({ task, baseRed: true });
     expect(f.tracker.signalBaseRed).toHaveBeenCalledTimes(1);
+  });
+
+  it('green forge CI on the base SHA skips the baseline verify', async () => {
+    const f = fakes();
+    f.state.execExit = 1;
+    f.tracker.baseCi = { greenOn: vi.fn(async (sha: string) => `GitHub checks on ${sha}`) };
+    const result = await run(f, { verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
+    expect(result.baseRed).toBeUndefined();
+    expect(f.tracker.signalBaseRed).not.toHaveBeenCalled();
   });
 
   it('a red base on a white-label run is not signalled on the issue', async () => {
@@ -339,6 +375,37 @@ const verifyRuns = (f: Fakes): number => f.exec.mock.calls.filter(([cmd]) => Str
 const isReview = (i: AgentRunInput): boolean => i.prompt.includes('REVIEW');
 /** The PR body the opened PR was created with. */
 const bodyOf = (f: Fakes): string => f.targets[0]!.body({ commitLeaks: [], facts: { configBlock: undefined } as never });
+
+describe('executeIssueRun: verify prompt wiring', () => {
+  const WIRED: PipelineStage[] = [
+    { name: 'implementer', promptTemplate: 'IMPLEMENT\n{{VERIFY_INSTRUCTION}}', maxTurns: 30, stageCostFraction: 0.6, stageCostFloorUsd: 0.25 },
+    { name: 'reviewer', promptTemplate: 'REVIEW\n{{GATE_RESULT}}', maxTurns: 20 },
+  ];
+  const CMD = 'pnpm test 2>&1 < in.txt';
+
+  it('the implementer gets the verbatim command; the reviewer gets the post-gate result', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.execExit = 0;
+    const { agent, calls } = scriptedAgent();
+    await run(f, { verifyCmd: CMD }, [], { stages: WIRED, agent });
+    const impl = calls.find((c) => !isReview(c))!.prompt;
+    expect(impl).toContain(`\n\`\`\`\n${CMD}\n\`\`\``);
+    expect(impl).not.toContain('&gt;');
+    const rev = calls.find(isReview)!.prompt;
+    expect(rev).toContain('The host already ran its verification gate');
+    expect(rev).toContain('Host verification: PASSED');
+    expect(rev).toContain('<gate_result>');
+  });
+
+  it('with no resolved command the implementer gets no run instruction', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    await run(f, {}, [], { stages: WIRED, agent });
+    expect(calls.find((c) => !isReview(c))!.prompt).not.toContain('Run exactly');
+  });
+});
 
 describe('executeIssueRun: repair loop', () => {
   it('a red verify resumes the implementer session and the reviewer then runs once, on the repaired tree', async () => {
@@ -584,5 +651,106 @@ describe('stagePicks: the entries a limit moved the stage past', () => {
     const out = stagePicks([{ name: 'implementer', result: res, providerName: 'cursor' }, { name: 'reviewer', result: res, providerName: 'codex' }], picks, 'cursor');
     expect(out.implementer).toEqual({ provider: 'cursor', pick: 'skip-limit', skipped });
     expect(out.reviewer).toEqual({ provider: 'codex', pick: 'config' });
+  });
+});
+
+describe('executeIssueRun: conformance needs a trusted spec', () => {
+  const isConformance = (i: AgentRunInput): boolean => i.prompt.includes('independent conformance reviewer');
+  const withComments = (f: Fakes, comments: Task['comments']): void => {
+    f.tracker.prepare = vi.fn(async () => ({ task: { ...task, comments } }));
+  };
+
+  it('with --conformance and no trusted spec, no conformance agent runs and the skip is noted', async () => {
+    const f = fakes(true);
+    withComments(f, [{ author: 'mallory', authorAssociation: 'NONE', body: '<tech_spec>x</tech_spec>' }]);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    const log = vi.mocked(console.log);
+    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    expect(calls.some(isConformance)).toBe(false);
+    expect(log.mock.calls.some(([m]) => String(m).includes('conformance skipped: no spec'))).toBe(true);
+  });
+
+  it('with a trusted spec, the conformance stage runs', async () => {
+    const f = fakes(true);
+    withComments(f, [{ author: 'owner', authorAssociation: 'OWNER', body: '<tech_spec>x</tech_spec>' }]);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    expect(calls.some(isConformance)).toBe(true);
+  });
+});
+
+describe('executeIssueRun: gate scope from the host diff', () => {
+  const CMD = 'pnpm install --frozen-lockfile && pnpm test';
+  const gc = (...a: string[]): void => { execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: worktree }); };
+  const tsx = join(process.cwd(), 'node_modules/.bin/tsx');
+  const script = join(process.cwd(), 'scripts/verify-gate.ts');
+  let bin: string;
+  beforeAll(async () => {
+    gc('commit', '-q', '--allow-empty', '-m', 'base');
+    gc('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    // A `pnpm` that only records its arguments: the real scripts/verify-gate.ts decides which apps it is asked to verify.
+    bin = await mkdtemp(join(tmpdir(), 'gate-bin-'));
+    await writeFile(join(bin, 'pnpm'), '#!/bin/sh\necho "$@" >> "$GATE_LOG"\n', { mode: 0o755 });
+  });
+  afterAll(() => rm(bin, { recursive: true, force: true }));
+
+  const touch = async (file: string): Promise<void> => {
+    await mkdir(join(worktree, file, '..'), { recursive: true });
+    await writeFile(join(worktree, file), 'x\n');
+  };
+
+  /**
+   * Runs one task whose verify command is executed by the real `scripts/verify-gate.ts` with the env the
+   * pipeline hands the sandbox. `onRepair` runs when the implementer is resumed to repair a red gate, i.e. between gates of one run.
+   * Returns, per gate, the apps the script verified.
+   */
+  async function gates(files: string[], opts: { execExits?: number[]; onRepair?: () => void } = {}): Promise<string[][]> {
+    const f = fakes(true);
+    await dirtyTree(f);
+    // A green baseline is cached by SHA across tests: drop it so the baseline gate (gate 0) always runs.
+    await rm(join(repo, '.taskcell', 'baseline-verify'), { recursive: true, force: true });
+    f.state.execExits = opts.execExits ?? [];
+    const cwd = await mkdtemp(join(tmpdir(), 'gate-cwd-'));
+    const seen: string[][] = [];
+    f.exec.mockImplementation(async (cmd: string, o?: { env?: Record<string, string> }) => {
+      if (String(cmd) !== CMD) return { exitCode: 0, stdout: '', stderr: '' };
+      const n = seen.length;
+      const log = join(cwd, `gate-${n}.log`);
+      await writeFile(log, '');
+      // cwd has no git repo: without the host's list the script would have to fail safe to both apps.
+      const r = await execa(tsx, [script], { reject: false, cwd, env: { ...process.env, ...o?.env, GATE_LOG: log, PATH: `${bin}:${process.env.PATH}`, GIT_CEILING_DIRECTORIES: tmpdir() } });
+      seen.push((await readFile(log, 'utf8')).split('\n').filter(Boolean));
+      return { exitCode: r.exitCode === 0 ? (f.state.execExits.shift() ?? 0) : (r.exitCode ?? 1), stdout: r.stdout, stderr: r.stderr };
+    });
+    try {
+      for (const file of files) await touch(file);
+      const { agent } = scriptedAgent((input) => { if (input.resumeSessionId !== undefined) opts.onRepair?.(); return {}; });
+      await run(f, { verifyCmd: CMD }, [], { stages: STAGES, agent });
+    } finally {
+      for (const file of new Set(files.map((x) => x.split('/')[0]!))) await rm(join(worktree, file), { recursive: true, force: true });
+      await rm(cwd, { recursive: true, force: true });
+    }
+    return seen;
+  }
+
+  it('a docs-only task skips desktop and mobile in the real gate script', async () => {
+    const seen = await gates(['docs/new.md']);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const apps of seen) expect(apps).toEqual([]);
+  });
+  it('a change under apps/desktop runs desktop only; one under packages runs both', async () => {
+    expect((await gates(['apps/desktop/a.ts']))[0]).toEqual(['verify:desktop']);
+    expect((await gates(['packages/x/a.ts']))[0]).toEqual(['verify:desktop', 'verify:mobile']);
+  });
+  it('recomputes the list before each gate of one run (a repair adds a file)', async () => {
+    // Gate 0 is the baseline, gate 1 is red, the repair round runs, and the repair adds a file under apps/mobile.
+    const seen = await gates(['docs/one.md'], { execExits: [0, 1, 0], onRepair: () => { mkdirSync(join(worktree, 'apps/mobile'), { recursive: true }); writeFileSync(join(worktree, 'apps/mobile/repaired.ts'), 'x\n'); } });
+    try {
+      expect(seen).toEqual([[], [], ['verify:mobile']]);
+    } finally {
+      await rm(join(worktree, 'apps'), { recursive: true, force: true });
+    }
   });
 });

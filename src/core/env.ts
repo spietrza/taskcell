@@ -15,3 +15,11 @@ export function readEnv(name: string, env: NodeJS.ProcessEnv = process.env): str
   const legacy = name.startsWith(NEW_PREFIX) ? env[OLD_PREFIX + name.slice(NEW_PREFIX.length)] : undefined;
   return legacy ?? value;
 }
+
+/** A GitHub App slug, as a workflow author gate may quote it unescaped. */
+const APP_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/** The factory App's bot login (`<slug>[bot]`) for a valid `TASKCELL_APP_SLUG` value, else undefined. */
+export function appBotLogin(appSlug: string | undefined): string | undefined {
+  return appSlug !== undefined && APP_SLUG_PATTERN.test(appSlug) ? `${appSlug}[bot]` : undefined;
+}

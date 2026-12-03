@@ -2,7 +2,7 @@ import { mkdir, symlink, mkdtemp, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readAppConfig, readAppConfigStrict, writeAppConfig } from './app-config.js';
+import { MAX_RUN_BUDGET_USD, readAppConfig, readAppConfigStrict, runAppSettings, writeAppConfig } from './app-config.js';
 
 describe('app-config', () => {
   let repoPath: string;
@@ -96,5 +96,15 @@ describe('app-config', () => {
     it('strict reader throws unreadable', async () => {
       await expect(readAppConfigStrict(repoPath)).rejects.toThrow('.taskcell/app.json is unreadable:');
     });
+  });
+});
+
+describe('runAppSettings budgetUsd', () => {
+  it('clamps above the ceiling; zero and non-finite values are ignored; a literal null file is empty', () => {
+    expect(runAppSettings({ budgetUsd: MAX_RUN_BUDGET_USD })).toEqual({ maxCostUsd: MAX_RUN_BUDGET_USD });
+    expect(runAppSettings({ budgetUsd: 30 })).toEqual({ maxCostUsd: MAX_RUN_BUDGET_USD });
+    expect(runAppSettings(null)).toEqual({});
+    expect(runAppSettings({ budgetUsd: 0 })).toEqual({});
+    expect(runAppSettings({ budgetUsd: Number.POSITIVE_INFINITY })).toEqual({});
   });
 });

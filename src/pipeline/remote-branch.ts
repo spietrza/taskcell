@@ -45,6 +45,11 @@ export interface PublishOptions {
    * glab: the token pushes the branch instead (GitLab CI's job token usually may not push).
    */
   tokenProvider?: () => Promise<string | undefined>;
+  /**
+   * A section that needs the PR's own URL (links into "Files changed"): appended to the body in a
+   * second step once the PR exists. Best-effort — a failed edit leaves the PR as opened, never fails the run.
+   */
+  appendAfterOpen?: (prUrl: string) => string | undefined;
   /** Injected for tests; defaults to running git/gh via execa. */
   runner?: CommandRunner;
 }
@@ -156,11 +161,25 @@ const DROPPED_CI_LISTED = 20;
  * they are reduced to a plain charset that cannot add markdown or HTML.
  */
 export function droppedCiPathsNote(paths: Iterable<string> = []): string {
+  return droppedNote('changes to CI config', paths);
+}
+
+/** Same as droppedCiPathsNote, for rule files dropped under gate-config `ruleFiles: "drop"`. */
+export function droppedRulePathsNote(paths: Iterable<string> = []): string {
+  return droppedNote('rule files (`ruleFiles: "drop"` in gate-config.json)', paths);
+}
+
+/** Disclosure for a `ruleFiles: "drop"` that could not be honoured: the config was unreadable, so rule files were kept and disclosed instead. */
+export function ruleFilesFallbackNote(reason?: string): string {
+  return reason === undefined ? '' : `> ⚠️ \`ruleFiles\` fell back from "drop" to "disclose": ${reason.replace(/[^\w./ :"'(),-]/g, '?')}. Rule files in this change were kept and disclosed, not dropped.`;
+}
+
+function droppedNote(what: string, paths: Iterable<string>): string {
   const sorted = [...paths].sort();
   if (sorted.length === 0) return '';
   const shown = sorted.slice(0, DROPPED_CI_LISTED).map((p) => `\`${p.replace(/[^\w./ -]/g, '?')}\``);
   const more = sorted.length > DROPPED_CI_LISTED ? ` and ${sorted.length - DROPPED_CI_LISTED} more` : '';
-  return `**Not included:** changes to CI config are never copied into this branch: ${shown.join(', ')}${more}. Apply them by hand if this change needs them.`;
+  return `**Not included:** ${what} are never copied into this branch: ${shown.join(', ')}${more}. Apply them by hand if this change needs them.`;
 }
 
 export interface RebaseOntoRemoteBaseOptions {
@@ -314,7 +333,7 @@ export async function publishForReview(ctx: RunContext, opts: PublishOptions): P
     // two Authorization headers (HTTP 400). The PR itself is opened with the token below.
     await gitPush(run, ['push', '--no-verify', '-u', remote, refspec], ctx.worktreePath, undefined);
   }
-  const body = [opts.body, droppedCiPathsNote(ctx.droppedCiPaths), rebased ? rebasedNote(remote, base) : undefined]
+  const body = [opts.body, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths), ruleFilesFallbackNote(ctx.ruleFilesFallback), rebased ? rebasedNote(remote, base) : undefined]
     .filter((part) => part !== undefined && part !== '').join('\n\n');
   // gh reads the body from a file: one argv string is capped (128 KiB on Linux) and the branch is already pushed.
   const bodyDir = tool === 'gh' ? await mkdtemp(join(tmpdir(), 'vg-pr-body-')) : undefined;
@@ -354,5 +373,28 @@ export async function publishForReview(ctx: RunContext, opts: PublishOptions): P
       .map((line) => line.trim())
       .filter((line) => line.startsWith('http'))
       .pop() ?? out.trim();
+  const extra = opts.appendAfterOpen?.(prUrl);
+  if (extra !== undefined && extra !== '') await appendToBody(run, tool, prUrl, `${body}\n\n${extra}`, ctx, opts);
   return { branch: ctx.branch, prUrl, ...(headSha !== '' ? { headSha } : {}) };
+}
+
+async function appendToBody(run: CommandRunner, tool: string, prUrl: string, body: string, ctx: RunContext, opts: PublishOptions): Promise<void> {
+  let token: string | undefined;
+  let dir: string | undefined;
+  try {
+    if (tool === 'gh') {
+      dir = await mkdtemp(join(tmpdir(), 'vg-pr-body-'));
+      const file = join(dir, 'body.md');
+      await writeFile(file, body);
+      token = await resolveToken(opts.tokenProvider, opts.prToken, () => undefined);
+      await run('gh', ['pr', 'edit', prUrl, '--body-file', file], ctx.worktreePath, token !== undefined && token !== '' ? { GH_TOKEN: token } : undefined);
+    } else {
+      await run('glab', ['mr', 'update', prUrl, '--description', neutralizeQuickActions(body)], ctx.worktreePath);
+    }
+  } catch (cause) {
+    ctx.log.warn({ branch: ctx.branch }, `publish: adding the guided review to the PR body failed, leaving the body as opened: ${errorMessage(cause)}`);
+  } finally {
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+    await releaseToken(token);
+  }
 }
