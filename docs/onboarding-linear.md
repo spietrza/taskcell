@@ -1,6 +1,6 @@
 # Run Taskcell on Linear
 
-The Linear counterpart of [docs/onboarding-another-repo.md](onboarding-another-repo.md). Same pipeline (spec → implement → review → simplify → draft GitHub PR), two differences from the GitHub flow:
+The Linear counterpart of [docs/onboarding-another-repo.md](onboarding-another-repo.md). Same pipeline (spec → implement → simplify → verify → review → draft GitHub PR), two differences from the GitHub flow:
 
 - **Routing is by STATE, not labels.** GitHub uses `ready for spec` / `ready for agent` labels; Linear uses workflow **states** (state types: `triage`, `unstarted`, …). A `vanguard` label is an ownership tag the issue must carry.
 - **No GitHub-Actions equivalent.** Linear has no CI trigger, so you run an **always-on `taskcell watch --source linear`** on a host (a server, or the Synology deploy — see [docs/deploy.md](deploy.md)). It is still phone-drivable: change an issue's state from the Linear app and the watcher picks it up on the next poll.
@@ -47,7 +47,7 @@ Run it always-on in Docker (Synology / Hetzner / any host): see [docs/deploy.md]
 | Linear state | GitHub label equivalent | What happens |
 |---|---|---|
 | **Triage** (type `triage`) + `vanguard` label | `ready for spec` | Spec pass: triage, then `techSpecStage` posts a `<tech_spec>` comment and moves the issue to the agent state (`Todo`). |
-| **Todo** (type `unstarted`) + `vanguard` label | `ready for agent` | Agent pass: Implementer → Reviewer → Simplifier → draft PR. (The spec pass moves a specced issue here; an already-`Todo` issue is built directly.) |
+| **Todo** (type `unstarted`) + `vanguard` label | `ready for agent` | Agent pass: Implementer → Simplifier → gate (verify) → Reviewer → draft PR. (The spec pass moves a specced issue here; an already-`Todo` issue is built directly.) |
 | **Needs Info** | `needs info` | Parked: the ticket was too vague. Fill it in and move it back. |
 
 The two-flag split is Linear-specific: `--agent-state` is the **state name** the spec pass moves a ticket to (`Todo`), while `--trigger-state` is the **state type** the agent pass fires on (`unstarted`). The default `Todo` is of type `unstarted`, so they line up out of the box.
