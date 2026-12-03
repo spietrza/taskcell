@@ -3,7 +3,7 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execa } from 'execa';
-import { deliveredChangeFacts, diffFilesWithPatches, extractGateConfigBlock, gateConfigChangedBlock, gateConfigPaths, loadGateConfigExtraGlobs, loadRuleFilesMode } from './gate-config.js';
+import { deliveredChangeFacts, diffFilesWithPatches, extractGateConfigBlock, gateConfigChangedBlock, gateConfigPaths, loadGateConfig, loadGateConfigExtraGlobs, loadRuleFilesMode } from './gate-config.js';
 
 describe('gate config detection', () => {
   it.each([
@@ -218,6 +218,19 @@ describe('loadGateConfigExtraGlobs', () => {
     expect(await loadRuleFilesMode(repo, 'main')).toBe('drop');
     await seedConfig(JSON.stringify({ ruleFiles: 'bogus' }));
     expect(await loadRuleFilesMode(repo, 'main')).toBe('disclose');
+  });
+
+  it('loads both settings in one read and names a drop -> disclose fallback', async () => {
+    await seedConfig(JSON.stringify({ ruleFiles: 'drop', extraGlobs: ['a.cfg'] }));
+    expect(await loadGateConfig(repo, 'main')).toEqual({ extraGlobs: ['a.cfg'], ruleFiles: 'drop' });
+    await seedConfig('{ not json');
+    const broken = await loadGateConfig(repo, 'main');
+    expect(broken).toMatchObject({ extraGlobs: [], ruleFiles: 'disclose' });
+    expect(broken.ruleFilesFallback).toContain('unparseable');
+  });
+
+  it('is no fallback when the file is simply absent', async () => {
+    expect(await loadGateConfig(repo, 'main')).toEqual({ extraGlobs: [], ruleFiles: 'disclose' });
   });
 });
 

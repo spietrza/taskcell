@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { cp, lstat, open, readdir, readFile, readlink, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -238,6 +239,8 @@ export interface ExportWorkspaceOptions {
   maxFiles?: number;
   /** Drop rule files (RULE_PATH) too, reporting them in `droppedRules` (gate-config.json `ruleFiles: "drop"`). */
   dropRuleFiles?: boolean;
+  /** Rule files the factory itself put in the sandbox (path -> git blob hash, e.g. injected `.cursor/rules/<id>.mdc`): not reported in `droppedRules` while unchanged. */
+  provisionedRules?: ReadonlyMap<string, string>;
 }
 
 /** Exit code of DELETED_FILES_COMMAND when the sandbox has no "vanguard baseline" commit. */
@@ -370,7 +373,7 @@ export async function exportWorkspace(
   workdir: string,
   stagingDir: string,
   worktreePath: string,
-  { maxBytes = COPY_BACK_MAX_BYTES, maxFiles = COPY_BACK_MAX_FILES, dropRuleFiles = false }: ExportWorkspaceOptions = {},
+  { maxBytes = COPY_BACK_MAX_BYTES, maxFiles = COPY_BACK_MAX_FILES, dropRuleFiles = false, provisionedRules }: ExportWorkspaceOptions = {},
 ): Promise<CopyBackReport> {
   await assertWorkspaceWithinCeiling(sandbox, workdir, maxBytes, maxFiles);
   const gitEntry = join(worktreePath, '.git');
@@ -426,7 +429,25 @@ export async function exportWorkspace(
     }
     return changed;
   };
-  return { dropped: await changedOf(dropped), droppedRules: await changedOf(droppedRules), ...deletions, gitCaseVariants: [...gitCaseVariants] };
+  return { dropped: await changedOf(dropped), droppedRules: await withoutProvisioned(stagingDir, await changedOf(droppedRules), provisionedRules), ...deletions, gitCaseVariants: [...gitCaseVariants] };
+}
+
+/** The git blob hash of the file at `path`; undefined when it is not a readable regular file. */
+async function blobHash(path: string): Promise<string | undefined> {
+  if (!(await lstat(path).catch(() => undefined))?.isFile()) return undefined;
+  const content = await readFile(path).catch(() => undefined);
+  return content === undefined ? undefined : createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
+}
+
+/** `paths` minus the files the factory provisioned that the sandbox left byte-identical: those are not an agent change. */
+async function withoutProvisioned(stagingDir: string, paths: string[], provisioned: ReadonlyMap<string, string> | undefined): Promise<string[]> {
+  if (provisioned === undefined || provisioned.size === 0) return paths;
+  const kept: string[] = [];
+  for (const rel of paths) {
+    const expected = provisioned.get(rel);
+    if (expected === undefined || (await blobHash(join(stagingDir, rel))) !== expected) kept.push(rel);
+  }
+  return kept;
 }
 
 /** True when `path` is CI config by CI_CONFIG_RULE (`.github/workflows`, `.github/actions`,

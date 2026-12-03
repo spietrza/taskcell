@@ -2338,6 +2338,19 @@ describe('runRevisePullRequest — gate-config signal', () => {
       expect(summary).not.toContain('## Gate config changed');
     });
 
+    it('an unparseable base gate-config.json: the revision summary states the fallback to disclose', async () => {
+      const git = (args: string[]): Promise<unknown> => execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo });
+      await mkdir(join(repo, '.taskcell'), { recursive: true });
+      await writeFile(join(repo, '.taskcell', 'gate-config.json'), '{ not json');
+      await git(['add', '.']);
+      await git(['commit', '-m', 'broken gate config']);
+      const commentBodies: string[] = [];
+      await run(makeGh([], commentBodies), ruleSandbox());
+      const summary = commentBodies.find((b) => b.includes('## Revision Summary'));
+      expect(summary).toContain('fell back from "drop" to "disclose"');
+      expect(summary).toContain('unparseable');
+    });
+
     it('disclose (default): a rule file is kept and disclosed', async () => {
       const commentBodies: string[] = [];
       await run(makeGh([], commentBodies), ruleSandbox());
