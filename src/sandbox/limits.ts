@@ -74,6 +74,15 @@ export function sidecarMemoryArgs(env: NodeJS.ProcessEnv = process.env): string[
 }
 
 /**
+ * Sidecars (trusted code, but reachable from the sandbox over the enclave network) get the sandbox's
+ * cap-drop and no-new-privileges flags, with the same env overrides. No cap-add: they never chown.
+ */
+export function sidecarSecurityArgs(env: NodeJS.ProcessEnv = process.env): string[] {
+  const { capDrop, noNewPrivileges } = sandboxSecurityOpts(env);
+  return [...capDrop.flatMap((cap) => ['--cap-drop', cap]), ...(noNewPrivileges ? ['--security-opt', 'no-new-privileges'] : [])];
+}
+
+/**
  * `--label vanguard.owner=<value>` for every container and network Taskcell creates, when
  * TASKCELL_OWNER_LABEL is set. Lets a CI job tear down exactly its own leftovers in an after_script
  * without touching another job's; the README gives the commands, piped through `xargs -r` so an empty

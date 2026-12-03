@@ -181,7 +181,7 @@ describe('notes the bot posts never carry a quoted marker the dedupe counts', ()
     ['buildMergeRequestReviewComment', async (text) => buildMergeRequestReviewComment(text, current)],
     ['buildPullRequestReviewComment', async (text) => buildPullRequestReviewComment(text, current)],
     ['buildMainLoopReviewComment', async (text) => buildMainLoopReviewComment(text, { headRefOid: current, attribution: 'a' })],
-    ['renderConformanceSection', async (text) => renderConformanceSection(result(text)) ?? ''],
+    ['renderConformanceSection', async (text) => renderConformanceSection(result(text))],
     [
       'publishGitlabVerdict',
       async (text) => {

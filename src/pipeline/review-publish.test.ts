@@ -199,27 +199,6 @@ describe('publishReviewVerdict', () => {
     expect(calls[0]).toContain('--comment');
   });
 
-  it('suppresses the conformance section for the no-spec skip sentinel', async () => {
-    const calls: string[][] = [];
-    const gh: GhRunner = async (args) => {
-      calls.push(args);
-      return '';
-    };
-
-    await publishReviewVerdict({
-      prUrl: 'https://github.com/o/r/pull/42',
-      headSha: 'abcdef123456',
-      reviewerOutcome: reviewerOutcome('No blocking issues.'),
-      conformanceOutcome: stageOutcome('conformance', 'No spec, conformance skipped.\n<promise>COMPLETE</promise>'),
-      attribution: 'codex',
-      gate: true,
-      gh,
-    });
-
-    expect(calls[0]?.at(-1)).not.toContain('## Conformance');
-    expect(calls[0]).toContain('--comment');
-  });
-
   it('marks incomplete conformance as unverified without blocking the review gate', async () => {
     const calls: string[][] = [];
     const gh: GhRunner = async (args) => {
