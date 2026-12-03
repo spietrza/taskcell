@@ -100,9 +100,10 @@ describe('app-config', () => {
 });
 
 describe('runAppSettings budgetUsd', () => {
-  it('accepts up to the ceiling and rejects above it, zero and non-finite values', () => {
+  it('clamps above the ceiling; zero and non-finite values are ignored; a literal null file is empty', () => {
     expect(runAppSettings({ budgetUsd: MAX_RUN_BUDGET_USD })).toEqual({ maxCostUsd: MAX_RUN_BUDGET_USD });
-    expect(runAppSettings({ budgetUsd: MAX_RUN_BUDGET_USD + 0.01 })).toEqual({});
+    expect(runAppSettings({ budgetUsd: 30 })).toEqual({ maxCostUsd: MAX_RUN_BUDGET_USD });
+    expect(runAppSettings(null)).toEqual({});
     expect(runAppSettings({ budgetUsd: 0 })).toEqual({});
     expect(runAppSettings({ budgetUsd: Number.POSITIVE_INFINITY })).toEqual({});
   });

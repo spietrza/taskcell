@@ -340,6 +340,10 @@ export async function runBudgetedStages(
       gated = true;
       const gate = await opts.gateBeforeReview(outcomes);
       if (!gate.pass) break;
+      // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
+      // reviewer's cap (and the freeze) see what the repairs spent.
+      spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
+      if (spentUsd >= maxCostUsd) return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.
         previousDiff = gate.diff;

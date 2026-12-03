@@ -798,10 +798,10 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
 });
 
 describe('createRun budgetUsd above the ceiling', () => {
-  it('is ignored like any unusable value: no maxCostUsd reaches the run', async () => {
+  it('is clamped to the ceiling, never uncapped', async () => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
     await productionDeps().createRun({ issueRef: 'o/r#1', repoPath: await repoCfg('.taskcell', { budgetUsd: 1000 }) }, () => {});
-    expect(runGithubIssue.mock.calls[0]?.[1]).not.toHaveProperty('maxCostUsd');
+    expect(runGithubIssue.mock.calls[0]?.[1]).toMatchObject({ maxCostUsd: 25 });
   });
 });
 

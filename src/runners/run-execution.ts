@@ -531,12 +531,6 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
           // A repair round may have written a secret of its own: the reviewer must not see that either.
           if (repair.iterations > 0 && !(await scanBeforeReview())) return { pass: false };
           reviewerSkipped = !repair.passed;
-          if (deps.maxCostUsd !== undefined && spentUsd(outcomes) >= deps.maxCostUsd) {
-            console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
-            budgetSpentBeforeReview = true;
-            reviewerSkipped = true;
-            return { pass: false };
-          }
           return {
             pass: repair.passed,
             // A repair changed the tree: the reviewer must see the repaired diff, not the implementer's.
