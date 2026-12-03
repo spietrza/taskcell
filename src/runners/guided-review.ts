@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { escapePromptTags } from '../context/escape.js';
 import { buildXmlPrompt } from '../context/xml-prompt.js';
-import { diffSections } from '../pipeline/conformance-gate.js';
+import { CLOSING_KEYWORDS, diffSections } from '../pipeline/conformance-gate.js';
 import { extractJson } from '../structured/extract.js';
 import { GENERATED_FILE_PATTERNS } from './review-prompt.js';
 
@@ -107,9 +107,21 @@ export function fileLink(prUrl: string, path: string, cli: 'gh' | 'glab'): strin
     : `${prUrl}/files#diff-${createHash('sha256').update(path).digest('hex')}`;
 }
 
-/** Text safe inside one markdown line: no HTML, no links, no mentions or quick actions. */
+const CLOSING_KEYWORD_RE = new RegExp(`\\b(${CLOSING_KEYWORDS})\\b`, 'gi');
+
+/**
+ * Text safe inside one markdown line: no HTML, no links, no mentions or quick actions, and no closing
+ * keyword (a zero-width space splits it), so model text cannot add `Closes #N` past a partial delivery's `Part of`.
+ */
 function inline(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('@', '@​').replace(/^\//, '\\/');
+  return text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(CLOSING_KEYWORD_RE, (k) => `${k[0]}\u200b${k.slice(1)}`)
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('@', '@​')
+    .replace(/^\//, '\\/');
 }
 
 export function renderGuidedReview(chapters: readonly Chapter[], prUrl: string, cli: 'gh' | 'glab'): string {

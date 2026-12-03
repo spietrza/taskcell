@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { extractTaskIdFromPrBody } from '../pipeline/conformance-gate.js';
 import { changedFiles, fileLink, generateGuidedReview, renderGuidedReview, validateChapters } from './guided-review.js';
 
 const diff = (...paths: string[]): string => paths.map((p) => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -1 +1 @@\n-a\n+b\n`).join('');
@@ -45,5 +46,10 @@ describe('renderGuidedReview', () => {
     expect(out).toContain(fileLink('https://github.com/o/r/pull/5', 'src/a.ts', 'gh'));
     expect(out).toContain('/pull/5/files#diff-');
     expect(changedFiles(diff('x.ts'))).toEqual(['x.ts']);
+  });
+  it('neutralizes closing keywords in model text', () => {
+    const out = renderGuidedReview([{ title: 'Fixes #3', overview: 'Closes o/r#7. resolved: #9', files: ['src/a.ts'] }], 'https://github.com/o/r/pull/5', 'gh');
+    expect(out).not.toMatch(/\b(closes|fixes|resolved)\b/i);
+    expect(extractTaskIdFromPrBody(out)).toBeUndefined();
   });
 });
