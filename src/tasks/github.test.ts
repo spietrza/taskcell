@@ -230,3 +230,13 @@ describe('githubDefaultBranch', () => {
     await expect(githubDefaultBranch('o/r', async () => JSON.stringify(data))).rejects.toThrow(TaskcellError);
   });
 });
+
+describe('defaultGhRunner', () => {
+  it('forwards cancelSignal to execa so a timed-out call kills the child', async () => {
+    const { defaultGhRunner } = await import('./github.js');
+    vi.mocked(execa).mockReset().mockResolvedValue({ stdout: 'ok' } as never);
+    const cancelSignal = new AbortController().signal;
+    expect(await defaultGhRunner(['api', 'x'], undefined, { cancelSignal })).toBe('ok');
+    expect((vi.mocked(execa).mock.calls[0] as unknown[])[2]).toMatchObject({ cancelSignal });
+  });
+});

@@ -74,3 +74,9 @@ Taskcell was called Vanguard. Every `VANGUARD_*` variable now has a `TASKCELL_*`
 - **Branches.** New factory branches are named `chore/taskcell-…`. Branches and open PRs on the old `chore/vanguard-…` prefix are still recognised by revise, review, overlap, the approver, `gc`, `--reuse` and the linked-issue lookup. A caller workflow whose own gate matches `chore/vanguard-` only must also accept `chore/taskcell-`.
 - **Metrics branch.** `taskcell-metrics` is the default; an existing `vanguard-metrics` branch is still read.
 - **Labels and `.vanguard/`.** `vanguard:*` labels and a `.vanguard/` directory keep working; see [cli.md](cli.md).
+
+## Base-CI skip: `TASKCELL_BASE_CI_CHECKS`
+
+Before running the baseline itself, a run asks the forge whether CI on the base commit is already green and skips the baseline if so. On GitHub, by default every check run on the commit except those of Taskcell's own workflows must be completed and `success`/`skipped`/`neutral`. Non-CI check runs (CodeQL, Scorecard, labelers) count as real CI there, so a slow or failing one keeps the skip from firing.
+
+Set `TASKCELL_BASE_CI_CHECKS` to a comma-separated list of check-run names (e.g. `test,lint`) to make exactly those checks decide: each must be present, and every run with that name must be green. **Set it whenever non-CI checks run on the default branch.** GitLab ignores it: the newest pipeline for the SHA that is not Taskcell's own (marked by the `TASKCELL_SWEEP`/`TASKCELL_DOCTOR` variables) decides, over up to 500 pipelines. Forge calls are bounded by a 30 s timeout, after which the child `gh`/`glab` process is killed and the baseline runs.

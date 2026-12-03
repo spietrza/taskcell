@@ -15,13 +15,6 @@ export interface ForgeCi {
 const GITHUB_OK = new Set(['success', 'skipped', 'neutral']);
 const FORGE_TIMEOUT_MS = 30_000;
 
-/** Rejects when the forge call outlives `ms`, so a hung `gh`/`glab` runs the baseline instead. */
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('forge call timed out')), ms); });
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
-}
-
 export interface GithubCheckRun { name?: string; status?: string; conclusion?: string | null; check_suite?: { id?: number } }
 export interface GithubWorkflowRun { name?: string; path?: string; check_suite_id?: number }
 
@@ -63,14 +56,15 @@ export function githubForgeCi(
   return {
     async greenOn(sha) {
       try {
-        const timeout = opts.timeoutMs ?? FORGE_TIMEOUT_MS;
-        const checks = await withTimeout(gh([
+        // One timeout signal for both calls (it kills a hung `gh` child), so the whole lookup is bounded.
+        const cancelSignal = AbortSignal.timeout(opts.timeoutMs ?? FORGE_TIMEOUT_MS);
+        const checks = await gh([
           'api', `repos/${repoSlug}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--jq', '.check_runs[]',
-        ]), timeout);
+        ], undefined, { cancelSignal });
         // The workflow runs map each check suite to its workflow; a failed call (e.g. no actions:read) runs the baseline.
-        const workflows = required.length > 0 ? '' : await withTimeout(gh([
+        const workflows = required.length > 0 ? '' : await gh([
           'api', `repos/${repoSlug}/actions/runs?head_sha=${sha}&per_page=100`, '--paginate', '--jq', '.workflow_runs[]',
-        ]), timeout);
+        ], undefined, { cancelSignal });
         return githubChecksGreen(ndjson<GithubCheckRun>(checks), required, ndjson<GithubWorkflowRun>(workflows))
           ? `GitHub checks on ${sha}` : undefined;
       } catch {
@@ -82,10 +76,9 @@ export function githubForgeCi(
 
 export interface GitlabPipeline { id?: number; status?: string; source?: string }
 
-/** The running pipeline, or one Taskcell created (sweeps/doctor run as schedule/api/web pipelines with no tests). */
-const isTaskcellPipeline = (p: GitlabPipeline, current: string | undefined): boolean =>
-  (current !== undefined && current !== '' && String(p.id) === current) ||
-  p.source === 'schedule' || p.source === 'api' || p.source === 'web';
+const GITLAB_PAGE_SIZE = 100;
+const GITLAB_MAX_PAGES = 5;
+const TASKCELL_VARS = new Set(['TASKCELL_SWEEP', 'TASKCELL_DOCTOR']);
 
 /** GitLab: the newest pipeline for the SHA, ignoring the current one and Taskcell's own, has status `success`. */
 export function gitlabForgeCi(
@@ -97,14 +90,26 @@ export function gitlabForgeCi(
   return {
     async greenOn(sha) {
       try {
-        const out = await withTimeout(
-          glab(['api', `projects/${encodeProject(project)}/pipelines?sha=${sha}&order_by=id&sort=desc&per_page=20`]),
-          opts.timeoutMs ?? FORGE_TIMEOUT_MS,
-        );
-        const pipelines = JSON.parse(out) as GitlabPipeline[];
-        const latest = pipelines.find((p) => !isTaskcellPipeline(p, current));
-        if (latest?.status !== 'success') return undefined;
-        return `GitLab pipeline ${latest.id} on ${sha}`;
+        const cancelSignal = AbortSignal.timeout(opts.timeoutMs ?? FORGE_TIMEOUT_MS);
+        const base = `projects/${encodeProject(project)}/pipelines`;
+        // Taskcell's sweep/doctor pipelines carry TASKCELL_SWEEP/TASKCELL_DOCTOR; a project's own
+        // schedule/api/web pipelines do not, so source alone cannot tell them apart.
+        const isTaskcell = async (p: GitlabPipeline): Promise<boolean> => {
+          if (current !== undefined && current !== '' && String(p.id) === current) return true;
+          if (p.source !== 'schedule' && p.source !== 'api' && p.source !== 'web') return false;
+          const vars = JSON.parse(await glab(['api', `${base}/${p.id}/variables`], { cancelSignal })) as { key?: string }[];
+          return vars.some((v) => TASKCELL_VARS.has(v.key ?? ''));
+        };
+        for (let page = 1; page <= GITLAB_MAX_PAGES; page++) {
+          const out = await glab(['api', `${base}?sha=${sha}&order_by=id&sort=desc&per_page=${GITLAB_PAGE_SIZE}&page=${page}`], { cancelSignal });
+          const pipelines = JSON.parse(out) as GitlabPipeline[];
+          for (const p of pipelines) {
+            if (await isTaskcell(p)) continue;
+            return p.status === 'success' ? `GitLab pipeline ${p.id} on ${sha}` : undefined;
+          }
+          if (pipelines.length < GITLAB_PAGE_SIZE) return undefined;
+        }
+        return undefined;
       } catch {
         return undefined;
       }
