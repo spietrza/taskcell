@@ -300,3 +300,15 @@ test('Retry now refuses an issue trigger on a pull request marker before any wri
   await expect(retryPausedTask('o/r', 7, triggers, gh)).rejects.toThrow(/not a trigger label/);
   expect(edits(calls)).toEqual([]);
 });
+
+test('Retry now accepts a custom PR review label (watch-prs --label) named by the factory marker', async () => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited', 'needs review'], repoLabels: ['needs review'], comments: [{ author: 'factory-bot', body: marker('needs review') }] });
+  expect(await retryPausedTask('o/r', 7, triggers, gh)).toEqual({ label: 'needs review' });
+  expect(edits(calls)).toEqual([['--remove-label', 'needs review'], ['--add-label', 'needs review'], ['--remove-label', 'taskcell:rate-limited']]);
+});
+
+test('Retry now refuses a factory status label named by a pull request marker before any write', async () => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited'], comments: [{ author: 'factory-bot', body: marker('taskcell:approved') }] });
+  await expect(retryPausedTask('o/r', 7, triggers, gh)).rejects.toThrow(/not a trigger label/);
+  expect(edits(calls)).toEqual([]);
+});

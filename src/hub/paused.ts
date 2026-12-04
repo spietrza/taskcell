@@ -155,6 +155,17 @@ const STARTED_LABELS: readonly string[] = [GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_L
 const PR_TRIGGER_LABELS: readonly string[] = [NEEDS_REVISION_LABEL, ...labelForms(REVIEW_TRIGGER_LABEL)];
 
 /**
+ * The triggers allowed on a paused pull request. `watch-prs --label` may name a custom review label the hub
+ * cannot see, so the factory marker's own trigger also counts unless it is an issue trigger of the project
+ * or a factory status label (`taskcell:` / `vanguard:`).
+ */
+const prTriggerLabels = (markerTrigger: string, issueTriggers: readonly string[]): readonly string[] => {
+  const t = markerTrigger.trim();
+  const refused = t === '' || /^(taskcell|vanguard):/i.test(t) || isTriggerLabel(t) || issueTriggers.some((x) => sameLabel(x, t));
+  return refused || PR_TRIGGER_LABELS.some((x) => sameLabel(x, t)) ? PR_TRIGGER_LABELS : [...PR_TRIGGER_LABELS, t];
+};
+
+/**
  * "Retry now": do what the marker comment describes — remove the rate-limited label, re-apply the recorded trigger.
  * Works on an issue or a pull request; refused when closed or already running and when there is nothing to retry with
  * (not paused, no marker from the factory, a trigger that is not one of the project's). Every refusal is before any write.
@@ -184,7 +195,7 @@ export async function retryPausedTask(repoSlug: string, number: number, triggerL
   if (started.length > 0) throw new BadRequestError(`#${n} is already running or queued (${started.join(', ')}); nothing was changed.`);
   const marker = await ownRateLimitMarker(repoSlug, kind, number, gh);
   if (marker === undefined) throw new BadRequestError(`#${n} has no rate-limit marker from the factory, so the trigger to re-apply is unknown; re-apply it on GitHub.`);
-  const allowed = kind === 'pr' ? PR_TRIGGER_LABELS : triggerLabels;
+  const allowed = kind === 'pr' ? prTriggerLabels(marker.trigger, triggerLabels) : triggerLabels;
   const trigger = allowed.find((t) => t.toLowerCase() === marker.trigger.toLowerCase());
   if (trigger === undefined) throw new BadRequestError(`"${marker.trigger}" is not a trigger label of this project (${allowed.join(', ')}); nothing was changed.`);
 
