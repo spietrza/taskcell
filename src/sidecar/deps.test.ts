@@ -9,6 +9,8 @@ import { invokeCoreMethod } from './sidecar.js';
 import type { RunResult } from '../core/types.js';
 import type { RunEvent } from '../pipeline/events.js';
 import type { SandboxWiring } from '../sandbox/sandbox-context.js';
+import type { CreateRunParams, RunCredential } from '../wire.js';
+import type { CredentialService } from '../hub/credentials.js';
 
 // The S6 fail-fast contract: provider resolution is a FIRST statement of the createRun dep —
 // before beginRun() (no armed AbortController left behind) and before the sandbox. These mocks
@@ -36,7 +38,7 @@ vi.mock('../runners/github.js', () => ({
     runGithubIssue(...(args as [string, Record<string, unknown>])),
 }));
 
-const { productionDeps, credentialEnv, withoutDroppedKeys } = await import('./deps.js');
+const { productionDeps, credentialEnv } = await import('./deps.js');
 const { injectedSecretValues } = await import('../core/secret-scan.js');
 const { BadRequestError } = await import('./sidecar.js');
 const { SandboxError } = await import('../core/errors.js');
@@ -640,7 +642,7 @@ describe('createRun credential rotation', () => {
       throw new CredentialLimited(new ProviderLimitError('limit'), new Date(Date.now() + 3600_000));
     });
     const events: RunEvent[] = [];
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex' }, (e) => events.push(e), credA, mkRotation(credB) as never);
+    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex', fundingWarnings: ['fallback entry cursor skipped: no stored credential for it', 'fallback entry codex skipped: no stored credential for it'] }, (e) => events.push(e), credA, mkRotation(credB) as never);
     const chain = events.flatMap((e) => (e.type === 'warning' && e.message.startsWith('fallback entry') ? [e.message] : []));
     // credA funds neither entry: one warning each, from the first attempt only.
     expect(chain).toEqual(['fallback entry cursor skipped: no stored credential for it', 'fallback entry codex skipped: no stored credential for it']);
@@ -683,13 +685,21 @@ describe('createRun with a hub fallback chain', () => {
     expect(githubDepsFromEnv).toHaveBeenCalledWith(repoPath, undefined, expect.objectContaining({ fallbackProvider: 'codex,cursor' }), expect.anything());
   });
 
+  // The Hub plans the run (hub/run-funding.ts) and deps runs the plan: the chain, the warnings and the trimmed credential.
+  const planned = async (repoPath: string, chain: { provider: string; model?: string }[], credential: RunCredential, cfg: Record<string, unknown> = {}): Promise<{ params: CreateRunParams; credential: RunCredential | undefined }> => {
+    const { fundingParams, planRunFunding } = await import('../hub/run-funding.js');
+    const credentials = { resolveForRun: async () => credential, rotationFor: () => undefined } as unknown as CredentialService;
+    const funding = await planRunFunding({ configDir: repoPath, repoPath, cfg: { ...cfg, fallbackChain: chain }, user: undefined, provider: 'claude', credentials, hostEnv: { CURSOR_API_KEY: 'host-cursor' } });
+    return { params: { issueRef: 'o/r#1', repoPath, provider: 'claude', ...fundingParams(funding) }, credential: funding.credential };
+  };
+
   it('an entry the user credential cannot fund is dropped with a warning, never refusing the run', async () => {
     const repoPath = await plainRepo();
     const deps = productionDeps();
     const events: RunEvent[] = [];
-    vi.stubEnv('CURSOR_API_KEY', 'host-cursor');
     const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', CODEX_API_KEY: 'ck' } };
-    await expect(deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex' }, (e) => events.push(e), credential)).resolves.toEqual({ prUrl: 'https://example/pr/1' });
+    const plan = await planned(repoPath, [{ provider: 'cursor' }, { provider: 'codex' }], credential);
+    await expect(deps.createRun(plan.params, (e) => events.push(e), plan.credential)).resolves.toEqual({ prUrl: 'https://example/pr/1' });
     const [, opts] = runGithubIssue.mock.calls[0] ?? [];
     expect(opts).toMatchObject({ fallbackProvider: 'codex' });
     expect(events).toContainEqual({ type: 'warning', message: 'fallback entry cursor skipped: no stored credential for it' });
@@ -698,12 +708,13 @@ describe('createRun with a hub fallback chain', () => {
   it('the run env carries only the keys of the chain entries it keeps', async () => {
     const repoPath = await plainRepo();
     const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', CODEX_API_KEY: 'ck', ZAI_API_KEY: 'zk' } };
-    // [zai, codex]: zai shares the Engine's transport slot only alone; with codex both stay.
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex' }, () => {}, { ...credential, env: { ...credential.env, CURSOR_API_KEY: 'cu' } });
+    const both = await planned(repoPath, [{ provider: 'cursor' }, { provider: 'codex' }], { ...credential, env: { ...credential.env, CURSOR_API_KEY: 'cu' } });
+    await productionDeps().createRun(both.params, () => {}, both.credential);
     const kept = (githubDepsFromEnv.mock.calls.at(-1) as unknown[])[3] as NodeJS.ProcessEnv;
     expect(kept.CURSOR_API_KEY).toBe('cu');
     // A lone zai entry is dropped, and so is its stored key.
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'zai' }, () => {}, credential);
+    const lone = await planned(repoPath, [{ provider: 'zai' }], credential);
+    await productionDeps().createRun(lone.params, () => {}, lone.credential);
     const env = (githubDepsFromEnv.mock.calls.at(-1) as unknown[])[3] as NodeJS.ProcessEnv;
     expect(env.ZAI_API_KEY).toBeUndefined();
     expect(env.CODEX_API_KEY).toBe('ck');
@@ -713,23 +724,20 @@ describe('createRun with a hub fallback chain', () => {
   it('a dropped chain entry\'s key stays when the repo\'s reviewProvider reads it, and goes otherwise', async () => {
     const repoPath = await plainRepo();
     const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ZAI_API_KEY: 'zk' } };
-    const chain = [{ provider: 'zai' }];
-    const params = { issueRef: 'o/r#1', repoPath, provider: 'claude' };
-    expect((await withoutDroppedKeys(credential, chain, [], params, 'zai'))?.env.ZAI_API_KEY).toBe('zk');
-    expect((await withoutDroppedKeys(credential, chain, [], params))?.env.ZAI_API_KEY).toBeUndefined();
+    expect((await planned(repoPath, [{ provider: 'zai' }], credential, { reviewProvider: 'zai' })).credential?.env.ZAI_API_KEY).toBe('zk');
+    expect((await planned(repoPath, [{ provider: 'zai' }], credential)).credential?.env.ZAI_API_KEY).toBeUndefined();
   });
 
   it.each([
-    ['a lone same-transport entry [zai]', 'zai', { ZAI_API_KEY: 'zk' }, []],
-    ['[zai, codex] whose codex entry has no stored key', 'zai,codex', { ZAI_API_KEY: 'zk' }, ['fallback entry codex skipped: no stored credential for it']],
-  ])('Engine claude with %s: checkRun and createRun run without a fallback and warn, never refusing', async (_label, fallbackProvider, keys, unfunded) => {
+    ['a lone same-transport entry [zai]', [{ provider: 'zai' }], { ZAI_API_KEY: 'zk' }, []],
+    ['[zai, codex] whose codex entry has no stored key', [{ provider: 'zai' }, { provider: 'codex' }], { ZAI_API_KEY: 'zk' }, ['fallback entry codex skipped: no stored credential for it']],
+  ])('Engine claude with %s: checkRun and createRun run without a fallback and warn, never refusing', async (_label, chain, keys, unfunded) => {
     const repoPath = await plainRepo();
     const deps = productionDeps();
     const events: RunEvent[] = [];
-    const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ...keys } };
-    const params = { issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider };
-    await expect(deps.checkRun!(params, credential)).resolves.toBeUndefined();
-    await expect(deps.createRun(params, (e) => events.push(e), credential)).resolves.toEqual({ prUrl: 'https://example/pr/1' });
+    const plan = await planned(repoPath, chain, { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ...keys } });
+    await expect(deps.checkRun!(plan.params, plan.credential)).resolves.toBeUndefined();
+    await expect(deps.createRun(plan.params, (e) => events.push(e), plan.credential)).resolves.toEqual({ prUrl: 'https://example/pr/1' });
     const [, opts] = runGithubIssue.mock.calls[0] ?? [];
     expect(opts).not.toHaveProperty('fallbackProvider');
     expect(events.filter((e) => e.type === 'warning' && e.message.startsWith('fallback entry')).map((e) => (e as { message: string }).message)).toEqual([

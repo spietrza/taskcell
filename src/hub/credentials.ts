@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { BadRequestError } from '../sidecar/sidecar.js';
 import { readCooldownFile, recordCooldownFile } from '../core/cooldowns.js';
 import type { AccountType, CredentialAccountView, CredentialRotation, RunCredential } from '../wire.js';
-import { fallbackSlot } from '../wire.js';
+import type { CustomProviderEntry } from '../agents/custom.js';
+import { chainEntryFundable, isLoneEntryRefused, namesOf as chainKeyNames } from './run-funding.js';
 import { parseSignupAllowlist, type HubUser } from './auth.js';
 
 const LEGACY_MAGIC = 'VHC1';
@@ -557,6 +558,8 @@ export interface CredentialService {
   accountViews(scope: Scope): Promise<CredentialAccountView[]>;
   /** Rotation for one run: same scope, same provider, list order. Undefined unless the provider is claude and `first` is a stored account. */
   rotationFor(user: HubUser | undefined, provider: string | undefined, first: RunCredential): CredentialRotation | undefined;
+  /** The hub's own environment, injected at construction: the instance-scope funding source next to the store. */
+  readonly hostEnv: NodeJS.ProcessEnv;
   /** Move the retired `credentials.enc` into the store (names logged, never values). A failure is kept as the
    * status reason and retried on later status reads, so it clears without a restart once it succeeds. */
   migrateLegacy(): Promise<void>;
@@ -568,10 +571,11 @@ export interface CredentialService {
   /** The credential a run started by `user` uses, per the admin switch. Throws a bad-request —
    * BEFORE the run claims the slot — when `user only` is on and the user has none for `provider`
    * (default claude). Resolved per provider: only that provider's variables are returned. */
-  resolveForRun(user: HubUser | undefined, provider?: string, extra?: readonly string[], customKeys?: Readonly<Record<string, readonly string[]>>): Promise<RunCredential>;
+  resolveForRun(user: HubUser | undefined, provider?: string, extra?: readonly string[], customs?: CustomProviderEntry[]): Promise<RunCredential>;
 }
 
-export function createCredentialService(configDir: string, adminLogins: readonly string[] = [], secret?: string, hubAdmins: readonly string[] = []): CredentialService {
+export function createCredentialService(configDir: string, adminLogins: readonly string[] = [], secret?: string, hubAdmins: readonly string[] = [], hostEnv: NodeJS.ProcessEnv = process.env): CredentialService {
+  // `hostEnv` defaults for tests that stub the env; the hub (server.ts) passes its environment explicitly.
   const store = new ScopedCredentialStore(configDir, secret);
   // `--admin-github-login` values are bare GitHub logins; `TASKCELL_HUB_ADMINS` entries use the sign-up allowlist syntax.
   const admins = parseSignupAllowlist([...adminLogins.filter((l) => l.trim() !== '').map((l) => `github:${l.trim()}`), ...hubAdmins]);
@@ -617,6 +621,7 @@ export function createCredentialService(configDir: string, adminLogins: readonly
     new BadRequestError(`all ${enabled} Claude credentials are cooling down after a provider limit${resets !== undefined ? `; the first resets at ${resets.toISOString()}` : ''}`);
   const service: CredentialService = {
     store,
+    hostEnv,
     // A GitHub or GitLab sign-in carries `login: '<provider>:<login>'`; an e-mail or domain entry needs a verified address.
     // The token owner (unverified `owner@hub.invalid`, no login) never matches.
     isAdmin: (user) => {
@@ -731,16 +736,16 @@ export function createCredentialService(configDir: string, adminLogins: readonly
     },
     childEnv(provider) {
       const names = provider === undefined ? CREDENTIAL_NAMES : PROVIDER_NAMES[provider] ?? [];
-      return { ...process.env, ...pick(instanceValues, names) };
+      return { ...hostEnv, ...pick(instanceValues, names) };
     },
-    async resolveForRun(user, provider = 'claude', extra = [], customKeys = {}) {
+    async resolveForRun(user, provider = 'claude', extra = [], customs = []) {
       const policy = await service.policy();
       const names = PROVIDER_NAMES[provider];
       // The fallback chain's providers add their names to the env, but the source is decided by the primary alone.
       // A non-Claude Engine takes Claude from the chain as ONE variable of the account list (`withClaudeVar`), never all three names.
       const anthropic = new Set(Object.values(ACCOUNT_ENV));
-      // A chain entry's key names: a built-in's, else a repo custom's `keyEnv` as the caller resolved it (`customKeys`).
-      const namesOf = (p: string): readonly string[] => PROVIDER_NAMES[p] ?? customKeys[p] ?? [];
+      // A chain entry's key names: a built-in's, else a repo custom's `keyEnv`.
+      const namesOf = (p: string): readonly string[] => chainKeyNames(p, customs);
       const allNames = names === undefined ? undefined : [...new Set([...names, ...extra.flatMap((p) => (provider !== 'claude' && p === 'claude' ? [] : namesOf(p)))])];
       const withClaudeVar = async (credential: RunCredential, scope: Scope): Promise<RunCredential> => {
         if (provider === 'claude' || !extra.includes('claude') || names === undefined) return credential;
@@ -755,13 +760,13 @@ export function createCredentialService(configDir: string, adminLogins: readonly
         return { ...credential, env: { ...pick(values, chainNames), ...credential.env } };
       };
       // Every account cooling is no refusal while a chain entry can take the run: it starts and the engine moves to the chain
-      // (as without stored accounts). Mirrors deps' `fundedParams`: a built-in or a repo custom with a key counts (meridian
-      // cannot run on a stored key), and a lone entry on the Engine's own transport (claude → zai or a custom) is dropped there.
+      // (as without stored accounts). The rule is run-funding's: `chainEntryFundable` per entry, and a lone entry the Engine
+      // cannot pair with is dropped.
       const chainFunded = async (scope: Scope): Promise<boolean> => {
         const values: Record<string, string> = await store.values(scope).catch(() => ({}));
         const hostFunds = scope === 'instance';
-        const funded = extra.filter((p) => p !== 'claude' && namesOf(p).some((n) => (values[n] ?? '') !== '' || (hostFunds && (process.env[n] ?? '') !== '')));
-        return funded.length > 1 || (funded.length === 1 && fallbackSlot(funded[0]!) !== fallbackSlot('claude'));
+        const funded = extra.filter((p) => p !== 'claude').map((p) => ({ provider: p })).filter((e) => chainEntryFundable(e, values, hostFunds ? hostEnv : undefined, customs));
+        return funded.length > 0 && !isLoneEntryRefused(funded, 'claude', customs);
       };
       const instance = async (): Promise<RunCredential> => {
         if (provider === 'claude') {
@@ -783,7 +788,7 @@ export function createCredentialService(configDir: string, adminLogins: readonly
           // keyed this store); with no key there either, the run needs the store and is refused with the reason.
           // Only names this provider can use count: a Claude key cannot fund a meridian run; a custom provider has none.
           const fundable = names ?? (provider === 'meridian' ? ['MERIDIAN_API_KEY'] : []);
-          if (!fundable.some((n) => (process.env[n] ?? '') !== '')) throw new BadRequestError(shownReason(error, STORE_UNREADABLE));
+          if (!fundable.some((n) => (hostEnv[n] ?? '') !== '')) throw new BadRequestError(shownReason(error, STORE_UNREADABLE));
         }
         return withClaudeVar({ source: 'instance', env: allNames === undefined ? env : pick(env, allNames) }, 'instance');
       };

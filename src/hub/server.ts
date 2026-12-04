@@ -436,7 +436,7 @@ export function createHubServer(opts: HubServerOptions): HubServer {
     return eventBus.publish(name, payload);
   };
   const hubSecret = opts.hubSecret ?? readEnv('TASKCELL_HUB_SECRET');
-  const userCredentials = createCredentialService(opts.configDir, opts.adminGithubLogins, hubSecret, opts.hubAdmins);
+  const userCredentials = createCredentialService(opts.configDir, opts.adminGithubLogins, hubSecret, opts.hubAdmins, process.env);
   const completeRegistry = new CompleteRegistry(opts.spawnComplete, undefined, undefined, () => userCredentials.childEnv('claude'));
   if (opts.fleet === true && !opts.bind.isLoopback) throw new Error('fleet requires a loopback bind');
   const spawnRegistry = opts.fleet === true ? new SpawnRegistry(publish) : undefined;

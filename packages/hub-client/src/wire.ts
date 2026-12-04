@@ -86,6 +86,8 @@ export interface CreateRunParams {
   /** Hub only, server-set from Settings (never from the client): the run's fallback chain as `--fallback-provider` / `--fallback-model` values. */
   fallbackProvider?: string;
   fallbackModel?: string;
+  /** Hub only, server-set: warnings of the run's funding plan (dropped chain entries), shown in the run view. */
+  fundingWarnings?: string[];
 }
 
 /** Hub-only, server-set (never part of the client's params): the credential a run uses. `env` holds
