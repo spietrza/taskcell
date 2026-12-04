@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { execa } from 'execa';
 import { SandboxError } from '../core/errors.js';
 import { resolveSandboxImage, sandboxImage } from './docker.js';
-import { ownerLabelArgs, sidecarMemoryArgs } from './limits.js';
+import { ownerLabelArgs, sidecarMemoryArgs, sidecarSecurityArgs } from './limits.js';
 
 /**
  * One launcher for the per-run sidecar containers (egress proxy, LLM proxy). The sequence — create or
@@ -87,7 +87,7 @@ export async function startSidecar(spec: SidecarSpec): Promise<Sidecar> {
     if (result.exitCode !== 0) throw new Error(`docker ${args.slice(0, 2).join(' ')} failed: ${result.stderr}`);
   };
   const envArgs = Object.entries(spec.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-  const common = ['--name', name, '--label', `vanguard.runId=${spec.runId}`, ...ownerLabelArgs(), ...sidecarMemoryArgs(), ...(spec.createArgs ?? [])];
+  const common = ['--name', name, '--label', `vanguard.runId=${spec.runId}`, ...ownerLabelArgs(), ...sidecarMemoryArgs(), ...sidecarSecurityArgs(), ...(spec.createArgs ?? [])];
   try {
     if (spec.secret === undefined) {
       // Created (not started) on the default bridge so the scripts can be cp'd in first; joined to the

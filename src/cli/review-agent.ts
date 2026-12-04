@@ -1,4 +1,8 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { execa } from 'execa';
 import { runAgent } from '../core/taskcell.js';
+import { hostGitArgs } from '../worktree/host-git.js';
 import { overlayInstructionFiles } from '../context/instruction-files.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
 import { literalPrompt } from '../context/prompt-engine.js';
@@ -24,6 +28,8 @@ export interface ReviewAgentInput {
   maxTurns?: number;
   reviewModel?: string;
   isRetry: boolean;
+  /** Files (repo-relative path → content) committed into the review worktree, e.g. diff the prompt omits. */
+  seedFiles?: Readonly<Record<string, string>>;
   /** Builds the review prompt; `overlay` is set when the trusted default-branch instructions were overlaid. */
   prompt: (overlay: InstructionOverlay | undefined) => string;
 }
@@ -37,11 +43,14 @@ export async function runReviewAgent(session: AgentSession, input: ReviewAgentIn
   try {
     const { baseBranch, instructionRef } = await input.target();
     let overlay: InstructionOverlay | undefined;
+    const overlayInstructions = instructionRef !== baseBranch;
+    const seedFiles = Object.entries(input.seedFiles ?? {});
     const ctx = await session.prepare({ taskId: input.taskId, localRepoPath: input.repoPath, baseBranch, start: 'base' }, {
       // Load repo skills after the trusted default-branch instructions have been overlaid.
       skills: (worktreePath) => skillRegistryForRun(input.skillsDir, worktreePath),
-      ...(instructionRef !== baseBranch ? { seedWorktree: async (worktreePath: string) => {
-        overlay = await overlayInstructionFiles({ repoPath: input.repoPath, worktreePath, ref: instructionRef });
+      ...(overlayInstructions || seedFiles.length > 0 ? { seedWorktree: async (worktreePath: string) => {
+        if (overlayInstructions) overlay = await overlayInstructionFiles({ repoPath: input.repoPath, worktreePath, ref: instructionRef });
+        if (seedFiles.length > 0) await commitSeedFiles(worktreePath, seedFiles);
       } } : {}),
     });
     const baseTurns = input.maxTurns ?? DEFAULT_REVIEW_MAX_TURNS;
@@ -61,4 +70,15 @@ export async function runReviewAgent(session: AgentSession, input: ReviewAgentIn
   } finally {
     await session.close();
   }
+}
+
+/** Write `files` into the worktree and commit them, so the worktree stays clean and disposable. */
+async function commitSeedFiles(worktreePath: string, files: readonly [string, string][]): Promise<void> {
+  for (const [path, content] of files) {
+    const target = join(worktreePath, path);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, content);
+  }
+  await execa('git', hostGitArgs(['--literal-pathspecs', 'add', '-f', '--', ...files.map(([path]) => path)]), { cwd: worktreePath });
+  await execa('git', hostGitArgs(['-c', 'user.name=Taskcell', '-c', 'user.email=vanguard@local', 'commit', '--no-verify', '-m', 'taskcell: review seed files']), { cwd: worktreePath });
 }

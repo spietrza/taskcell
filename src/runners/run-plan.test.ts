@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderPrompt } from '../context/prompt-engine.js';
-import { MODEL_LABEL_PREFIX, flowOf, modelFromLabels, planIssuePipeline, planIssueRun, planIssueSkills, planRevision, planRevisionPipeline, resolveBaseStages, tierPick } from './run-plan.js';
+import { MODEL_LABEL_PREFIX, flowOf, modelFromLabels, planIssuePipeline, planIssueRun, planIssueSkills, planRevision, planRevisionPipeline, resolveBaseStages, REVISE_SIMPLIFY_MIN_DIFF_LINES, skipSmallReviseSimplify, tierPick } from './run-plan.js';
 import type { IssueRunPlan } from './run-plan.js';
 import type { RunIssueDeps } from './source-adapter.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
@@ -286,6 +286,19 @@ describe('planRevision', () => {
     expect(out).not.toContain('already ran');
     expect(out).not.toContain('<gate_result>');
     expect(out).not.toContain('{{');
+  });
+
+  it('simplifier is skipped on a revise round at or below the diff threshold and runs above it', () => {
+    const simplifier = { name: 'simplifier', promptTemplate: '' };
+    const diffOf = (n: number): string => ['--- a/f', '+++ b/f', `@@ -0,0 +1,${n} @@`, ...Array.from({ length: n }, (_, i) => `+line ${i}`)].join('\n');
+    expect(skipSmallReviseSimplify(simplifier, diffOf(REVISE_SIMPLIFY_MIN_DIFF_LINES))).toBe(true);
+    expect(skipSmallReviseSimplify(simplifier, diffOf(REVISE_SIMPLIFY_MIN_DIFF_LINES + 1))).toBe(false);
+    // Content lines starting with ++ or -- (an added `++i`, a removed `---` separator) are changes, not file headers.
+    const half = REVISE_SIMPLIFY_MIN_DIFF_LINES / 2;
+    const lookalikes = ['diff --git a/f b/f', '--- a/f', '+++ b/f', `@@ -1,${half + 1} +1,${half + 2} @@`, ' context',
+      ...Array.from({ length: half }, () => '----'), ...Array.from({ length: half + 1 }, (_, i) => `+++i${i}`)].join('\n');
+    expect(skipSmallReviseSimplify(simplifier, lookalikes)).toBe(false);
+    expect(skipSmallReviseSimplify({ name: 'reviewer', promptTemplate: '' }, '')).toBe(false);
   });
 
   it('pipeline: --no-simplify drops the simplifier; the model goes on every stage, but not a cross-provider reviewer', () => {

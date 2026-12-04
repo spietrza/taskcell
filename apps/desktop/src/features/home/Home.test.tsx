@@ -84,7 +84,7 @@ function mount(over: Partial<Parameters<typeof Home>[0]> = {}) {
 }
 
 test('says what waits and what moves, lists the inbox, Moving, the floor and the week', async () => {
-  tasks = [card('gh-1', 'running', alpha, { stage: 'reviewer' }), card('gh-2', 'claimed', beta), card('gh-3', 'running', beta, { paused: { reason: 'provider-limit' } }), card('gh-4', 'review', beta)];
+  tasks = [card('gh-1', 'running', alpha, { stage: 'reviewer' }), card('gh-2', 'claimed', beta), card('gh-3', 'running', beta, { paused: { reason: 'provider-limit', autoRetry: true } }), card('gh-4', 'review', beta)];
   runs = [{ taskId: 'gh-9', timestamp: new Date(NOW - 1000).toISOString(), stages: [], totalCostUsd: 2.5, anyFailed: false, repoPath: beta.path, repoName: 'beta', prState: 'merged' } satisfies RunSummary & { repoPath: string; repoName: string }];
   mount();
   expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('1 card waits for you.');

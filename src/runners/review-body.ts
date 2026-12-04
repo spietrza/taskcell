@@ -15,6 +15,8 @@ export interface ReviewRequestBodyOptions {
   hideAttribution?: boolean;
   /** A `<spec_manifest>` was present but only from an untrusted comment author: scope is unverifiable. */
   untrustedManifest?: boolean;
+  /** Blocking review findings ship unrepaired (the run budget was spent): never a silent `Closes`. */
+  reviewFindingsOpen?: boolean;
 }
 
 /**
@@ -30,7 +32,7 @@ export function reviewRequestBody(taskId: string, opts: ReviewRequestBodyOptions
   // Any red signal forces the non-closing path: failing tests, an implementer that stopped
   // before finishing, or a spec manifest that only existed in an untrusted comment must never ship
   // as a silent `Closes`.
-  const red = verificationFailed === true || opts.implementerIncomplete === true || opts.untrustedManifest === true;
+  const red = verificationFailed === true || opts.implementerIncomplete === true || opts.untrustedManifest === true || opts.reviewFindingsOpen === true;
   // White-label mode drops the attribution line; `join` then omits it (and its blank separator).
   const base = opts.hideAttribution === true ? undefined : `Automated implementation of ${taskId} by Taskcell.`;
   const join = (...parts: (string | undefined)[]): string =>
@@ -56,6 +58,7 @@ export function reviewRequestBody(taskId: string, opts: ReviewRequestBodyOptions
     opts.implementerIncomplete === true
       ? 'The implementer ended (turn cap or timeout) before signalling the task complete.'
       : undefined,
+    opts.reviewFindingsOpen === true ? 'Blocking review findings are still open: the run budget was spent before they could be repaired.' : undefined,
     untrustedGap,
   ]
     .filter((s): s is string => s !== undefined)

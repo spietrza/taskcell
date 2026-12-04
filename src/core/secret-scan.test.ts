@@ -538,6 +538,36 @@ describe('scanForInjectedSecrets', () => {
     expect(scanForInjectedSecrets(injectedDiff(encode(value)), [value])).toHaveLength(1);
   });
 
+  it.each([
+    ['base64 shifted by one byte', (v: string): string => Buffer.from('x' + v).toString('base64')],
+    ['base64 shifted by two bytes', (v: string): string => Buffer.from('xx' + v).toString('base64')],
+    ['lower-case hex', (v: string): string => Buffer.from(v).toString('hex')],
+    ['upper-case hex', (v: string): string => Buffer.from(v).toString('hex').toUpperCase()],
+  ])('flags the %s encoding of the same credential', (_name, encode) => {
+    for (const value of ['opaque-value-92837', 'opaque-value-928371', 'opaque-value-9283712']) {
+      expect(scanForInjectedSecrets(injectedDiff(encode(value)), [value])).toHaveLength(1);
+    }
+  });
+
+  it('flags a credential split across two added lines', () => {
+    const value = 'opaque-value-92837';
+    expect(scanForInjectedSecrets(injectedDiff(`${value.slice(0, 7)}\n+${value.slice(7)}`), [value])).toHaveLength(1);
+  });
+
+  it('does not join added lines separated by a context line', () => {
+    const diff = 'diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,1 +1,3 @@\n+opaque-value-\n unchanged\n+92837';
+    expect(scanForInjectedSecrets(diff, ['opaque-value-92837'])).toEqual([]);
+  });
+
+  it('still catches a split credential after a single-line hit in the same hunk', () => {
+    const value = 'opaque-value-92837';
+    const diff = `diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,1 +1,4 @@\n+${value}\n+${value.slice(0, 7)}\n+${value.slice(7)}`;
+    expect(scanForInjectedSecrets(diff, [value])).toEqual([
+      { file: 'f', line: 1 },
+      { file: 'f', line: 2 },
+    ]);
+  });
+
   it('flags a credential that appears only in the file path once, with no line number, though two headers announce it', () => {
     expect(scanForInjectedSecrets(injectedDiff('safe', `${INJECTED}.txt`), [INJECTED])).toEqual([
       { file: '[REDACTED-INJECTED].txt' },

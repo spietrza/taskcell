@@ -1,3 +1,4 @@
+import { diffSummary } from '../context/diff-summary.js';
 import { delay } from '../core/delay.js';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
@@ -6,7 +7,7 @@ import { mergeAttempts } from '../core/run-metric.js';
 import { forkAndSelect } from './fork-select.js';
 import { buildXmlPrompt } from '../context/xml-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
-import { diffForPrompt } from '../context/escape.js';
+import { diffForPrompt, neutralizePromptTags } from '../context/escape.js';
 import { extractJson } from '../structured/extract.js';
 import { verdictSchema } from '../evals/judges.js';
 import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, isRateLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
@@ -19,6 +20,7 @@ import type { AgentProvider } from '../agents/provider.js';
 import type { Complete } from '../evals/judges.js';
 import type { EvalVerdict } from '../evals/types.js';
 import type { RunEvent } from './events.js';
+import { DEFAULT_RUN_MAX_COST_USD } from '../wire.js';
 
 /** Single source of truth for all canonical pipeline stage names. String values are stable. */
 export const STAGE = {
@@ -146,6 +148,8 @@ export interface FrozenRun {
   shellCommand: string;
   spentUsd: number;
   outcomes: StageOutcome[];
+  /** Set when the whole-run budget froze the run (not a stage cap or a needs_human stop). */
+  byRunBudget?: true;
 }
 
 export type PipelineResult = { status: 'completed'; outcomes: StageOutcome[] } | FrozenRun;
@@ -203,6 +207,8 @@ export interface RunStagesOptions {
    * gate's repairs changed the tree. Never called when the pipeline has no reviewer stage.
    */
   gateBeforeReview?: (outcomes: StageOutcome[]) => Promise<{ pass: boolean; diff?: string }>;
+  /** Decides, from the diff the previous stages left, that a stage does not run at all (no outcome is recorded for it). */
+  skipStage?: (stage: PipelineStage, previousDiff: string) => boolean;
   /**
    * True when a provider limit on this provider should leave the stage instead of moving to its fallback: the run's
    * credential rotation has another account of that provider with quota, and accounts are exhausted before the fallback.
@@ -307,8 +313,7 @@ const SPEC_RESUME_NUDGE = [
   'Then write <promise>COMPLETE</promise>.',
 ].join('\n');
 
-/** Default whole-run USD cap when the caller sets none. Shared with the gate-loop repair budget. */
-export const DEFAULT_RUN_MAX_COST_USD = 5;
+export { DEFAULT_RUN_MAX_COST_USD };
 
 export async function runBudgetedStages(
   ctx: RunContext,
@@ -335,8 +340,9 @@ export async function runBudgetedStages(
   let gated = false;
   for (const stage of stages) {
     if (spentUsd >= maxCostUsd) {
-      return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
+      return { ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true };
     }
+    if (opts.skipStage?.(stage, previousDiff) === true) continue;
     if (stage.name === STAGE.REVIEWER && !gated && opts.gateBeforeReview !== undefined) {
       gated = true;
       const gate = await opts.gateBeforeReview(outcomes);
@@ -344,7 +350,7 @@ export async function runBudgetedStages(
       // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
       // reviewer's cap (and the freeze) see what the repairs spent.
       spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
-      if (spentUsd >= maxCostUsd) return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
+      if (spentUsd >= maxCostUsd) return { ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true };
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.
         previousDiff = gate.diff;
@@ -374,6 +380,7 @@ export async function runBudgetedStages(
       // The diff is agent-written content (file text, quoted issue text): no `<` may open or close a prompt
       // block. diffForPrompt also prepends the escaping note, so every stage that shows the diff carries it.
       PREVIOUS_DIFF: diffForPrompt(previousDiff),
+      DIFF_SUMMARY: neutralizePromptTags(diffSummary(previousDiff, 'git diff HEAD')),
       PREVIOUS_FINAL: previous?.finalText ?? '',
       PREVIOUS_STAGE: prevName,
       PREVIOUS_STAGE_TRUNCATED: previous !== undefined && previous.exitReason !== 'completed' ? 'true' : 'false',
@@ -685,7 +692,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       name: STAGE.SIMPLIFIER,
       resumePrevious: false,
       promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{PREVIOUS_DIFF}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
       maxTurns: 20,
       stageCostFraction: 0.15,
       stageCostFloorUsd: 0.25,

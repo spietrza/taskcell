@@ -30,6 +30,7 @@ import {
 import type { ReviewRisk, ReviewVerdict } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
+import { capDiff } from '../context/diff-summary.js';
 import { applyReReviewRules, changedFilesOf, mergeOnlyResolvedFiles, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
 import { isTrustedBotLogin } from '../tasks/comment-trust.js';
 import type { ReReviewContext } from './re-review.js';
@@ -323,7 +324,7 @@ export function buildPullRequestReviewPrompt(pr: PullRequestForReview, opts: { r
     '</pr_description>',
     '',
     '<diff>',
-    neutralizePromptTags(pr.diff),
+    neutralizePromptTags(capDiff(pr.diff)),
     '</diff>',
     ...(pr.linkedIssue !== undefined
       ? ['', '<linked_issue>', neutralizePromptTags(`Issue: ${pr.linkedIssue.ref}\nTitle: ${pr.linkedIssue.title}\n\n${capIssueBody(pr.linkedIssue.body)}`), '</linked_issue>']
