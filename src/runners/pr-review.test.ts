@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { MAX_INLINE_DIFF_CHARS } from '../context/diff-summary.js';
 import { describe, it, expect, vi } from 'vitest';
 import { postPullRequestReview, soleReviewRunStampSha } from './pr-review.js';
 import {
@@ -397,6 +398,20 @@ describe('review prompt and comment formatting', () => {
     expect(prompt).toContain('diff --git a/auth.ts b/auth.ts');
     expect(prompt).toContain('<promise>COMPLETE</promise>');
     expect(prompt).toContain('Do not install dependencies, run builds or tests, or otherwise execute any code from this PR');
+  });
+
+  it('inlines a small diff in full and caps a large one, listing every omitted file by path', () => {
+    const section = (file: string, body: string): string => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+${body}\n`;
+    const small = buildPullRequestReviewPrompt(prForReview({ diff: section('small.ts', 'tiny-body') }));
+    expect(small).toContain('+tiny-body');
+    expect(small).not.toContain('omitted');
+    const big = buildPullRequestReviewPrompt(prForReview({ diff: section('head.ts', 'head-body') + section('huge.ts', 'z'.repeat(MAX_INLINE_DIFF_CHARS)) + section('tail.ts', 'tail-body') }));
+    expect(big).toContain('+head-body');
+    expect(big).not.toContain('zzzzz');
+    expect(big).not.toContain('+tail-body');
+    expect(big).toContain('- huge.ts');
+    expect(big).toContain('- tail.ts');
+    expect(big).toContain(`truncated at ${MAX_INLINE_DIFF_CHARS} characters`);
   });
 
   it('asks for the verdict line first, before any findings', () => {

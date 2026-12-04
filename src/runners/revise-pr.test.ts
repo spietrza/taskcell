@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile, mkdir, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -554,6 +554,46 @@ describe('runRevisePullRequest happy path', () => {
 
     expect(agentInputs[0]?.prompt).toContain(body);
     expect(executed.some((c) => c.includes('PWNED'))).toBe(false);
+  });
+
+  it('seeds the PR diff in the sandbox outside /workspace at every path the prompt points the agent at', async () => {
+    const agentInputs: AgentRunInput[] = [];
+    // The fake sandbox's filesystem: a sandbox path P lives at join(sandboxRoot, P).
+    const sandboxRoot = await mkdtemp(join(tmpdir(), 'vg-revise-sbx-'));
+    const sandbox = makeSandbox();
+    sandbox.copyIn = async (hostPath, sandboxPath) => {
+      await cp(hostPath, join(sandboxRoot, sandboxPath), { recursive: true });
+    };
+    const section = (file: string, body: string): string => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+${body}\n`;
+    const diff = section('src/a.ts', 'a-body') + section('src/b.ts', 'b-body');
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'diff') return diff;
+      return makeGh()(args);
+    };
+    try {
+      await runRevisePullRequest('7', {
+        repoPath: repo,
+        repoSlug: 'o/r',
+        gh,
+        _sandbox: sandbox,
+        _agent: agentThatCompletes(agentInputs),
+        _worktrees: new WorktreeManager(repo),
+        _pushRunner: async () => '',
+        _baseBranch: 'feature-branch',
+        provider: 'claude',
+      });
+      const prompt = agentInputs[0]?.prompt ?? '';
+      expect(prompt).not.toContain('+a-body');
+      const paths = [...prompt.matchAll(/`(\/tmp\/taskcell-pr-diff\/[^`]+)`/g)].map((m) => m[1]!);
+      expect(paths).toEqual(['/tmp/taskcell-pr-diff/full.diff', '/tmp/taskcell-pr-diff/1.diff', '/tmp/taskcell-pr-diff/2.diff']);
+      expect(prompt).toContain('- src/b.ts: `/tmp/taskcell-pr-diff/2.diff`');
+      const read = (path: string): Promise<string> => readFile(join(sandboxRoot, path), 'utf8');
+      expect(await read(paths[0]!)).toBe(diff);
+      expect(await read(paths[1]!)).toBe(section('src/a.ts', 'a-body'));
+      expect(await read(paths[2]!)).toBe(section('src/b.ts', 'b-body'));
+    } finally {
+      await rm(sandboxRoot, { recursive: true, force: true });
+    }
   });
 
   it('writes the refusal to the preview file for fork PRs in dry-run mode, posting nothing', async () => {
@@ -2605,7 +2645,7 @@ describe('runRevisePullRequest base conflicts', () => {
     const copyOut = sandbox.copyFileOut.bind(sandbox);
     const exec = sandbox.exec.bind(sandbox);
     sandbox.exec = async (command: string, options?: Parameters<typeof exec>[1]) => { if (command.includes('-delete')) sandboxCalls.push('wipe'); return exec(command, options); };
-    sandbox.copyIn = async () => { sandboxCalls.push('copyIn'); };
+    sandbox.copyIn = async (_host: string, sandboxPath: string) => { sandboxCalls.push(sandboxPath === '/workspace' ? 'copyIn' : `copyIn ${sandboxPath}`); };
     sandbox.copyFileOut = async (sandboxPath: string, hostPath: string): Promise<void> => {
       if (opts.noop === true) return mkdir(hostPath, { recursive: true }).then(() => undefined);
       // `only`: the agent edits nothing but `sandboxFiles` (the default sandbox also writes fix.txt).
@@ -2924,7 +2964,7 @@ describe('runRevisePullRequest base conflicts', () => {
     await execa('git', ['push', 'origin', 'main'], { cwd: repo });
     const { result, sandboxCalls, tree } = await run({ 'shared.txt': 'both lines\n' });
     expect(result.pushed).toBe(true);
-    expect(sandboxCalls).toEqual(['copyIn', 'wipe', 'copyIn']); // prepare, then wipe + re-copy after the merge
+    expect(sandboxCalls).toEqual(['copyIn', 'wipe', 'copyIn', 'copyIn /tmp/taskcell-pr-diff']); // prepare, then wipe + re-copy after the merge; the PR diff is seeded after, outside /workspace
     expect(tree).not.toContain('README.md');
     expect(tree).toContain('shared.txt');
   });

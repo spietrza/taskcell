@@ -42,6 +42,7 @@ import { baseBranchOrDefault } from '../core/base-branch.js';
 import { loadLessonsForTask } from '../core/lessons.js';
 import { changedFilesOf } from './re-review.js';
 import { literalPrompt } from '../context/prompt-engine.js';
+import { seedPrDiff } from '../context/diff-summary.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
@@ -725,6 +726,8 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // Lessons for the files the PR actually changes (the diff is known here), recorded on the run.
         const lessons = await loadLessonsForTask(deps.repoPath, '', { files: changedFilesOf(pr.diff) });
         const promptVerifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
+        // The prompt carries only the diff stat; the diff itself is seeded in the sandbox where the prompt points.
+        await seedPrDiff(ctx.sandbox, pr.diff);
         const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText)));
         pipeline = pipeline.map((stage) =>
           stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
