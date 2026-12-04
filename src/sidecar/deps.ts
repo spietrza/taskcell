@@ -94,14 +94,26 @@ async function resolveRunChoice(params: CreateRunParams, { reviewProvider }: Run
     ...(params.fallbackProvider !== undefined ? { fallbackProvider: params.fallbackProvider } : {}),
     ...(customProviders.length > 0 ? { customProviders } : {}),
   };
+  const assertResolvable = (c: ProviderChoice): void => {
+    assertProvidersResolvable(c);
+    validateProviderChoice(c, {});
+    assertEgressCompatible(c); // createRun hardwires egress: true below
+  };
   try {
-    assertProvidersResolvable(choice);
-    validateProviderChoice(choice, {});
-    assertEgressCompatible(choice); // createRun hardwires egress: true below
+    assertResolvable(choice);
   } catch (error) {
     if (error instanceof AgentError) {
       // The reviewer comes from the repo's config, not the request: say where to fix it.
-      const fromAppJson = reviewProvider !== undefined && error.message.includes(`"${reviewProvider}"`);
+      // The reviewer is the culprit when the same choice without it resolves.
+      const { reviewProvider: _r, ...withoutReviewer } = choice;
+      const fromAppJson = reviewProvider !== undefined && (() => {
+        try {
+          assertResolvable(withoutReviewer);
+          return true;
+        } catch {
+          return false;
+        }
+      })();
       throw new BadRequestError(fromAppJson ? `${error.message} (reviewProvider "${reviewProvider}" is set in the project's ${basename(stateDir(params.repoPath))}/app.json)` : error.message);
     }
     throw error;
@@ -114,7 +126,7 @@ async function resolveRunChoice(params: CreateRunParams, { reviewProvider }: Run
  * keys). A chain entry must never refuse a run: an unfunded one is dropped with a warning, and so is a lone entry one
  * sandbox cannot host next to the Engine (the Engine itself, or its transport slot such as claude → zai; {@link loneEntryRefused}).
  */
-async function fundedParams(params: CreateRunParams, credential: RunCredential | undefined): Promise<{ params: CreateRunParams; warnings: string[]; credential: RunCredential | undefined }> {
+async function fundedParams(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider?: string): Promise<{ params: CreateRunParams; warnings: string[]; credential: RunCredential | undefined }> {
   if (params.fallbackProvider === undefined) return { params, warnings: [], credential };
   let chain;
   try {
@@ -133,15 +145,15 @@ async function fundedParams(params: CreateRunParams, credential: RunCredential |
     warnings.push(`fallback entry ${lone.model !== undefined ? `${lone.provider}/${lone.model}` : lone.provider} skipped: it cannot take over from the Engine alone (same provider or transport); add another entry`);
   }
   const { fallbackProvider: _p, fallbackModel: _m, ...rest } = params;
-  return { params: { ...rest, ...fallbackFlags(kept) }, warnings, credential: await withoutDroppedKeys(credential, chain, kept, params) };
+  return { params: { ...rest, ...fallbackFlags(kept) }, warnings, credential: await withoutDroppedKeys(credential, chain, kept, params, reviewProvider) };
 }
 
 /** The credential without the stored keys of chain entries the run drops (a key another used provider reads stays). */
-async function withoutDroppedKeys(credential: RunCredential | undefined, chain: readonly FallbackEntry[], kept: readonly FallbackEntry[], params: CreateRunParams): Promise<RunCredential | undefined> {
+export async function withoutDroppedKeys(credential: RunCredential | undefined, chain: readonly FallbackEntry[], kept: readonly FallbackEntry[], params: CreateRunParams, reviewProvider?: string): Promise<RunCredential | undefined> {
   if (credential === undefined || kept.length === chain.length) return credential;
   const customs = await loadCustomProviders(params.repoPath).catch(() => []);
   const namesOf = (provider: string): readonly string[] => PROVIDER_NAMES[provider] ?? keyEnvOf(provider, customs);
-  const used = new Set([...Object.values(ACCOUNT_ENV), ...namesOf(params.provider ?? 'claude'), ...kept.flatMap((e) => namesOf(e.provider))]);
+  const used = new Set([...Object.values(ACCOUNT_ENV), ...namesOf(params.provider ?? 'claude'), ...(reviewProvider !== undefined ? namesOf(reviewProvider) : []), ...kept.flatMap((e) => namesOf(e.provider))]);
   const drop = new Set(chain.filter((e) => !kept.includes(e)).flatMap((e) => namesOf(e.provider)).filter((n) => !used.has(n)));
   return drop.size === 0 ? credential : { ...credential, env: Object.fromEntries(Object.entries(credential.env).filter(([n]) => !drop.has(n))) };
 }
@@ -283,8 +295,9 @@ export function productionDeps(): SidecarDeps {
     listRuns: ({ repoPath }) => listRunSummaries(runsRoot(repoPath)),
     readRun: ({ repoPath, taskId, timestamp }) => readRunDetail(runsRoot(repoPath), taskId, timestamp),
     checkRun: async (raw, credential) => {
-      const { params, credential: funded } = await fundedParams(raw, credential);
-      const choice = await resolveRunChoice(params, runAppSettings(await readAppConfig(params.repoPath)));
+      const appSettings = runAppSettings(await readAppConfig(raw.repoPath));
+      const { params, credential: funded } = await fundedParams(raw, credential, appSettings.reviewProvider);
+      const choice = await resolveRunChoice(params, appSettings);
       try {
         agentAuthFromEnv(choice, credentialEnv(funded, choice));
       } catch (error) {
@@ -338,9 +351,9 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // armed AbortController behind (endRun's finally only wraps the post-sandbox region). Pure
       // checks: no lowering, no ref import — repo TS must not execute on the untimed run pipe (S5 D6).
       if (rawParams.flow !== undefined) await assertFlowResolvable(rawParams.flow, rawParams.repoPath);
-      const { params, warnings: chainWarnings, credential } = await fundedParams(rawParams, fullCredential);
       // verifyCmd / reviewProvider / budgetUsd come from the repo's app.json (.taskcell/ or legacy .vanguard/), never the client.
-      const appSettings = runAppSettings(await readAppConfig(params.repoPath));
+      const appSettings = runAppSettings(await readAppConfig(rawParams.repoPath));
+      const { params, warnings: chainWarnings, credential } = await fundedParams(rawParams, fullCredential, appSettings.reviewProvider);
       const choice = await resolveRunChoice(params, appSettings);
       // A hub run reads every provider key from its resolved credential env. A `user` run must never
       // fall back to the host's provider credentials, so those are dropped before its own overlay.
@@ -419,7 +432,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // outgoing-diff gate and every redaction pass treat them like any injected secret.
       try {
         // The RunOptions the sidecar exposes + the sandbox wiring + the event seam, shared across transports.
-        const { verifyCmd, maxCostUsd } = appSettings;
+        const { verifyCmd, maxCostUsd, maxRepairIterations, escalateModel, plan } = appSettings;
         const common = {
           onEvent: withSandboxStage(onEvent),
           signal,
@@ -431,6 +444,9 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(verifyCmd !== undefined ? { verifyCmd } : {}),
           ...(choice.reviewProvider !== undefined ? { reviewProvider: choice.reviewProvider } : {}),
           ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+          ...(maxRepairIterations !== undefined ? { maxRepairIterations } : {}),
+          ...(escalateModel !== undefined ? { escalateModel } : {}),
+          ...(plan === true ? { plan } : {}),
           ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
           // The hub's list is the run's whole hand-picked list; the same skills dir list_skills offered it from.
           ...(params.skills !== undefined ? { namedSkills: params.skills, namedSkillsOnly: true } : {}),

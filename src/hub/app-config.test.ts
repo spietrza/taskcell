@@ -2,7 +2,8 @@ import { mkdir, symlink, mkdtemp, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MAX_RUN_BUDGET_USD, readAppConfig, readAppConfigStrict, runAppSettings, writeAppConfig } from './app-config.js';
+import { MAX_RUN_BUDGET_USD } from '../wire.js';
+import { readAppConfig, readAppConfigStrict, runAppSettings, writeAppConfig } from './app-config.js';
 
 describe('app-config', () => {
   let repoPath: string;
@@ -106,5 +107,20 @@ describe('runAppSettings budgetUsd', () => {
     expect(runAppSettings(null)).toEqual({});
     expect(runAppSettings({ budgetUsd: 0 })).toEqual({});
     expect(runAppSettings({ budgetUsd: Number.POSITIVE_INFINITY })).toEqual({});
+  });
+});
+
+describe('runAppSettings repair cap, escalate model and planner', () => {
+  it('passes valid values through, trimmed', () => {
+    expect(runAppSettings({ maxRepairIterations: 3, escalateModel: ' opus ', plan: true, specModel: 'sonnet' })).toEqual({ maxRepairIterations: 3, escalateModel: 'opus', plan: true });
+  });
+  it('drops unset, blank and unusable values', () => {
+    expect(runAppSettings({ maxRepairIterations: 0, escalateModel: ' ', plan: false, specModel: '' })).toEqual({});
+    expect(runAppSettings({ maxRepairIterations: 1.5 })).toEqual({});
+  });
+  it('keeps a model pool and drops one the CLI pool grammar refuses', () => {
+    expect(runAppSettings({ escalateModel: 'claude/opus:2, codex/gpt-5:1' })).toEqual({ escalateModel: 'claude/opus:2, codex/gpt-5:1' });
+    expect(runAppSettings({ escalateModel: 'opus, sonnet' })).toEqual({});
+    expect(runAppSettings({ escalateModel: 'claude/opus:0' })).toEqual({});
   });
 });

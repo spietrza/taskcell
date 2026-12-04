@@ -52,3 +52,11 @@ the same file within 5 lines; same-file near misses go to a judge (`--judge-mode
 credentials, network access and subscription usage that the implementing sandbox did not have; a maintainer runs
 the command above on the default sample and attaches the report to the PR. The dataset file name and field
 names are unverified against the live dataset: check `parseAacrDataset` on the first real run.
+
+## Library API grounding
+
+Implement and revise prompts tell the agent: before using a library API, option or config key it is not certain of, or editing a library config file (for example `app.json`, `eas.json`, `next.config.*`), read the installed version's own material under `node_modules/<pkg>` (bundled docs such as `node_modules/next/dist/docs`, `.d.ts` files, README, CHANGELOG) and not rely on memory. The text (`LIBRARY_DOCS_CLAUSE`, `src/context/library-docs.ts`) is part of the prompt, so Claude, Codex and Cursor runs all get it. It reads local files only: no network access, no MCP server, no secret.
+
+The PR and MR review prompts list `library-api` as a finding category: wrong, deprecated or non-existent third-party API, option or config key, or wrong claim about library or runtime behaviour. Tagging makes the failure class measurable. Revisit if `library-api` findings exceed 5% of findings, or produce a blocking finding, within 30 days of release.
+
+Fetched third-party docs (Context7 and similar) are deliberately not used: the sandbox egress allowlist does not permit them, and fetched text is untrusted content that can carry prompt injection.

@@ -506,13 +506,13 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
           : check(SANDBOX_CURSOR_CLI_CHECK, false, `no \`agent\` in ${image} — rebuild with CURSOR_CLI_VERSION=<version> ./docker/build.sh`),
       );
     }
-    // The image build skips linear-cli when GitHub Releases is down (docker/Dockerfile), so a Linear run checks for it.
+    // An older image may lack the `linear` CLI, so a Linear run checks for it.
     if ('source' in cmd && cmd.source === 'linear') {
       const linear = await runOk(run, cmd.repoPath, 'docker', ['run', '--rm', image, 'linear', '--version']);
       checks.push(
         linear.ok && linear.stdout.trim() !== ''
           ? check(SANDBOX_LINEAR_CLI_CHECK, true)
-          : check(SANDBOX_LINEAR_CLI_CHECK, false, `no \`linear\` in ${image} — rebuild with LINEAR_RETRY=1 ./docker/build.sh`),
+          : check(SANDBOX_LINEAR_CLI_CHECK, false, `no \`linear\` in ${image} — rebuild with ./docker/build.sh`),
       );
     }
   }

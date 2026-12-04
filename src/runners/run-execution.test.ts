@@ -57,7 +57,7 @@ interface Fakes {
 }
 
 /** `openPr`: deliver as a real new-pr target over a recording command runner (nothing is pushed), else a local branch. */
-function fakes(openPr = false): Fakes {
+function fakes(openPr = false, cli: 'gh' | 'glab' = 'gh'): Fakes {
   const targets: NewPrTarget[] = [];
   const prCreates: string[][] = [];
   const state: Fakes['state'] = { dirty: false, diff: '', execExit: 0, execExits: [] };
@@ -73,7 +73,7 @@ function fakes(openPr = false): Fakes {
     linkPr: vi.fn(async () => {}),
   };
   const runner = async (file: string, args: string[]): Promise<string> => {
-    if (file === 'gh' && args[0] === 'pr') {
+    if ((file === 'gh' && args[0] === 'pr') || (file === 'glab' && args[0] === 'mr')) {
       prCreates.push(args);
       return `${PR_URL}\n`;
     }
@@ -83,7 +83,7 @@ function fakes(openPr = false): Fakes {
     kind: 'gh',
     newPrTarget: (pr) => {
       targets.push(pr);
-      return openPr ? { kind: 'new-pr', ...pr, cli: 'gh', runner } : { kind: 'local-branch' };
+      return openPr ? { kind: 'new-pr', ...pr, cli, runner } : { kind: 'local-branch' };
     },
     publishVerdict: vi.fn(async () => {}),
     addFailureLabel: vi.fn(async () => {}),
@@ -666,7 +666,16 @@ describe('executeIssueRun: conformance needs a trusted spec', () => {
     await dirtyTree(f);
     const { agent, calls } = scriptedAgent();
     const log = vi.mocked(console.log);
-    await run(f, { conformance: true }, [], { stages: STAGES, agent });
+    const dir = await mkdtemp(join(tmpdir(), 'vg-conf-summary-'));
+    const summaryPath = join(dir, 'summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summaryPath);
+    try {
+      await run(f, { conformance: true }, [], { stages: STAGES, agent });
+      expect(await readFile(summaryPath, 'utf8')).toContain('conformance skipped: no spec');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
     expect(calls.some(isConformance)).toBe(false);
     expect(log.mock.calls.some(([m]) => String(m).includes('conformance skipped: no spec'))).toBe(true);
   });
@@ -752,5 +761,81 @@ describe('executeIssueRun: gate scope from the host diff', () => {
     } finally {
       await rm(join(worktree, 'apps'), { recursive: true, force: true });
     }
+  });
+});
+
+describe('executeIssueRun: test-weakening gate', () => {
+  const SKIP_DIFF = "diff --git a/src/a.test.ts b/src/a.test.ts\n--- a/src/a.test.ts\n+++ b/src/a.test.ts\n@@ -1,2 +1,2 @@\n a\n+it.skip('x', () => {});\n";
+
+  it('a skipped test fails the gate, is fed back with file and line, and ships a partial draft', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = SKIP_DIFF;
+    const { agent, calls } = scriptedAgent();
+    const result = await run(f, { maxRepairIterations: 1 }, [], { stages: STAGES, agent });
+    expect(result.prUrl).toBe(PR_URL);
+    expect(calls[1]).toMatchObject({ resumeSessionId: 'sess-0' });
+    expect(calls[1]!.prompt).toContain('src/a.test.ts:2');
+    expect(f.targets[0]).toMatchObject({ draft: true });
+    expect(bodyOf(f)).toContain('Tests weakened');
+    expect(bodyOf(f)).not.toContain(`Closes ${task.id}`);
+  });
+
+  it('a diff that only adds a test does not trigger it', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = SKIP_DIFF.replace('it.skip', 'it');
+    const { agent, calls } = scriptedAgent();
+    await run(f, {}, [], { stages: STAGES, agent });
+    expect(calls.filter((c) => !isReview(c))).toHaveLength(1);
+    expect(bodyOf(f)).not.toContain('Tests weakened');
+  });
+});
+
+describe('executeIssueRun: <pr_notes>', () => {
+  const NOTES = '<pr_notes>Add this workflow by hand: `name: gate`</pr_notes>';
+  const implementerSays = (finalText: string) => scriptedAgent((input) => (input.prompt.includes('REVIEW') ? {} : { finalText: `${finalText} <promise>COMPLETE</promise>` })).agent;
+
+  it('puts the implementer notes in the PR body under the heading', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    await run(f, {}, [], { stages: STAGES, agent: implementerSays(NOTES) });
+    const body = bodyOf(f);
+    expect(body).toContain('## Notes from the run');
+    expect(body).toContain('name: gate');
+    expect(body).toContain(`Closes ${task.id}`);
+  });
+
+  it('reaches a GitLab MR description through mr create, quick actions defused', async () => {
+    const f = fakes(true, 'glab');
+    await dirtyTree(f);
+    await run(f, {}, [], { stages: STAGES, agent: implementerSays('<pr_notes>\n/merge\nname: gate\n</pr_notes>') });
+    const create = f.prCreates.find((a) => a[0] === 'mr' && a[1] === 'create');
+    const description = create?.[create.indexOf('--description') + 1] ?? '';
+    expect(description).toContain('## Notes from the run');
+    expect(description).toContain('name: gate');
+    expect(description).toContain('\\/merge');
+  });
+
+  it('also lands in a white-label body, without attribution', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    await run(f, { commitAuthor: { name: 'A', email: 'a@x' } }, [], { stages: STAGES, agent: implementerSays(NOTES) });
+    const body = bodyOf(f);
+    expect(body).toContain('## Notes from the run');
+    expect(body).not.toMatch(/Taskcell|Vanguard/);
+  });
+
+  it('withholds notes that trip the secret scan and says so', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const token = `ghp_${'a'.repeat(36)}`;
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await run(f, {}, [], { stages: STAGES, agent: implementerSays(`<pr_notes>${token}</pr_notes>`) });
+    const body = bodyOf(f);
+    expect(body).not.toContain(token);
+    expect(body).toContain('withheld');
+    expect(err.mock.calls.some((c) => String(c[0]).includes('<pr_notes>'))).toBe(true);
+    err.mockRestore();
   });
 });

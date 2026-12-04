@@ -91,6 +91,20 @@ describe('WorktreeManager', () => {
     expect(diff).toContain('added.txt');
   });
 
+  it('outgoingDiff with sinceBase covers earlier branch commits; falls back to HEAD for an unknown ref', async () => {
+    const wt = await wm.create('task-6', 'main');
+    await writeFile(join(wt.path, 'committed.txt'), 'c');
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'c'], { cwd: wt.path });
+    await writeFile(join(wt.path, 'pending.txt'), 'p');
+    const sinceBase = await wm.outgoingDiff(wt.path, 'main');
+    expect(sinceBase).toContain('committed.txt');
+    expect(sinceBase).toContain('pending.txt');
+    const sinceHead = await wm.outgoingDiff(wt.path, 'no-such-ref');
+    expect(sinceHead).not.toContain('committed.txt');
+    expect(sinceHead).toContain('pending.txt');
+  });
+
   it('removes a clean worktree', async () => {
     const wt = await wm.create('task-4', 'main');
     await wm.remove(wt.path);

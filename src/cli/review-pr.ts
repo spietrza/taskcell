@@ -15,6 +15,7 @@ import type { SandboxContext } from '../sandbox/sandbox-context.js';
 import type { AgentAuth } from '../agents/auth.js';
 import type { PullRequestForReview, PullRequestReviewAttempt, PullRequestReviewOutcome, PullRequestReviewer, ReviewPullRequestDeps, ReviewPullRequestResult } from '../runners/pr-review.js';
 import { runReviewAgent } from './review-agent.js';
+import { OMITTED_DIFF_PATH, omittedDiff } from '../context/diff-summary.js';
 import type { OpenAgentSession } from './review-agent.js';
 import type { Command } from './args.js';
 
@@ -138,6 +139,8 @@ export async function runDefaultReviewer(
     ...(auth !== undefined ? { auth } : {}),
     sandboxContext,
   });
+  // The prompt caps the diff; the files it omits are seeded where the read-only reviewer can Read them.
+  const omitted = omittedDiff(pr.diff);
   const result = await runReviewAgent(session, {
     stageName: 'pr-review',
     taskId: `pr-review-${pr.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${pr.number}`,
@@ -150,6 +153,7 @@ export async function runDefaultReviewer(
     ...(cmd.skillsDir !== undefined ? { skillsDir: cmd.skillsDir } : {}),
     ...(cmd.maxTurns !== undefined ? { maxTurns: cmd.maxTurns } : {}),
     ...(cmd.reviewModel !== undefined ? { reviewModel: cmd.reviewModel } : {}),
+    ...(omitted !== '' ? { seedFiles: { [OMITTED_DIFF_PATH]: omitted } } : {}),
     isRetry: opts.isRetry,
     prompt: (overlay) => buildPullRequestReviewPrompt(pr, { retryTriage: opts.isRetry, ...(overlay !== undefined ? { instructions: overlay } : {}), ...(extraInstructions !== undefined ? { extraInstructions } : {}) }),
   });

@@ -6,6 +6,7 @@ import type { WatchPrimitives, SpecWatchPrimitives, GenerateSpec } from './watch
 import type { RunSpecGeneratorDeps } from './spec.js';
 import type { LinearCliRunner, LinearGraphql } from '../tasks/linear-cli.js';
 import { implementReviewSimplifyStages, retrospectiveMemoryBlock } from '../pipeline/pipeline.js';
+import { PR_NOTES_INSTRUCTION } from './pr-notes.js';
 import { fanOut } from '../pipeline/fan-out.js';
 import { agentAuthFromEnv } from '../agents/auth.js';
 import { runSourcedIssue } from './source-adapter.js';
@@ -18,6 +19,7 @@ import type { CustomProviderEntry } from '../agents/registry.js';
 import type { FanOutOutcome } from '../pipeline/fan-out.js';
 import type { SecretBlock } from '../core/secret-scan.js';
 import type { RunIssueDeps, RunIssueResult, Tracker } from './source-adapter.js';
+import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
 /** Everything needed to run a single Linear issue end to end. */
 export interface RunLinearIssueDeps extends RunIssueDeps {
@@ -47,7 +49,11 @@ function linearStages(): PipelineStage[] {
     '',
     '{{VERIFY_INSTRUCTION}}',
     '',
+    LIBRARY_DOCS_CLAUSE,
+    '',
     retrospectiveMemoryBlock(),
+    '',
+    PR_NOTES_INSTRUCTION,
     '',
     'When done, write <promise>COMPLETE</promise>.',
     '',

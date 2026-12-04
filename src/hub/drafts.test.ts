@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { clearAssets, del, list, read, write, writeAsset } from './drafts.js';
+import { clearAssets, del, list, MAX_ASSET_BYTES, MAX_DRAFT_ASSETS_BYTES, read, write, writeAsset } from './drafts.js';
 
 describe('drafts', () => {
   let repoPath: string;
@@ -145,5 +145,23 @@ describe('drafts', () => {
 
     // Idempotent.
     await expect(clearAssets(repoPath, 'draft-x')).resolves.toBeUndefined();
+  });
+});
+
+describe('draft asset caps', () => {
+  it('rejects an oversized asset and a draft over its total', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vanguard-drafts-cap-'));
+    await expect(writeAsset(repo, 'draft-a-b', 'big.png', new Uint8Array(MAX_ASSET_BYTES + 1))).rejects.toThrow(/per-asset/);
+    for (let i = 0; i < MAX_DRAFT_ASSETS_BYTES / MAX_ASSET_BYTES; i++) {
+      await writeAsset(repo, 'draft-a-b', `${i}.png`, new Uint8Array(MAX_ASSET_BYTES));
+    }
+    await expect(writeAsset(repo, 'draft-a-b', 'more.png', new Uint8Array(1))).rejects.toThrow(/per-draft/);
+  });
+
+  it('concurrent writes cannot all pass the per-draft cap', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vanguard-drafts-cap-'));
+    const n = MAX_DRAFT_ASSETS_BYTES / MAX_ASSET_BYTES + 2;
+    const results = await Promise.allSettled(Array.from({ length: n }, (_, i) => writeAsset(repo, 'draft-a-b', `${i}.png`, new Uint8Array(MAX_ASSET_BYTES))));
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(MAX_DRAFT_ASSETS_BYTES / MAX_ASSET_BYTES);
   });
 });
