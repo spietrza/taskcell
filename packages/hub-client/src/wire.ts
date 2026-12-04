@@ -1128,6 +1128,12 @@ export const NO_TASK_SOURCE_MESSAGE = 'Set a Task Source in Settings to load the
 /** The hub's refusal (400) for a GitHub/GitLab operation on a repository with no git remote. Shared so the app can tell it from a failure. */
 export const NO_REMOTE_MESSAGE = 'This repository has no git remote. Add one (git remote add origin <url>) and push, then try again.';
 
+/** Hard ceiling for `budgetUsd` from a repo's app.json: a non-owner who can edit the file cannot raise the run budget past it. */
+export const MAX_RUN_BUDGET_USD = 25;
+
+/** Default whole-run USD cap when the caller sets none. Shared with the gate-loop repair budget. */
+export const DEFAULT_RUN_MAX_COST_USD = 5;
+
 /** The numeric `AppConfig` fields that are out of range, each as a sentence naming the field and its
  * range (unset/null is always valid). One rule for the hub's `write_app_config` and the Settings form. */
 export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; budgetUsd?: string; usageCapPct?: string } {
@@ -1139,7 +1145,7 @@ export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; bu
     return ok(n) ? undefined : `${label} ${range}`;
   };
   const concurrency = check('Parallel runs', cfg.concurrency, (n) => Number.isInteger(n) && n >= 1, 'must be a whole number, 1 or more.');
-  const budgetUsd = check('Budget cap per Run', cfg.budgetUsd, (n) => n >= 0, 'must be 0 or more (leave it empty for no cap).');
+  const budgetUsd = check('Budget cap per Run', cfg.budgetUsd, (n) => n >= 0 && n <= MAX_RUN_BUDGET_USD, `must be from 0 to ${MAX_RUN_BUDGET_USD} (leave it empty for the $${DEFAULT_RUN_MAX_COST_USD} default).`);
   const usageCapPct = check('Usage cap %', cfg.usageCapPct, (n) => n >= 1 && n <= 100, 'must be from 1 to 100 (leave it empty for no cap).');
   return {
     ...(concurrency !== undefined ? { concurrency } : {}),

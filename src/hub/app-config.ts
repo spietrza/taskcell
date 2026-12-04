@@ -1,7 +1,7 @@
 // Hub-side project/config logic (ported from the removed desktop Rust module).
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FallbackEntry } from '../wire.js';
+import { MAX_RUN_BUDGET_USD, type FallbackEntry } from '../wire.js';
 import { assertStatePath, readStateFileNoSymlink, ensureStateDir, stateDir } from '../core/state-path.js';
 
 /** The app's per-project config (`.taskcell/app.json`, spec §6). All optional; the CLI reads only `baseBranch`/`baseBranches`
@@ -56,9 +56,6 @@ export interface RunAppSettings {
   /** From `budgetUsd`. */
   maxCostUsd?: number;
 }
-
-/** Hard ceiling for `budgetUsd` from a repo's app.json: a non-owner who can edit the file cannot raise the run budget past it. */
-export const MAX_RUN_BUDGET_USD = 25;
 
 /** Normalise the run settings: `verifyCmd` / `reviewProvider` count when a non-blank string (trimmed); `budgetUsd` when finite,
  * > 0 — clamped to MAX_RUN_BUDGET_USD (an over-the-ceiling value must not fail open to no cap); 0 is the editor's
