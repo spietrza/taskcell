@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -323,6 +323,36 @@ describe('runVerification', () => {
       const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
       expect(result.outputTail).toContain('.pnpmfile.cjs is not tracked in git');
+    });
+
+    it('a tracked config symlink to an untracked file fails the verify', async () => {
+      await plantForgedBinary();
+      await symlink('evil-npmrc', join(tmpDir, 'ws/.npmrc'));
+      await trackedLockfile();
+      await writeFile(join(tmpDir, 'ws/evil-npmrc'), 'registry=http://evil\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('which is not a tracked file in the repository');
+    });
+
+    it('an untracked lockfile below the root fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/pkg'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/pkg/package-lock.json'), '{}\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('./pkg/package-lock.json is not tracked in git');
+    });
+
+    it('an ignored config in a directory with spaces fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/a b'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/a b/.pnpmfile.cjs'), 'module.exports = {};\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('./a b/.pnpmfile.cjs is not tracked in git');
     });
 
     it('an untracked lockfile fails the verify', async () => {
