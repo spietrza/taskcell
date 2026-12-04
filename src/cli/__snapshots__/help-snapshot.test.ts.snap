@@ -93,6 +93,9 @@ exports[`--help output > doctor help is unchanged 1`] = `
     --needs-info-state <x>                                           (loop-v1, linear) State set when the spec needs information
     --spec-claimed-state <x>                                         (loop-v1, linear) State set while an issue is being specced
     --spec-only                                                      Run only the spec pass (needs loop-v1 and a review --agent-label/--agent-state other than the build trigger)
+    --setup                                                          Only check the install requirements (node, pnpm, git, Docker, sandbox image, and the --source tracker CLI); one line per check
+    --hub-url <https://host>                                         (--setup) Also check a hosted hub: its name resolves, / redirects to /sign-in, and the RPC answers 401 without a session
+    --hub-ip <ip>                                                    (--setup, with --hub-url) The server IP the hub name must resolve to
     --fix                                                            Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check
     --help                                                           Print help for this command"
 `;
@@ -665,6 +668,9 @@ taskcell doctor [options]
     --needs-info-state <x>                                           (loop-v1, linear) State set when the spec needs information
     --spec-claimed-state <x>                                         (loop-v1, linear) State set while an issue is being specced
     --spec-only                                                      Run only the spec pass (needs loop-v1 and a review --agent-label/--agent-state other than the build trigger)
+    --setup                                                          Only check the install requirements (node, pnpm, git, Docker, sandbox image, and the --source tracker CLI); one line per check
+    --hub-url <https://host>                                         (--setup) Also check a hosted hub: its name resolves, / redirects to /sign-in, and the RPC answers 401 without a session
+    --hub-ip <ip>                                                    (--setup, with --hub-url) The server IP the hub name must resolve to
     --fix                                                            Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check
     --help                                                           Print help for this command
 

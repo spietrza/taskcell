@@ -153,7 +153,7 @@ export const COMMANDS = [
     label: { help: 'Required for linear/github/gitlab; optional label filter for project' },
     base: { help: 'Base branch to branch off and target PRs at (default: main)' },
   }),
-  command('doctor', 'Check whether watch can run AFK before any issue is claimed; takes the same flags as watch.', WATCH_SHARED, { ...WATCH_OWN, fix: bool('Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check') }),
+  command('doctor', 'Check whether watch can run AFK before any issue is claimed; takes the same flags as watch.', WATCH_SHARED, { ...WATCH_OWN, setup: bool('Only check the install requirements (node, pnpm, git, Docker, sandbox image, and the --source tracker CLI); one line per check'), 'hub-url': str('<https://host>', '(--setup) Also check a hosted hub: its name resolves, / redirects to /sign-in, and the RPC answers 401 without a session'), 'hub-ip': str('<ip>', '(--setup, with --hub-url) The server IP the hub name must resolve to'), fix: bool('Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check') }),
   command('review-pr', 'Review an existing GitHub PR and post a non-blocking review comment.', [...REVIEW_SHARED, 'github-repo', 'github', 'feedback-authors', 'out'], {
     'github-pr': str('<n>', 'PR number (or pass the PR as a positional)'),
   }, { out: { help: 'Write the review to this local file instead of posting a PR comment' } }, '<PR ref>'),

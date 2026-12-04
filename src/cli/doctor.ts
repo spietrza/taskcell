@@ -8,6 +8,7 @@ import {
 } from '../sandbox/docker.js';
 import { checkCliVersions, formatCliVersions, installedCliVersions } from '../sandbox/cli-versions.js';
 import { readStateFileNoSymlink } from '../core/state-path.js';
+import { doctorSetupCommand, type SetupOptions } from './doctor-setup.js';
 import type { Command } from './args.js';
 import { CliUsageError } from '../core/errors.js';
 import { fallbackProviderNames } from '../agents/registry.js';
@@ -19,6 +20,9 @@ export interface DoctorOptions extends PreflightOptions {
   log?: (line: string) => void;
   /** Version lookup, injectable for tests; honours the TASKCELL_CLI_VERSION_CHECK off switch. */
   cliVersions?: typeof checkCliVersions;
+  /** Hub probes for `--setup`, injectable for tests. */
+  fetch?: SetupOptions['fetch'];
+  lookup?: SetupOptions['lookup'];
 }
 
 /** Codex runs as the implementer, the reviewer or the implementer fallback. */
@@ -56,6 +60,19 @@ async function ruleFilesWarning(repoPath: string): Promise<string | undefined> {
 /** Print AFK-readiness checks and fail before any task can be claimed. */
 export async function doctorCommand(cmd: DoctorCommand, opts: DoctorOptions = {}): Promise<void> {
   const log = opts.log ?? console.log;
+  if (cmd.setup === true) {
+    return doctorSetupCommand(cmd.repoPath, {
+      ...(cmd.hubUrl !== undefined ? { hubUrl: cmd.hubUrl } : {}),
+      ...(cmd.hubIp !== undefined ? { hubIp: cmd.hubIp } : {}),
+      ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
+      ...(opts.lookup !== undefined ? { lookup: opts.lookup } : {}),
+      ...(cmd.source === 'project' ? {} : { source: cmd.source }),
+      ...(opts.nodeVersion !== undefined ? { nodeVersion: opts.nodeVersion } : {}),
+      ...(opts.run !== undefined ? { run: opts.run } : {}),
+      ...(opts.env !== undefined ? { env: opts.env } : {}),
+      log,
+    });
+  }
   let report = await runPreflight(cmd, opts);
   const dockerOpts = {
     cwd: cmd.repoPath,

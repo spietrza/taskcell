@@ -8,7 +8,15 @@ import type { Command } from './args.js';
 export const parseWatchCommand = (ctx: ParseCtx): Command => parseWatchFlags(ctx, 'watch');
 
 /** Parse `doctor`'s flags (the watch flags, minus the stage-only knobs) into its command. */
-export const parseDoctorCommand = (ctx: ParseCtx): Command => parseWatchFlags(ctx, 'doctor');
+export const parseDoctorCommand = (ctx: ParseCtx): Command => {
+  if (ctx.values.setup !== true) return parseWatchFlags(ctx, 'doctor');
+  // --setup checks the machine, not a task source: no label or repo is needed. 'project' (Hub board) checks no tracker CLI.
+  const s = ctx.values.source;
+  const source = s === 'github' || s === 'gitlab' || s === 'linear' ? s : 'project';
+  const hubUrl = typeof ctx.values['hub-url'] === 'string' ? ctx.values['hub-url'] : undefined;
+  const hubIp = typeof ctx.values['hub-ip'] === 'string' ? ctx.values['hub-ip'] : undefined;
+  return { kind: 'doctor', setup: true, source, repoPath: ctx.repoPath, ...(hubUrl !== undefined ? { hubUrl } : {}), ...(hubIp !== undefined ? { hubIp } : {}) };
+};
 
 function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Command {
   const { values, repoPath, proxyMode, runOptions } = ctx;
