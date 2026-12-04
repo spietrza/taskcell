@@ -5,13 +5,13 @@ import { trustedSpecText, isTrustedComment } from '../tasks/comment-trust.js';
 import { taskToVariables } from '../tasks/fetcher.js';
 import { escapePromptTags } from '../context/escape.js';
 import { hasLabel } from '../core/labels.js';
-import { coolPoolEntries } from './agent-session.js';
+import { limitPolicy } from './limit-policy.js';
 import type { AgentSession } from './agent-session.js';
 import { probeTaskDifficulty, decisionProbeConfig } from '../core/decision-probe.js';
 import { applyReviewTier, reviewTierConfig, selectReviewTier, tierReviewModel, withTierReviewModel } from '../core/review-tier.js';
-import { TaskcellError, ProviderLimitError } from '../core/errors.js';
+import { TaskcellError } from '../core/errors.js';
 import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
-import { recordCooldown, entryKey, cooldownUntil } from '../core/model-pool.js';
+import { entryKey } from '../core/model-pool.js';
 import type { StagePick } from './model-pool-routing.js';
 import { decisionDiffScorer } from '../evals/decision-judge.js';
 import { hasSpecTag } from '../tasks/triage.js';
@@ -102,34 +102,7 @@ export function conventionalCommitMessage(title: string, taskId: string, opts: {
   return `${clipped}${suffix}`;
 }
 
-/** Thrown by one attempt when a pool entry hit a limit and another entry or fallback still has quota. */
-export class PoolEntryLimited extends Error {
-  constructor(readonly limit: unknown, readonly keys: readonly string[]) {
-    super(`pool entries out of quota: ${keys.join(', ')}`);
-  }
-}
-
 const pinnedName = (p: string | { name: string } | undefined): string | undefined => (typeof p === 'string' ? p : p?.name);
-
-/** A stage on the rotation's provider hit a limit and its fallback rescued it: cool the run's account until the limit resets, so the next run starts on the next one. A stage on another provider cools nothing. */
-export async function coolRescuedCredential(
-  outcomes: readonly { name: string; primaryLimitResetAt?: string }[],
-  providerOf: (stage: string) => string,
-  rotationProvider: string | undefined,
-  onCooled: ((until: Date) => Promise<void>) | undefined,
-): Promise<void> {
-  if (rotationProvider === undefined) return;
-  for (const o of outcomes) {
-    if (o.primaryLimitResetAt !== undefined && providerOf(o.name) === rotationProvider) await onCooled?.(new Date(o.primaryLimitResetAt)).catch(() => undefined);
-  }
-}
-
-/** Thrown by one attempt when its stored credential hit a provider limit and another account of that provider has quota. */
-export class CredentialLimited extends Error {
-  constructor(readonly limit: unknown, readonly until: Date) {
-    super('credential out of quota');
-  }
-}
 
 /**
  * Per stage that ran: the provider/model actually used and why it was picked (rotation, skip after a
@@ -198,6 +171,19 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     tierPick(plan, stage, agents.agent.name)?.provider
     ?? (REVIEW_TIER.has(stage) ? agents.reviewAgent?.name : pinnedName(plan.flowPools.stages.find((s) => s.name === stage)?.provider))
     ?? agents.agent.name;
+  const limits = limitPolicy({
+    repoPath: deps.repoPath,
+    picks: { stage: (stage) => tierPick(plan, stage, agents.agent.name), implementer: routing.picks.implementer, fallback: routing.picks.fallback },
+    stageProvider,
+    reroute: (out) => {
+      const next = plan.reroute(out);
+      return [next.routing.picks.implementer, next.routing.picks.reviewer, ...Object.values(next.flowPools.picks)];
+    },
+    ...(deps.credentialRotation !== undefined ? { rotation: deps.credentialRotation } : {}),
+    ...(deps.onCredentialCooled !== undefined ? { onCredentialCooled: deps.onCredentialCooled } : {}),
+    exhausted,
+    persistStop: () => persistProviderStop?.() ?? Promise.resolve(),
+  });
   const { notes: skillNotes, record: skillsRecord } = planIssueSkills(plan, {
     agent: agents.agent.name,
     ...(agents.reviewAgent !== undefined ? { reviewAgent: agents.reviewAgent.name } : {}),
@@ -856,39 +842,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     onEvent({ type: 'run-end', prUrl: pr.prUrl });
     return { task, prUrl: pr.prUrl, ...(verificationFailed ? { verificationFailed: true } : {}), ...(!implementerDone ? { implementerIncomplete: true } : {}) };
   } catch (error) {
-    if (isStructuredProviderLimit(error)) {
-      // The provider's accounts are exhausted before its pool entry moves on: while another account has quota, the
-      // limited one is cooled by the caller and the run restarts on it. A local usage cap is per provider: rotating cannot help.
-      const rotation = deps.credentialRotation;
-      if (rotation !== undefined && error instanceof ProviderLimitError && stageProvider(activeStage) === rotation.provider && await rotation.hasNext()) {
-        await persistProviderStop?.().catch(() => undefined);
-        throw new CredentialLimited(error, cooldownUntil(error.message));
-      }
-      // A pooled stage cools down the entry that hit the limit (and the implementer's fallback: a limit
-      // only escapes the stage once its fallback is out too), so new runs skip it until the named reset
-      // or the default hour. Then this task moves on to the next entry, then the fallback chain.
-      const pick = tierPick(plan, activeStage, agents.agent.name);
-      if (pick !== undefined) {
-        const out = [pick, ...(pick === routing.picks.implementer && routing.picks.fallback !== undefined ? [routing.picks.fallback] : [])];
-        for (const key of await coolPoolEntries(deps.repoPath, out, error)) exhausted.add(key);
-        // Re-route with those entries out: a tier still landing on an exhausted entry means every entry and fallback is out.
-        const next = plan.reroute(exhausted);
-        const stuck = [next.routing.picks.implementer, next.routing.picks.reviewer, ...Object.values(next.flowPools.picks)].some((p) => p !== undefined && exhausted.has(entryKey(p)));
-        if (!stuck) throw new PoolEntryLimited(error, out.map(entryKey));
-      }
-      // Best effort: a failed write must not replace the limit error the caller parks the task on.
-      await persistProviderStop?.().catch(() => undefined);
-    }
+    // Throws CredentialLimited or PoolEntryLimited when another credential or pool entry can take over; else the original error.
+    await limits.onRunError(error, activeStage);
     await stepSummary('error', { error: String(error) });
     throw error;
   } finally {
-    // A stage whose own provider hit a limit and was rescued by its fallback: cool that stage's pool entry
-    // until the limit resets, so new runs skip it. An outage, or a healthy stage, cools nothing.
-    for (const o of outcomes) {
-      const pick = o.primaryLimitResetAt !== undefined ? tierPick(plan, o.name, agents.agent.name) : undefined;
-      if (pick !== undefined) await recordCooldown(deps.repoPath, pick, new Date(o.primaryLimitResetAt!)).catch(() => undefined);
-    }
-    await coolRescuedCredential(outcomes, stageProvider, deps.credentialRotation?.provider, deps.onCredentialCooled);
+    await limits.afterRun(outcomes);
     await refreshRetrospectiveMemory(deps.repoPath).catch((err: unknown) => {
       console.error('retrospective memory refresh failed (non-fatal):', err);
     });

@@ -70,10 +70,11 @@ import { runStages, STAGE } from '../pipeline/pipeline.js';
 import { droppedCiPathsNote, droppedRulePathsNote, pushToExistingBranch, ruleFilesFallbackNote } from '../pipeline/remote-branch.js';
 import { defaultGhRunner, githubDefaultBranch, GitHubTaskFetcher } from '../tasks/github.js';
 import { modelFromLabels } from './source-adapter.js';
-import { planRevision, planRevisionPipeline, skipSmallReviseSimplify } from './run-plan.js';
-import { readCooldowns, recordCooldown } from '../core/model-pool.js';
-import { openAgentSession, coolPoolEntries } from './agent-session.js';
-import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
+import { planRevision, planRevisionPipeline, REVIEW_TIER, skipSmallReviseSimplify } from './run-plan.js';
+import { readCooldowns } from '../core/model-pool.js';
+import { openAgentSession } from './agent-session.js';
+import type { CredentialDeps } from './agent-session.js';
+import { limitPolicy, withLimitRetries } from './limit-policy.js';
 import { GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import { WorktreeManager } from '../worktree/manager.js';
 import { TaskcellError } from '../core/errors.js';
@@ -82,7 +83,6 @@ import type { PullRequestForReview } from './pr-review.js';
 import type { CommandRunner } from '../pipeline/remote-branch.js';
 import type { SandboxWiring } from '../sandbox/sandbox-context.js';
 import type { AgentAuth } from '../agents/auth.js';
-import type { ProviderChoice } from '../agents/registry.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import type { AgentProvider } from '../agents/provider.js';
 
@@ -93,7 +93,7 @@ const DEFAULT_MAX_ROUNDS = 2;
 /** Cap on implement-session resumes triggered by a red verification in the revise pass — one bounded repair. */
 const MAX_VERIFY_REPAIRS = 1;
 
-export interface ReviseGithubPrDeps extends ProviderChoice {
+export interface ReviseGithubPrDeps extends CredentialDeps {
   feedbackAuthors?: string[];
   auth?: AgentAuth;
   repoPath: string;
@@ -437,7 +437,12 @@ export async function runRevisePullRequest(prRef: string, deps: ReviseGithubPrDe
 }
 
 /** The revision round itself, for a PR or an MR: every forge-specific step goes through `forge`. */
-export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDeps): Promise<ReviseGithubPrResult> {
+export async function runReviseChange(forge: ReviseForge, configuredDeps: ReviseGithubPrDeps): Promise<ReviseGithubPrResult> {
+  // Several tokens: a plan limit on one continues the round on the next (as an issue run does) instead of parking the PR.
+  return withLimitRetries(forge.id, configuredDeps, (d) => runReviseRound(forge, d, new Set<string>()));
+}
+
+async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exhausted: Set<string>): Promise<ReviseGithubPrResult> {
   const log = deps.log ?? console.log;
   const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS;
 
@@ -575,6 +580,16 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
     const writer = beginRun(deps.repoPath, taskId, undefined, { secretEnvVars: session.credentials.keyEnvNames });
     const revisionStageMeta: { flow: string; provider: string; lessonIds?: string[]; skillIds?: string[] } = { flow: 'revise', provider: agents.agent.name, lessonIds: [] };
     let outcomes: StageOutcome[] = [];
+    // The stage that was running when the round failed: a limit on it names the pool entry and provider to cool or rotate.
+    let activeStage: string = STAGE.IMPLEMENTER;
+    const limits = limitPolicy({
+      repoPath: deps.repoPath,
+      picks: { stage: (stage) => (stage === STAGE.REVIEWER ? poolPicks.reviewer : poolPicks.implementer), implementer: poolPicks.implementer, fallback: poolPicks.fallback },
+      stageProvider: (stage) => (REVIEW_TIER.has(stage) ? agents.reviewAgent?.name : undefined) ?? agents.agent.name,
+      ...(deps.credentialRotation !== undefined ? { rotation: deps.credentialRotation } : {}),
+      ...(deps.onCredentialCooled !== undefined ? { onCredentialCooled: deps.onCredentialCooled } : {}),
+      exhausted,
+    });
     // For paths where the secret scan never ran: keep the cost trace, keep the diff off disk.
     const writeStagesWithoutDiff = (): Promise<void> => writer.writeStages(outcomes, { ...revisionStageMeta, omitDiff: 'not-scanned' });
     // One block per revision in the Actions job's Summary tab (no GITHUB_STEP_SUMMARY ⇒ no-op).
@@ -754,8 +769,10 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;
         outcomes = await runStages(ctx, pipeline, {
           agent: agents.agent,
+          onEvent: (event) => { if (event.type === 'stage-start') activeStage = event.name; },
           variables,
           skipStage: skipSmallReviseSimplify,
+          ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
           // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
           gateBeforeReview: async (outs) => {
             if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
@@ -1092,10 +1109,9 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       };
     } catch (error) {
       await stepSummary('error', { error: String(error) });
-      // A limit no fallback rescued cools the entry (and its fallback) so the next round and other runs skip it.
-      if (isStructuredProviderLimit(error) && poolPicks.implementer !== undefined) {
-        await coolPoolEntries(deps.repoPath, [poolPicks.implementer, ...(poolPicks.fallback !== undefined ? [poolPicks.fallback] : [])], error);
-      }
+      // A limit no fallback rescued cools the entry (and its fallback) so the next round and other runs skip it;
+      // with another token to rotate to it throws CredentialLimited and the round restarts on it.
+      await limits.onRunError(error, activeStage);
       // A rate or session limit (or the usage cap) that no fallback rescued ends the round with the PR still carrying
       // `taskcell:revising` and nothing said on it, so the work sits until someone notices (#615,
       // #656). Mark it `vanguard:rate-limited` with a notice carrying the parsed reset time (posted
@@ -1115,12 +1131,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       }
       throw error;
     } finally {
-      // A stage whose own provider hit a limit and was rescued by its fallback: cool its pool entry until
-      // the limit resets, so new runs skip it. An outage, or a healthy stage, cools nothing.
-      for (const o of outcomes) {
-        const pick = o.primaryLimitResetAt !== undefined ? (o.name === STAGE.REVIEWER ? poolPicks.reviewer : poolPicks.implementer) : undefined;
-        if (pick !== undefined) await recordCooldown(deps.repoPath, pick, new Date(o.primaryLimitResetAt!)).catch(() => undefined);
-      }
+      await limits.afterRun(outcomes);
     }
   } finally {
     await session.close();

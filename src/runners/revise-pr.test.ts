@@ -10,7 +10,7 @@ import { conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import * as registry from '../agents/registry.js';
 import { selectAgents } from '../agents/registry.js';
-import { AgentError } from '../core/errors.js';
+import { AgentError, ProviderLimitError } from '../core/errors.js';
 import { gateConfigChangedBlock } from '../context/gate-config.js';
 import { prBodyGapWarningBlock } from '../pipeline/conformance-gate.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -261,6 +261,12 @@ function makeFeedbackJsonWithNonThreadItems(): string {
     },
   });
 }
+
+vi.mock('./agent-session.js', async (orig) => {
+  const real = await orig<typeof import('./agent-session.js')>();
+  return { ...real, openAgentSession: async (opts: Parameters<typeof real.openAgentSession>[0]) => { sessionTokens.push((opts.auth as { token?: string } | undefined)?.token); return real.openAgentSession(opts); } };
+});
+const sessionTokens = vi.hoisted(() => [] as (string | undefined)[]);
 
 describe('a repo that has only vanguard:* labels', () => {
   it('goes through a review claim, mark-reviewed and a revise round without creating or naming a taskcell: label', async () => {
@@ -2118,6 +2124,44 @@ it('T11: a rate-limited provider with no fallback says so on the PR and drops th
   const editCall = gh.mock.calls.map(([args]) => args).find((args) => args[0] === 'pr' && args[1] === 'edit');
   expect(editCall?.join(' ')).toContain('--remove-label taskcell:revising');
   expect(editCall?.join(' ')).not.toContain('needs-human-review');
+});
+
+it('a plan limit on token 1 continues the revise round on token 2 instead of parking the PR as rate-limited', async () => {
+  const gh = vi.fn(async (args: string[]) => {
+    if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'taskcell:revising' }] });
+    if (args[0] === 'pr' && args[1] === 'diff') return '';
+    if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+    if (args[0] === 'pr' && args[1] === 'review') return '';
+    if (args[0] === 'pr' && args[1] === 'edit') return '';
+    throw new Error('Unexpected mutation: ' + args.join(' '));
+  });
+  sessionTokens.length = 0;
+  let calls = 0;
+  const agent: AgentProvider = {
+    name: 'claude',
+    async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      calls += 1;
+      if (calls === 1) throw new ProviderLimitError('claude exited 1: You have hit your limit, resets in 1 hour');
+      throw new AgentError('token 2 got this far');
+    },
+  };
+  await expect(
+    runRevisePullRequest('7', {
+      repoPath: repo,
+      repoSlug: 'o/r',
+      gh,
+      _sandbox: makeSandbox(),
+      _agent: agent,
+      _worktrees: new WorktreeManager(repo),
+      _baseBranch: 'feature-branch',
+      provider: 'claude',
+      auth: { mode: 'subscription', token: 'a', tokens: ['a', 'b'] },
+    }),
+  ).rejects.toThrow(/token 2 got this far/);
+  expect(calls).toBe(2);
+  expect(sessionTokens).toEqual(['a', 'b']);
+  // The first token's limit never reached the PR: no rate-limited hold, no notice.
+  expect(gh.mock.calls.some(([args]) => args[0] === 'pr' && args[1] === 'review' && args.includes('--comment'))).toBe(false);
 });
 
 it('a non-AgentError carrying GitHub\'s "API rate limit exceeded" posts no 429 notice', async () => {
