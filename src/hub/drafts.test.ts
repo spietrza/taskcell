@@ -157,4 +157,11 @@ describe('draft asset caps', () => {
     }
     await expect(writeAsset(repo, 'draft-a-b', 'more.png', new Uint8Array(1))).rejects.toThrow(/per-draft/);
   });
+
+  it('concurrent writes cannot all pass the per-draft cap', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vanguard-drafts-cap-'));
+    const n = MAX_DRAFT_ASSETS_BYTES / MAX_ASSET_BYTES + 2;
+    const results = await Promise.allSettled(Array.from({ length: n }, (_, i) => writeAsset(repo, 'draft-a-b', `${i}.png`, new Uint8Array(MAX_ASSET_BYTES))));
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(MAX_DRAFT_ASSETS_BYTES / MAX_ASSET_BYTES);
+  });
 });

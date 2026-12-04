@@ -338,10 +338,12 @@ async function handleRequest(
   if (pathname === '/events') {
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET');
     // Cookies ignore the port, so a page on another loopback port is same-site: the cookie only counts
-    // for a same-origin request (browsers send Sec-Fetch-Site, and Origin on cross-origin fetches).
+    // for a request that positively proves same-origin (Sec-Fetch-Site, or else a matching Origin);
+    // with neither signal it is refused, and any Origin present must match the host.
     const site = singleHeader(req.headers['sec-fetch-site']);
     const origin = singleHeader(req.headers.origin);
-    const sameOrigin = (site === undefined || site === 'same-origin') && (origin === undefined || origin.replace(/^[a-z]+:\/\//i, '') === singleHeader(req.headers.host));
+    const originOk = origin !== undefined && origin.replace(/^[a-z]+:\/\//i, '') === singleHeader(req.headers.host);
+    const sameOrigin = origin === undefined ? site === 'same-origin' : originOk && (site === undefined || site === 'same-origin');
     const cookieOk = sameOrigin && eventsCookieOk(singleHeader(req.headers.cookie), auth);
     const user = cookieOk ? undefined : await resolveUser();
     if (!cookieOk && user === undefined) return unauthorized();

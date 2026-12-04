@@ -1,6 +1,7 @@
 // Run-builder drafts: saved under the project's `.taskcell/` and validated on read.
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { keyedLock } from '../core/keyed-lock.js';
 import { BadRequestError } from '../sidecar/sidecar.js';
 import { stateDir } from '../core/state-path.js';
 
@@ -151,6 +152,7 @@ function safeAssetName(name: string): void {
 /** Per-asset and per-draft caps on pasted images, so one RPC cannot fill the disk. */
 export const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 export const MAX_DRAFT_ASSETS_BYTES = 32 * 1024 * 1024;
+const assetLock = keyedLock();
 
 /** Persist an image attachment under the draft's assets dir and return its ABSOLUTE path — the
  * value the renderer hands to `__complete` as the image content block's source. Symlink-safe like
@@ -176,17 +178,21 @@ export async function writeAsset(repoPath: string, id: string, name: string, byt
   await mkdir(dir, { recursive: true });
   const file = join(dir, name);
   await assertLeafNotSymlink(file);
-  // Total of the other assets (an overwrite replaces its own file's bytes).
-  let others = 0;
-  for (const entry of await readdir(dir)) {
-    if (entry === name) continue;
-    others += (await lstat(join(dir, entry)).catch(() => undefined))?.size ?? 0;
-  }
-  if (others + bytes.byteLength > MAX_DRAFT_ASSETS_BYTES) {
-    throw new BadRequestError(`draft assets too large: would exceed the ${MAX_DRAFT_ASSETS_BYTES}-byte per-draft limit`);
-  }
-  await writeFile(file, bytes);
-  return file;
+  // Check-then-write runs under a per-draft lock, so concurrent writes can't all pass the cap
+  // against the same prior total.
+  return assetLock(resolve(dir), async () => {
+    // Total of the other assets (an overwrite replaces its own file's bytes).
+    let others = 0;
+    for (const entry of await readdir(dir)) {
+      if (entry === name) continue;
+      others += (await lstat(join(dir, entry)).catch(() => undefined))?.size ?? 0;
+    }
+    if (others + bytes.byteLength > MAX_DRAFT_ASSETS_BYTES) {
+      throw new BadRequestError(`draft assets too large: would exceed the ${MAX_DRAFT_ASSETS_BYTES}-byte per-draft limit`);
+    }
+    await writeFile(file, bytes);
+    return file;
+  });
 }
 
 /** Remove a draft's pasted-image assets dir, keeping the draft JSON. Called when a draft is FILED
