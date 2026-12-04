@@ -8,6 +8,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BadRequestError } from '../sidecar/sidecar.js';
+import { accountWriteErrors, SUBSCRIPTION_TERMS_WARNING } from '../wire.js';
 import type { AccountType, CredentialAccountView, CredentialRotation, RunCredential } from '../wire.js';
 import type { CustomProviderEntry } from '../agents/custom.js';
 import { chainEntryFundable, isLoneEntryRefused, namesOf as chainKeyNames } from './run-funding.js';
@@ -137,8 +138,6 @@ export type Scope = 'instance' | `user:${string}`;
 export const ACCOUNT_TYPES = ['subscription', 'api-key', 'auth-token'] as const satisfies readonly AccountType[];
 export const ACCOUNT_PROVIDERS = ['claude'] as const;
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
-/** Per provider, per scope (the instance scope is hub-wide; each signed-in user has their own). Disabled accounts count. */
-export const MAX_ACCOUNTS_PER_PROVIDER = 20;
 export const ACCOUNT_ENV: Record<AccountType, string> = {
   subscription: 'CLAUDE_CODE_OAUTH_TOKEN',
   'api-key': 'ANTHROPIC_API_KEY',
@@ -195,8 +194,6 @@ const emptySecrets = (): Secrets => ({ v: 2, env: {}, accounts: {} });
 
 const TERMS_ACK_REQUIRED =
   "enabling a second subscription token needs acknowledgeTerms: Anthropic's Claude Code terms say plan limits \"assume ordinary, individual usage\", so rotating several subscription accounts may breach them (API keys are fine)";
-export const TERMS_WARNING =
-  "More than one subscription token is enabled. Anthropic's Claude Code terms say plan limits \"assume ordinary, individual usage\"; rotating several subscription accounts to get past limits may breach the Consumer Terms. API keys are allowed.";
 
 export interface AccountInput {
   id?: string;
@@ -215,22 +212,13 @@ const isEnabledSubscription = (a: StoredAccount | undefined): boolean => a !== u
 
 /** The value-free status warning for a scope (instance or user) while more than one subscription token is enabled in it. */
 export const termsWarningFor = (accounts: readonly StoredAccount[]): string | undefined =>
-  accounts.filter(isEnabledSubscription).length > 1 ? TERMS_WARNING : undefined;
+  accounts.filter(isEnabledSubscription).length > 1 ? SUBSCRIPTION_TERMS_WARNING : undefined;
 
 /** One validation for every account write: cap, unique name, and the subscription-token terms rule (the same in every scope). `next` is the account as it will be stored. */
 function assertAccountAllowed(list: readonly StoredAccount[], prior: StoredAccount | undefined, next: StoredAccount, acknowledgeTerms: boolean): void {
-  const name = next.name;
-  if (name.length < 1 || name.length > 64 || [...name].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
-    throw new CredentialStoreError('name must be 1-64 characters with no control characters');
-  }
-  const others = list.filter((a) => a.id !== next.id && a.provider === next.provider);
-  if (others.some((a) => a.name.toLowerCase() === name.toLowerCase())) throw new CredentialStoreError('another credential already has that name');
-  if (prior === undefined && others.length >= MAX_ACCOUNTS_PER_PROVIDER) {
-    throw new CredentialStoreError(`at most ${MAX_ACCOUNTS_PER_PROVIDER} ${next.provider} credentials can be stored`);
-  }
-  if (isEnabledSubscription(next) && !isEnabledSubscription(prior) && others.some(isEnabledSubscription) && !acknowledgeTerms) {
-    throw new CredentialStoreError(TERMS_ACK_REQUIRED);
-  }
+  const errors = accountWriteErrors(list, prior, next);
+  const message = errors.name ?? errors.cap ?? (errors.needsTermsAck && !acknowledgeTerms ? TERMS_ACK_REQUIRED : undefined);
+  if (message !== undefined) throw new CredentialStoreError(message);
 }
 
 /** No usable `TASKCELL_HUB_SECRET` but `credentials.keyed` is present: `credentials.key` is neither read nor written. */
