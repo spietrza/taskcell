@@ -151,15 +151,32 @@ function lastLines(text: string, n: number): string {
   return text.trimEnd().split('\n').slice(-n).join('\n');
 }
 
+/** Lockfiles and installer configs the clean install reads, checked at any depth. */
+const INSTALL_FILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', '.npmrc', '.pnpmfile.cjs', '.yarnrc', '.yarnrc.yml'];
+
+/** A `find` test matching any of `names`. */
+function findNames(names: readonly string[]): string {
+  return `\\( ${names.map((n) => `-name ${n}`).join(' -o ')} \\)`;
+}
+
 /**
- * Exits 1 on any argument path git does not track, or a symlink whose resolved target is not a tracked file inside the
- * repository (npm/pnpm/yarn would read untracked content through it). Run as `find … -exec sh -c '…' sh {} +`, so every
- * path (spaces, newlines) arrives as one argument; it must not contain a single quote.
+ * Every lockfile, installer config and file under `.yarn` (other than yarn's own cache and state), at any depth outside
+ * `node_modules`, that git does not track (untracked or ignored): one `git ls-files` pass with NUL-separated output.
+ */
+const UNTRACKED_INSTALL_FILES = [
+  'git ls-files -z --others --',
+  ...[...INSTALL_FILES, '.yarn/**'].map((f) => `':(glob)**/${f}'`),
+  ...['node_modules/**', '.yarn/cache/**', '.yarn/unplugged/**', '.yarn/install-state.gz', '.yarn/build-state.yml'].map((f) => `':(exclude,glob)**/${f}'`),
+].join(' ');
+
+/**
+ * Exits 1 on a symlink argument whose resolved target is not a tracked file inside the repository (npm/pnpm/yarn
+ * would read untracked content through it). Run as `find … -exec sh -c '…' sh {} +`, so every path (spaces, newlines)
+ * arrives as one argument; it must not contain a single quote.
  */
 const TRUSTED_FILES_CHECK = [
   'root=$(pwd -P);',
   'for f; do',
-  'if [ -n "$(git --literal-pathspecs ls-files --others -- "$f" 2>/dev/null)" ]; then echo "verify: $f is not tracked in git (ignored or untracked), so it is not trusted; commit it or delete it" >&2; exit 1; fi;',
   'if [ -L "$f" ]; then t=$(readlink -f -- "$f"); r=${t#"$root"/};',
   'if [ "$r" = "$t" ] || ! git --literal-pathspecs ls-files --error-unmatch -- "$r" >/dev/null 2>&1; then echo "verify: $f links to $t, which is not a tracked file in the repository, so it is not trusted" >&2; exit 1; fi; fi;',
   'done',
@@ -184,11 +201,10 @@ const FIND_PRUNE = 'find . \\( -name .git -o -name node_modules \\) -prune -o';
  * the package store, caches and `$HOME` are a fresh gate-only directory the agent never wrote (set up by `shellArgv` for every gate exec).
  */
 export const CLEAN_INSTALL_SCRIPT = [
-  // Lockfiles and installer configs at any depth: the verify command may install from a nested directory.
-  `${FIND_PRUNE} \\( -name pnpm-lock.yaml -o -name package-lock.json -o -name yarn.lock -o -name .npmrc -o -name .pnpmfile.cjs -o -name .yarnrc -o -name .yarnrc.yml \\) -exec sh -c '${TRUSTED_FILES_CHECK}' sh {} + || exit 1;`,
-  // Any other untracked file under .yarn (a yarnPath release, a plugin) is code the install would run; only yarn's own state is allowed.
-  `u=$(git ls-files --others -- .yarn 2>/dev/null | grep -vE '^\\.yarn/(cache/|unplugged/|install-state\\.gz$|build-state\\.yml$)'); if [ -n "$u" ]; then echo "verify: untracked file under .yarn is not trusted: $u" >&2; exit 1; fi;`,
-  `${FIND_PRUNE} \\( -name .yarnrc -o -name .yarnrc.yml \\) -exec sh -c '${YARN_PATH_CHECK}' sh {} + || exit 1;`,
+  // Lockfiles, installer configs and code under .yarn (a yarnPath release, a plugin) at any depth: the verify command may install from a nested directory.
+  `u=$(${UNTRACKED_INSTALL_FILES} 2>/dev/null | tr '\\0' '\\n'); if [ -n "$u" ]; then printf 'verify: not tracked in git (ignored or untracked), so not trusted; commit or delete:\\n%s\\n' "$u" >&2; exit 1; fi;`,
+  `${FIND_PRUNE} ${findNames(INSTALL_FILES)} -exec sh -c '${TRUSTED_FILES_CHECK}' sh {} + || exit 1;`,
+  `${FIND_PRUNE} ${findNames(['.yarnrc', '.yarnrc.yml'])} -exec sh -c '${YARN_PATH_CHECK}' sh {} + || exit 1;`,
   'if [ -f pnpm-lock.yaml ]; then pm="pnpm install --frozen-lockfile";',
   'elif [ -f package-lock.json ]; then pm="npm ci";',
   `elif [ -f yarn.lock ]; then if grep -q '^__metadata:' yarn.lock; then pm="yarn install --immutable"; else pm="yarn install --frozen-lockfile"; fi;`,

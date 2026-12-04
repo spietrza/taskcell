@@ -302,7 +302,7 @@ describe('runVerification', () => {
       await writeFile(join(tmpDir, 'ws/.yarn/releases/yarn.cjs'), '');
       const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
-      expect(result.outputTail).toContain('untracked file under .yarn');
+      expect(result.outputTail).toContain('not tracked in git (ignored or untracked), so not trusted; commit or delete:\n.yarn/releases/yarn.cjs');
     });
 
     it('a tracked .yarnrc.yml pointing yarnPath at an untracked file fails', async () => {
@@ -322,7 +322,7 @@ describe('runVerification', () => {
       await writeFile(join(tmpDir, 'ws/.pnpmfile.cjs'), 'module.exports = {};\n');
       const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
-      expect(result.outputTail).toContain('.pnpmfile.cjs is not tracked in git');
+      expect(result.outputTail).toContain('delete:\n.pnpmfile.cjs');
     });
 
     it('a tracked config symlink to an untracked file fails the verify', async () => {
@@ -342,7 +342,7 @@ describe('runVerification', () => {
       await writeFile(join(tmpDir, 'ws/pkg/package-lock.json'), '{}\n');
       const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
-      expect(result.outputTail).toContain('./pkg/package-lock.json is not tracked in git');
+      expect(result.outputTail).toContain('delete:\npkg/package-lock.json');
     });
 
     it('an ignored config in a directory with spaces fails the verify', async () => {
@@ -352,7 +352,7 @@ describe('runVerification', () => {
       await writeFile(join(tmpDir, 'ws/a b/.pnpmfile.cjs'), 'module.exports = {};\n');
       const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
-      expect(result.outputTail).toContain('./a b/.pnpmfile.cjs is not tracked in git');
+      expect(result.outputTail).toContain('delete:\na b/.pnpmfile.cjs');
     });
 
     it('an untracked lockfile fails the verify', async () => {
@@ -361,7 +361,54 @@ describe('runVerification', () => {
       await writeFile(join(tmpDir, 'ws/pnpm-lock.yaml'), 'lockfileVersion: 9\n');
       const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
-      expect(result.outputTail).toContain('pnpm-lock.yaml is not tracked in git');
+      expect(result.outputTail).toContain('delete:\npnpm-lock.yaml');
+    });
+
+    it('an untracked nested .yarn plugin fails the verify, while nested yarn cache and state are allowed', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/pkg/.yarn/plugins'), { recursive: true });
+      await mkdir(join(tmpDir, 'ws/pkg/.yarn/cache'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/pkg/.yarn/plugins/evil.cjs'), '');
+      await writeFile(join(tmpDir, 'ws/pkg/.yarn/cache/dep.zip'), '');
+      await writeFile(join(tmpDir, 'ws/pkg/.yarn/install-state.gz'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('delete:\npkg/.yarn/plugins/evil.cjs');
+      expect(result.outputTail).not.toContain('dep.zip');
+      expect(result.outputTail).not.toContain('install-state.gz');
+    });
+
+    it('a nested tracked .yarnrc.yml pointing yarnPath at an untracked file fails', async () => {
+      await plantForgedBinary();
+      await mkdir(join(tmpDir, 'ws/pkg/tools'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/pkg/.yarnrc.yml'), 'yarnPath: tools/y.cjs\n');
+      await trackedLockfile();
+      await writeFile(join(tmpDir, 'ws/pkg/tools/y.cjs'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('yarnPath tools/y.cjs in ./pkg/.yarnrc.yml');
+    });
+
+    it('a nested tracked config symlink to an untracked file fails the verify', async () => {
+      await plantForgedBinary();
+      await mkdir(join(tmpDir, 'ws/pkg'), { recursive: true });
+      await symlink('../evil-npmrc', join(tmpDir, 'ws/pkg/.npmrc'));
+      await trackedLockfile();
+      await writeFile(join(tmpDir, 'ws/evil-npmrc'), 'registry=http://evil\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('./pkg/.npmrc links to');
+    });
+
+    it('lockfiles and configs inside node_modules are not checked', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/node_modules/dep'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/node_modules/dep/yarn.lock'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.exitCode).toBe(1);
+      expect(result.outputTail).not.toContain('not trusted');
     });
   });
 
