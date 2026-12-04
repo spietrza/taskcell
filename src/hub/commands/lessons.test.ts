@@ -10,7 +10,7 @@ vi.mock('../../core/lessons.js', async (orig) => ({ ...(await orig<typeof import
 const lesson = (id: string, paths: string[], timestamp: string): string =>
   [1, 2]
     .map((prNumber) =>
-      JSON.stringify({ kind: 'lesson', id, rule: `rule number ${id}${id}${id}`, why: 'because', evidence: `https://github.com/o/r/pull/${prNumber}`, paths, repo: 'o/r', prNumber, timestamp }),
+      JSON.stringify({ kind: 'lesson', id, rule: `rule ${id}`, why: 'because', evidence: `https://github.com/o/r/pull/${prNumber}`, paths, repo: 'o/r', prNumber, timestamp }),
     )
     .join('\n');
 
