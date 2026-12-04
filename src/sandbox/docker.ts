@@ -217,13 +217,24 @@ export function pnpmStoreVolumeName(repoKey: string): string {
 }
 
 /**
+ * Gate-only `$HOME`, pnpm store, npm cache and yarn caches, fresh per gate exec and removed when it exits, so neither
+ * the clean install nor an install inside the verify command reads a package store the agent wrote (#1196).
+ */
+const GATE_STORE_ENV = [
+  'g=$(mktemp -d) || exit 1;',
+  'trap \'rc=$?; rm -rf "$g"; exit $rc\' EXIT;',
+  'export HOME="$g/home" npm_config_cache="$g/npm" npm_config_store_dir="$g/pnpm" YARN_CACHE_FOLDER="$g/yarn" YARN_ENABLE_GLOBAL_CACHE=true YARN_GLOBAL_FOLDER="$g/yarn-berry";',
+  'mkdir -p "$HOME";',
+].join(' ');
+
+/**
  * `sh` argv for one sandbox command. The login shell (default) keeps PATH setup for agent CLIs and custom
  * images. `loginShell: false` (verify) sources only the root-owned /etc/profile, never the agent-owned
  * $HOME/.profile, and points npm/pnpm/git user config away from agent-owned HOME dotfiles, so a planted file
  * cannot turn a failing verify into a PASS (#1180). Its callers also skip `wrap`: the secrets file is agent-writable.
  */
 export function shellArgv(command: string, loginShell = true): string[] {
-  return loginShell ? ['sh', '-lc', command] : ['sh', '-c', `[ -r /etc/profile ] && . /etc/profile; export NPM_CONFIG_USERCONFIG=/dev/null GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/nonexistent; ${command}`];
+  return loginShell ? ['sh', '-lc', command] : ['sh', '-c', `[ -r /etc/profile ] && . /etc/profile; export NPM_CONFIG_USERCONFIG=/dev/null GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/nonexistent; ${GATE_STORE_ENV} ${command}`];
 }
 
 /** Runs an isolated command environment as a detached Docker container. */
