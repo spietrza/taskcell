@@ -108,6 +108,8 @@ export function LineEditor({ project }: { project: string }) {
     ...(['concurrency', 'usageCapPct'] as const).filter((k) => appConfigRangeErrors(cfg)[k] !== undefined),
   ];
 
+  const flowNote = cfg.flow ? `Custom flow "${cfg.flow}" overrides this: it runs its own stages and models.` : undefined;
+
   const editor: ReactNode = (() => {
     switch (station) {
       case 'card':
@@ -124,7 +126,19 @@ export function LineEditor({ project }: { project: string }) {
       case 'spec':
         return (
           <>
-            <FactRow label="Tech-spec model" value="set by the CLI flag --spec-model" note="The hub has no setting for it. The flow's own planner stage is separate: its model is set under Custom flows." />
+            <Cell>
+              <Field label="Plan first" hint="— run a planner stage before implement (--plan)" help={flowNote ?? 'Default: off, the standard flow implements first.'}>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={cfg.plan === true} disabled={Boolean(cfg.flow)} onChange={(e) => set('plan', e.target.checked ? true : undefined)} />
+                  Plan before implementing
+                </label>
+              </Field>
+            </Cell>
+            <Cell>
+              <Field label="Tech-spec model" hint="— the model of the tech-spec stage (--spec-model, `taskcell watch` only)" help="Default when empty: haiku on Claude, or the provider's own model. Applies to the watch command the Fleet starts; a hub-started run has no tech-spec stage.">
+                <Input value={cfg.specModel ?? ''} onChange={(e) => set('specModel', e.target.value || undefined)} className="w-full font-mono text-xs" placeholder="haiku" />
+              </Field>
+            </Cell>
             <FactRow label="Runs with flow" value={cfg.flow || 'Standard (no custom flow)'} note="Pick the flow under Custom flows." />
           </>
         );
@@ -157,8 +171,16 @@ export function LineEditor({ project }: { project: string }) {
                 <Input value={cfg.verifyCmd ?? ''} onChange={(e) => set('verifyCmd', e.target.value || undefined)} className="w-full font-mono text-xs" placeholder="pnpm typecheck && pnpm test" />
               </Field>
             </Cell>
-            <FactRow label="Repairs on a red gate" value="2 rounds, set by --max-repair-iterations" note="The hub has no setting for it yet." />
-            <FactRow label="Second repair runs on" value="set by the CLI flag --escalate-model" note="Unset: it stays on the implementer model. An implementer whose model a flow sets is never escalated." />
+            <Cell>
+              <Field label="Repair rounds" hint="— how many times a red gate sends the work back (--max-repair-iterations)" error={rangeErrors.maxRepairIterations} help="Default when empty: 2.">
+                <Input type="number" min={1} step={1} value={cfg.maxRepairIterations ?? ''} onChange={(e) => set('maxRepairIterations', e.target.value ? Number(e.target.value) : undefined)} className="w-full" placeholder="2" />
+              </Field>
+            </Cell>
+            <Cell>
+              <Field label="Escalate model" hint="— the model for the 2nd and later repairs (--escalate-model)" error={rangeErrors.escalateModel} help={cfg.flow ? `Flow "${cfg.flow}" is set: an implementer whose model the flow sets is never escalated.` : 'Default when empty: it stays on the implementer model.'}>
+                <Input value={cfg.escalateModel ?? ''} onChange={(e) => set('escalateModel', e.target.value || undefined)} className="w-full font-mono text-xs" placeholder="implementer model" />
+              </Field>
+            </Cell>
             <FactRow label="Secret scan" value="always on · host side" note="A hit pushes nothing. Can't be turned off." locked />
             <FactRow label="CI config edits" value="dropped" note="Changes under the CI config paths never leave the cell. Can't be turned off." locked />
           </>

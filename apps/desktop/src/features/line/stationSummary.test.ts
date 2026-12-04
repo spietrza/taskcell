@@ -18,6 +18,7 @@ describe('stationSummary', () => {
     expect(stationSummary('spec', { flow: 'plan' })).toEqual(['flow plan']);
     expect(stationSummary('cell', { provider: 'codex', budgetUsd: 4 }).slice(0, 2)).toEqual(['engine codex', 'budget $4']);
     expect(stationSummary('gates', { verifyCmd: 'pnpm verify' })[0]).toBe('pnpm verify');
+    expect(stationSummary('spec', { plan: true })).toEqual(['plans first']);
     expect(stationSummary('review', { reviewProvider: 'codex' })).toEqual(['engine codex']);
     expect(stationSummary('pr', { baseBranch: 'dev' })).toEqual(['target dev']);
     expect(STATIONS.every((s) => stationSummary(s, {}).length > 0)).toBe(true);

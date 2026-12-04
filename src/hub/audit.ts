@@ -59,7 +59,7 @@ const NAME = /^[\w.-]{1,64}$/;
  */
 export const SETTINGS_VALUE_KEYS: ReadonlySet<string> = new Set([
   'taskSource', 'source', 'runLocation', 'label', 'team', 'color', 'provider', 'reviewProvider', 'flow',
-  'concurrency', 'budgetUsd', 'usageCapPct', 'chatModel', 'baseBranch', 'baseBranches', 'fallbackChain',
+  'concurrency', 'budgetUsd', 'maxRepairIterations', 'escalateModel', 'plan', 'specModel', 'usageCapPct', 'chatModel', 'baseBranch', 'baseBranches', 'fallbackChain',
 ]);
 const MAX_VALUE = 80;
 
