@@ -27,7 +27,7 @@ export async function watchMrsCommand(cmd: WatchMrsCommand, deps: WatchMrsComman
   if (!report.ok) throw preflightFailed();
 
   const log = deps.log ?? console.log;
-  const runReviewMr = deps.reviewMr ?? ((reviewCmd: ReviewMrCommand) => reviewMrCommand(reviewCmd, { headDedupe: false }));
+  const runReviewMr = deps.reviewMr ?? ((reviewCmd: ReviewMrCommand) => reviewMrCommand(reviewCmd, { headDedupe: false, postIncompleteNote: false }));
   const runWatchMrs = deps.watchMergeRequests ?? watchMergeRequests;
   const controller = new AbortController();
   const stop = (): void => controller.abort();
