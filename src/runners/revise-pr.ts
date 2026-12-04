@@ -584,7 +584,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     let activeStage: string = STAGE.IMPLEMENTER;
     const limits = limitPolicy({
       repoPath: deps.repoPath,
-      picks: { stage: (stage) => (stage === STAGE.REVIEWER ? poolPicks.reviewer : poolPicks.implementer), implementer: poolPicks.implementer, fallback: poolPicks.fallback },
+      // A review-tier stage without its own pick runs on the primary agent (no separate reviewer), so on the implementer's entry.
+      picks: { stage: (stage) => (REVIEW_TIER.has(stage) ? poolPicks.reviewer ?? (agents.reviewAgent === undefined ? poolPicks.implementer : undefined) : poolPicks.implementer), implementer: poolPicks.implementer, fallback: poolPicks.fallback },
       stageProvider: (stage) => (REVIEW_TIER.has(stage) ? agents.reviewAgent?.name : undefined) ?? agents.agent.name,
       ...(deps.credentialRotation !== undefined ? { rotation: deps.credentialRotation } : {}),
       ...(deps.onCredentialCooled !== undefined ? { onCredentialCooled: deps.onCredentialCooled } : {}),
