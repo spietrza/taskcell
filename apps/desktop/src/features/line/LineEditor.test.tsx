@@ -81,7 +81,7 @@ test('the locked rows have no input and the CLI-only facts are plain text', asyn
   const row = screen.getByText('Secret scan').closest('div')!.parentElement!;
   expect(row.querySelector('input,select,button')).toBeNull();
   expect(screen.getByText('dropped')).toBeInTheDocument();
-  expect(screen.getByText(/--escalate-model/)).toBeInTheDocument();
+  expect(screen.getByText('CI config edits')).toBeInTheDocument();
 });
 
 test('what Publish writes is the config, masked', async () => {
@@ -223,4 +223,49 @@ test('Cell shows the team default a project without its own chain inherits; an i
   fireEvent.change(screen.getByLabelText('Fallback 1 provider'), { target: { value: 'claude' } });
   expect(within(chain).getByText(/Engine itself/)).toHaveAttribute('role', 'alert');
   expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
+});
+
+test('Gates saves the repair cap and escalate model; Spec saves plan and planner model', async () => {
+  await open({ label: 'go' });
+  expect(screen.getByPlaceholderText('2')).toHaveValue(null);
+  fireEvent.change(screen.getByPlaceholderText('2'), { target: { value: '4' } });
+  fireEvent.change(screen.getByPlaceholderText('implementer model'), { target: { value: 'opus' } });
+  fireEvent.click(screen.getByRole('button', { name: /Spec/ }));
+  fireEvent.click(screen.getByLabelText('Plan before implementing'));
+  fireEvent.change(screen.getByPlaceholderText('haiku'), { target: { value: 'sonnet' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Publish' }));
+  await waitFor(() => expect(write).toHaveBeenCalledWith({ repoPath: '/repo', config: { label: 'go', maxRepairIterations: 4, escalateModel: 'opus', plan: true, specModel: 'sonnet' } }));
+});
+
+test('a Custom flow disables plan and says it overrides it', async () => {
+  await open({ flow: 'plan', plan: true });
+  fireEvent.click(screen.getByRole('button', { name: /Spec/ }));
+  expect(screen.getByLabelText('Plan before implementing')).toBeDisabled();
+  expect(screen.getAllByText(/Custom flow "plan" overrides this/).length).toBeGreaterThan(0);
+});
+
+test('a repair cap below 1 blocks Publish', async () => {
+  await open();
+  fireEvent.change(screen.getByPlaceholderText('2'), { target: { value: '0' } });
+  expect(screen.getByText(/Repair rounds must be a whole number/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
+});
+
+test('saved repair cap, escalate model, plan and planner model load into their controls', async () => {
+  await open({ maxRepairIterations: 3, escalateModel: 'claude/opus:2,codex/gpt-5:1', plan: true, specModel: 'sonnet' });
+  expect(screen.getByPlaceholderText('2')).toHaveValue(3);
+  expect(screen.getByPlaceholderText('implementer model')).toHaveValue('claude/opus:2,codex/gpt-5:1');
+  expect(screen.queryByText(/Escalate model must be/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Spec/ }));
+  expect(screen.getByLabelText('Plan before implementing')).toBeChecked();
+  expect(screen.getByLabelText('Plan before implementing')).toBeEnabled();
+  expect(screen.getByPlaceholderText('haiku')).toHaveValue('sonnet');
+});
+
+test('a malformed escalate model pool shows the error and blocks Publish', async () => {
+  await open();
+  fireEvent.change(screen.getByPlaceholderText('implementer model'), { target: { value: 'opus, sonnet' } });
+  expect(screen.getByText(/Escalate model must be a model name or a pool/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
+  expect(write).not.toHaveBeenCalled();
 });

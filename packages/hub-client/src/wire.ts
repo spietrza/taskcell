@@ -1053,6 +1053,14 @@ export interface AppConfig {
   /** Flow the Hub runs this project with: a built-in or `.taskcell/flows/<name>.hcl`; unset = the standard flow. */
   flow?: string | null;
   verifyCmd?: string | null;
+  /** Gate repair loop-back cap (`--max-repair-iterations`); unset = 2. */
+  maxRepairIterations?: number | null;
+  /** Model for the 2nd and later gate repairs (`--escalate-model`); unset = the implementer's. */
+  escalateModel?: string | null;
+  /** Run a planner stage first (`--plan`); a Custom flow overrides it. */
+  plan?: boolean | null;
+  /** Tech-spec stage model (`--spec-model`, a `taskcell watch` flag); unset = haiku, or the provider's own. */
+  specModel?: string | null;
   concurrency?: number | null;
   budgetUsd?: number | null;
   /** Stop starting tasks/stages at this % (1-100) of the provider's plan window; unset = no cap. */
@@ -1082,7 +1090,7 @@ export interface FallbackEntry {
 export const FALLBACK_CHAIN_MAX = 8;
 
 const FALLBACK_PROVIDER_RE = /^[a-z0-9][a-z0-9._-]*$/;
-const FALLBACK_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
+export const MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 /** A provider's transport slot (agents/registry.ts `transport`): codex and cursor own theirs; every other built-in and repo custom drives the claude CLI. */
 export const fallbackSlot = (provider: string): string => (provider === 'codex' || provider === 'cursor' ? provider : 'claude-cli');
 
@@ -1101,7 +1109,7 @@ export function fallbackChainErrors(chain: unknown, opts: { primary: string; pro
     if (typeof provider !== 'string' || !FALLBACK_PROVIDER_RE.test(provider)) return 'Pick a provider.';
     if (provider === 'meridian') return 'meridian cannot run on a stored credential.';
     if (opts.providers !== undefined && !opts.providers.includes(provider)) return `Unknown provider "${provider}".`;
-    if (model !== undefined && model !== null && model !== '' && (typeof model !== 'string' || !FALLBACK_MODEL_RE.test(model))) return 'Invalid model name.';
+    if (model !== undefined && model !== null && model !== '' && (typeof model !== 'string' || !MODEL_NAME_RE.test(model))) return 'Invalid model name.';
     const m = typeof model === 'string' ? model : '';
     if (provider === opts.primary && m === '') return 'This is the Engine itself; pick another provider or add a model.';
     const key = `${provider}/${m}`;
@@ -1134,9 +1142,28 @@ export const MAX_RUN_BUDGET_USD = 25;
 /** Default whole-run USD cap when the caller sets none. Shared with the gate-loop repair budget. */
 export const DEFAULT_RUN_MAX_COST_USD = 5;
 
-/** The numeric `AppConfig` fields that are out of range, each as a sentence naming the field and its
+const POOL_WEIGHT_RE = /:(\d+)\s*$/;
+/**
+ * True when `value` is what `--escalate-model` accepts (core/model-pool.ts grammar): one plain model
+ * name, or, when it has a comma or a `:<weight>` suffix, a pool of `provider/model[:weight]` entries.
+ * Syntax only: whether a pool's provider exists is checked at run start.
+ */
+export function isModelOrPool(value: string): boolean {
+  if (!value.includes(',') && !POOL_WEIGHT_RE.test(value)) return MODEL_NAME_RE.test(value);
+  return value.split(',').every((raw) => {
+    const part = raw.trim();
+    const w = POOL_WEIGHT_RE.exec(part);
+    const weight = w !== null ? Number(w[1]) : 1;
+    if (!Number.isSafeInteger(weight) || weight < 1) return false;
+    const body = w !== null ? part.slice(0, w.index).trim() : part;
+    const slash = body.indexOf('/');
+    return slash > 0 && FALLBACK_PROVIDER_RE.test(body.slice(0, slash)) && MODEL_NAME_RE.test(body.slice(slash + 1));
+  });
+}
+
+/** The `AppConfig` fields that are out of range or malformed, each as a sentence naming the field and its
  * range (unset/null is always valid). One rule for the hub's `write_app_config` and the Settings form. */
-export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; budgetUsd?: string; usageCapPct?: string } {
+export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; budgetUsd?: string; usageCapPct?: string; maxRepairIterations?: string; escalateModel?: string } {
   // A hand-edited file may hold a number as a string ("2"): it counts as that number, as the form shows it.
   const check = (label: string, v: unknown, ok: (n: number) => boolean, range: string): string | undefined => {
     if (v === undefined || v === null) return undefined;
@@ -1146,11 +1173,16 @@ export function appConfigRangeErrors(cfg: AppConfig): { concurrency?: string; bu
   };
   const concurrency = check('Parallel runs', cfg.concurrency, (n) => Number.isInteger(n) && n >= 1, 'must be a whole number, 1 or more.');
   const budgetUsd = check('Budget cap per Run', cfg.budgetUsd, (n) => n >= 0 && n <= MAX_RUN_BUDGET_USD, `must be from 0 to ${MAX_RUN_BUDGET_USD} (leave it empty for the $${DEFAULT_RUN_MAX_COST_USD} default).`);
+  const maxRepairIterations = check('Repair rounds', cfg.maxRepairIterations, (n) => Number.isInteger(n) && n >= 1, 'must be a whole number, 1 or more (leave it empty for 2).');
   const usageCapPct = check('Usage cap %', cfg.usageCapPct, (n) => n >= 1 && n <= 100, 'must be from 1 to 100 (leave it empty for no cap).');
+  const em = cfg.escalateModel;
+  const escalateModel = typeof em === 'string' && em.trim() !== '' && !isModelOrPool(em.trim()) ? 'Escalate model must be a model name or a pool like claude/opus:2, codex/gpt-5:1.' : undefined;
   return {
     ...(concurrency !== undefined ? { concurrency } : {}),
     ...(budgetUsd !== undefined ? { budgetUsd } : {}),
     ...(usageCapPct !== undefined ? { usageCapPct } : {}),
+    ...(maxRepairIterations !== undefined ? { maxRepairIterations } : {}),
+    ...(escalateModel !== undefined ? { escalateModel } : {}),
   };
 }
 
@@ -1433,7 +1465,6 @@ export interface Events {
   'spawn:output': { pid: number; line: string };
   'spawn:exit': { pid: number; code: number | null };
 }
-
 /**
  * Shared command catalogue for the Tauri, hub and mock adapters: the union of the hub command
  * modules (src/hub/commands/), inlined here by `pnpm gen:wire`.

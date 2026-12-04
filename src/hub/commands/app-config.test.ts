@@ -85,3 +85,11 @@ describe('write_app_config fallback chain', () => {
     await expect(save(repo, OWNER, { ...SAVED, provider: 'claude', fallbackChain: [{ provider: 'codex' }] })).resolves.toBeNull();
   });
 });
+
+describe('write_app_config label', () => {
+  test('refuses a label gh would read as a flag', async () => {
+    const repo = await repoWithSaved();
+    await expect(save(repo, OWNER, { ...SAVED, label: '--force' })).rejects.toThrow(/label/);
+    await expect(save(repo, OWNER, { ...SAVED, label: 'ok' })).resolves.toBeNull();
+  });
+});

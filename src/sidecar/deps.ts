@@ -432,7 +432,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // outgoing-diff gate and every redaction pass treat them like any injected secret.
       try {
         // The RunOptions the sidecar exposes + the sandbox wiring + the event seam, shared across transports.
-        const { verifyCmd, maxCostUsd } = appSettings;
+        const { verifyCmd, maxCostUsd, maxRepairIterations, escalateModel, plan } = appSettings;
         const common = {
           onEvent: withSandboxStage(onEvent),
           signal,
@@ -444,6 +444,9 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(verifyCmd !== undefined ? { verifyCmd } : {}),
           ...(choice.reviewProvider !== undefined ? { reviewProvider: choice.reviewProvider } : {}),
           ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+          ...(maxRepairIterations !== undefined ? { maxRepairIterations } : {}),
+          ...(escalateModel !== undefined ? { escalateModel } : {}),
+          ...(plan === true ? { plan } : {}),
           ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
           // The hub's list is the run's whole hand-picked list; the same skills dir list_skills offered it from.
           ...(params.skills !== undefined ? { namedSkills: params.skills, namedSkillsOnly: true } : {}),
