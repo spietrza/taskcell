@@ -18,11 +18,12 @@ const SKIP_PATTERNS = [
   /\bt\.Skip(?:Now|f)?\s*\(/,
   /#\[ignore\]/,
 ];
-const ASSERTION = /\bexpect\s*\(|\bassert[\w.]*\s*\(|^\s*assert\s/;
+const ASSERTION = /\bexpect\s*\(|\bassert[\w.]*\s*\(|^\s*assert\s/g;
 const COMMENT = /^\s*(?:\/\/|#|\*|\/\*)/;
 
-/** Assertion-bearing lines (comments excluded, so prose like "assertion" can never offset a removal). */
-const countAssertions = (lines: string[]): number => lines.filter((l) => !COMMENT.test(l) && ASSERTION.test(l)).length;
+/** Assertion calls, every one on a line counted (comments excluded, so prose like "assertion" can never offset a removal). */
+const countAssertions = (lines: string[]): number =>
+  lines.reduce((n, l) => (COMMENT.test(l) ? n : n + (l.match(ASSERTION)?.length ?? 0)), 0);
 
 /** Justification: a PR-body line naming `file` and containing "justif" (e.g. `Test removal justified: path — reason`). */
 function justified(prBody: string, file: string): boolean {

@@ -3402,3 +3402,35 @@ describe('runRevisePullRequest — per-point summary (#1479 replay)', () => {
     expect(deferred).toContain('no answer');
   });
 });
+
+describe('runRevisePullRequest — test weakening', () => {
+  it('a round that removes an assertion is not marked ready', async () => {
+    await execa('git', ['checkout', 'feature-branch'], { cwd: repo });
+    await writeFile(join(repo, 'a.test.ts'), 'expect(a).toBe(1);\nexpect(b).toBe(2);\n');
+    await execa('git', ['add', '.'], { cwd: repo });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'tests'], { cwd: repo });
+    await execa('git', ['checkout', 'main'], { cwd: repo });
+    const sandbox = makeSandbox();
+    sandbox.copyFileOut = async (sandboxPath: string, hostPath: string): Promise<void> => {
+      if (sandboxPath !== '/workspace') return;
+      await mkdir(hostPath, { recursive: true });
+      await writeFile(join(hostPath, 'a.test.ts'), 'expect(a).toBe(1);\n');
+    };
+    const ghCalls: string[][] = [];
+    const gh = makeGh();
+    const result = await runRevisePullRequest('7', {
+      repoPath: repo,
+      repoSlug: 'o/r',
+      gh: async (args, env) => { ghCalls.push(args); return gh(args, env); },
+      _sandbox: sandbox,
+      _agent: agentThatCompletes([]),
+      _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '',
+      _baseBranch: 'feature-branch',
+      provider: 'claude',
+    });
+    expect(result.pushed).toBe(true);
+    expect(result.undrafted).toBe(false);
+    expect(ghCalls.some((a) => a[0] === 'pr' && a[1] === 'ready')).toBe(false);
+  });
+});

@@ -35,6 +35,10 @@ describe('checkTestWeakening', () => {
     expect(checkTestWeakening(mod('tests/test_a.py', '+@pytest.mark.skip'))).toHaveLength(1);
     expect(checkTestWeakening(mod('pkg/a_test.go', '+\tt.Skip("no")'))).toHaveLength(1);
   });
+  it('counts every assertion call on a line', () => {
+    const f = checkTestWeakening(mod('src/a.test.ts', '-  expect(a).toBe(1); expect(b).toBe(2);\n+  expect(a).toBe(1);'));
+    expect(f).toMatchObject([{ kind: 'assertions-removed', detail: 'net 1 assertion(s) removed' }]);
+  });
   it('flags net assertion removal', () => {
     const f = checkTestWeakening(mod('src/a.test.ts', '-  expect(a).toBe(1);\n-  expect(b).toBe(2);\n+  expect(a).toBe(1);'));
     expect(f).toMatchObject([{ kind: 'assertions-removed' }]);

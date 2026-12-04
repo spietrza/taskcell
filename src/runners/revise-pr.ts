@@ -47,7 +47,7 @@ import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
-import { checkTestWeakening, justificationLines, testWeakeningWarningBlock } from '../pipeline/test-weakening.js';
+import { checkTestWeakening, justificationLines, renderTestWeakeningFeedback, testWeakeningWarningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
@@ -637,16 +637,26 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // pipeline never reaches it (agent skipped) runs it after the stages.
       let verification: VerificationResult | undefined;
       let gated = false;
+      // Test weakening over the whole PR (every earlier commit, not just this round), so a later round
+      // cannot drop a finding an earlier one introduced. PR-body justification lines clear their file.
+      let weakened: TestWeakeningFinding[] = [];
+      const checkWeakening = async (): Promise<TestWeakeningFinding[]> =>
+        checkTestWeakening(await ctx.wm.outgoingDiff(ctx.worktreePath, `origin/${ctx.baseBranch}`), pr.body, ctx.gateConfig?.testGlobs ?? []);
       const runVerifyGate = async (outs: StageOutcome[]): Promise<{ pass: boolean; repaired: boolean }> => {
         gated = true;
         // Resolved here, on the tree the round produced: it may have changed the package.json verify/test script.
         const verifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
-        if (verifyCmd === undefined) return { pass: true, repaired: false };
         const repair = await repairUntilGreen(ctx, {
           label: id,
           gate: async () => {
-            verification = await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
-            return { pass: verification.passed, feedback: verification.passed ? '' : renderVerificationFeedback(verification) };
+            if (verifyCmd !== undefined) verification = await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
+            weakened = await checkWeakening();
+            const verified = verification?.passed !== false;
+            return {
+              pass: verified && weakened.length === 0,
+              feedback: [verified ? undefined : renderVerificationFeedback(verification!), weakened.length > 0 ? renderTestWeakeningFeedback(weakened) : undefined]
+                .filter((part): part is string => part !== undefined).join('\n\n'),
+            };
           },
           agent: agents.agent,
           outcomes: outs,
@@ -655,7 +665,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
           ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
           log,
         });
-        return { pass: verification?.passed !== false, repaired: repair.iterations > 0 };
+        return { pass: verification?.passed !== false && weakened.length === 0, repaired: repair.iterations > 0 };
       };
 
       // A branch that no longer merges into its base (or, in a merge-only round, any branch behind it) is merged here (a merge commit), or, when the base changed CI config and the branch is the factory's, rebased onto it:
@@ -802,7 +812,10 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
 
       // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
       if (!gated) await runVerifyGate(outcomes);
-      const verificationFailed = verification !== undefined && !verification.passed;
+      // Re-checked on the final tree: a later stage (reviewer, simplifier) may have changed it after the gate.
+      weakened = await checkWeakening();
+      // Weakened tests still standing make the round partial, like a red verification: never marked ready.
+      const verificationFailed = (verification !== undefined && !verification.passed) || weakened.length > 0;
 
       // Capture round diff BEFORE commit — post-commit git diff HEAD is empty. A git failure here must
       // not lose the cost trace the persist below exists for: record the outcomes and rethrow.
@@ -959,11 +972,9 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       const issueTaskId = extractTaskIdFromPrBody(pr.body);
       if (issueTaskId !== undefined) {
         const closeIssueOnMerge = scanCommitClosingKeywords([pr.body], issueTaskId).length > 0;
-        // A PR-body line containing "justified" and the file path clears that file; the rest keep the PR partial.
-        const weakened = checkTestWeakening(gateDiff, pr.body, ctx.gateConfig?.testGlobs ?? []);
         const rederived = reviewRequestBody(issueTaskId, {
           closeIssueOnMerge,
-          ...(verificationFailed || weakened.length > 0 ? { verificationFailed: true } : {}),
+          ...(verificationFailed ? { verificationFailed: true } : {}),
         });
         // reviewRequestBody only ever rebuilds the closing-keyword section; it knows nothing about the
         // `## Gate config changed` block the first delivery (or an earlier round) wrote into the body.
@@ -1025,7 +1036,9 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       await forge.comment([summaryText, configBlock, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths), ruleFilesFallbackNote(ctx.ruleFilesFallback)].filter((part) => part !== '').join('\n\n'));
       if (configPaths.length > 0) await forge.flagGateConfig(log);
 
-      await forge.markReady(tokenProvider, log);
+      // Weakened tests are a partial delivery: the PR is not marked ready (the body carries the warning).
+      if (weakened.length === 0) await forge.markReady(tokenProvider, log);
+      else log(`revise-pr ${id}: tests weakened -> not marking ready`);
 
       await handBackLabels(forge, log);
       // A merge-only round that resolved no conflict markers changed nothing the review covered: the previous
@@ -1040,7 +1053,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         addressed: actionable.length,
         committed: true,
         pushed: true,
-        undrafted: true,
+        undrafted: weakened.length === 0,
       };
     } catch (error) {
       await stepSummary('error', { error: String(error) });
