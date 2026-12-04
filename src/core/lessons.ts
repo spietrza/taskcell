@@ -31,7 +31,10 @@ export interface Lesson {
   /** Path globs the lesson applies to; empty = repo-wide. */
   paths: string[];
   stage?: LessonStage;
-  /** How many later PRs repeated the mistake (default 0): ranks lessons when more match than fit. */
+  /**
+   * How many later PRs repeated the mistake (default 0): derived on read as distinct PRs carrying this
+   * rule minus one. A lesson is injected only at `>= 1` (see `MIN_LESSON_PRS`); it also ranks lessons when more match than fit.
+   */
   violations?: number;
   repo: string;
   prNumber: number;
@@ -43,6 +46,9 @@ export interface LessonDismissal {
   id: string;
   timestamp: string;
 }
+
+/** A lesson is injected only once its rule has been seen on at least this many distinct PRs. */
+export const MIN_LESSON_PRS = 2;
 
 const RULE_MAX = 240;
 const WHY_MAX = 240;
@@ -125,14 +131,65 @@ function asLesson(r: Record<string, unknown>): Lesson | undefined {
   };
 }
 
-/** Live lessons from `lessons.jsonl` text: malformed lines dropped, dismissed ids removed, newest first. */
+/** Filler words dropped before comparing rules; negations (`not`, `never`, `without`, ...) are deliberately absent. */
+const STOP_WORDS = new Set(['a', 'an', 'the', 'and', 'of', 'to', 'in', 'on', 'for', 'by', 'at', 'is', 'are', 'be', 'it', 'its', 'this', 'that']);
+
+/**
+ * A rule's normalized text: lowercase, punctuation and whitespace collapsed, stop words removed, word order kept.
+ * Two lessons are the same pattern only when these keys are equal: a false split only delays injection,
+ * a false merge would inject a wrong rule.
+ */
+export const ruleKey = (rule: string): string =>
+  // Word order is kept: 'deploy after test' and 'test after deploy' are opposite rules.
+  (rule.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => !STOP_WORDS.has(w)).join(' ');
+
+/**
+ * Live lessons from `lessons.jsonl` text: malformed lines dropped, records with the same id or the same
+ * normalized rule (`ruleKey`) merged into the newest one with `violations` = distinct PRs - 1, newest first.
+ * A merged lesson is dropped when any of its ids is dismissed, and its scope is the union of its records'
+ * globs (repo-wide if any record is repo-wide), so merging never narrows where it applies.
+ */
 export function parseLessons(text: string): Lesson[] {
+  return liveClusters(text)
+    .map(({ newest, prs, paths, repoWide }) => ({ ...newest, paths: repoWide ? [] : [...paths], violations: prs.size - 1 }))
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+/** Every id of every live lesson, including the earlier ids a merged lesson absorbed: what `lessons dismiss` accepts. */
+export function liveLessonIds(text: string): Set<string> {
+  return new Set(liveClusters(text).flatMap(({ ids }) => [...ids]));
+}
+
+interface LessonCluster {
+  key: string;
+  newest: Lesson;
+  ids: Set<string>;
+  prs: Set<string>;
+  paths: Set<string>;
+  repoWide: boolean;
+}
+
+/** Lesson records merged by id or `ruleKey`, without the clusters any of whose ids is dismissed. */
+function liveClusters(text: string): LessonCluster[] {
   const records = parseJsonlLines(text);
   const dismissed = new Set(records.filter((r) => r.kind === 'dismiss' && typeof r.id === 'string').map((r) => r.id as string));
-  return records
-    .map(asLesson)
-    .filter((l): l is Lesson => l !== undefined && !dismissed.has(l.id))
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const clusters: LessonCluster[] = [];
+  for (const l of records.map(asLesson)) {
+    if (l === undefined) continue;
+    const prKey = `${l.repo}#${l.prNumber}`;
+    const key = ruleKey(l.rule);
+    let cur = clusters.find((c) => c.key === key || c.ids.has(l.id));
+    if (cur === undefined) {
+      cur = { key, newest: l, ids: new Set(), prs: new Set(), paths: new Set(), repoWide: false };
+      clusters.push(cur);
+    }
+    cur.ids.add(l.id);
+    cur.prs.add(prKey);
+    for (const p of l.paths) cur.paths.add(p);
+    cur.repoWide ||= l.paths.length === 0;
+    if (l.timestamp.localeCompare(cur.newest.timestamp) > 0) cur.newest = l;
+  }
+  return clusters.filter(({ ids }) => ![...ids].some((id) => dismissed.has(id)));
 }
 
 /** Repo-relative path-like tokens in free text (`src/core/x.ts`, `docs/cli.md`, `package.json`). */
@@ -149,6 +206,7 @@ const globSpecificity = (glob: string): number => glob.replace(/[*?[\]{}!,]/g, '
  * or a directory prefix of one (`src/core/**` for `src/core/x.ts`). Ranked for the cap: the most specific
  * matching glob first, then the most violated (`violations` on the stored lesson), then the newest.
  * A repo-wide lesson has specificity 0, so it is the first to be cut when the cap bites.
+ * Lessons seen on fewer than `MIN_LESSON_PRS` distinct PRs are stored but not selected.
  */
 export function selectLessons(lessons: readonly Lesson[], taskText: string, files: readonly string[] = []): Lesson[] {
   const paths = [...mentionedPaths(taskText), ...files];
@@ -157,6 +215,7 @@ export function selectLessons(lessons: readonly Lesson[], taskText: string, file
       ? 0
       : Math.max(-1, ...l.paths.filter((glob) => paths.some((p) => matchGlob(glob, p) || matchGlob(glob, `${p}/x`))).map(globSpecificity));
   return lessons
+    .filter((l) => (l.violations ?? 0) >= MIN_LESSON_PRS - 1)
     .map((l) => ({ l, s: score(l) }))
     .filter(({ s }) => s >= 0)
     .sort((a, b) => b.s - a.s || (b.l.violations ?? 0) - (a.l.violations ?? 0) || b.l.timestamp.localeCompare(a.l.timestamp))
@@ -188,9 +247,9 @@ export function renderLessons(lessons: readonly Lesson[], maxBytes: number = DEF
 }
 
 const lessonKey = (r: Record<string, unknown>): string | undefined =>
-  typeof r.id !== 'string' ? undefined : r.kind === 'lesson' ? `lesson:${r.id}` : r.kind === 'dismiss' ? `dismiss:${r.id}` : undefined;
+  typeof r.id !== 'string' ? undefined : r.kind === 'lesson' ? `lesson:${r.id}:${String(r.repo)}#${String(r.prNumber)}` : r.kind === 'dismiss' ? `dismiss:${r.id}` : undefined;
 
-/** Append lessons/dismissals to the metrics branch; a rule already stored (same id) is skipped. */
+/** Append lessons/dismissals to the metrics branch; a rule already stored for the same PR is skipped (the same rule from another PR is kept: it is what counts repeats). */
 export async function appendLessonRecords(
   repoPath: string,
   records: ReadonlyArray<Lesson | LessonDismissal>,
@@ -207,8 +266,16 @@ export async function appendLessonRecords(
   return { branch: opts.branch ?? METRICS_BRANCH_DEFAULT, pushed };
 }
 
+const readLessonsFile = (repoPath: string, opts: { branch?: string }): Promise<string> =>
+  readBranchFile(repoPath, { ...(opts.branch !== undefined ? { branch: opts.branch } : {}), file: LESSONS_FILE });
+
 export async function readLessons(repoPath: string, opts: { branch?: string } = {}): Promise<Lesson[]> {
-  return parseLessons(await readBranchFile(repoPath, { ...(opts.branch !== undefined ? { branch: opts.branch } : {}), file: LESSONS_FILE }));
+  return parseLessons(await readLessonsFile(repoPath, opts));
+}
+
+/** `liveLessonIds` of the lessons file on the metrics branch. */
+export async function readLiveLessonIds(repoPath: string, opts: { branch?: string } = {}): Promise<Set<string>> {
+  return liveLessonIds(await readLessonsFile(repoPath, opts));
 }
 
 /**

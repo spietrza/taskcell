@@ -1,5 +1,5 @@
 import { readEnv } from '../core/env.js';
-import { appendLessonRecords, countLessonRuns, readLessons } from '../core/lessons.js';
+import { appendLessonRecords, countLessonRuns, readLessons, readLiveLessonIds } from '../core/lessons.js';
 import { defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
 import { defaultGlabRunner, neutralizeQuickActions } from '../tasks/gitlab.js';
@@ -61,8 +61,7 @@ export async function lessonsCommand(cmd: LessonsCommand, deps: LessonsDeps = {}
     return;
   }
   if (cmd.action === 'dismiss') {
-    const known = await readLessons(cmd.repoPath, branchOpt);
-    if (!known.some((l) => l.id === cmd.id)) throw new Error(`No live lesson with id ${cmd.id} (see \`taskcell lessons list\`).`);
+    if (!(await readLiveLessonIds(cmd.repoPath, branchOpt)).has(cmd.id)) throw new Error(`No live lesson with id ${cmd.id} (see \`taskcell lessons list\`).`);
     await appendLessonRecords(cmd.repoPath, [{ kind: 'dismiss', id: cmd.id, timestamp: (deps.now ?? new Date()).toISOString() }], branchOpt);
     console.log(`Dismissed lesson ${cmd.id}; it is no longer injected into runs.`);
     return;
