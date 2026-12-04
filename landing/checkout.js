@@ -5,6 +5,7 @@
 
 const EUROPE = new Set('AD AL AT AX BA BE BG BY CH CY CZ DE DK EE ES FI FO FR GB GG GI GR HR HU IE IM IS IT JE LI LT LU LV MC MD ME MK MT NL NO PT RO RS SE SI SK SM UA VA XK'.split(' '));
 const PLANS = ['solo', 'team', 'pro'];
+const PASS_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 
 /** Złoty in Poland, euro in the rest of Europe and when the country is unknown, dollars elsewhere. */
 export const currencyFor = (country) => (country === 'PL' ? 'pln' : !country || EUROPE.has(country) ? 'eur' : 'usd');
@@ -47,8 +48,10 @@ export async function handleCheckout(request, env, url) {
   };
   if (plan === 'pass') form.customer_creation = 'always';
   // Coming from a paid pass: the same Stripe customer, so the pass credit on their balance comes off this invoice.
-  const pass = q.get('pass') && (await env.ORDERS.prepare("SELECT customer, currency FROM orders WHERE session_id = ? AND price = 'solo_pass' AND livemode = ?").bind(q.get('pass'), live ? 1 : 0).first());
-  if (pass?.customer) Object.assign(form, { customer: pass.customer, currency: pass.currency, 'customer_update[address]': 'auto', 'customer_update[name]': 'auto' });
+  const pass = q.get('pass') && (await env.ORDERS.prepare("SELECT customer, currency, created_at FROM orders WHERE session_id = ? AND price = 'solo_pass' AND livemode = ?").bind(q.get('pass'), live ? 1 : 0).first());
+  // The session id is a bearer in the URL, so it only works for 30 days and may not overwrite the customer's name or address.
+  const age = Date.now() - Date.parse(`${pass?.created_at}Z`.replace(' ', 'T'));
+  if (pass?.customer && age >= 0 && age < PASS_MAX_AGE_MS) Object.assign(form, { customer: pass.customer, currency: pass.currency });
   try {
     const prices = await stripe(key, `prices?lookup_keys[]=${lookup}&limit=1`);
     form['line_items[0][price]'] = prices.data[0].id;

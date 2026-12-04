@@ -40,6 +40,7 @@ const post = (body, signature) => handleStripeWebhook(new Request('https://taskc
 
 assert.equal((await post(event, sign(event, 'whsec_other'))).status, 400, 'a wrong secret is refused');
 assert.equal((await post(event, sign(event, SECRET, 1))).status, 400, 'an old timestamp is refused');
+assert.equal((await post(event, sign(event, SECRET, 'NaN'))).status, 400, 'a non-numeric timestamp is refused');
 assert.equal((await post(event.replace('800', '1'), sign(event))).status, 400, 'a changed body is refused');
 assert.equal((await post(event.replace('false', 'true'), sign(event.replace('false', 'true')))).status, 400, 'a live event is not accepted on the test secret');
 assert.equal(rows.size, 0);

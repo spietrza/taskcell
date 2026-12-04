@@ -27,7 +27,8 @@ export async function signatureIsValid(body, header, secret, nowSeconds = Date.n
   const parts = header.split(',').map((p) => p.split('='));
   const timestamp = parts.find(([k]) => k === 't')?.[1];
   const signatures = parts.filter(([k]) => k === 'v1').map(([, v]) => v);
-  if (!timestamp || !signatures.length || Math.abs(nowSeconds - Number(timestamp)) > TOLERANCE_S) return false;
+  const age = Math.abs(nowSeconds - Number(timestamp));
+  if (!timestamp || !signatures.length || !Number.isFinite(age) || age > TOLERANCE_S) return false;
   const expected = await hmacHex(secret, `${timestamp}.${body}`);
   return signatures.some((s) => sameString(s, expected));
 }
