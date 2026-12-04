@@ -85,11 +85,11 @@ describe('classifyPath', () => {
     // Only the non-executed files need to exist: a path the rule matches is classified without an lstat.
     const root = await stage({ '.github/CODEOWNERS': '* @me\n', '.gitlab/merge_request_templates/default.md': 'tpl\n' });
     try {
-      for (const p of ['.github/workflows/ci.yml', '.github/actions/build/action.yml', '.gitlab-ci.yml', '.gitlab/ci/job.yaml', '.GITHUB/WORKFLOWS/x.yml']) {
+      for (const p of ['.github/workflows/ci.yml', '.github/actions/build/action.yml', '.gitlab-ci.yml', '.gitlab/ci/job.yaml', '.GITHUB/WORKFLOWS/x.yml', '.taskcell/scripts/custom.ts', '.TASKCELL/stages/x.MJS']) {
         expect(await classifyPath(root, p)).toBe(CI_CONFIG_RULE);
       }
       // Non-executed files under those directories still sync back.
-      for (const p of ['.github/CODEOWNERS', '.gitlab/merge_request_templates/default.md']) {
+      for (const p of ['.github/CODEOWNERS', '.gitlab/merge_request_templates/default.md', '.taskcell/flows/f.hcl', 'src/.taskcell/x.ts', 'src/flows/a.ts', '.taskcell/app.json']) {
         expect(await classifyPath(root, p)).toBeUndefined();
       }
     } finally {

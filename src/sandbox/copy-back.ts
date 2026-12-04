@@ -29,7 +29,7 @@ export interface PathSkipRule {
   readonly match: { test(path: string): boolean };
 }
 
-const CI_CONFIG_RE = /(^|[\\/])\.github[\\/]workflows([\\/]|$)|(^|[\\/])\.github[\\/]actions([\\/]|$)|(^|[\\/])\.gitlab-ci\.yml$/i;
+const CI_CONFIG_RE = /(^|[\\/])\.github[\\/]workflows([\\/]|$)|(^|[\\/])\.github[\\/]actions([\\/]|$)|(^|[\\/])\.gitlab-ci\.yml$|^\.(?:taskcell|vanguard)[\\/].*\.[cm]?[jt]sx?$/i;
 const GITLAB_DIR_RE = /(^|[\\/])\.gitlab[\\/]/i;
 const YAML_EXT_RE = /\.ya?ml$/i;
 
@@ -45,8 +45,9 @@ function isGitlabYaml(path: string): boolean {
 /**
  * Hard security boundary (see CLAUDE.md): an agent must never be able to write CI config that gets
  * committed and pushed. Case-insensitive, so nothing slips past on a case-insensitive filesystem or
- * via a crafted name. The one rule whose drops are reported rather than silent, and the one
- * `isCiConfigPath` answers for the final-diff backstop.
+ * via a crafted name. Also covers any JS/TS under `.taskcell/` (a flow `ref` target is `import()`ed
+ * into the controller process with its tokens — see docs/flows.md). The one rule whose drops are
+ * reported rather than silent, and the one `isCiConfigPath` answers for the final-diff backstop.
  */
 export const CI_CONFIG_RULE: PathSkipRule = {
   match: { test: (path: string): boolean => CI_CONFIG_RE.test(path) || isGitlabYaml(path) },
