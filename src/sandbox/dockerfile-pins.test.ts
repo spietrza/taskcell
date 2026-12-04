@@ -43,10 +43,10 @@ describe('Dockerfile npm installs', () => {
   it('installs each sandbox CLI with `npm ci` from its committed directory, one layer each', async () => {
     const dockerfile = await read('Dockerfile');
     const installs = [...dockerfile.matchAll(/npm ci --prefix \/opt\/cli\/(\w+)/g)].map((m) => m[1]);
-    expect(installs).toEqual(['pnpm', 'bun', 'codex', 'linear', 'claude']);
+    expect(installs).toEqual(['pnpm', 'bun', 'codex', 'claude']);
     for (const name of installs) expect(dockerfile).toContain(`COPY cli/${name} /opt/cli/${name}`);
     // Version bumps must not invalidate earlier layers, and no npm cache may be committed into one.
-    const layers = dockerfile.replace(/\\\r?\n/g, ' ').split('\n').filter((line) => /^RUN .*npm ci/.test(line) && !line.includes('linear'));
+    const layers = dockerfile.replace(/\\\r?\n/g, ' ').split('\n').filter((line) => /^RUN .*npm ci/.test(line));
     expect(layers).toHaveLength(4);
     for (const layer of layers) expect(layer).toContain('npm cache clean --force && rm -rf /root/.npm');
   });
@@ -59,7 +59,7 @@ describe('Dockerfile npm installs', () => {
 describe('docker/cli lockfiles', () => {
   it('has a manifest pinning one exact version and a lockfile with integrity hashes for every CLI', async () => {
     const names = await readdir(new URL('cli/', DOCKER_DIR));
-    expect([...names].sort()).toEqual(['bun', 'claude', 'codex', 'linear', 'pnpm']);
+    expect([...names].sort()).toEqual(['bun', 'claude', 'codex', 'pnpm']);
     for (const name of names) {
       const manifest = JSON.parse(await read(`cli/${name}/package.json`)) as { dependencies: Record<string, string> };
       const entries = Object.entries(manifest.dependencies);
@@ -83,5 +83,25 @@ describe('controller images install glab', () => {
     expect(runner).toEqual(await lines('hub.Dockerfile'));
     expect(runner.join('\n')).toContain('sha256sum -c -');
     expect(runner.join('\n')).toContain('dpkg -i /tmp/glab.deb');
+  });
+});
+
+describe('controller images install gh', () => {
+  it('installs the same sha256-pinned gh .deb in runner and hub images, with no unpinned apt keyring', async () => {
+    const lines = async (f: string): Promise<string[]> => (await read(f)).split('\n').filter((l) => /GH_|gh\.deb|gh_sha/.test(l) && !l.startsWith('#'));
+    const runner = await lines('runner.Dockerfile');
+    expect(runner).toEqual(await lines('hub.Dockerfile'));
+    expect(runner.join('\n')).toMatch(/GH_SHA256_AMD64=[a-f0-9]{64}/);
+    expect(runner.join('\n')).toMatch(/GH_SHA256_ARM64=[a-f0-9]{64}/);
+    expect(runner.join('\n')).toContain('dpkg -i /tmp/gh.deb');
+    for (const f of ['runner.Dockerfile', 'hub.Dockerfile']) {
+      const flat = (await read(f)).replace(/\\\r?\n/g, ' ');
+      const check = flat.indexOf('echo "$gh_sha  /tmp/gh.deb" | sha256sum -c -');
+      expect(check, `${f} verifies gh.deb`).toBeGreaterThan(-1);
+      expect(check, `${f} verifies before dpkg`).toBeLessThan(flat.indexOf('dpkg -i /tmp/gh.deb'));
+    }
+    for (const f of ['runner.Dockerfile', 'hub.Dockerfile']) {
+      expect(await read(f)).not.toContain('githubcli-archive-keyring');
+    }
   });
 });

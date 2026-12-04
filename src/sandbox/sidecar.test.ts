@@ -32,6 +32,7 @@ describe('startSidecar', () => {
     expect(calls.map((c) => c.args.slice(0, 2).join(' '))).toEqual(['create --name', 'network connect', 'cp /h/a.mjs', 'start vg-x-1']);
     const create = calls[0]!.args;
     expect(create).toEqual(expect.arrayContaining(['--label', 'vanguard.runId=1', '--restart', 'on-failure:10', '-e', 'PORT=1', 'img', 'node', '/tmp/a.mjs']));
+    expect(create).toEqual(expect.arrayContaining(['--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']));
     expect(calls[2]!.args).toEqual(['cp', '/h/a.mjs', 'vg-x-1:/tmp/a.mjs']);
     await s.destroy();
     expect(calls.at(-1)!.args).toEqual(['rm', '-f', 'vg-x-1']);
