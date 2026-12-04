@@ -32,6 +32,8 @@ import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js'
 import { readAppConfig, runAppSettings, type RunAppSettings } from '../hub/app-config.js';
 import { BadRequestError } from './sidecar.js';
 import { ACCOUNT_ENV, CREDENTIAL_NAMES } from '../hub/credentials.js';
+import { recheckFunding } from '../hub/run-funding.js';
+import { ModelPoolError } from '../core/model-pool.js';
 import { codexAuthSecretValues, forgetInjectedSecretValue, registerInjectedSecretValue } from '../core/secret-scan.js';
 import { AgentError } from '../core/errors.js';
 import type { ProviderChoice } from '../agents/registry.js';
@@ -117,6 +119,16 @@ async function resolveRunChoice(params: CreateRunParams, { reviewProvider }: Run
     throw error;
   }
   return choice;
+}
+
+/** {@link recheckFunding}, with a malformed fallback list classified bad-request. */
+async function recheckedFunding(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider: string | undefined): ReturnType<typeof recheckFunding> {
+  try {
+    return await recheckFunding(params, credential, reviewProvider);
+  } catch (error) {
+    if (error instanceof ModelPoolError) throw new BadRequestError(error.message);
+    throw error;
+  }
 }
 
 /**
@@ -257,8 +269,7 @@ export function productionDeps(): SidecarDeps {
     readRun: ({ repoPath, taskId, timestamp }) => readRunDetail(runsRoot(repoPath), taskId, timestamp),
     checkRun: async (raw, credential) => {
       const appSettings = runAppSettings(await readAppConfig(raw.repoPath));
-      const params = raw;
-      const funded = credential;
+      const { params, credential: funded } = await recheckedFunding(raw, credential, appSettings.reviewProvider);
       const choice = await resolveRunChoice(params, appSettings);
       try {
         agentAuthFromEnv(choice, credentialEnv(funded, choice));
@@ -315,10 +326,10 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       if (rawParams.flow !== undefined) await assertFlowResolvable(rawParams.flow, rawParams.repoPath);
       // verifyCmd / reviewProvider / budgetUsd come from the repo's app.json (.taskcell/ or legacy .vanguard/), never the client.
       const appSettings = runAppSettings(await readAppConfig(rawParams.repoPath));
-      // The hub's funding plan (hub/run-funding.ts) already trimmed the chain and the credential.
-      const params = rawParams;
-      const chainWarnings = rawParams.fundingWarnings ?? [];
-      const credential = fullCredential;
+      // The hub's funding plan (hub/run-funding.ts) trimmed the chain and the credential; re-check it against the
+      // project's current settings, which may have changed while the run was queued.
+      const { params, credential } = await recheckedFunding(rawParams, fullCredential, appSettings.reviewProvider);
+      const chainWarnings = params.fundingWarnings ?? [];
       const choice = await resolveRunChoice(params, appSettings);
       // A hub run reads every provider key from its resolved credential env. A `user` run must never
       // fall back to the host's provider credentials, so those are dropped before its own overlay.

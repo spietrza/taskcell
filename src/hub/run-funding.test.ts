@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { tmpRepo } from './test-kit.js';
 import { createCredentialService, type CredentialService } from './credentials.js';
-import { fundingParams, planRunFunding } from './run-funding.js';
+import { fundingParams, planRunFunding, recheckFunding } from './run-funding.js';
 import { saveTeams } from './teams.js';
 
 const setup = async (customProviders?: unknown[]): Promise<{ configDir: string; repo: string }> => {
@@ -111,6 +111,21 @@ describe('planRunFunding', () => {
     const plan = await planRunFunding({ configDir, repoPath: repo, cfg, user: undefined, provider: 'codex', credentials: picked.credentials, hostEnv: { CURSOR_API_KEY: 'h' } });
     expect(picked.calls[0]!.slice(1, 3)).toEqual(['codex', ['cursor']]);
     expect(plan.chain).toEqual([{ provider: 'cursor' }]);
+  });
+});
+
+describe('recheckFunding', () => {
+  test('a queued plan whose custom provider was removed before the run starts drops that entry with a warning, never refusing', async () => {
+    const { configDir, repo } = await setup([{ name: 'acme', baseUrl: 'https://llm.acme.test', keyEnv: 'ACME_KEY' }]);
+    const cfg = { fallbackChain: [{ provider: 'codex' }, { provider: 'acme' }] };
+    const plan = await planRunFunding({ configDir, repoPath: repo, cfg, user: undefined, provider: 'claude', credentials: fake({ source: 'user', env: { CODEX_API_KEY: 'k', ACME_KEY: 'a' } }).credentials, hostEnv: {} });
+    const params = { issueRef: 'o/r#1', repoPath: repo, provider: 'claude', ...fundingParams(plan) };
+    // Unchanged settings: the plan passes through as is.
+    expect(await recheckFunding(params, plan.credential, undefined, {})).toEqual({ params, credential: plan.credential });
+    await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ customProviders: [] }));
+    const rechecked = await recheckFunding(params, plan.credential, undefined, {});
+    expect(rechecked.params).toEqual({ issueRef: 'o/r#1', repoPath: repo, provider: 'claude', fallbackProvider: 'codex', fundingWarnings: ['fallback entry acme skipped: no stored credential for it'] });
+    expect(rechecked.credential?.env.CODEX_API_KEY).toBe('k');
   });
 });
 

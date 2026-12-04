@@ -642,9 +642,9 @@ describe('createRun credential rotation', () => {
       throw new CredentialLimited(new ProviderLimitError('limit'), new Date(Date.now() + 3600_000));
     });
     const events: RunEvent[] = [];
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex', fundingWarnings: ['fallback entry cursor skipped: no stored credential for it', 'fallback entry codex skipped: no stored credential for it'] }, (e) => events.push(e), credA, mkRotation(credB) as never);
+    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex' }, (e) => events.push(e), credA, mkRotation(credB) as never);
     const chain = events.flatMap((e) => (e.type === 'warning' && e.message.startsWith('fallback entry') ? [e.message] : []));
-    // credA funds neither entry: one warning each, from the first attempt only.
+    // credA funds neither entry (the run-start re-check drops both): one warning each, from the first attempt only.
     expect(chain).toEqual(['fallback entry cursor skipped: no stored credential for it', 'fallback entry codex skipped: no stored credential for it']);
     expect(runGithubIssue).toHaveBeenCalledTimes(2);
   });

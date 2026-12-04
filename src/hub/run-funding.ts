@@ -1,9 +1,11 @@
 // One place for "what funds this run": the credential, its rotation and the fallback chain trimmed to the entries that
 // credential can fund. Every Hub start point calls {@link planRunFunding}; the sandbox side (sidecar/deps.ts) receives
-// the result as `fallbackProvider` / `fallbackModel` / `fundingWarnings` and does not re-derive it.
+// the result as `fallbackProvider` / `fallbackModel` / `fundingWarnings` and only re-checks it when the run starts
+// ({@link recheckFunding}): a queued run's project settings may have changed meanwhile.
 import { assertEgressCompatible, claudeCliKeyEnv, validateProviderChoice } from '../agents/registry.js';
 import { loadCustomProviders, type CustomProviderEntry } from '../agents/custom.js';
-import type { CredentialRotation, RunCredential } from '../wire.js';
+import { parseFallbackList } from '../core/model-pool.js';
+import type { CreateRunParams, CredentialRotation, RunCredential } from '../wire.js';
 import type { AppConfig } from './app-config.js';
 import { runAppSettings } from './app-config.js';
 import type { HubUser } from './auth.js';
@@ -83,6 +85,31 @@ function withoutDroppedKeys(credential: RunCredential | undefined, chain: readon
 }
 
 /**
+ * The chain entries `credential` can fund (with `hostEnv` too for an instance credential or none), a warning for each one
+ * dropped, and the credential without the dropped entries' stored keys (the Engine's and `review`'s stay).
+ */
+function trimChain(chain: readonly FallbackEntry[], credential: RunCredential | undefined, hostEnv: NodeJS.ProcessEnv, customs: CustomProviderEntry[], provider: string | undefined, review: string | undefined): { kept: FallbackEntry[]; warnings: string[]; credential: RunCredential | undefined } {
+  const env = credential?.env ?? {};
+  const funds = credential === undefined || credential.source === 'instance' ? hostEnv : undefined;
+  const kept: FallbackEntry[] = [];
+  const unfunded: string[] = [];
+  const unreachable: string[] = [];
+  for (const e of chain) {
+    if (chainEntryFundable(e, env, funds, customs)) kept.push(e);
+    else if (hasKey(e, env, funds, customs)) unreachable.push(`fallback entry ${labelOf(e)} skipped: its http:// endpoint cannot traverse the egress proxy`);
+    else unfunded.push(`fallback entry ${labelOf(e)} skipped: no stored credential for it`);
+  }
+  // Unfunded entries first, then unreachable ones, as the run view has always listed them.
+  const warnings = [...unfunded, ...unreachable];
+  if (isLoneEntryRefused(kept, provider, customs)) {
+    warnings.push(`fallback entry ${labelOf(kept[0]!)} skipped: it cannot take over from the Engine alone (same provider or transport); add another entry`);
+    kept.length = 0;
+  }
+  const used = [provider ?? 'claude', ...(review !== undefined ? [review] : [])];
+  return { kept, warnings, credential: withoutDroppedKeys(credential, chain, kept, used, customs) };
+}
+
+/**
  * What a Hub start point needs for one run: the credential (the chain providers' stored keys ride along; the source is
  * still the primary's), its rotation, and the fallback chain trimmed to what that credential can fund — a `user` run never
  * borrows the instance's keys. A chain entry never refuses a run: an unfunded, unreachable or lone-unpairable entry is
@@ -95,23 +122,7 @@ export async function planRunFunding(opts: { configDir: string; repoPath: string
   const { chain } = await resolveFallbackChain(opts.configDir, opts.repoPath, cfg);
   const customs = await loadCustomProviders(opts.repoPath).catch(() => []);
   const first = opts.credentials !== undefined ? await opts.credentials.resolveForRun(opts.user, opts.provider, chain.map((e) => e.provider), customs) : undefined;
-  const funds = first === undefined || first.source === 'instance' ? hostEnv : undefined;
-  const kept: FallbackEntry[] = [];
-  const unfunded: string[] = [];
-  const unreachable: string[] = [];
-  for (const e of chain) {
-    if (chainEntryFundable(e, first?.env ?? {}, funds, customs)) kept.push(e);
-    else if (hasKey(e, first?.env ?? {}, funds, customs)) unreachable.push(`fallback entry ${labelOf(e)} skipped: its http:// endpoint cannot traverse the egress proxy`);
-    else unfunded.push(`fallback entry ${labelOf(e)} skipped: no stored credential for it`);
-  }
-  // Unfunded entries first, then unreachable ones, as the run view has always listed them.
-  const warnings = [...unfunded, ...unreachable];
-  if (isLoneEntryRefused(kept, opts.provider, customs)) {
-    warnings.push(`fallback entry ${labelOf(kept[0]!)} skipped: it cannot take over from the Engine alone (same provider or transport); add another entry`);
-    kept.length = 0;
-  }
-  const review = runAppSettings(opts.cfg).reviewProvider;
-  const credential = withoutDroppedKeys(first, chain, kept, [opts.provider ?? 'claude', ...(review !== undefined ? [review] : [])], customs);
+  const { kept, warnings, credential } = trimChain(chain, first, hostEnv, customs, opts.provider, runAppSettings(opts.cfg).reviewProvider);
   const rotation = credential !== undefined ? opts.credentials?.rotationFor(opts.user, opts.provider, credential) : undefined;
   return { credential, rotation, chain: kept, warnings };
 }
@@ -119,4 +130,20 @@ export async function planRunFunding(opts: { configDir: string; repoPath: string
 /** The `CreateRunParams` fields that carry a plan into the run: the chain flags and the warnings to show. */
 export function fundingParams(funding: RunFunding): { fallbackProvider?: string; fallbackModel?: string; fundingWarnings?: string[] } {
   return { ...fallbackFlags(funding.chain), ...(funding.warnings.length > 0 ? { fundingWarnings: funding.warnings } : {}) };
+}
+
+/**
+ * Re-check a planned chain when the run actually starts: a queued run may wait while the project's settings (its custom
+ * providers) change, and an entry that is no longer fundable, reachable or pairable is dropped with a warning — and so is
+ * its stored key — never refusing the run. A plan that still holds passes through unchanged.
+ */
+export async function recheckFunding(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider: string | undefined, hostEnv: NodeJS.ProcessEnv = process.env): Promise<{ params: CreateRunParams; credential: RunCredential | undefined }> {
+  if (params.fallbackProvider === undefined) return { params, credential };
+  const chain = parseFallbackList(params.fallbackProvider, params.fallbackModel);
+  const customs = await loadCustomProviders(params.repoPath).catch(() => []);
+  const trimmed = trimChain(chain, credential, hostEnv, customs, params.provider, reviewProvider);
+  if (trimmed.kept.length === chain.length) return { params, credential };
+  const { fallbackProvider: _p, fallbackModel: _m, fundingWarnings, ...rest } = params;
+  const allWarnings = [...(fundingWarnings ?? []), ...trimmed.warnings];
+  return { params: { ...rest, ...fallbackFlags(trimmed.kept), ...(allWarnings.length > 0 ? { fundingWarnings: allWarnings } : {}) }, credential: trimmed.credential };
 }
