@@ -209,7 +209,7 @@ const TRACKED_SYMLINK_CHECK = [
   'if [ -z "$t" ] || [ "$r" = "$t" ]; then bad=1;',
   'else case "/$r/" in */.git/*) bad=1;; esac; fi;',
   'if [ -n "$bad" ] || [ ! -e "$t" ]; then :;',
-  'elif [ -d "$t" ]; then [ -n "$(git --literal-pathspecs ls-files --others -- "$r" ":(exclude,glob)**/node_modules/**" ":(exclude,glob)**/.yarn/cache/**" ":(exclude,glob)**/.yarn/unplugged/**" ":(exclude,glob)**/.yarn/install-state.gz" ":(exclude,glob)**/.yarn/build-state.yml" 2>/dev/null)" ] && bad=1;',
+  'elif [ -d "$t" ]; then [ -n "$(git ls-files --others -- ":(literal)$r" ":(exclude,glob)**/node_modules/**" ":(exclude,glob)**/.yarn/cache/**" ":(exclude,glob)**/.yarn/unplugged/**" ":(exclude,glob)**/.yarn/install-state.gz" ":(exclude,glob)**/.yarn/build-state.yml" 2>/dev/null)" ] && bad=1;',
   '[ -n "$(find "$t" -name node_modules -prune -o -name .git -print 2>/dev/null | head -n 1)" ] && bad=1;',
   'else git --literal-pathspecs ls-files --error-unmatch -- "$r" >/dev/null 2>&1 || bad=1; fi;',
   'if [ -n "$bad" ]; then echo "verify: tracked symlink $f links to $t, which is outside the repository, in .git or has untracked files, so it is not trusted" >&2; exit 1; fi;',

@@ -458,6 +458,18 @@ describe('runVerification', () => {
       expect(result.outputTail).not.toContain('not trusted');
     });
 
+    it('a tracked symlink to a tracked package with an installed node_modules is trusted', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/pkg/node_modules/dep'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/pkg/index.js'), '');
+      await writeFile(join(tmpDir, 'ws/pkg/node_modules/dep/index.js'), '');
+      await symlink('pkg', join(tmpDir, 'ws/pkg-link'));
+      await git('add', 'pkg-link', 'pkg/index.js');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.outputTail).not.toContain('not trusted');
+    });
+
     it('an untracked symlink anywhere in the tree fails the verify, but node_modules symlinks do not', async () => {
       await plantForgedBinary();
       await trackedLockfile();
