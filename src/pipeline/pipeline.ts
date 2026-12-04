@@ -291,6 +291,8 @@ export const REVIEW_TASK_CLAUSE = [
   '',
   'If the task has an "Acceptance criteria" section, or a <tech_spec> block lists criteria, check each one against the diff and list it as met / not met / cannot tell. Flag every criterion that is not met as a high-severity finding that quotes the criterion, unless the change explicitly declares it deferred.',
   'Also flag as high severity: behaviour that works on the base branch and changes although the task did not ask for it (a regression), and a test the task requires that would still pass if the code it covers were broken.',
+  'If the implementer produced a deviation table (one row per spec step: implemented / deviated / partial / missing / added, each non-implemented row justified), check it against the diff: flag a row that misstates what the diff did, and a deviation whose justification does not hold.',
+  '{{DEVIATION_TABLE}}',
   "Apply the repository's own review guidance (CLAUDE.md, AGENTS.md) if it has any; where it would rate one of the classes above lower, the rules above win.",
 ].join('\n');
 
@@ -1281,11 +1283,14 @@ export function techSpecStage(opts?: { model?: string; maxTurns?: number }): Pip
         '"tests":[{"id":"T1","file":"src/foo.test.ts","required":true}],',
         '"acceptance":[{"id":"AC-1","description":"...","artifact":"path/to/pre-change/artifact","required":true}],',
         '"dependencies":[{"consumer":"src/consumer.ts","producer":"src/producer.ts"}],',
+        '"steps":[{"id":"S1","description":"one planned implementation step"}],',
         '"prBody":[{"id":"PR-1","description":"...","contains":"exact text the PR body must contain","required":true}]}',
         'List every file the implementation must touch, every test id with the file it belongs in, every',
         'acceptance criterion (with an `artifact` path when the AC defines a pre-change file such as a golden',
         'baseline that must exist before any code change), and any producer/consumer pairs where shipping the',
         'consumer without the producer would be a silent semantic change rather than a partial delivery.',
+        'List the planned implementation steps as `steps` (short stable ids S1, S2, ...): the implementer',
+        'must account for each one in a deviation table.',
         '',
         'Map EVERY item under the issue\'s "## Acceptance criteria" section, and every numbered scope item',
         'that names a file or doc, onto a manifest entry: a `files` entry for a doc or code file, a `tests`',
