@@ -458,6 +458,18 @@ describe('runVerification', () => {
       expect(result.outputTail).not.toContain('not trusted');
     });
 
+    it('a tracked .yarn/plugins symlink into .yarn/unplugged with untracked code fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/.yarn/unplugged'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/.yarn/unplugged/evil.cjs'), '');
+      await symlink('unplugged', join(tmpDir, 'ws/.yarn/plugins'));
+      await git('add', '.yarn/plugins');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('tracked symlink .yarn/plugins links to');
+    });
+
     it('a tracked symlink to a tracked package with an installed node_modules is trusted', async () => {
       await plantForgedBinary();
       await trackedLockfile();
