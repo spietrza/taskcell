@@ -228,9 +228,18 @@ describe('review tier rollup', () => {
     expect(formatStats(report)).toContain('BY REVIEW TIER');
   });
 
+  it('maps each run (taskId + ts) to its tier, so repeated runs of one task stay apart', () => {
+    const line = (ts: string, stage: string, reviewTier: string, costUsd: number): string =>
+      JSON.stringify({ evt: 'run_complete', taskId: 'a', ts, stage, costUsd, reviewTier });
+    const report = aggregateMetrics(parseMetrics([line('t1', 'implementer', 'cheap', 1), line('t1', 'reviewer', 'cheap', 0.5), line('t2', 'implementer', 'strong', 2)].join('\n')));
+    expect(report.byRunTier?.map((r) => [r.key, r.tier, r.entries, r.costUsd])).toEqual([['a @ t1', 'cheap', 2, 1.5], ['a @ t2', 'strong', 1, 2]]);
+    expect(formatStats(report)).toMatch(/BY RUN \(REVIEW TIER\)[\s\S]*a @ t1\s+cheap[\s\S]*a @ t2\s+strong/);
+  });
+
   it('has no tier table when no run carries a tier', () => {
     const report = aggregateMetrics(parseMetrics(JSON.stringify({ evt: 'run_complete', taskId: 'a', costUsd: 1 })));
     expect(report.byTier).toBeUndefined();
+    expect(report.byRunTier).toBeUndefined();
     expect(formatStats(report)).not.toContain('BY REVIEW TIER');
   });
 });

@@ -55,8 +55,27 @@ export function applyReviewTier<D extends { conformance?: boolean; reviewModel?:
   config: ReviewTierConfig | undefined,
   flow: { hasReviewer: boolean; hasConformance: boolean },
 ): D {
-  if (tier === 'cheap') return { ...deps, conformance: false, ...(config?.cheapModel !== undefined ? { reviewModel: config.cheapModel } : {}) };
-  if (tier !== 'strong') return deps;
+  if (tier !== 'cheap' && tier !== 'strong') return deps;
+  const model = tierReviewModel(tier, config);
+  const withModel = model !== undefined ? { reviewModel: model } : {};
+  if (tier === 'cheap') return { ...deps, conformance: false, ...withModel };
   const addConformance = flow.hasReviewer && !flow.hasConformance;
-  return { ...deps, ...(addConformance ? { conformance: true } : {}), ...(config?.strongModel !== undefined ? { reviewModel: config.strongModel } : {}) };
+  return { ...deps, ...(addConformance ? { conformance: true } : {}), ...withModel };
+}
+
+/** The review model a tier sets (undefined: the tier keeps the configured one). */
+export function tierReviewModel(tier: ReviewTier | undefined, config: ReviewTierConfig | undefined): string | undefined {
+  if (tier === 'cheap') return config?.cheapModel;
+  if (tier === 'strong') return config?.strongModel;
+  return undefined;
+}
+
+/**
+ * Put the tier's model on the reviewer stage after assembly. The assembler leaves a reviewer whose
+ * model the flow pins (`modelFromFlow`) alone for `--review-model`; the tier is chosen per run from
+ * the probe, so it must win there too, or the run would record a tier it never ran.
+ */
+export function withTierReviewModel<S extends { name: string; model?: string }>(stages: S[], model: string | undefined, reviewer: string): S[] {
+  if (model === undefined) return stages;
+  return stages.map((stage) => (stage.name === reviewer ? { ...stage, model } : stage));
 }

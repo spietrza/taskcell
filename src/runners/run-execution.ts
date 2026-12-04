@@ -8,7 +8,7 @@ import { hasLabel } from '../core/labels.js';
 import { coolPoolEntries } from './agent-session.js';
 import type { AgentSession } from './agent-session.js';
 import { probeTaskDifficulty, decisionProbeConfig } from '../core/decision-probe.js';
-import { applyReviewTier, reviewTierConfig, selectReviewTier } from '../core/review-tier.js';
+import { applyReviewTier, reviewTierConfig, selectReviewTier, tierReviewModel, withTierReviewModel } from '../core/review-tier.js';
 import { TaskcellError, ProviderLimitError } from '../core/errors.js';
 import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import { recordCooldown, entryKey, cooldownUntil } from '../core/model-pool.js';
@@ -281,7 +281,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       hasReviewer: plan.flowPools.stages.some((s) => s.name === STAGE.REVIEWER),
       hasConformance: flowHasConformance,
     });
-    const tiered = planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec);
+    const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
     const pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
     if (tierChoice !== undefined) {
       reviewTier = tierChoice.tier;

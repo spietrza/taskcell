@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyReviewTier, reviewTierConfig, selectReviewTier } from './review-tier.js';
+import { applyReviewTier, reviewTierConfig, selectReviewTier, tierReviewModel, withTierReviewModel } from './review-tier.js';
 import type { DecisionProbeResult } from './decision-probe.js';
 
 const probe = (difficulty: number, difficultyConfidence = 0.9): DecisionProbeResult => ({
@@ -70,5 +70,25 @@ describe('applyReviewTier', () => {
 
   it('strong does not add a second conformance stage to a flow that carries one', () => {
     expect(applyReviewTier({}, 'strong', {}, { hasReviewer: true, hasConformance: true })).toEqual({});
+  });
+});
+
+describe('withTierReviewModel', () => {
+  const stages = [
+    { name: 'implementer', model: 'opus', modelFromFlow: true },
+    { name: 'reviewer', model: 'sonnet', modelFromFlow: true },
+  ];
+
+  it('puts the tier model on a flow-pinned reviewer and nowhere else', () => {
+    expect(withTierReviewModel(stages, tierReviewModel('strong', { strongModel: 'opus-x' }), 'reviewer')).toEqual([
+      stages[0],
+      { name: 'reviewer', model: 'opus-x', modelFromFlow: true },
+    ]);
+    expect(withTierReviewModel(stages, tierReviewModel('cheap', { cheapModel: 'haiku' }), 'reviewer')[1]?.model).toBe('haiku');
+  });
+
+  it('leaves the stages alone when the tier sets no model', () => {
+    expect(withTierReviewModel(stages, tierReviewModel('default', { cheapModel: 'haiku', strongModel: 'opus-x' }), 'reviewer')).toBe(stages);
+    expect(withTierReviewModel(stages, tierReviewModel('strong', {}), 'reviewer')).toBe(stages);
   });
 });

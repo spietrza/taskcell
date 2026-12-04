@@ -87,6 +87,8 @@ export interface StatsReport {
   byModel: Array<{ key: string } & Bucket>;
   /** Present only when runs carry a review tier: cost per tier, to weigh the tiers against post-merge fixes. */
   byTier?: Array<{ key: string } & Bucket>;
+  /** Present with `byTier`: one row per tiered run (`taskId @ ts`, shared by the run's stages) and its tier. */
+  byRunTier?: Array<{ key: string; tier: string } & Bucket>;
   total: Bucket;
   /** Present only when decision_probe lines exist: predicted vs observed, per difficulty level. */
   probes?: ProbeBucket[];
@@ -261,6 +263,8 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
   const byStage = new Map<string, Bucket>();
   const byModel = new Map<string, Bucket>();
   const byTier = new Map<string, Bucket>();
+  const byRun = new Map<string, Bucket>();
+  const runTier = new Map<string, string>();
   const total = emptyBucket();
   const addTo = (map: Map<string, Bucket>, key: string, record: MetricRecord): void => {
     const bucket = map.get(key) ?? emptyBucket();
@@ -271,7 +275,12 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     addTo(byTask, record.taskId, record);
     addTo(byStage, record.stage ?? '(none)', record);
     addTo(byModel, modelKey(record), record);
-    if (record.reviewTier !== undefined) addTo(byTier, record.reviewTier, record);
+    if (record.reviewTier !== undefined) {
+      addTo(byTier, record.reviewTier, record);
+      const run = `${record.taskId} @ ${record.ts ?? '?'}`;
+      addTo(byRun, run, record);
+      runTier.set(run, record.reviewTier);
+    }
     add(total, record);
   }
   const entries = (map: Map<string, Bucket>): Array<{ key: string } & Bucket> =>
@@ -280,7 +289,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     byTask: entries(byTask),
     byStage: entries(byStage),
     byModel: entries(byModel),
-    ...(byTier.size > 0 ? { byTier: entries(byTier) } : {}),
+    ...(byTier.size > 0 ? { byTier: entries(byTier), byRunTier: entries(byRun).map((b) => ({ ...b, tier: runTier.get(b.key) ?? '' })) } : {}),
     total,
     ...(probes.length > 0 ? { probes: probeReport(records, probes) } : {}),
   };
@@ -334,8 +343,14 @@ export function formatStats(report: StatsReport): string {
   ]);
   const tierTable =
     report.byTier !== undefined ? alignTable([header('BY REVIEW TIER'), ...report.byTier.map((b) => row(b.key, b, withEst))]) : undefined;
+  // One row per run (a run's stages share taskId + ts), so repeated runs of a task show their own tier.
+  const withTier = ([label = '', ...rest]: string[], tier: string): string[] => [label, tier, ...rest];
+  const runTierTable =
+    report.byRunTier !== undefined
+      ? alignTable([withTier(header('BY RUN (REVIEW TIER)'), 'tier'), ...report.byRunTier.map((b) => withTier(row(b.key, b, withEst), b.tier))])
+      : undefined;
   const totalLine = alignTable([row('TOTAL', report.total, withEst)]);
-  const sections = [taskTable, '', stageTable, '', modelTable, '', ...(tierTable !== undefined ? [tierTable, ''] : []), totalLine, ...(withEst ? [EST_NOTE] : [])];
+  const sections = [taskTable, '', stageTable, '', modelTable, '', ...(tierTable !== undefined ? [tierTable, ''] : []), ...(runTierTable !== undefined ? [runTierTable, ''] : []), totalLine, ...(withEst ? [EST_NOTE] : [])];
   if (report.probes !== undefined && report.probes.length > 0) {
     // Predicted vs observed clean-first-attempt rate per predicted difficulty: if the probe is any
     // good, "predicted" tracks "observed" and both fall as the level rises.
