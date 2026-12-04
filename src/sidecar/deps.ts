@@ -9,7 +9,6 @@ import { loadCustomProviders } from '../agents/custom.js';
 import { stateDir } from '../core/state-path.js';
 import {
   assertProvidersResolvable,
-  customEgressHosts,
   validateProviderChoice,
   assertEgressCompatible,
   llmProxySupported,
@@ -20,13 +19,12 @@ import {
 } from '../agents/registry.js';
 import { createGithubIssue, createGitlabIssue, createLinearIssue } from '../tasks/create.js';
 import { beginRun, endRun } from './cancel.js';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
+import { resolveRunAuth, startRunSandbox } from '../runners/run-environment.js';
 import { SANDBOX_STAGE, withSandboxStage } from './sandbox-stage.js';
 import { githubDepsFromEnv, runGithubIssue } from '../runners/github.js';
 import { gitlabDepsFromEnv, runGitlabIssue } from '../runners/gitlab.js';
 import { runLinearIssue } from '../runners/linear.js';
 import { runHubTask } from '../runners/hub.js';
-import { agentAuthFromEnv } from '../agents/auth.js';
 import { assertSkillsInstalled } from '../context/named-skills.js';
 import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
 import { readAppConfig, runAppSettings, type RunAppSettings } from '../hub/app-config.js';
@@ -272,7 +270,7 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
       const { params, credential: funded } = await recheckedFunding(raw, credential, appSettings.reviewProvider, hostEnv);
       const choice = await resolveRunChoice(params, appSettings);
       try {
-        agentAuthFromEnv(choice, credentialEnv(funded, choice));
+        resolveRunAuth({ choice, egress: true, llmProxy: false, env: credentialEnv(funded, choice) });
       } catch (error) {
         throw error instanceof BadRequestError ? error : new BadRequestError(error instanceof Error ? error.message : String(error));
       }
@@ -344,11 +342,10 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // without the wrap it is the ONE dispatch-time failure that classified `internal`.
       let auth: AgentAuth | undefined;
       try {
-        auth = agentAuthFromEnv(choice, authEnv);
+        auth = resolveRunAuth({ choice, egress: true, llmProxy: false, env: authEnv });
       } catch (error) {
         throw new BadRequestError(error instanceof Error ? error.message : String(error));
       }
-      const extraEgressHosts = customEgressHosts(choice);
       // A direct-mode-only provider (meridian, a repo custom) cannot run under the proxy at all. The
       // sidecar's choice carries an implementer and nothing else, so that provider IS the ineligible
       // one — and so may be a chain entry (a hub fallback chain is part of the choice).
@@ -380,13 +377,8 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // The container start is the run's first stage; the log holds these two events until `run-start` names the task.
       onEvent({ type: 'stage-start', name: SANDBOX_STAGE, index: 0, of: 1 });
       try {
-        ctx = await startSandboxContext({
-          egress: true,
-          llmProxy,
-          ...(auth !== undefined ? { auth } : {}),
-          ...(provider !== undefined ? { provider } : {}),
-          ...(extraEgressHosts.length > 0 ? { extraEgressHosts } : {}),
-        });
+        // The hub's difference, explicit: always egress, and --llm-proxy only where it can hold `auth` (decided above).
+        ctx = await startRunSandbox({ choice, egress: true, llmProxy, env: authEnv }, auth);
       } catch (error) {
         // The controller is armed from beginRun() on, and the `finally` below only covers the region
         // after the context exists: a throw while provisioning must disarm it too, so no stale armed
@@ -449,7 +441,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(customProviders !== undefined ? { customProviders } : {}),
         };
         if (transport === 'gitlab') {
-          const deps = await gitlabDepsFromEnv(repoPath, undefined, authChoice, authEnv);
+          const deps = await gitlabDepsFromEnv(repoPath, undefined, authChoice, authEnv, { ...(auth !== undefined ? { auth } : {}) });
           return await runGitlabIssue(params.issueRef, { ...deps, ...common });
         }
         if (transport === 'linear') {
@@ -461,7 +453,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           if (params.hubTask === undefined) throw new BadRequestError('a hub run needs its stored task');
           return await runHubTask(params.hubTask, { ...common, repoPath, ...(auth !== undefined ? { auth } : {}) });
         }
-        const deps = await githubDepsFromEnv(repoPath, undefined, authChoice, authEnv);
+        const deps = await githubDepsFromEnv(repoPath, undefined, authChoice, authEnv, { ...(auth !== undefined ? { auth } : {}) });
         return await runGithubIssue(params.issueRef, { ...deps, ...common });
       } finally {
         await ctx.destroy();
