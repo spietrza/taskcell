@@ -27,8 +27,22 @@ describe('tasks', () => {
     vi.mocked(withPausedTasks).mockResolvedValueOnce([enriched]);
     const { ctx } = await makeCtx(repo, { depsOverrides: { listTasks: async () => ({ tasks: [base], capped: false }) } });
     const result = await dispatchRpc(ctx, 'list_tasks', { repoPath: repo });
-    expect(result).toEqual({ tasks: [{ ...enriched, view: { place: { at: 0, failed: false } } }], capped: false });
+    expect(result).toEqual({ tasks: [{ ...enriched, paused: { ...enriched.paused, autoRetry: false }, view: { place: { at: 0, failed: false } } }], capped: false });
     expect(withPausedTasks).toHaveBeenCalledWith('allowed/repo', [base], ctx.gh, expect.objectContaining({ remaining: 30 }));
+  });
+
+  test('list_tasks marks a paused card autoRetry only when the repo has a resume caller on its default branch', async () => {
+    const base = { id: 'gh-7', title: 'Paused', column: 'queued' as const, state: 'taskcell:rate-limited', paused: { reason: 'provider-limit' as const } };
+    const autoRetryFor = async (workflows: string): Promise<boolean | undefined> => {
+      const repo = await tmpGitRepo('https://github.com/allowed/repo.git');
+      const gh = async (args: string[]): Promise<string> => (args[0] === 'api' && args[1]?.endsWith('/contents/.github/workflows') ? workflows : '[]');
+      vi.mocked(withPausedTasks).mockResolvedValueOnce([base]);
+      const { ctx } = await makeCtx(repo, { gh, depsOverrides: { listTasks: async () => ({ tasks: [base], capped: false }) } });
+      const result = (await dispatchRpc(ctx, 'list_tasks', { repoPath: repo })) as { tasks: Array<{ paused?: { autoRetry?: boolean } }> };
+      return result.tasks[0]?.paused?.autoRetry;
+    };
+    expect(await autoRetryFor('taskcell-implement.yml\ntaskcell-resume.yml')).toBe(true);
+    expect(await autoRetryFor('taskcell-implement.yml')).toBe(false);
   });
 
   test('list_tasks reads paused pull requests through the injected gh runner, only for a GitHub task source', async () => {

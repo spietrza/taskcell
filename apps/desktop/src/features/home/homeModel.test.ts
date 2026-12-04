@@ -20,13 +20,13 @@ describe('movingRows', () => {
 
   test('running first, then claimed, then paused; the status line says where the card is', () => {
     const rows = movingRows(
-      [card('gh-1', 'claimed'), card('gh-2', 'running', { stage: 'reviewer' }), card('gh-3', 'running', { paused: { reason: 'provider-limit', until: new Date(NOW + 3600 * 1000).toISOString() } }), card('gh-4', 'done')],
+      [card('gh-1', 'claimed'), card('gh-2', 'running', { stage: 'reviewer' }), card('gh-3', 'running', { paused: { reason: 'provider-limit', autoRetry: true, until: new Date(NOW + 3600 * 1000).toISOString() } }), card('gh-4', 'done')],
       [],
       NOW,
     );
     expect(rows.map((r) => r.title)).toEqual(['Card gh-2', 'Card gh-1', 'Card gh-3']);
     expect(rows.map((r) => r.status)).toEqual(['Review: Review', 'Writing the spec.', 'Paused by a provider limit.']);
-    expect(rows[2]).toMatchObject({ paused: true, retry: expect.stringMatching(/^after /) });
+    expect(rows[2]).toMatchObject({ paused: true, retry: expect.stringMatching(/^retries after /) });
   });
 
   test('a live run joins its card by the folded task id; one with no card is its own row', () => {

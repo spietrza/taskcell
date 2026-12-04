@@ -597,7 +597,7 @@ describe('TaskBoard paused by a provider limit', () => {
   // `now` and both retry times sit within 20 minutes, so they share a local day in every time zone.
   const until = '2026-11-14T12:20:00.000Z';
   const clock = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const paused = (id: string, u?: string): BoardTask => ({ id, title: `Paused ${id}`, column: 'queued', state: 'taskcell:rate-limited', paused: { reason: 'provider-limit', ...(u ? { until: u } : {}) } });
+  const paused = (id: string, u?: string): BoardTask => ({ id, title: `Paused ${id}`, column: 'queued', state: 'taskcell:rate-limited', paused: { reason: 'provider-limit', autoRetry: true, ...(u ? { until: u } : {}) } });
 
   test('the card shows the state and the retry time, and one banner counts the paused tasks', async () => {
     mockListTasks.mockResolvedValue({ tasks: [paused('gh-1', '2026-11-14T12:10:00.000Z'), paused('gh-2', until), TASKS[0]!], capped: false });
@@ -614,11 +614,43 @@ describe('TaskBoard paused by a provider limit', () => {
   });
 
   test('a missing time shows no time; a passed time says soon', async () => {
-    mockListTasks.mockResolvedValue({ tasks: [paused('gh-1'), paused('gh-2', '2000-01-01T00:00:00.000Z')], capped: false });
+    mockListTasks.mockResolvedValue({ tasks: [paused('gh-1'), paused('gh-2', '2026-11-14T11:50:00.000Z')], capped: false });
+    vi.setSystemTime(new Date('2026-11-14T12:01:00Z'));
     render(<TaskBoard project="/repo" repos={[]} onOpenTask={() => {}} onNewTask={() => {}} />);
     await screen.findByText('Paused gh-1');
     expect(screen.getByText('retries automatically')).toBeInTheDocument();
     expect(screen.getByText('retries automatically soon')).toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  test('a card on a repo with no resume path says it will not be retried; the banner counts it apart', async () => {
+    const noResume: BoardTask = { id: 'gh-3', title: 'Paused gh-3', column: 'queued', state: 'taskcell:rate-limited', paused: { reason: 'provider-limit', until } };
+    mockListTasks.mockResolvedValue({ tasks: [paused('gh-1', until), noResume], capped: false });
+    vi.setSystemTime(new Date('2026-11-14T12:01:00Z'));
+    render(<TaskBoard project="/repo" repos={[]} onOpenTask={() => {}} onNewTask={() => {}} />);
+    await screen.findByText('Paused gh-1');
+    expect(screen.getByText('will not be retried on its own')).toBeInTheDocument();
+    const banner = screen.getByRole('status');
+    expect(banner).toHaveTextContent('2 cards are paused by a provider limit');
+    expect(banner).toHaveTextContent(`latest retry after ${clock}`);
+    expect(banner).toHaveTextContent('1 waiting');
+    expect(banner).toHaveTextContent('1 not retried automatically');
+    expect(banner).not.toHaveTextContent('overdue');
+    vi.useRealTimers();
+  });
+
+  test('a retry time more than one resume interval ago shows overdue with the time, not soon', async () => {
+    mockListTasks.mockResolvedValue({ tasks: [paused('gh-1', '2026-11-14T11:00:00.000Z')], capped: false });
+    vi.setSystemTime(new Date('2026-11-14T12:01:00Z'));
+    render(<TaskBoard project="/repo" repos={[]} onOpenTask={() => {}} onNewTask={() => {}} />);
+    await screen.findByText('Paused gh-1');
+    const at = new Date('2026-11-14T11:00:00.000Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    expect(screen.getByText(`retries automatically overdue since ${at}`)).toBeInTheDocument();
+    const banner = screen.getByRole('status');
+    expect(banner).toHaveTextContent('1 overdue');
+    expect(banner).not.toHaveTextContent('latest retry');
+    expect(banner).not.toHaveTextContent('soon');
+    vi.useRealTimers();
   });
 
   test('no banner when nothing is paused', async () => {
