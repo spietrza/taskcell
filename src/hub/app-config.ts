@@ -1,7 +1,7 @@
 // Hub-side project/config logic (ported from the removed desktop Rust module).
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MAX_RUN_BUDGET_USD, type FallbackEntry } from '../wire.js';
+import { isModelOrPool, MAX_RUN_BUDGET_USD, type FallbackEntry } from '../wire.js';
 import { assertStatePath, readStateFileNoSymlink, ensureStateDir, stateDir } from '../core/state-path.js';
 
 /** The app's per-project config (`.taskcell/app.json`, spec §6). All optional; the CLI reads only `baseBranch`/`baseBranches`
@@ -84,7 +84,7 @@ export function runAppSettings(cfg: AppConfig | null): RunAppSettings {
     ...(reviewProvider !== undefined ? { reviewProvider } : {}),
     ...(typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? { maxCostUsd: Math.min(budget, MAX_RUN_BUDGET_USD) } : {}),
     ...(Number.isInteger(repairs) && repairs >= 1 ? { maxRepairIterations: repairs } : {}),
-    ...(escalateModel !== undefined ? { escalateModel } : {}),
+    ...(escalateModel !== undefined && isModelOrPool(escalateModel) ? { escalateModel } : {}),
     ...(cfg.plan === true ? { plan: true as const } : {}),
   };
 }

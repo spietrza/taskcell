@@ -250,3 +250,22 @@ test('a repair cap below 1 blocks Publish', async () => {
   expect(screen.getByText(/Repair rounds must be a whole number/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
 });
+
+test('saved repair cap, escalate model, plan and planner model load into their controls', async () => {
+  await open({ maxRepairIterations: 3, escalateModel: 'claude/opus:2,codex/gpt-5:1', plan: true, specModel: 'sonnet' });
+  expect(screen.getByPlaceholderText('2')).toHaveValue(3);
+  expect(screen.getByPlaceholderText('implementer model')).toHaveValue('claude/opus:2,codex/gpt-5:1');
+  expect(screen.queryByText(/Escalate model must be/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Spec/ }));
+  expect(screen.getByLabelText('Plan before implementing')).toBeChecked();
+  expect(screen.getByLabelText('Plan before implementing')).toBeEnabled();
+  expect(screen.getByPlaceholderText('haiku')).toHaveValue('sonnet');
+});
+
+test('a malformed escalate model pool shows the error and blocks Publish', async () => {
+  await open();
+  fireEvent.change(screen.getByPlaceholderText('implementer model'), { target: { value: 'opus, sonnet' } });
+  expect(screen.getByText(/Escalate model must be a model name or a pool/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
+  expect(write).not.toHaveBeenCalled();
+});

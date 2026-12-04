@@ -118,4 +118,9 @@ describe('runAppSettings repair cap, escalate model and planner', () => {
     expect(runAppSettings({ maxRepairIterations: 0, escalateModel: ' ', plan: false, specModel: '' })).toEqual({});
     expect(runAppSettings({ maxRepairIterations: 1.5 })).toEqual({});
   });
+  it('keeps a model pool and drops one the CLI pool grammar refuses', () => {
+    expect(runAppSettings({ escalateModel: 'claude/opus:2, codex/gpt-5:1' })).toEqual({ escalateModel: 'claude/opus:2, codex/gpt-5:1' });
+    expect(runAppSettings({ escalateModel: 'opus, sonnet' })).toEqual({});
+    expect(runAppSettings({ escalateModel: 'claude/opus:0' })).toEqual({});
+  });
 });

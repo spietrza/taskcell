@@ -177,7 +177,7 @@ export function LineEditor({ project }: { project: string }) {
               </Field>
             </Cell>
             <Cell>
-              <Field label="Escalate model" hint="— the model for the 2nd and later repairs (--escalate-model)" help={cfg.flow ? `Flow "${cfg.flow}" is set: an implementer whose model the flow sets is never escalated.` : 'Default when empty: it stays on the implementer model.'}>
+              <Field label="Escalate model" hint="— the model for the 2nd and later repairs (--escalate-model)" error={rangeErrors.escalateModel} help={cfg.flow ? `Flow "${cfg.flow}" is set: an implementer whose model the flow sets is never escalated.` : 'Default when empty: it stays on the implementer model.'}>
                 <Input value={cfg.escalateModel ?? ''} onChange={(e) => set('escalateModel', e.target.value || undefined)} className="w-full font-mono text-xs" placeholder="implementer model" />
               </Field>
             </Cell>

@@ -115,4 +115,9 @@ describe('Line run options', () => {
     const bad = runCommand({ escalateModel: 'x; id', maxRepairIterations: 0 });
     expect(bad).not.toMatch(/--(escalate-model|max-repair-iterations)/);
   });
+  it('passes a model pool, without spaces, and drops a malformed one', () => {
+    expect(runCommand({ escalateModel: 'claude/opus:2, codex/gpt-5:1' })).toContain('--escalate-model claude/opus:2,codex/gpt-5:1');
+    expect(watchArgv({ escalateModel: 'claude/opus,codex/gpt-5' }, { source: 'github', concurrency: 1, loopV1: false })).toEqual(expect.arrayContaining(['--escalate-model', 'claude/opus,codex/gpt-5']));
+    expect(runCommand({ escalateModel: 'opus, sonnet' })).not.toContain('--escalate-model');
+  });
 });

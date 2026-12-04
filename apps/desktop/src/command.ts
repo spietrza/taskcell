@@ -1,5 +1,5 @@
 import type { AppConfig } from './taskcell-output';
-import { FLOW_NAME_RE, MODEL_NAME_RE } from './wire';
+import { FLOW_NAME_RE, isModelOrPool, MODEL_NAME_RE } from './wire';
 import { SOURCES } from './sources';
 
 /**
@@ -54,10 +54,12 @@ const flowArgs = (cfg: AppConfig): string[] => {
  */
 const lineArgs = (cfg: AppConfig, watch: boolean): string[] => {
   const model = (m: string | null | undefined): m is string => typeof m === 'string' && MODEL_NAME_RE.test(m);
+  // A pool loses its spaces: runCommand joins argv with spaces.
+  const escalate = typeof cfg.escalateModel === 'string' ? cfg.escalateModel.split(',').map((p) => p.trim()).join(',') : '';
   const n = Number(cfg.maxRepairIterations);
   return [
     ...(cfg.maxRepairIterations != null && Number.isInteger(n) && n >= 1 ? ['--max-repair-iterations', String(n)] : []),
-    ...(model(cfg.escalateModel) ? ['--escalate-model', cfg.escalateModel] : []),
+    ...(escalate !== '' && isModelOrPool(escalate) ? ['--escalate-model', escalate] : []),
     ...(cfg.plan === true && !cfg.flow ? ['--plan'] : []),
     ...(watch && model(cfg.specModel) ? ['--spec-model', cfg.specModel] : []),
   ];
