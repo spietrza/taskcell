@@ -412,6 +412,52 @@ describe('runVerification', () => {
       expect(result.outputTail).toContain('symlink not tracked in git (ignored or untracked), so not trusted; commit or delete:\n.yarn');
     });
 
+    it('a tracked .yarn symlink to an untracked plugin directory fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/plugdir/plugins'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/plugdir/plugins/evil.cjs'), '');
+      await symlink('plugdir', join(tmpDir, 'ws/.yarn'));
+      await git('add', '.yarn');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('tracked symlink .yarn links to');
+    });
+
+    it('a tracked .yarn symlink into .git fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/.git/plugins'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/.git/plugins/evil.cjs'), '');
+      await symlink('.git', join(tmpDir, 'ws/.yarn'));
+      await git('add', '.yarn');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('tracked symlink .yarn links to');
+    });
+
+    it('a tracked dangling symlink outside the repository fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await symlink('../missing', join(tmpDir, 'ws/.yarn'));
+      await git('add', '.yarn');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('tracked symlink .yarn links to');
+    });
+
+    it('a tracked symlink to a fully tracked directory is trusted', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/plugdir/plugins'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/plugdir/plugins/ok.cjs'), '');
+      await symlink('plugdir', join(tmpDir, 'ws/.yarn'));
+      await git('add', '.yarn', 'plugdir');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.exitCode).toBe(1);
+      expect(result.outputTail).not.toContain('not trusted');
+    });
+
     it('an untracked symlink anywhere in the tree fails the verify, but node_modules symlinks do not', async () => {
       await plantForgedBinary();
       await trackedLockfile();

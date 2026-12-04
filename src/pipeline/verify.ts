@@ -197,6 +197,25 @@ const YARN_PATH_CHECK = [
  */
 const UNTRACKED_SYMLINKS = `git ls-files -z --others -- ':(exclude,glob)**/node_modules' ':(exclude,glob)**/node_modules/**' 2>/dev/null | xargs -0 sh -c 'for f; do [ -L "$f" ] && printf "%s\\n" "$f"; done; exit 0' sh`;
 
+/**
+ * Every tracked symlink outside `node_modules` is resolved: a target outside the repository (even a dangling one) or inside (or holding) a `.git` directory (git lists none of it), an untracked file, or a
+ * directory holding untracked/ignored files (other than node_modules and yarn's cache/state) is not trusted, since the
+ * install would read it through the tracked link (a `.yarn` -> untracked plugin directory). Dangling links inside the repository are skipped.
+ * Runs as `sh -c '…' sh paths…`; must not contain a single quote.
+ */
+const TRACKED_SYMLINK_CHECK = [
+  'root=$(pwd -P);',
+  'for f; do [ -L "$f" ] || continue; t=$(readlink -f -- "$f"); r=${t#"$root"/}; bad=;',
+  'if [ -z "$t" ] || [ "$r" = "$t" ]; then bad=1;',
+  'else case "/$r/" in */.git/*) bad=1;; esac; fi;',
+  'if [ -n "$bad" ] || [ ! -e "$t" ]; then :;',
+  'elif [ -d "$t" ]; then [ -n "$(git --literal-pathspecs ls-files --others -- "$r" ":(exclude,glob)**/node_modules/**" ":(exclude,glob)**/.yarn/cache/**" ":(exclude,glob)**/.yarn/unplugged/**" ":(exclude,glob)**/.yarn/install-state.gz" ":(exclude,glob)**/.yarn/build-state.yml" 2>/dev/null)" ] && bad=1;',
+  '[ -n "$(find "$t" -name node_modules -prune -o -name .git -print 2>/dev/null | head -n 1)" ] && bad=1;',
+  'else git --literal-pathspecs ls-files --error-unmatch -- "$r" >/dev/null 2>&1 || bad=1; fi;',
+  'if [ -n "$bad" ]; then echo "verify: tracked symlink $f links to $t, which is outside the repository, in .git or has untracked files, so it is not trusted" >&2; exit 1; fi;',
+  'done',
+].join(' ');
+
 const FIND_PRUNE = 'find . \\( -name .git -o -name node_modules \\) -prune -o';
 
 /**
@@ -217,6 +236,7 @@ export const CLEAN_INSTALL_SCRIPT = [
   `elif [ -f yarn.lock ]; then if grep -q '^__metadata:' yarn.lock; then pm="yarn install --immutable"; else pm="yarn install --frozen-lockfile"; fi;`,
   'else exit 0; fi;',
   `s=$(${UNTRACKED_SYMLINKS}); if [ -n "$s" ]; then printf 'verify: symlink not tracked in git (ignored or untracked), so not trusted; commit or delete:\\n%s\\n' "$s" >&2; exit 1; fi;`,
+  `git ls-files -z -- ':(exclude,glob)**/node_modules/**' 2>/dev/null | xargs -0 sh -c '${TRACKED_SYMLINK_CHECK}' sh || exit 1;`,
   '[ -z "$(git ls-files -- .yarn/cache 2>/dev/null)" ] && rm -rf .yarn/cache;',
   `find . -name .git -prune -o -name node_modules \\( -type d -o -type l \\) -prune -exec rm -rf {} + && $pm`,
 ].join(' ');
