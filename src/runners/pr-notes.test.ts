@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractPrNotesBlock, preservedBodyRest, prNotesSection, withPrNotes, PR_NOTES_MAX_CHARS } from './pr-notes.js';
+import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead, PR_NOTES_MAX_CHARS } from './pr-notes.js';
 
 describe('prNotesSection', () => {
   it('wraps the <pr_notes> block in markers under the heading', () => {
@@ -37,9 +37,11 @@ describe('prNotesSection', () => {
     expect(withPrNotes('top', b)).toBe(`top\n\n${b}`);
   });
 
-  it('preservedBodyRest drops only the regenerated parts', () => {
-    const n = prNotesSection('<pr_notes>x</pr_notes>')!.block;
-    const body = `Closes o/r#1\n\nAutomated implementation of o/r#1 by Taskcell.\n\n## Proof of work: PASS\n\n${n}`;
-    expect(preservedBodyRest(body, [n])).toBe('## Proof of work: PASS');
+  it('withRederivedHead replaces the closing and attribution lines in place', () => {
+    const tail = '## Proof of work: PASS\n\n**Review verdict:** approve';
+    const head = 'Closes o/r#1\n\nAutomated implementation of o/r#1 by Taskcell.';
+    const next = 'Part of o/r#1\n\nAutomated implementation of o/r#1 by Taskcell.';
+    expect(withRederivedHead(`## Gate config changed\n\n${head}\n\n${tail}`, next)).toBe(`## Gate config changed\n\n${next}\n\n${tail}`);
+    expect(withRederivedHead(tail, next)).toBe(`${next}\n\n${tail}`);
   });
 });

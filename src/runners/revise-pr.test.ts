@@ -3454,6 +3454,17 @@ describe('runRevisePullRequest — <pr_notes>', () => {
     expect(body).not.toContain('old note');
   });
 
+  it('a revised body keeps the original section order, notes replaced in place', async () => {
+    // The order the first delivery writes: gate config, head, PR-body items, notes, proof, verdict.
+    const gate = '## Gate config changed\n\n- `vitest.config.ts`';
+    const proof = '## Proof of work: PASS\n\n- command: `pnpm test`';
+    const verdict = '**Review verdict:** approve';
+    const items = prBodyGapWarningBlock([{ id: 'PR-1', contains: 'name: gate' }]);
+    const prBody = [gate, rest, items, notes('old note'), proof, verdict].join('\n\n');
+    const body = await round(prBody, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toBe([gate, rest, items, notes('new note'), proof, verdict].join('\n\n'));
+  });
+
   it('a closing keyword quoted in the notes never turns Part of into Closes', async () => {
     const partial = ['Part of o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
     const body = await round(`${partial}\n\n${notes('old note')}`, 'done <pr_notes>Closes o/r#42</pr_notes> <promise>COMPLETE</promise>');

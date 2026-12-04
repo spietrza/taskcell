@@ -1,3 +1,4 @@
+import { diffSummary } from '../context/diff-summary.js';
 import { delay } from '../core/delay.js';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
@@ -5,7 +6,7 @@ import { runAgent } from '../core/taskcell.js';
 import { mergeAttempts } from '../core/run-metric.js';
 import { forkAndSelect } from './fork-select.js';
 import { buildXmlPrompt } from '../context/xml-prompt.js';
-import { diffForPrompt } from '../context/escape.js';
+import { diffForPrompt, neutralizePromptTags } from '../context/escape.js';
 import { extractJson } from '../structured/extract.js';
 import { verdictSchema } from '../evals/judges.js';
 import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, isRateLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
@@ -19,6 +20,7 @@ import type { Complete } from '../evals/judges.js';
 import type { EvalVerdict } from '../evals/types.js';
 import type { RunEvent } from './events.js';
 import { PR_NOTES_INSTRUCTION } from '../runners/pr-notes.js';
+import { DEFAULT_RUN_MAX_COST_USD } from '../wire.js';
 
 /** Single source of truth for all canonical pipeline stage names. String values are stable. */
 export const STAGE = {
@@ -146,6 +148,8 @@ export interface FrozenRun {
   shellCommand: string;
   spentUsd: number;
   outcomes: StageOutcome[];
+  /** Set when the whole-run budget froze the run (not a stage cap or a needs_human stop). */
+  byRunBudget?: true;
 }
 
 export type PipelineResult = { status: 'completed'; outcomes: StageOutcome[] } | FrozenRun;
@@ -309,8 +313,7 @@ const SPEC_RESUME_NUDGE = [
   'Then write <promise>COMPLETE</promise>.',
 ].join('\n');
 
-/** Default whole-run USD cap when the caller sets none. Shared with the gate-loop repair budget. */
-export const DEFAULT_RUN_MAX_COST_USD = 5;
+export { DEFAULT_RUN_MAX_COST_USD };
 
 export async function runBudgetedStages(
   ctx: RunContext,
@@ -335,10 +338,9 @@ export async function runBudgetedStages(
   let index = 0;
   const of = stages.length;
   let gated = false;
+  const frozenByRunBudget = (): FrozenRun => ({ ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true });
   for (const stage of stages) {
-    if (spentUsd >= maxCostUsd) {
-      return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
-    }
+    if (spentUsd >= maxCostUsd) return frozenByRunBudget();
     if (opts.skipStage?.(stage, previousDiff) === true) continue;
     if (stage.name === STAGE.REVIEWER && !gated && opts.gateBeforeReview !== undefined) {
       gated = true;
@@ -347,7 +349,7 @@ export async function runBudgetedStages(
       // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
       // reviewer's cap (and the freeze) see what the repairs spent.
       spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
-      if (spentUsd >= maxCostUsd) return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
+      if (spentUsd >= maxCostUsd) return frozenByRunBudget();
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.
         previousDiff = gate.diff;
@@ -377,6 +379,7 @@ export async function runBudgetedStages(
       // The diff is agent-written content (file text, quoted issue text): no `<` may open or close a prompt
       // block. diffForPrompt also prepends the escaping note, so every stage that shows the diff carries it.
       PREVIOUS_DIFF: diffForPrompt(previousDiff),
+      DIFF_SUMMARY: neutralizePromptTags(diffSummary(previousDiff, 'git diff HEAD')),
       PREVIOUS_FINAL: previous?.finalText ?? '',
       PREVIOUS_STAGE: prevName,
       PREVIOUS_STAGE_TRUNCATED: previous !== undefined && previous.exitReason !== 'completed' ? 'true' : 'false',
@@ -688,7 +691,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       name: STAGE.SIMPLIFIER,
       resumePrevious: false,
       promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{PREVIOUS_DIFF}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
       maxTurns: 20,
       stageCostFraction: 0.15,
       stageCostFloorUsd: 0.25,

@@ -50,13 +50,22 @@ export function withPrNotes(body: string, block: string): string {
   return old === undefined ? `${body}\n\n${block}` : body.replace(old, () => block);
 }
 
+const HEAD_LINE_RE = /^(?:(?:closes|part of) \S+#\d+|Automated implementation of .+ by Taskcell\.)[ \t]*$/i;
+
 /**
- * What a revise round must leave alone: `body` minus the sections it regenerates (the closing line, the
- * attribution line, and the gate-config, PR-body-item and notes blocks, each carried forward separately).
+ * `body` with its head (the closing or `Part of` line and the attribution line after it) replaced in
+ * place by `rederived`; prepended when the body has no head. Every other section keeps its position.
  */
-export function preservedBodyRest(body: string, regenerated: readonly (string | undefined)[]): string {
-  const stripped = regenerated.reduce<string>((acc, part) => (part === undefined || part === '' ? acc : acc.replace(part, () => '')), body)
-    .replace(/^(?:closes|part of) \S+#\d+[ \t]*$/gim, '')
-    .replace(/^Automated implementation of .+ by Taskcell\.[ \t]*$/gm, '');
-  return stripped.replace(/\n{3,}/g, '\n\n').trim();
+export function withRederivedHead(body: string, rederived: string): string {
+  const lines = body.split('\n');
+  const at = lines.findIndex((l) => HEAD_LINE_RE.test(l));
+  if (at === -1) return rederived === '' ? body : `${rederived}\n\n${body}`;
+  // The head is the first matching line plus, past blank lines, one more matching line right after it.
+  let end = at + 1;
+  let next = end;
+  while (next < lines.length && lines[next]!.trim() === '') next++;
+  if (next < lines.length && HEAD_LINE_RE.test(lines[next]!)) end = next + 1;
+  const after = lines.slice(end);
+  if (rederived === '') while (after.length > 0 && after[0]!.trim() === '') after.shift();
+  return [...lines.slice(0, at), ...(rederived === '' ? [] : [rederived]), ...after].join('\n');
 }

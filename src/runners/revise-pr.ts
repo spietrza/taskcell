@@ -47,7 +47,7 @@ import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
-import { extractPrNotesBlock, preservedBodyRest, prNotesSection, withPrNotes } from './pr-notes.js';
+import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead } from './pr-notes.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
@@ -56,7 +56,7 @@ import type { StageOutcome } from '../pipeline/pipeline.js';
 import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
-import { extractGateConfigBlock, loadGateConfig } from '../context/gate-config.js';
+import { loadGateConfig } from '../context/gate-config.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
 import { credentialLabel, releaseToken, tokenProviderFor } from '../core/push-token.js';
 import { resolveToken } from '../pipeline/remote-branch.js';
@@ -983,14 +983,14 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // weakening the gate already flagged (the label survives; the human-readable evidence would not).
         // Same for the required-PR-body-item block: it is the only record of a hand-applied obligation,
         // and holds whatever a human pasted into it.
-        // The notes section is replaced by this round's `<pr_notes>`; without one the previous section stays.
-        const gateBlock = extractGateConfigBlock(pr.body);
+        // Each part is rewritten in place, so every section (gate config, proof of work, verdict line, ...)
+        // keeps its position: the gate-config block is left as is, the items block gets discharge applied,
+        // and the notes section is replaced by this round's `<pr_notes>` (without one the previous section stays).
         const itemsBlock = extractPrBodyItemsBlock(pr.body);
-        // Everything else the body already carries (proof of work, verdict line, guided review, ...) stays as it was.
-        const rest = preservedBodyRest(pr.body, [gateBlock, itemsBlock, oldNotes]);
-        const newBody = [rederived, gateBlock, await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log), rest, roundNotes?.block ?? oldNotes]
-          .filter((s): s is string => s !== undefined && s !== '')
-          .join('\n\n');
+        const dischargedItems = await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log);
+        const withItems = itemsBlock !== undefined && dischargedItems !== undefined ? pr.body.replace(itemsBlock, () => dischargedItems) : pr.body;
+        const withHead = withRederivedHead(withItems, rederived);
+        const newBody = roundNotes === undefined ? withHead : withPrNotes(withHead, roundNotes.block);
         if (newBody !== pr.body) {
           log(`revise-pr ${id}: body -> re-derived (${partial ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
           await forge.setBody(newBody);
