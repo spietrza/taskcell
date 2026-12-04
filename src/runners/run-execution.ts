@@ -8,6 +8,7 @@ import { hasLabel } from '../core/labels.js';
 import { coolPoolEntries } from './agent-session.js';
 import type { AgentSession } from './agent-session.js';
 import { probeTaskDifficulty, decisionProbeConfig } from '../core/decision-probe.js';
+import { applyReviewTier, reviewTierConfig, selectReviewTier, tierReviewModel, withTierReviewModel } from '../core/review-tier.js';
 import { TaskcellError, ProviderLimitError } from '../core/errors.js';
 import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import { recordCooldown, entryKey, cooldownUntil } from '../core/model-pool.js';
@@ -262,6 +263,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...extra,
     });
   };
+  let reviewTier: string | undefined;
   let markerWrites = Promise.resolve();
   let activeStage = 'run';
   let persistProviderStop: (() => Promise<void>) | undefined;
@@ -272,8 +274,23 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // The host decides "is there a spec?": a trusted comment carrying the tag. Without one the
     // assembler leaves the conformance stage out (the agent session would only write "skipped").
     const hasSpec = hasSpecTag(specText);
-    const pipeline = planIssuePipeline(plan, agents, hasSpec);
     const probe = await probePromise;
+    // Opt-in review tier from the probe score; a missing/low-confidence score keeps the default.
+    const tierConfig = reviewTierConfig(credentials.env);
+    const tierChoice = tierConfig !== undefined ? selectReviewTier(probe) : undefined;
+    const tier = tierChoice?.tier;
+    const flowHasConformance = plan.flowPools.stages.some((s) => s.name === STAGE.CONFORMANCE);
+    const tierDeps = applyReviewTier(deps, tier, tierConfig, {
+      hasReviewer: plan.flowPools.stages.some((s) => s.name === STAGE.REVIEWER),
+      hasConformance: flowHasConformance,
+    });
+    const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
+    const pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
+    if (tierChoice !== undefined) {
+      reviewTier = tierChoice.tier;
+      notes.push(`review tier: ${tierChoice.tier} (${tierChoice.reason})`);
+      console.log(`taskcell: ${task.id} review tier ${tierChoice.tier}: ${tierChoice.reason}`);
+    }
     if (probe !== undefined && deps.signal?.aborted !== true) {
       await persistDecisionProbe(deps.repoPath, runTaskId, probe).catch(() => undefined);
       console.log(
@@ -285,7 +302,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // a reviewer-less one (flow-b: adversary+repairer) it would run, cost money, and publish nothing.
     // Fail at assembly rather than surface nothing the user explicitly asked for. Giving conformance
     // its own standalone comment would need its own body format + dedupe marker; this error is that TODO.
-    const conformanceWanted = deps.conformance === true || plan.flowPools.stages.some((s) => s.name === STAGE.CONFORMANCE);
+    const conformanceWanted = tier !== 'cheap' && (tierDeps.conformance === true || flowHasConformance);
     if (conformanceWanted && !pipeline.some((s) => s.name === STAGE.REVIEWER)) {
       throw new Error(
         `--conformance needs a flow with a reviewer stage (its verdict rides on the review comment); flow "${flow ?? 'default'}" has none`,
@@ -305,9 +322,10 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.credentialName !== undefined ? { credentialName: deps.credentialName } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = async (): Promise<typeof runMeta & { lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
+    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
       ...runMeta,
       ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
+      ...(reviewTier !== undefined ? { reviewTier } : {}),
       lessonIds: [...lessonIds],
       skills: skillsRecord,
       maxRepairIterations: deps.maxRepairIterations ?? MAX_REPAIR_ITERATIONS,

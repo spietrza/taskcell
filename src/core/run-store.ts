@@ -571,6 +571,8 @@ export interface WriteStagesOptions {
   credentialSource?: 'instance' | 'user';
   /** The user-given name of the stored credential that funded the run (never the value). */
   credentialName?: string;
+  /** Review tier picked from the difficulty probe (review-tier.ts); recorded as `reviewTier` on every metric line. */
+  reviewTier?: string;
   /**
    * Leave the `.diff`, `.bundle` and `.transcript.log` off disk and stub `finalText`; only the JSON
    * record (marked `diffOmitted: 'secret-blocked'`, or `'not-scanned'` for the value below) and the metric line are written for every stage.
@@ -633,6 +635,7 @@ interface WriteRecordOptions {
   maxRepairIterations?: number;
   credentialSource?: 'instance' | 'user';
   credentialName?: string;
+  reviewTier?: string;
   startedBy?: string;
   lessonIds?: readonly string[];
   skills?: RunSkills;
@@ -771,6 +774,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(review !== undefined ? { verdict: review.verdict } : {}),
     ...(opts.modelPick !== undefined ? { provider: opts.modelPick.provider, pick: opts.modelPick.pick } : {}),
     ...(opts.credentialName !== undefined ? { credential: redactForPublish(opts.credentialName, opts.secretValues) } : {}),
+    ...(opts.reviewTier !== undefined ? { reviewTier: opts.reviewTier } : {}),
     // Implement/revise runs pass their lesson ids (possibly none): how many the run loaded, 0 when none.
     ...(opts.lessonIds !== undefined ? { lessonsLoaded: opts.lessonIds.length, ...(opts.lessonIds.length > 0 ? { lessonIds: [...opts.lessonIds] } : {}) } : {}),
   };
@@ -819,6 +823,7 @@ export function beginRun(
           ...(opts.maxRepairIterations !== undefined ? { maxRepairIterations: opts.maxRepairIterations } : {}),
           ...(opts.credentialSource !== undefined ? { credentialSource: opts.credentialSource } : {}),
           ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
+          ...(opts.reviewTier !== undefined ? { reviewTier: opts.reviewTier } : {}),
           ...(runOpts.startedBy !== undefined ? { startedBy: runOpts.startedBy } : {}),
           ...(opts.lessonIds !== undefined ? { lessonIds: opts.lessonIds } : {}),
           ...(opts.skills !== undefined ? { skills: opts.skills } : {}),
@@ -829,7 +834,7 @@ export function beginRun(
       }
       const first = outcomes[0];
       if (first === undefined) return;
-      const { omitDiff: _omitDiff, credentialName: _credentialName, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { omitDiff: _omitDiff, credentialName: _credentialName, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,
