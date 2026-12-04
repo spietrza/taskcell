@@ -682,7 +682,7 @@ describe('createRun with a hub fallback chain', () => {
     await expect(deps.createRun(params, () => {}, credential)).resolves.toEqual({ prUrl: 'https://example/pr/1' });
     const [, opts] = runGithubIssue.mock.calls[0] ?? [];
     expect(opts).toMatchObject({ provider: 'claude', fallbackProvider: 'codex,cursor', fallbackModel: 'gpt-6-sol,' });
-    expect(githubDepsFromEnv).toHaveBeenCalledWith(repoPath, undefined, expect.objectContaining({ fallbackProvider: 'codex,cursor' }), expect.anything());
+    expect(githubDepsFromEnv).toHaveBeenCalledWith(repoPath, undefined, expect.objectContaining({ fallbackProvider: 'codex,cursor' }), expect.anything(), expect.any(Object));
   });
 
   // The Hub plans the run (hub/run-funding.ts) and deps runs the plan: the chain, the warnings and the trimmed credential.

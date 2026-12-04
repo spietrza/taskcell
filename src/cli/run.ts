@@ -3,9 +3,7 @@ import { runGithubIssue, runGithubProject, githubDepsFromEnv } from '../runners/
 import { runGitlabIssue, gitlabDepsFromEnv } from '../runners/gitlab.js';
 import type { RunIssueResult } from '../runners/source-adapter.js';
 import { reapContainers, dockerContainerLister, dockerContainerRemover, pruneWorktrees } from '../core/gc.js';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
-import { agentAuthFromEnv, refuseLlmProxyWithoutPrimarySidecar } from '../agents/auth.js';
-import { customEgressHosts } from '../agents/registry.js';
+import { openRunEnvironment } from '../runners/run-environment.js';
 import { loadProviderChoice } from './provider-choice.js';
 import { pickRunOptions } from '../runners/source-adapter.js';
 import type { RunLinearIssueDeps } from '../runners/linear.js';
@@ -30,16 +28,7 @@ export async function runCommand(cmd: RunCommand): Promise<void> {
     console.log(`gc-before: reaped ${reaped.length} stale container(s), pruned worktrees.`);
   }
 
-  refuseLlmProxyWithoutPrimarySidecar(cmd.llmProxy, choice);
-  const auth = agentAuthFromEnv(choice);
-  const extraEgressHosts = customEgressHosts(choice);
-  const ctx = await startSandboxContext({
-    egress: cmd.egress,
-    llmProxy: cmd.llmProxy === true,
-    ...(auth !== undefined ? { auth } : {}),
-    ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-    ...(extraEgressHosts.length > 0 ? { extraEgressHosts } : {}),
-  });
+  const { auth, sandbox: ctx, close } = await openRunEnvironment({ choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true });
 
   // The runners rebuild the choice from cmd fields, so the loaded customs must ride ON cmd —
   // pickRunOptions copies field-by-field and would otherwise strip them before selectAgents.
@@ -50,14 +39,14 @@ export async function runCommand(cmd: RunCommand): Promise<void> {
     if (cmd.source === 'linear') {
       await runLinear(cmdWithCustoms, auth, ctx);
     } else if (cmd.source === 'project') {
-      await runProject(cmdWithCustoms, ctx);
+      await runProject(cmdWithCustoms, ctx, { ...(auth !== undefined ? { auth } : {}) });
     } else if (cmd.source === 'gitlab') {
-      await runGitlab(cmdWithCustoms, ctx);
+      await runGitlab(cmdWithCustoms, ctx, { ...(auth !== undefined ? { auth } : {}) });
     } else {
-      await runGithub(cmdWithCustoms, ctx);
+      await runGithub(cmdWithCustoms, ctx, { ...(auth !== undefined ? { auth } : {}) });
     }
   } finally {
-    await ctx.destroy();
+    await close();
   }
 }
 
@@ -105,8 +94,10 @@ async function runLinear(
 export async function runGithub(
   cmd: RunCommand,
   sandboxContext: SandboxWiring,
+  /** The auth the run environment resolved; absent (tests), it is resolved from the env. */
+  resolved?: { auth?: AgentAuth },
 ): Promise<void> {
-  const deps = await githubDepsFromEnv(cmd.repoPath, cmd.repoSlug, cmd);
+  const deps = await githubDepsFromEnv(cmd.repoPath, cmd.repoSlug, cmd, process.env, resolved);
   deps.sandboxContext = sandboxContext;
   if (cmd.reuse === true) deps.reuse = true;
   if (cmd.forkN !== undefined) deps.forkN = cmd.forkN;
@@ -118,13 +109,15 @@ export async function runGithub(
 export async function runGitlab(
   cmd: RunCommand,
   sandboxContext: SandboxWiring,
+  /** The auth the run environment resolved; absent (tests), it is resolved from the env. */
+  resolved?: { auth?: AgentAuth },
 ): Promise<void> {
   if (cmd.parent) throw new Error('--parent is not supported with --gitlab.');
   // If --gitlab-project is absent, extract project from the ref prefix (group/project#42).
   const projectFromRef = cmd.project === undefined && cmd.id.includes('#')
     ? cmd.id.split('#')[0]
     : undefined;
-  const deps = await gitlabDepsFromEnv(cmd.repoPath, cmd.project ?? projectFromRef, cmd);
+  const deps = await gitlabDepsFromEnv(cmd.repoPath, cmd.project ?? projectFromRef, cmd, process.env, resolved);
   deps.sandboxContext = sandboxContext;
   if (cmd.reuse === true) deps.reuse = true;
   if (cmd.forkN !== undefined) deps.forkN = cmd.forkN;
@@ -136,9 +129,11 @@ export async function runGitlab(
 export async function runProject(
   cmd: RunCommand,
   sandboxContext: SandboxWiring,
+  /** The auth the run environment resolved; absent (tests), it is resolved from the env. */
+  resolved?: { auth?: AgentAuth },
 ): Promise<void> {
   const projectNumber = Number(cmd.id);
-  const deps = await githubDepsFromEnv(cmd.repoPath, cmd.repoSlug, cmd);
+  const deps = await githubDepsFromEnv(cmd.repoPath, cmd.repoSlug, cmd, process.env, resolved);
   deps.sandboxContext = sandboxContext;
   if (cmd.forkN !== undefined) deps.forkN = cmd.forkN;
   Object.assign(deps, pickRunOptions(cmd));

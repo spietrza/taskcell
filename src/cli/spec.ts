@@ -1,7 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
-import { agentAuthFromEnv, refuseLlmProxyWithoutPrimarySidecar } from '../agents/auth.js';
+import { openRunEnvironment } from '../runners/run-environment.js';
 import { runSpecGenerator } from '../runners/spec.js';
 import { specComment } from '../runners/watch.js';
 import { GitHubTaskFetcher, commentGithubIssue } from '../tasks/github.js';
@@ -65,14 +64,7 @@ export async function specCommand(cmd: SpecCommand, deps: SpecCommandDeps = {}):
   }
 
   const specChoice = cmd.provider !== undefined ? { provider: cmd.provider } : {};
-  refuseLlmProxyWithoutPrimarySidecar(cmd.llmProxy, specChoice);
-  const auth = agentAuthFromEnv(specChoice);
-  const sandboxContext = await startSandboxContext({
-    egress: cmd.egress,
-    llmProxy: cmd.llmProxy === true,
-    ...(auth !== undefined ? { auth } : {}),
-    ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-  });
+  const { auth, sandbox: sandboxContext, close } = await openRunEnvironment({ choice: specChoice, egress: cmd.egress, llmProxy: cmd.llmProxy === true });
   try {
     const spec = await runSpecGenerator(cmd.issueRef, {
       ...generatorDeps,
@@ -81,7 +73,7 @@ export async function specCommand(cmd: SpecCommand, deps: SpecCommandDeps = {}):
     });
     await deliver(spec);
   } finally {
-    await sandboxContext.destroy();
+    await close();
   }
 }
 
