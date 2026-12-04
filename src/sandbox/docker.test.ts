@@ -766,6 +766,8 @@ describe('shellArgv (#1180)', () => {
       expect(await run(shellArgv('exit 3', false))).toBe(3);
       expect(await run(shellArgv('command -v sh >/dev/null', false))).toBe(0); // PATH still resolves
       expect((await execa('sh', shellArgv('echo $NPM_CONFIG_USERCONFIG', false).slice(1), { env: { HOME: home } })).stdout).toBe('/dev/null');
+      // The gate's fresh store makes pnpm purge node_modules; without a TTY it aborts unless CI is set.
+      expect((await execa('sh', shellArgv('echo $CI', false).slice(1), { env: { HOME: home } })).stdout).toBe('true');
     } finally {
       await rm(home, { recursive: true, force: true });
     }
