@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { WIRE_PROVIDER_NAMES, appConfigRangeErrors, isModelOrPool, fallbackChainErrors, fallbackSlot, FALLBACK_CHAIN_MAX, MAX_RUN_BUDGET_USD } from './wire.js';
+import { WIRE_PROVIDER_NAMES, appConfigRangeErrors, isModelOrPool, fallbackChainErrors, accountWriteErrors, MAX_ACCOUNTS_PER_PROVIDER, fallbackSlot, FALLBACK_CHAIN_MAX, MAX_RUN_BUDGET_USD } from './wire.js';
 import { HUB_POLICY, type Commands } from './hub/commands/index.js';
 import { commandIndexSource, desktopCommandsSource, readCommandModules } from './hub/command-codegen.js';
-import type { AppConfig, BoardChip, BoardTask, CompleteCallArgs, Finding, Project, ReviewVerdict, RunRecord } from './wire.js';
+import type { AppConfig, CredentialAccountView, BoardChip, BoardTask, CompleteCallArgs, Finding, Project, ReviewVerdict, RunRecord } from './wire.js';
 import { PROVIDER_NAMES, validateProviderChoice } from './agents/registry.js';
 import { isCoreMethod, type SidecarDeps } from './sidecar/sidecar.js';
 
@@ -189,5 +189,36 @@ describe('escalate model grammar (--escalate-model)', () => {
     expect(appConfigRangeErrors({ escalateModel: 'opus, sonnet' }).escalateModel).toMatch(/Escalate model must be/);
     expect(appConfigRangeErrors({ escalateModel: ' claude/opus:2, codex/gpt-5:1 ' }).escalateModel).toBeUndefined();
     expect(appConfigRangeErrors({ escalateModel: ' ' }).escalateModel).toBeUndefined();
+  });
+});
+
+describe('accountWriteErrors', () => {
+  const acct = (i: number, over: Partial<CredentialAccountView> = {}): CredentialAccountView => ({ id: `a${i}`, provider: 'claude', name: `Key ${i}`, type: 'api-key', enabled: true, ...over });
+  const draft = (name: string, over: Partial<Parameters<typeof accountWriteErrors>[2]> = {}): Parameters<typeof accountWriteErrors>[2] => ({ provider: 'claude', name, type: 'api-key', enabled: true, ...over });
+
+  it('accepts a fresh valid name', () => {
+    expect(accountWriteErrors([acct(1)], undefined, draft('Work'))).toEqual({ needsTermsAck: false });
+  });
+  it('rejects empty, over-long and control-character names', () => {
+    for (const n of ['', 'x'.repeat(65), 'a\nb', 'a\x7fb']) expect(accountWriteErrors([], undefined, draft(n)).name).toMatch(/1-64/);
+  });
+  it('rejects a case-insensitive duplicate, but not the account itself', () => {
+    expect(accountWriteErrors([acct(1)], undefined, draft('KEY 1')).name).toMatch(/already has that name/);
+    expect(accountWriteErrors([acct(1)], acct(1), draft('KEY 1', { id: 'a1' })).name).toBeUndefined();
+  });
+  it('caps new accounts only', () => {
+    const full = Array.from({ length: MAX_ACCOUNTS_PER_PROVIDER }, (_, i) => acct(i));
+    expect(accountWriteErrors(full, undefined, draft('New')).cap).toMatch(/at most 20 claude/);
+    expect(accountWriteErrors(full, full[0], draft('Renamed', { id: 'a0' })).cap).toBeUndefined();
+  });
+  it('needs the terms acknowledgement only when enabling a second subscription token', () => {
+    const sub = acct(1, { type: 'subscription' });
+    expect(accountWriteErrors([sub], undefined, draft('S2', { type: 'subscription' })).needsTermsAck).toBe(true);
+    expect(accountWriteErrors([sub], undefined, draft('S2', { type: 'subscription', enabled: false })).needsTermsAck).toBe(false);
+    expect(accountWriteErrors([sub], undefined, draft('K', { type: 'api-key' })).needsTermsAck).toBe(false);
+    expect(accountWriteErrors([], undefined, draft('S1', { type: 'subscription' })).needsTermsAck).toBe(false);
+    const off = acct(2, { type: 'subscription', enabled: false });
+    expect(accountWriteErrors([sub, off], off, draft(off.name, { id: 'a2', type: 'subscription' })).needsTermsAck).toBe(true);
+    expect(accountWriteErrors([sub, acct(2, { type: 'subscription' })], acct(2, { type: 'subscription' }), draft('Key 2', { id: 'a2', type: 'subscription' })).needsTermsAck).toBe(false);
   });
 });

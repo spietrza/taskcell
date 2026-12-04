@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, Input } from '@/ui';
 import { callerCapabilities } from '../../ipc';
 import { hub } from '../../transport';
+import { accountWriteErrors, MAX_ACCOUNTS_PER_PROVIDER, SUBSCRIPTION_TERMS_CAVEAT } from '../../wire';
 import type { AccountType, CredentialAccountView, CredentialPolicy } from '../../wire';
 
 /** Mirrors `CREDENTIAL_NAMES` in src/hub/credentials.ts — the only variables the hub will store. */
@@ -27,10 +28,7 @@ const POLICY_LABELS: Record<CredentialPolicy, string> = {
   'user-only': 'User only — runs need the starter’s own credential',
 };
 
-export const MAX_ACCOUNTS = 20;
 const TYPE_LABELS: Record<AccountType, string> = { subscription: 'Subscription token', 'api-key': 'API key', 'auth-token': 'Auth token (gateway)' };
-const TERMS_CAVEAT =
-  'Anthropic’s Claude Code terms say plan limits “assume ordinary, individual usage”. Rotating several subscription accounts to get past limits may breach the Consumer Terms; API keys are fine.';
 
 /** Several Anthropic accounts, tried in list order; a limited one cools until its reset. Secrets are write-only. */
 function AccountsSection({
@@ -63,8 +61,10 @@ function AccountsSection({
       setError(String(e));
     }
   };
-  const atCap = accounts.length >= MAX_ACCOUNTS;
-  const secondSubscription = type === 'subscription' && accounts.some((a) => a.type === 'subscription' && a.enabled);
+  const draft = accountWriteErrors(accounts, undefined, { provider: 'claude', name: name.trim(), type, enabled: true });
+  const atCap = draft.cap !== undefined;
+  const secondSubscription = draft.needsTermsAck;
+  const nameError = name.trim() === '' ? undefined : draft.name;
   const move = (i: number, by: -1 | 1): string[] => {
     const ids = accounts.map((a) => a.id);
     const [id] = ids.splice(i, 1);
@@ -74,13 +74,14 @@ function AccountsSection({
   return (
     <div className="space-y-2">
       <div className="caption">{title}</div>
-      <p className="text-xs text-muted-foreground">A run uses the first switched-on account that has quota; one that hits a limit cools until its reset. {accounts.length} of {MAX_ACCOUNTS}.</p>
+      <p className="text-xs text-muted-foreground">A run uses the first switched-on account that has quota; one that hits a limit cools until its reset. {accounts.length} of {MAX_ACCOUNTS_PER_PROVIDER}.</p>
       {termsWarning !== undefined && <p role="alert" className="text-xs text-warning-text">{termsWarning}</p>}
       {accounts.length === 0 && <p className="text-sm text-muted-foreground">None saved.</p>}
       {accounts.map((a, i) => {
         // Re-enabling a second subscription token needs the same acknowledgement as adding one (instance and user scope alike).
-        const needsAck = a.type === 'subscription' && !a.enabled && accounts.some((o) => o.id !== a.id && o.type === 'subscription' && o.enabled);
+        const needsAck = accountWriteErrors(accounts, a, { ...a, enabled: true }).needsTermsAck;
         const rowAck = acks[a.id] === true;
+        const renameError = accountWriteErrors(accounts, a, { ...a, name: (edits[a.id]?.name ?? a.name).trim() }).name;
         return (
           <div key={a.id} className="flex flex-wrap items-center gap-2 text-sm">
             <input
@@ -96,7 +97,7 @@ function AccountsSection({
               onChange={(e) => setEdits({ ...edits, [a.id]: { name: e.target.value, secret: edits[a.id]?.secret ?? '' } })}
             />
             <Button
-              disabled={(edits[a.id]?.name ?? a.name).trim() === '' || (edits[a.id]?.name ?? a.name) === a.name}
+              disabled={(edits[a.id]?.name ?? a.name).trim() === '' || (edits[a.id]?.name ?? a.name) === a.name || renameError !== undefined}
               aria-label={`Rename ${a.name}`}
               onClick={() => void run(async () => {
                 await onSave({ id: a.id, name: edits[a.id]!.name, type: a.type });
@@ -130,6 +131,7 @@ function AccountsSection({
                 <span>I understand the terms caveat</span>
               </label>
             )}
+            {renameError !== undefined && <span role="alert" className="text-xs text-destructive-text">{renameError}</span>}
             {a.coolingUntil !== undefined && <span className="text-muted-foreground">cooling until {new Date(a.coolingUntil).toLocaleString()}</span>}
             <Button disabled={i === 0} aria-label={`Move ${a.name} up`} onClick={() => void run(() => onReorder(move(i, -1)))}>↑</Button>
             <Button disabled={i === accounts.length - 1} aria-label={`Move ${a.name} down`} onClick={() => void run(() => onReorder(move(i, 1)))}>↓</Button>
@@ -146,7 +148,7 @@ function AccountsSection({
         </select>
         <Input type="password" autoComplete="off" aria-label={`${title} secret`} placeholder="write-only" value={value} onChange={(e) => setValue(e.target.value)} />
         <Button
-          disabled={atCap || name.trim() === '' || value.trim() === '' || (secondSubscription && !ack)}
+          disabled={atCap || nameError !== undefined || name.trim() === '' || value.trim() === '' || (secondSubscription && !ack)}
           onClick={() =>
             void run(async () => {
               await onSave({ name, type, value, ...(secondSubscription ? { acknowledgeTerms: ack } : {}) });
@@ -156,16 +158,17 @@ function AccountsSection({
             })
           }
         >
-          {atCap ? `${MAX_ACCOUNTS} of ${MAX_ACCOUNTS}` : 'Add account'}
+          {atCap ? `${MAX_ACCOUNTS_PER_PROVIDER} of ${MAX_ACCOUNTS_PER_PROVIDER}` : 'Add account'}
         </Button>
       </div>
-      {type === 'subscription' && <p className="text-xs text-muted-foreground">{TERMS_CAVEAT}</p>}
+      {type === 'subscription' && <p className="text-xs text-muted-foreground">{SUBSCRIPTION_TERMS_CAVEAT}</p>}
       {secondSubscription && (
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
           <span>I understand the terms caveat for a second subscription token</span>
         </label>
       )}
+      {nameError !== undefined && <div role="alert" className="text-xs text-destructive-text">{nameError}</div>}
       {error !== undefined && <div className="text-xs text-destructive-text">{error}</div>}
     </div>
   );

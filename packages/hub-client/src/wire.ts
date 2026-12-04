@@ -1443,6 +1443,43 @@ export interface CredentialAccountView {
   coolingUntil?: string;
 }
 
+/** Per provider, per scope (the instance scope is hub-wide; each signed-in user has their own). Disabled accounts count. */
+export const MAX_ACCOUNTS_PER_PROVIDER = 20;
+
+/** The status warning while more than one subscription token is enabled in a scope. */
+export const SUBSCRIPTION_TERMS_WARNING =
+  "More than one subscription token is enabled. Anthropic's Claude Code terms say plan limits \"assume ordinary, individual usage\"; rotating several subscription accounts to get past limits may breach the Consumer Terms. API keys are allowed.";
+
+/** The standing caveat shown beside a subscription token, whether or not a second one is enabled yet. */
+export const SUBSCRIPTION_TERMS_CAVEAT =
+  'Anthropic’s Claude Code terms say plan limits “assume ordinary, individual usage”. Rotating several subscription accounts to get past limits may breach the Consumer Terms; API keys are fine.';
+
+const isEnabledSubscription = (a: { type: AccountType; enabled: boolean } | undefined): boolean => a !== undefined && a.enabled && a.type === 'subscription';
+
+/**
+ * The write rules for one credential account, shared by the hub (`assertAccountAllowed`) and the settings panel:
+ * the name (1-64 characters, no control characters, case-insensitively unique among the provider's accounts),
+ * the per-provider cap (new accounts only), and whether enabling it needs `acknowledgeTerms` (a second enabled
+ * subscription token). `list` is the scope's accounts, `prior` the stored account being changed (undefined for a new one).
+ */
+export function accountWriteErrors(
+  list: readonly CredentialAccountView[],
+  prior: CredentialAccountView | undefined,
+  next: { id?: string; provider: string; name: string; type: AccountType; enabled: boolean },
+): { name?: string; cap?: string; needsTermsAck: boolean } {
+  const others = list.filter((a) => a.id !== next.id && a.provider === next.provider);
+  const lower = next.name.toLowerCase();
+  const name =
+    next.name.length < 1 || next.name.length > 64 || [...next.name].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+      ? 'name must be 1-64 characters with no control characters'
+      : others.some((a) => a.name.toLowerCase() === lower)
+        ? 'another credential already has that name'
+        : undefined;
+  const cap = prior === undefined && others.length >= MAX_ACCOUNTS_PER_PROVIDER ? `at most ${MAX_ACCOUNTS_PER_PROVIDER} ${next.provider} credentials can be stored` : undefined;
+  const needsTermsAck = isEnabledSubscription(next) && !isEnabledSubscription(prior) && others.some(isEnabledSubscription);
+  return { ...(name !== undefined ? { name } : {}), ...(cap !== undefined ? { cap } : {}), needsTermsAck };
+}
+
 /** Named realtime channels the wire carries (`src/hub/rpc.ts`'s `publish`, Rust's `emit_event`).
  * The desktop additionally sees a Rust-minted `run-accepted` `api:event` variant core never emits —
  * that is a desktop extension of `RunEvent`, declared desktop-side (see typedRunReducer.ts), not here. */
