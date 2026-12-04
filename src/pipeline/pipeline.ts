@@ -20,6 +20,7 @@ import type { AgentProvider } from '../agents/provider.js';
 import type { Complete } from '../evals/judges.js';
 import type { EvalVerdict } from '../evals/types.js';
 import type { RunEvent } from './events.js';
+import { PR_NOTES_INSTRUCTION } from '../runners/pr-notes.js';
 import { DEFAULT_RUN_MAX_COST_USD } from '../wire.js';
 
 /** Single source of truth for all canonical pipeline stage names. String values are stable. */
@@ -338,10 +339,9 @@ export async function runBudgetedStages(
   let index = 0;
   const of = stages.length;
   let gated = false;
+  const frozenByRunBudget = (): FrozenRun => ({ ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true });
   for (const stage of stages) {
-    if (spentUsd >= maxCostUsd) {
-      return { ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true };
-    }
+    if (spentUsd >= maxCostUsd) return frozenByRunBudget();
     if (opts.skipStage?.(stage, previousDiff) === true) continue;
     if (stage.name === STAGE.REVIEWER && !gated && opts.gateBeforeReview !== undefined) {
       gated = true;
@@ -350,7 +350,7 @@ export async function runBudgetedStages(
       // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
       // reviewer's cap (and the freeze) see what the repairs spent.
       spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
-      if (spentUsd >= maxCostUsd) return { ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true };
+      if (spentUsd >= maxCostUsd) return frozenByRunBudget();
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.
         previousDiff = gate.diff;
@@ -660,7 +660,7 @@ export function fastStages(): PipelineStage[] {
     {
       name: STAGE.IMPLEMENTER,
       promptTemplate:
-        `Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\n${LIBRARY_DOCS_CLAUSE}\n\nWhen done, write exactly <promise>COMPLETE</promise>.`,
+        `Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\n${LIBRARY_DOCS_CLAUSE}\n\n${PR_NOTES_INSTRUCTION}\n\nWhen done, write exactly <promise>COMPLETE</promise>.`,
       effort: 'low',
       model: 'haiku',
       maxTurns: 12,
@@ -681,7 +681,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       promptTemplate:
         'Task: {{TITLE}}\n\n{{DESCRIPTION}}\n\nContext from the ticket comments (includes any Taskcell Tech Spec):\n{{COMMENTS}}\n\nImplement the solution in the current repo.\n\n{{VERIFY_INSTRUCTION}}\n\n' +
         retrospectiveMemoryBlock() +
-        `\n\n${LIBRARY_DOCS_CLAUSE}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\nWhen done, write exactly <promise>COMPLETE</promise>.`,
+        `\n\n${LIBRARY_DOCS_CLAUSE}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\n${PR_NOTES_INSTRUCTION}\n\nWhen done, write exactly <promise>COMPLETE</promise>.`,
       maxTurns: 30,
       stageCostFraction: 0.6,
       stageCostFloorUsd: 0.25,
@@ -1050,7 +1050,7 @@ export function planImplementReviewStages(): PipelineStage[] {
       maxTurns: 30,
       resumePrevious: false,
       promptTemplate:
-        `Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n${LIBRARY_DOCS_CLAUSE}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\nWhen done, write <promise>COMPLETE</promise>.`,
+        `Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n${LIBRARY_DOCS_CLAUSE}\n\n${DELIVER_FULL_SCOPE_CLAUSE}\n\n${PR_NOTES_INSTRUCTION}\n\nWhen done, write <promise>COMPLETE</promise>.`,
     },
     {
       name: STAGE.REVIEWER,
@@ -1181,7 +1181,7 @@ export function planImplementAdversaryStages(): PipelineStage[] {
       resumePrevious: false,
       systemPrompt,
       promptTemplate:
-        'Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n' + LIBRARY_DOCS_CLAUSE + '\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Implement the change in the current repo, following this plan:\n\n{{PREVIOUS_FINAL}}\n\n{{VERIFY_INSTRUCTION}}\n\n' + LIBRARY_DOCS_CLAUSE + '\n\n' + PR_NOTES_INSTRUCTION + '\n\nWhen done, write <promise>COMPLETE</promise>.',
     },
     {
       name: STAGE.ADVERSARY,

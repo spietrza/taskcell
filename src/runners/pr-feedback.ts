@@ -1,3 +1,4 @@
+import { PR_NOTES_INSTRUCTION } from './pr-notes.js';
 import { prDiffSummary } from '../context/diff-summary.js';
 import { hasReviewHeading } from '../core/labels.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
@@ -267,6 +268,9 @@ export interface BaseResolution {
   rebased?: boolean;
 }
 
+/** `1. a\n2. b` — one numbered line per entry. */
+const numberedList = (entries: readonly string[]): string => entries.map((text, i) => `${i + 1}. ${text}`).join('\n');
+
 export function buildRevisionPrompt(
   pr: { repoSlug: string; number: number; headRefOid: string; title: string; diff: string },
   actionable: FeedbackItem[],
@@ -307,6 +311,7 @@ export function buildRevisionPrompt(
           '`N. DONE: <file/line and how>` or `N. NOT DONE: <why>`. Say DONE only for a point you actually changed; a point with no answer counts as not done.',
         ]
       : []),
+    PR_NOTES_INSTRUCTION,
     'When done, write exactly <promise>COMPLETE</promise>.',
     '',
     '<input_handling>',
@@ -326,10 +331,10 @@ export function buildRevisionPrompt(
     '',
     ...(lessons !== '' ? ['<lessons>', neutralizePromptTags(lessons), '</lessons>', '']  : []),
     ...(points.length > 0
-      ? ['<request_points>', neutralizePromptTags(points.map((text, i) => `${i + 1}. ${text}`).join('\n')), '</request_points>', '']
+      ? ['<request_points>', neutralizePromptTags(numberedList(points)), '</request_points>', '']
       : []),
     ...(checklist.length > 0
-      ? ['<blocking_checklist>', neutralizePromptTags(checklist.map((text, i) => `${i + 1}. ${text}`).join('\n')), '</blocking_checklist>', '']
+      ? ['<blocking_checklist>', neutralizePromptTags(numberedList(checklist)), '</blocking_checklist>', '']
       : []),
     '<diff_summary>',
     neutralizePromptTags(prDiffSummary(pr.diff)),

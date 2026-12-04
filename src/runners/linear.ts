@@ -6,6 +6,7 @@ import type { WatchPrimitives, SpecWatchPrimitives, GenerateSpec } from './watch
 import type { RunSpecGeneratorDeps } from './spec.js';
 import type { LinearCliRunner, LinearGraphql } from '../tasks/linear-cli.js';
 import { implementReviewSimplifyStages, retrospectiveMemoryBlock } from '../pipeline/pipeline.js';
+import { PR_NOTES_INSTRUCTION } from './pr-notes.js';
 import { fanOut } from '../pipeline/fan-out.js';
 import { agentAuthFromEnv } from '../agents/auth.js';
 import { runSourcedIssue } from './source-adapter.js';
@@ -51,6 +52,8 @@ function linearStages(): PipelineStage[] {
     LIBRARY_DOCS_CLAUSE,
     '',
     retrospectiveMemoryBlock(),
+    '',
+    PR_NOTES_INSTRUCTION,
     '',
     'When done, write <promise>COMPLETE</promise>.',
     '',

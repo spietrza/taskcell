@@ -1811,10 +1811,11 @@ describe('runRevisePullRequest — revise-pass verification', () => {
       provider: 'claude',
     });
 
-    const body = editBodies.find((b) => b.includes('o/r#42'));
-    expect(body).toBeDefined();
+    // The re-derived body equals the old one here, so no edit may be issued: check the effective body.
+    const body = editBodies.at(-1) ?? prBody;
     // A green round never upgrades the partial delivery to a closing keyword, and keeps the block verbatim.
     expect(body).not.toContain('Closes o/r#42');
+    expect(body).toMatch(/^Part of o\/r#42$/m);
     expect(body).toContain(itemsBlock);
   });
 
@@ -3400,5 +3401,84 @@ describe('runRevisePullRequest — per-point summary (#1479 replay)', () => {
     expect(deferred.match(/^- Re: @bob, point/gm)).toHaveLength(3);
     expect(deferred).toContain('src/sidecar/deps.test.ts, which is not in the revision diff');
     expect(deferred).toContain('no answer');
+  });
+});
+
+describe('runRevisePullRequest — <pr_notes>', () => {
+  const notes = (text: string) => ['<!-- vanguard:pr-notes:start -->', '## Notes from the run', '', text, '<!-- vanguard:pr-notes:end -->'].join('\n');
+  const agentSaying = (finalText: string): AgentProvider => ({
+    name: 'claude-code',
+    async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      yield { text: 'applying fix' };
+      return { finalText, turns: 1, sessionId: 'sess-1' };
+    },
+  });
+  const rest = ['Closes o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
+
+  async function round(prBody: string, finalText: string): Promise<string> {
+    const editBodies: string[] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'edit') {
+        const i = args.indexOf('--body');
+        if (i !== -1) editBodies.push(args[i + 1] ?? '');
+        return '';
+      }
+      if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ body: prBody });
+      return makeGh()(args);
+    };
+    await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh,
+      _sandbox: makeSandbox(), _agent: agentSaying(finalText), _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+    });
+    return editBodies.at(-1) ?? prBody;
+  }
+
+  it('replaces the notes section and leaves the rest of the body alone', async () => {
+    const body = await round(`${rest}\n\n${notes('old note')}`, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toContain('new note');
+    expect(body).not.toContain('old note');
+    expect(body).toContain(rest);
+    expect(body.match(/## Notes from the run/g)).toHaveLength(1);
+  });
+
+  it('replacing the notes keeps proof of work and the PR-body items block', async () => {
+    const proof = '## Proof of work: PASS\n\n- command: `pnpm test`';
+    const items = prBodyGapWarningBlock([{ id: 'PR-1', contains: 'name: gate' }]);
+    const prBody = [rest, proof, items, notes('old note')].join('\n\n');
+    const body = await round(prBody, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toContain(proof);
+    expect(body).toContain(items);
+    expect(body).toContain('Closes o/r#42');
+    expect(body).toContain('new note');
+    expect(body).not.toContain('old note');
+  });
+
+  it('a revised body keeps the original section order, notes replaced in place', async () => {
+    // The order the first delivery writes: gate config, head, PR-body items, notes, proof, verdict.
+    const gate = '## Gate config changed\n\n- `vitest.config.ts`';
+    const proof = '## Proof of work: PASS\n\n- command: `pnpm test`';
+    const verdict = '**Review verdict:** approve';
+    const items = prBodyGapWarningBlock([{ id: 'PR-1', contains: 'name: gate' }]);
+    const prBody = [gate, rest, items, notes('old note'), proof, verdict].join('\n\n');
+    const body = await round(prBody, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toBe([gate, rest, items, notes('new note'), proof, verdict].join('\n\n'));
+  });
+
+  it('a closing keyword quoted in the notes never turns Part of into Closes', async () => {
+    const partial = ['Part of o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
+    const body = await round(`${partial}\n\n${notes('old note')}`, 'done <pr_notes>Closes o/r#42</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toContain('`Closes o/r#42`');
+    expect(body).not.toMatch(/^Closes o\/r#42$/m);
+    expect(body).toMatch(/^Part of o\/r#42$/m);
+    // Next round, the notes now in the body still do not count.
+    const next = await round(body, 'done <promise>COMPLETE</promise>');
+    expect(next).not.toMatch(/^Closes o\/r#42$/m);
+    expect(next).toMatch(/^Part of o\/r#42$/m);
+  });
+
+  it('keeps the previous notes when the round writes none', async () => {
+    const body = await round(`${rest}\n\n${notes('old note')}`, 'done <promise>COMPLETE</promise>');
+    expect(body).toContain('old note');
   });
 });
