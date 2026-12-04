@@ -135,12 +135,13 @@ function asLesson(r: Record<string, unknown>): Lesson | undefined {
 const STOP_WORDS = new Set(['a', 'an', 'the', 'and', 'of', 'to', 'in', 'on', 'for', 'by', 'at', 'is', 'are', 'be', 'it', 'its', 'this', 'that']);
 
 /**
- * A rule's normalized text: lowercase, punctuation and whitespace collapsed, stop words removed, word order ignored.
+ * A rule's normalized text: lowercase, punctuation and whitespace collapsed, stop words removed, word order kept.
  * Two lessons are the same pattern only when these keys are equal: a false split only delays injection,
  * a false merge would inject a wrong rule.
  */
 export const ruleKey = (rule: string): string =>
-  [...new Set((rule.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => !STOP_WORDS.has(w)))].sort().join(' ');
+  // Word order is kept: 'deploy after test' and 'test after deploy' are opposite rules.
+  (rule.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => !STOP_WORDS.has(w)).join(' ');
 
 /**
  * Live lessons from `lessons.jsonl` text: malformed lines dropped, records with the same id or the same

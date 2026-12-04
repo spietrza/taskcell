@@ -121,19 +121,20 @@ describe('selection by files and cap ordering', () => {
     expect(twice).toHaveLength(1);
     expect(twice[0]!.prNumber).toBe(2);
     expect(selectLessons(twice, '').map((l) => l.rule)).toEqual(['Pin it']);
-    // the same words in another order, case or punctuation on another PR is a repeat; an unrelated rule is not
+    // the same words in another case or punctuation on another PR is a repeat; an unrelated rule is not
     const similar = parseLessons(
       [
         line('Always pin the action versions in the workflow', 1, '2026-11-12T10:00:00.000Z'),
-        line('Pin action versions in the workflow, always', 2, '2026-11-13T10:00:00.000Z'),
+        line('ALWAYS pin action-versions in the workflow!', 2, '2026-11-13T10:00:00.000Z'),
         line('Regenerate the mirrored wire copy', 3, '2026-11-14T10:00:00.000Z'),
       ].join('\n'),
     );
     expect(similar).toHaveLength(2);
-    expect(selectLessons(similar, '').map((l) => l.rule)).toEqual(['Pin action versions in the workflow, always']);
+    expect(selectLessons(similar, '').map((l) => l.rule)).toEqual(['ALWAYS pin action-versions in the workflow!']);
   });
-  it('normalizes rules by case, punctuation, stop words and word order only', () => {
-    expect(ruleKey('Always pin the action versions in the workflow')).toBe(ruleKey('PIN action-versions,  in workflow: always!'));
+  it('normalizes rules by case, punctuation and stop words only', () => {
+    expect(ruleKey('Always pin the action versions in the workflow')).toBe(ruleKey('ALWAYS pin action-versions,  in workflow!'));
+    expect(ruleKey('Deploy after test')).not.toBe(ruleKey('Test after deploy'));
     expect(ruleKey('Always enable the cache')).not.toBe(ruleKey('Always disable the cache'));
     expect(ruleKey('Pin the action versions')).not.toBe(ruleKey('Do not pin the action versions'));
     expect(ruleKey('Pin the action versions')).not.toBe(ruleKey('Pin the action versions in the workflow'));
@@ -143,13 +144,14 @@ describe('selection by files and cap ordering', () => {
     for (const [x, y] of [
       ['Always pin the action versions in the workflow', 'Never pin the action versions in the workflow'],
       ['Enable strict mode in the hub config', 'Disable strict mode in the hub config'],
+      ['Deploy after test', 'Test after deploy'],
     ] as const) {
       const opposite = parseLessons([line(lesson(x), 1, '2026-11-12T10:00:00.000Z'), line(lesson(y), 2, '2026-11-13T10:00:00.000Z')].join('\n'));
       expect(opposite).toHaveLength(2);
       expect(selectLessons(opposite, '')).toEqual([]);
     }
     const a = { ...lesson('Always pin the action versions in the workflow', ['src/**']), id: 'a' };
-    const b = { ...lesson('Pin action versions in the workflow, always', ['docs/**']), id: 'b' };
+    const b = { ...lesson('ALWAYS pin action-versions in the workflow!', ['docs/**']), id: 'b' };
     const merged = [line(a, 1, '2026-11-12T10:00:00.000Z'), line(a, 2, '2026-11-12T11:00:00.000Z'), line(b, 3, '2026-11-13T10:00:00.000Z')];
     const live = parseLessons(merged.join('\n'));
     expect(live).toHaveLength(1);
