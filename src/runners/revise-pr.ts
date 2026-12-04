@@ -1,5 +1,6 @@
 import { REVIEW_TRIGGER_LABEL, resolveAdds, resolveRemovals } from '../core/labels.js';
 import { readEnv } from '../core/env.js';
+import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -432,6 +433,21 @@ async function dischargedItemsBlockFor(
  * Run one PR revision round: read human review feedback, apply fixes on the existing PR branch,
  * reply to and resolve addressed threads, un-draft the PR, and flip the labels.
  */
+/**
+ * The pool entry a revise-round stage draws on. A review-tier stage without its own pick runs on the
+ * primary provider (no reviewer, or one on the same provider), so on the implementer's entry; only a
+ * reviewer on another provider has no pool entry.
+ */
+export function revisionStagePick(
+  stage: string,
+  poolPicks: Record<string, StagePick>,
+  primaryName: string,
+  reviewerName: string | undefined,
+): StagePick | undefined {
+  if (!REVIEW_TIER.has(stage)) return poolPicks.implementer;
+  return poolPicks.reviewer ?? ((reviewerName ?? primaryName) === primaryName ? poolPicks.implementer : undefined);
+}
+
 export async function runRevisePullRequest(prRef: string, deps: ReviseGithubPrDeps): Promise<ReviseGithubPrResult> {
   return runReviseChange(githubForge(parsePullRequestRef(prRef, deps.repoSlug), deps.gh ?? defaultGhRunner), deps);
 }
@@ -584,8 +600,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     let activeStage: string = STAGE.IMPLEMENTER;
     const limits = limitPolicy({
       repoPath: deps.repoPath,
-      // A review-tier stage without its own pick runs on the primary agent (no separate reviewer), so on the implementer's entry.
-      picks: { stage: (stage) => (REVIEW_TIER.has(stage) ? poolPicks.reviewer ?? (agents.reviewAgent === undefined ? poolPicks.implementer : undefined) : poolPicks.implementer), implementer: poolPicks.implementer, fallback: poolPicks.fallback },
+      picks: { stage: (stage) => revisionStagePick(stage, poolPicks, agents.agent.name, agents.reviewAgent?.name), implementer: poolPicks.implementer, fallback: poolPicks.fallback },
       stageProvider: (stage) => (REVIEW_TIER.has(stage) ? agents.reviewAgent?.name : undefined) ?? agents.agent.name,
       ...(deps.credentialRotation !== undefined ? { rotation: deps.credentialRotation } : {}),
       ...(deps.onCredentialCooled !== undefined ? { onCredentialCooled: deps.onCredentialCooled } : {}),

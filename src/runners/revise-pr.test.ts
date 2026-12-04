@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import { WorktreeManager } from '../worktree/manager.js';
-import { runRevisePullRequest } from './revise-pr.js';
+import { revisionStagePick, runRevisePullRequest } from './revise-pr.js';
+import type { StagePick } from './model-pool-routing.js';
 import { conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import * as registry from '../agents/registry.js';
@@ -3576,5 +3577,21 @@ describe('runRevisePullRequest — <pr_notes>', () => {
   it('keeps the previous notes when the round writes none', async () => {
     const body = await round(`${rest}\n\n${notes('old note')}`, 'done <promise>COMPLETE</promise>');
     expect(body).toContain('old note');
+  });
+});
+
+describe('revisionStagePick', () => {
+  const implementer = { provider: 'claude', model: 'sonnet', pick: { entry: 'claude/sonnet' } } as unknown as StagePick;
+  const reviewer = { provider: 'codex', model: 'gpt', pick: { entry: 'codex/gpt' } } as unknown as StagePick;
+  it('cools the implementer entry for a reviewer on the same provider without its own pick', () => {
+    expect(revisionStagePick('reviewer', { implementer }, 'claude', 'claude')).toBe(implementer);
+    expect(revisionStagePick('reviewer', { implementer }, 'claude', undefined)).toBe(implementer);
+  });
+  it('gives a reviewer on another provider no entry unless it has its own pick', () => {
+    expect(revisionStagePick('reviewer', { implementer }, 'claude', 'codex')).toBeUndefined();
+    expect(revisionStagePick('reviewer', { implementer, reviewer }, 'claude', 'codex')).toBe(reviewer);
+  });
+  it('maps every other stage to the implementer entry', () => {
+    expect(revisionStagePick('implementer', { implementer, reviewer }, 'claude', 'codex')).toBe(implementer);
   });
 });
