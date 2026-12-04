@@ -18,6 +18,10 @@ export const RETRY_TRIAGE_INSTRUCTION =
 export const VERDICT_INSTRUCTION =
   'Begin your final reply (the review itself, after any investigation) with exactly one line — `Verdict: NO BLOCKING FINDINGS` or `Verdict: BLOCKING` — before any findings. Directly after that line, add one more — `Risk: low`, `Risk: medium` or `Risk: high`, followed by ` — ` and one sentence on what the change can break (not a summary of the diff) — before any findings. That sentence must not use the words `critical`, `high severity` or `high-severity`: the merge gate scans the whole reply for them, so a clean review that uses one reads as blocking.';
 
+/** Finding category the reviewer tags so wrong third-party API use is measurable. */
+export const LIBRARY_API_FINDING_INSTRUCTION =
+  'Tag a finding `library-api` when it is a wrong, deprecated or non-existent third-party API, option or config key, or wrong claim about library or runtime behaviour.';
+
 export type ReviewVerdict = 'clean' | 'blocking';
 export type ReviewRisk = 'low' | 'medium' | 'high';
 

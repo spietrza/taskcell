@@ -247,6 +247,15 @@ describe('audit log', () => {
     expect(row!.changes).toEqual(last.changes);
   });
 
+  test('the repair cap, escalate model, plan and planner model log key names and value changes', async () => {
+    const { ctx, configDir, repo } = await setup();
+    await dispatchRpc(ctx, 'write_app_config', { repoPath: repo, config: {} });
+    await dispatchRpc(ctx, 'write_app_config', { repoPath: repo, config: { maxRepairIterations: 3, escalateModel: 'opus', plan: true, specModel: 'sonnet' } });
+    const last = JSON.parse((await lines(configDir)).at(-1)!) as { detail: string[]; changes: unknown };
+    expect(last.detail).toEqual(['escalateModel', 'maxRepairIterations', 'plan', 'specModel']);
+    expect(last.changes).toEqual([{ key: 'escalateModel', to: 'opus' }, { key: 'maxRepairIterations', to: '3' }, { key: 'plan', to: 'true' }, { key: 'specModel', to: 'sonnet' }]);
+  });
+
   test('the audit log drops a value change for a key off the allowlist, whoever passes it', async () => {
     const { audit, repo } = await setup();
     await audit.record({ login: 'a', action: 'settings-change', target: repo, outcome: 'ok', detail: ['verifyCmd', 'color'], changes: [{ key: 'verifyCmd', to: CANARY }, { key: 'color', from: '#000000', to: `#fff\n${'x'.repeat(200)}` }] });
@@ -258,7 +267,7 @@ describe('audit log', () => {
   });
 
   test('SETTINGS_VALUE_KEYS is the reviewed allowlist: no command, URL or provider key', () => {
-    expect([...SETTINGS_VALUE_KEYS].sort()).toEqual(['baseBranch', 'baseBranches', 'budgetUsd', 'chatModel', 'color', 'concurrency', 'fallbackChain', 'flow', 'label', 'provider', 'reviewProvider', 'runLocation', 'source', 'taskSource', 'team', 'usageCapPct']);
+    expect([...SETTINGS_VALUE_KEYS].sort()).toEqual(['baseBranch', 'baseBranches', 'budgetUsd', 'chatModel', 'color', 'concurrency', 'escalateModel', 'fallbackChain', 'flow', 'label', 'maxRepairIterations', 'plan', 'provider', 'reviewProvider', 'runLocation', 'source', 'specModel', 'taskSource', 'team', 'usageCapPct']);
   });
 
   test('creates a missing config dir and writes the file owner-only', async () => {

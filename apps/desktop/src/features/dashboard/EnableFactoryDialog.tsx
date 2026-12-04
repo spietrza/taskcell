@@ -189,6 +189,8 @@ export function EnableFactoryDialog({ project, onClose, startLocal = false }: { 
     );
   };
   const checklistPlan = checklist?.plan ?? null;
+  // The resume caller (under either name) is already on the default branch: paused cards retry on their own.
+  const resumePresent = (checklistPlan ?? plan)?.existingCallerFiles?.some((f) => /\/(taskcell|vanguard)-resume\.yml$/.test(f)) === true;
   const showChecklist = checklist !== null && checklist.state !== 'none' && checklistPlan !== null;
   // The code host's own words: a GitLab project has a merge request, a `glab` variable and a pipeline.
   const gitlab = (checklistPlan ?? plan)?.provider === 'gitlab';
@@ -268,6 +270,15 @@ export function EnableFactoryDialog({ project, onClose, startLocal = false }: { 
                   )}
                 </li>
               ))}
+              {!gitlab && !resumePresent && (
+                <li data-step="resume" data-status={status('merged') === 'done' ? 'done' : 'pending'}>
+                  <div className="flex items-center gap-2">
+                    <span aria-hidden className="w-4 text-center">{status('merged') === 'done' ? '✓' : checklist.steps.length + 1}</span>
+                    <span className={status('merged') === 'done' ? 'font-medium' : 'text-muted-foreground'}>Resume caller (<code>taskcell-resume.yml</code>) on the default branch</span>
+                  </div>
+                  <p className="ml-6 text-xs text-muted-foreground">Part of the {mr} above. It retries cards paused by a provider limit; without it they are not retried on their own.</p>
+                </li>
+              )}
             </ol>
           </>
         ) : local !== null ? (

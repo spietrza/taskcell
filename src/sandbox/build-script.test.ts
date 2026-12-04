@@ -52,7 +52,7 @@ async function runBuild(
     await writeFile(join(bin, 'git'), FAKE_GIT, { mode: 0o755 });
     await writeFile(join(bin, 'gh'), FAKE_GH, { mode: 0o755 });
     await writeFile(log, '');
-    // extendEnv: false — an ambient LINEAR_RETRY/CURSOR_CLI_VERSION in the developer's shell is
+    // extendEnv: false — an ambient CURSOR_CLI_VERSION in the developer's shell is
     // exactly what the script treats as "build, do not pull", so inheriting it would flip the cases.
     // reject: false — the network-failure case below exits non-zero on purpose; execa would otherwise throw.
     const result = await execa('bash', [BUILD_SH], {
@@ -85,7 +85,7 @@ describe('docker/build.sh pull-first', () => {
     ['git cannot resolve the docker/ tree', { FAKE_NO_GIT: '1' }],
     ['docker/ has uncommitted changes', { FAKE_DIRTY: '1' }],
     ['the dirty check itself errors', { FAKE_STATUS_FAILS: '1' }],
-    ['a build arg is overridden', { LINEAR_RETRY: '1' }],
+    ['a build arg is overridden', { CURSOR_CLI_VERSION: '1.0.0' }],
   ])('builds locally when %s', async (_case, env) => {
     const { calls, stdout } = await runBuild(env);
 

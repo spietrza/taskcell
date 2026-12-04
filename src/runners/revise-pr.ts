@@ -22,6 +22,10 @@ import {
   isConflictItem,
   buildRevisionSummary,
   buildRevisionChecklist,
+  splitRequestPoints,
+  parsePointAnswers,
+  classifyPoints,
+  pointText,
   parseChecklistAnswers,
   buildRevisionDryRun,
   parseRevisionDiff,
@@ -38,10 +42,12 @@ import { baseBranchOrDefault } from '../core/base-branch.js';
 import { loadLessonsForTask } from '../core/lessons.js';
 import { changedFilesOf } from './re-review.js';
 import { literalPrompt } from '../context/prompt-engine.js';
+import { seedPrDiff } from '../context/diff-summary.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
+import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead } from './pr-notes.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
@@ -50,7 +56,7 @@ import type { StageOutcome } from '../pipeline/pipeline.js';
 import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
-import { extractGateConfigBlock, loadGateConfig } from '../context/gate-config.js';
+import { loadGateConfig } from '../context/gate-config.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
 import { credentialLabel, releaseToken, tokenProviderFor } from '../core/push-token.js';
 import { resolveToken } from '../pipeline/remote-branch.js';
@@ -63,7 +69,7 @@ import { runStages, STAGE } from '../pipeline/pipeline.js';
 import { droppedCiPathsNote, droppedRulePathsNote, pushToExistingBranch, ruleFilesFallbackNote } from '../pipeline/remote-branch.js';
 import { defaultGhRunner, githubDefaultBranch, GitHubTaskFetcher } from '../tasks/github.js';
 import { modelFromLabels } from './source-adapter.js';
-import { planRevision, planRevisionPipeline } from './run-plan.js';
+import { planRevision, planRevisionPipeline, skipSmallReviseSimplify } from './run-plan.js';
 import { readCooldowns, recordCooldown } from '../core/model-pool.js';
 import { openAgentSession, coolPoolEntries } from './agent-session.js';
 import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
@@ -501,6 +507,8 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
   // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
   // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
+  const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
+  const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
   const strictBaseMergeAsk = mergeOnlyAsk && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
   const atCap = rounds >= maxRounds;
@@ -624,6 +632,32 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
     try {
       let pipeline = planRevisionPipeline(deps, agents, effectiveModel);
 
+      // Verify (and repair if red) before the reviewer, as the first delivery does: a repair after review would
+      // change code the reviewer already read. Runs inside runStages, ahead of the reviewer stage; a round whose
+      // pipeline never reaches it (agent skipped) runs it after the stages.
+      let verification: VerificationResult | undefined;
+      let gated = false;
+      const runVerifyGate = async (outs: StageOutcome[]): Promise<{ pass: boolean; repaired: boolean }> => {
+        gated = true;
+        // Resolved here, on the tree the round produced: it may have changed the package.json verify/test script.
+        const verifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
+        if (verifyCmd === undefined) return { pass: true, repaired: false };
+        const repair = await repairUntilGreen(ctx, {
+          label: id,
+          gate: async () => {
+            verification = await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
+            return { pass: verification.passed, feedback: verification.passed ? '' : renderVerificationFeedback(verification) };
+          },
+          agent: agents.agent,
+          outcomes: outs,
+          pipeline,
+          maxIterations: MAX_VERIFY_REPAIRS,
+          ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+          log,
+        });
+        return { pass: verification?.passed !== false, repaired: repair.iterations > 0 };
+      };
+
       // A branch that no longer merges into its base (or, in a merge-only round, any branch behind it) is merged here (a merge commit), or, when the base changed CI config and the branch is the factory's, rebased onto it:
       // conflict markers are left in the worktree for the agent, and the gate below runs on the result.
       const baseName = baseBranchOrDefault(pr.baseRefName, `PR ${id}`);
@@ -693,13 +727,26 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // Lessons for the files the PR actually changes (the diff is known here), recorded on the run.
         const lessons = await loadLessonsForTask(deps.repoPath, '', { files: changedFilesOf(pr.diff) });
         const promptVerifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
-        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd));
+        // The prompt carries only the diff stat; the diff itself is seeded in the sandbox where the prompt points.
+        await seedPrDiff(ctx.sandbox, pr.diff);
+        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText)));
         pipeline = pipeline.map((stage) =>
           stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
         );
         log(`revise-pr ${id}: agent -> implementing`);
         if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;
-        outcomes = await runStages(ctx, pipeline, { agent: agents.agent, variables });
+        outcomes = await runStages(ctx, pipeline, {
+          agent: agents.agent,
+          variables,
+          skipStage: skipSmallReviseSimplify,
+          // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
+          gateBeforeReview: async (outs) => {
+            if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
+            const gate = await runVerifyGate(outs);
+            // A repair changed the tree: the reviewer must see the repaired diff, not the implementer's.
+            return { pass: gate.pass, ...(gate.repaired ? { diff: await ctx.wm.diff(ctx.worktreePath) } : {}) };
+          },
+        });
       }
       const stillConflicted = await filesWithConflictMarkers(ctx.worktreePath, conflicted);
       if (baseMerge.status === 'conflicted') await recordBaseMerge(conflicted, stillConflicted.length > 0 ? 'human' : 'agent');
@@ -711,6 +758,9 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // Every checklist item needs an answer from the agent; a missing one fails the revision rather than
       // reporting success. Only the implementer is given the checklist: a reviewer or simplifier line shaped
       // like an answer must not stand in for one. --out is a dry run and never posts.
+      // This round's `<pr_notes>`: replaces the notes section; without one the previous section stays.
+      const roundNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+      if (roundNotes?.withheld) log(`revise-pr ${id}: <pr_notes> withheld from the PR body — it matched the secret scan`);
       const answers = parseChecklistAnswers(
         outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
         checklist.length,
@@ -747,32 +797,14 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         return await failOpenItems(`Revision failed: ${unanswered.length} blocking item(s) have no answer (fixed / not fixed / disputed), nothing was pushed. This PR needs a hand fix; unanswered:\n${list}\n\nAfter fixing it by hand, re-apply \`needs revision\` to start a normal revision round.`, true);
       }
       if (implementerStop === 'maxTurns') log(`revise-pr ${id}: the implementer hit the turn cap${capLabel}; the revision may be partial`);
+      const pointAnswers = parsePointAnswers(
+        outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
+        askedPoints.length,
+      );
       const checklistAnswers = checklist.map((text, i) => ({ text, answer: answers[i]! }));
 
-      // Run the resolved verification command after applying changes and before pushing, with one
-      // bounded repair iteration on red — reusing renderVerificationFeedback and the same resume
-      // pattern as runSourcedIssue so a red revision never silently ships (alpha-window#901: 5
-      // NameError tests pushed through revise). Auto-detect only touches the worktree, no manifest.
-      const verifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
-      // Same repair gate as the first delivery (shared caps, cost accounting, cancel): a red revision
-      // never silently ships (alpha-window#901: 5 NameError tests pushed through revise).
-      let verification: VerificationResult | undefined;
-      if (verifyCmd !== undefined) {
-        const cmd = verifyCmd;
-        await repairUntilGreen(ctx, {
-          label: id,
-          gate: async () => {
-            verification = await runVerification(ctx.sandbox, cmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
-            return { pass: verification.passed, feedback: verification.passed ? '' : renderVerificationFeedback(verification) };
-          },
-          agent: agents.agent,
-          outcomes,
-          pipeline,
-          maxIterations: MAX_VERIFY_REPAIRS,
-          ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
-          log,
-        });
-      }
+      // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
+      if (!gated) await runVerifyGate(outcomes);
       const verificationFailed = verification !== undefined && !verification.passed;
 
       // Capture round diff BEFORE commit — post-commit git diff HEAD is empty. A git failure here must
@@ -902,6 +934,11 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         if (checklist.length > 0) {
           return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
         }
+        // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
+        if (roundNotes !== undefined && deps.out === undefined) {
+          const updated = withPrNotes(pr.body, roundNotes.block);
+          if (updated !== pr.body) await forge.setBody(updated);
+        }
         log(`revise-pr ${id}: no changes — skipping push`);
         await stepSummary('no-changes');
         return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
@@ -929,10 +966,16 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // forces the `Part of #N` path, and a commit-level closing keyword is downgraded to `Part of`.
       const issueTaskId = extractTaskIdFromPrBody(pr.body);
       if (issueTaskId !== undefined) {
-        const closeIssueOnMerge = scanCommitClosingKeywords([pr.body], issueTaskId).length > 0;
+        // The agent-written notes section never counts: a quoted `Closes #N` there must not turn `Part of` into `Closes`.
+        const oldNotes = extractPrNotesBlock(pr.body);
+        const scannedBody = oldNotes === undefined ? pr.body : pr.body.replace(oldNotes, () => '');
+        const closeIssueOnMerge = scanCommitClosingKeywords([scannedBody], issueTaskId).length > 0;
+        // Red verification, or a body already declared partial (`Part of #N` outside the notes), stays partial: without this the
+        // non-closing path emits no issue line and the `Part of` line would be dropped with the rest.
+        const partial = verificationFailed || (!closeIssueOnMerge && /^part of \S+#\d+[ \t]*$/im.test(scannedBody));
         const rederived = reviewRequestBody(issueTaskId, {
           closeIssueOnMerge,
-          ...(verificationFailed ? { verificationFailed: true } : {}),
+          ...(partial ? { verificationFailed: true } : {}),
         });
         // reviewRequestBody only ever rebuilds the closing-keyword section; it knows nothing about the
         // `## Gate config changed` block the first delivery (or an earlier round) wrote into the body.
@@ -940,13 +983,22 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // weakening the gate already flagged (the label survives; the human-readable evidence would not).
         // Same for the required-PR-body-item block: it is the only record of a hand-applied obligation,
         // and holds whatever a human pasted into it.
-        const newBody = [rederived, extractGateConfigBlock(pr.body), await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log)]
-          .filter((s): s is string => s !== undefined)
-          .join('\n\n');
+        // Each part is rewritten in place, so every section (gate config, proof of work, verdict line, ...)
+        // keeps its position: the gate-config block is left as is, the items block gets discharge applied,
+        // and the notes section is replaced by this round's `<pr_notes>` (without one the previous section stays).
+        const itemsBlock = extractPrBodyItemsBlock(pr.body);
+        const dischargedItems = await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log);
+        const withItems = itemsBlock !== undefined && dischargedItems !== undefined ? pr.body.replace(itemsBlock, () => dischargedItems) : pr.body;
+        const withHead = withRederivedHead(withItems, rederived);
+        const newBody = roundNotes === undefined ? withHead : withPrNotes(withHead, roundNotes.block);
         if (newBody !== pr.body) {
-          log(`revise-pr ${id}: body -> re-derived (${verificationFailed ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
+          log(`revise-pr ${id}: body -> re-derived (${partial ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
           await forge.setBody(newBody);
         }
+      } else if (roundNotes !== undefined) {
+        // No issue reference to re-derive from: only the notes section changes, in place.
+        const updated = withPrNotes(pr.body, roundNotes.block);
+        if (updated !== pr.body) await forge.setBody(updated);
       }
 
       // Reply to and resolve each addressed thread (one reply per unique thread).
@@ -978,8 +1030,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         number: forge.number,
         headRefOid: pr.headRefOid,
         commitSha: sha,
-        addressed: actionable.map((item) => ({ item, point: pointFor(item) })),
-        deferred: [],
+        ...classifyPoints(requestPoints, pointAnswers, diffFiles.map((f) => f.path)),
         verification: { typecheck: verificationStatus, test: verificationStatus },
         whiteLabel,
         ...(checklistAnswers.length > 0 ? { checklist: checklistAnswers } : {}),

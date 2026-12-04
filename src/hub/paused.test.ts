@@ -1,5 +1,5 @@
-import { expect, test, vi } from 'vitest';
-import { PAUSED_CACHE_TTL_MS, forgetRepo, markerReadBudget, pausedPullRequests, retryPausedTask, withPausedTasks, withPausedTimes } from './paused.js';
+import { describe, expect, test, vi } from 'vitest';
+import { PAUSED_CACHE_TTL_MS, forgetRepo, markerReadBudget, pausedPullRequests, retryPausedTask, withPausedTasks, withPausedTimes, resumePathVisible, withAutoRetry } from './paused.js';
 import { triggerLabelsFor } from './start-task.js';
 import { rateLimitedMarker } from '../core/rate-limit-marker.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -156,7 +156,6 @@ test('Retry now writes nothing when the scheduled resume released the hold meanw
 });
 
 test.each([
-  ['a pull request', { pull_request: {}, labels: ['taskcell:rate-limited'] }, /pull request/],
   ['a closed issue', { state: 'closed', labels: ['taskcell:rate-limited'] }, /closed/],
   ['an issue that is not paused', { labels: [] }, /not paused/],
   ['an issue already running', { labels: ['taskcell:rate-limited', 'taskcell:running'] }, /already running/],
@@ -262,4 +261,54 @@ test('the marker-read budget is decremented even on cache hits', async () => {
   await withPausedTimes('budget/repo', [paused('gh-7')], gh, budget);
   await withPausedTimes('budget/repo', [paused('gh-7')], gh, budget);
   expect(budget.remaining).toBe(28);
+});
+
+describe('resumePathVisible', () => {
+  const callerList = (names: string[]): GhRunner => async (args) => {
+    if (args[0] === 'api' && args[1] === 'repos/o/with/contents/.github/workflows') return names.join('\n');
+    throw new Error('not found');
+  };
+
+  test('a repo with the resume caller on its default branch retries automatically', async () => {
+    expect(await resumePathVisible('o/with', callerList(['taskcell-implement.yml', 'taskcell-resume.yml']))).toBe(true);
+  });
+
+  test('the older vanguard- name counts too', async () => {
+    expect(await resumePathVisible('o/with', callerList(['vanguard-resume.yml']))).toBe(true);
+  });
+
+  test('a repo without a resume caller is not retried; an unreadable listing counts as none', async () => {
+    expect(await resumePathVisible('o/without', callerList(['taskcell-implement.yml']))).toBe(false);
+    expect(await resumePathVisible('o/other', callerList([]))).toBe(false);
+  });
+
+  test('withAutoRetry stamps paused cards only', () => {
+    const tasks = [{ id: 'gh-1', paused: { reason: 'provider-limit' } }, { id: 'gh-2' }] as BoardTask[];
+    expect(withAutoRetry(tasks, true)).toEqual([{ id: 'gh-1', paused: { reason: 'provider-limit', autoRetry: true } }, { id: 'gh-2' }]);
+  });
+});
+
+test.each(['needs revision', 'ready for taskcell review', 'ready for vanguard review'])('Retry now works on a pull request paused with "%s": edits go through gh pr edit, the marker is read from the PR', async (trigger) => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited', trigger], repoLabels: [trigger], comments: [{ author: 'factory-bot', body: marker(trigger) }] });
+  expect(await retryPausedTask('o/r', 7, triggers, gh)).toEqual({ label: trigger });
+  expect(calls.filter((c) => c[1] === 'edit').every((c) => c[0] === 'pr')).toBe(true);
+  expect(edits(calls)).toEqual([['--remove-label', trigger], ['--add-label', trigger], ['--remove-label', 'taskcell:rate-limited']]);
+});
+
+test('Retry now refuses an issue trigger on a pull request marker before any write', async () => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited'], comments: [{ author: 'factory-bot', body: marker() }] });
+  await expect(retryPausedTask('o/r', 7, triggers, gh)).rejects.toThrow(/not a trigger label/);
+  expect(edits(calls)).toEqual([]);
+});
+
+test('Retry now accepts a custom PR review label (watch-prs --label) named by the factory marker', async () => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited', 'needs review'], repoLabels: ['needs review'], comments: [{ author: 'factory-bot', body: marker('needs review') }] });
+  expect(await retryPausedTask('o/r', 7, triggers, gh)).toEqual({ label: 'needs review' });
+  expect(edits(calls)).toEqual([['--remove-label', 'needs review'], ['--add-label', 'needs review'], ['--remove-label', 'taskcell:rate-limited']]);
+});
+
+test('Retry now refuses a factory status label named by a pull request marker before any write', async () => {
+  const { gh, calls } = fakeGh({ pull_request: {}, labels: ['taskcell:rate-limited'], comments: [{ author: 'factory-bot', body: marker('taskcell:approved') }] });
+  await expect(retryPausedTask('o/r', 7, triggers, gh)).rejects.toThrow(/not a trigger label/);
+  expect(edits(calls)).toEqual([]);
 });

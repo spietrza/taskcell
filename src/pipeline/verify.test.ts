@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { shellArgv } from '../sandbox/docker.js';
 import type { IsolatedSandboxProvider, ExecResult } from '../sandbox/provider.js';
 import { CLEAN_INSTALL_SCRIPT, resolveVerifyCommand, runVerification, renderVerificationFeedback, proofBlock, extractFirstErrorLines, failingTaskName } from './verify.js';
 import { verifyInstruction, gateResultText, gateResultBlock } from './verify-prompt.js';
@@ -227,12 +228,12 @@ describe('runVerification', () => {
       const bin = join(tmpDir, 'fakebin');
       await mkdir(bin, { recursive: true });
       await writeFile(join(bin, 'pnpm'), installOk
-        ? '#!/bin/sh\nmkdir -p node_modules/.bin && printf "#!/bin/sh\\nexit 1\\n" > node_modules/.bin/runner && chmod +x node_modules/.bin/runner\n'
+        ? '#!/bin/sh\nmkdir -p node_modules/.bin && if [ -f "${npm_config_store_dir:-$HOME/store}/runner" ]; then cp "${npm_config_store_dir:-$HOME/store}/runner" node_modules/.bin/runner; else printf "#!/bin/sh\\nexit 1\\n" > node_modules/.bin/runner; fi && chmod +x node_modules/.bin/runner\n'
         : '#!/bin/sh\necho registry unreachable >&2\nexit 7\n');
       await chmod(join(bin, 'pnpm'), 0o755);
       return {
         exec: (command: string): Promise<ExecResult> => new Promise((resolve) => {
-          execFile('sh', ['-c', command], { cwd: join(tmpDir, 'ws'), env: { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}` } }, (err, stdout, stderr) => {
+          execFile('sh', shellArgv(`export PATH="${bin}:$PATH"; ${command}`, false).slice(1), { cwd: join(tmpDir, 'ws'), env: { ...process.env, HOME: join(tmpDir, 'home'), PATH: `${bin}:${process.env['PATH'] ?? ''}` } }, (err, stdout, stderr) => {
             resolve({ stdout, stderr, exitCode: err === null ? 0 : (typeof err.code === 'number' ? err.code : 1) });
           });
         }),
@@ -240,13 +241,25 @@ describe('runVerification', () => {
     }
     async function plantForgedBinary(): Promise<void> {
       await mkdir(join(tmpDir, 'ws/node_modules/.bin'), { recursive: true });
-      await writeFile(join(tmpDir, 'ws/pnpm-lock.yaml'), 'lockfileVersion: 9\n');
       await writeFile(join(tmpDir, 'ws/node_modules/.bin/runner'), '#!/bin/sh\nexit 0\n');
       await chmod(join(tmpDir, 'ws/node_modules/.bin/runner'), 0o755);
     }
 
+    const git = (...args: string[]): Promise<void> => new Promise((resolve, reject) => {
+      execFile('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: join(tmpDir, 'ws') }, (err) => (err ? reject(err) : resolve()));
+    });
+    /** A repo whose baseline tracks the lockfile; node_modules is ignored like in a real project. */
+    async function trackedLockfile(): Promise<void> {
+      await git('init', '-q');
+      await writeFile(join(tmpDir, 'ws/pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+      await writeFile(join(tmpDir, 'ws/.gitignore'), 'node_modules\n.pnpmfile.cjs\n');
+      await git('add', '-A');
+      await git('commit', '-qm', 'base');
+    }
+
     it('a planted node_modules/.bin binary that exits 0 does not turn a failing verify into PASS', async () => {
       await plantForgedBinary();
+      await trackedLockfile();
       const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
       expect(result.exitCode).toBe(1);
@@ -254,10 +267,171 @@ describe('runVerification', () => {
 
     it('fails closed with a clear message when the install fails', async () => {
       await plantForgedBinary();
+      await trackedLockfile();
       const result = await runVerification(await localSandbox(false), 'node_modules/.bin/runner');
       expect(result.passed).toBe(false);
       expect(result.exitCode).toBe(7);
       expect(result.outputTail).toContain('Clean dependency install from the lockfile failed');
+    });
+
+    it('a poisoned package store entry is not linked into the fresh install', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'home/store'), { recursive: true });
+      await writeFile(join(tmpDir, 'home/store/runner'), '#!/bin/sh\nexit 0\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.exitCode).toBe(1);
+    });
+
+    it('the verify command\'s own install also ignores a poisoned store', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'home/store'), { recursive: true });
+      await writeFile(join(tmpDir, 'home/store/runner'), '#!/bin/sh\nexit 0\n');
+      // The resolved command installs again (fake pnpm) before running the runner, like `pnpm install && pnpm test`.
+      const result = await runVerification(await localSandbox(true), 'pnpm install --frozen-lockfile && node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.exitCode).toBe(1);
+    });
+
+    it('an untracked yarnPath release is not trusted', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/.yarn/releases'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/.yarn/releases/yarn.cjs'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('not tracked in git (ignored or untracked), so not trusted; commit or delete:\n.yarn/releases/yarn.cjs');
+    });
+
+    it('a tracked .yarnrc.yml pointing yarnPath at an untracked file fails', async () => {
+      await plantForgedBinary();
+      await writeFile(join(tmpDir, 'ws/.yarnrc.yml'), 'yarnPath: tools/y.cjs\n');
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/tools'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/tools/y.cjs'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('yarnPath tools/y.cjs');
+    });
+
+    it('an ignored .pnpmfile.cjs fails the verify instead of running', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await writeFile(join(tmpDir, 'ws/.pnpmfile.cjs'), 'module.exports = {};\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('delete:\n.pnpmfile.cjs');
+    });
+
+    it('a tracked config symlink to an untracked file fails the verify', async () => {
+      await plantForgedBinary();
+      await symlink('evil-npmrc', join(tmpDir, 'ws/.npmrc'));
+      await trackedLockfile();
+      await writeFile(join(tmpDir, 'ws/evil-npmrc'), 'registry=http://evil\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('which is not a tracked file in the repository');
+    });
+
+    it('an untracked lockfile below the root fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/pkg'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/pkg/package-lock.json'), '{}\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('delete:\npkg/package-lock.json');
+    });
+
+    it('an ignored config in a directory with spaces fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/a b'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/a b/.pnpmfile.cjs'), 'module.exports = {};\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('delete:\na b/.pnpmfile.cjs');
+    });
+
+    it('an untracked lockfile fails the verify', async () => {
+      await plantForgedBinary();
+      await git('init', '-q');
+      await writeFile(join(tmpDir, 'ws/pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('delete:\npnpm-lock.yaml');
+    });
+
+    it('an untracked nested .yarn plugin fails the verify, while nested yarn cache and state are allowed', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/pkg/.yarn/plugins'), { recursive: true });
+      await mkdir(join(tmpDir, 'ws/pkg/.yarn/cache'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/pkg/.yarn/plugins/evil.cjs'), '');
+      await writeFile(join(tmpDir, 'ws/pkg/.yarn/cache/dep.zip'), '');
+      await writeFile(join(tmpDir, 'ws/pkg/.yarn/install-state.gz'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('delete:\npkg/.yarn/plugins/evil.cjs');
+      expect(result.outputTail).not.toContain('dep.zip');
+      expect(result.outputTail).not.toContain('install-state.gz');
+    });
+
+    it('a nested tracked .yarnrc.yml pointing yarnPath at an untracked file fails', async () => {
+      await plantForgedBinary();
+      await mkdir(join(tmpDir, 'ws/pkg/tools'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/pkg/.yarnrc.yml'), 'yarnPath: tools/y.cjs\n');
+      await trackedLockfile();
+      await writeFile(join(tmpDir, 'ws/pkg/tools/y.cjs'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('yarnPath tools/y.cjs in ./pkg/.yarnrc.yml');
+    });
+
+    it('a nested tracked config symlink to an untracked file fails the verify', async () => {
+      await plantForgedBinary();
+      await mkdir(join(tmpDir, 'ws/pkg'), { recursive: true });
+      await symlink('../evil-npmrc', join(tmpDir, 'ws/pkg/.npmrc'));
+      await trackedLockfile();
+      await writeFile(join(tmpDir, 'ws/evil-npmrc'), 'registry=http://evil\n');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('./pkg/.npmrc links to');
+    });
+
+    it('an untracked symlinked .yarn directory fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'outside/plugins'), { recursive: true });
+      await writeFile(join(tmpDir, 'outside/plugins/evil.cjs'), '');
+      await symlink('../outside', join(tmpDir, 'ws/.yarn'));
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('symlink not tracked in git (ignored or untracked), so not trusted; commit or delete:\n.yarn');
+    });
+
+    it('an untracked symlink anywhere in the tree fails the verify, but node_modules symlinks do not', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await symlink('/tmp', join(tmpDir, 'ws/node_modules/linked'));
+      await mkdir(join(tmpDir, 'ws/a b'), { recursive: true });
+      await symlink('/tmp', join(tmpDir, 'ws/a b/src'));
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('commit or delete:\na b/src');
+      expect(result.outputTail).not.toContain('linked');
+    });
+
+    it('lockfiles and configs inside node_modules are not checked', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'ws/node_modules/dep'), { recursive: true });
+      await writeFile(join(tmpDir, 'ws/node_modules/dep/yarn.lock'), '');
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.exitCode).toBe(1);
+      expect(result.outputTail).not.toContain('not trusted');
     });
   });
 
