@@ -155,18 +155,20 @@ export interface DeviationGap {
   problem: string;
 }
 
-/** Deterministic table-vs-manifest check: every spec step needs a row, every non-`implemented` row a justification. */
+/**
+ * Deterministic table-vs-manifest check: every spec step needs exactly one row, every non-`implemented`
+ * row (duplicates and `added` rows included) a justification.
+ */
 export function checkDeviationTable(steps: { id: string }[], tableText: string): DeviationGap[] {
   const rows = parseDeviationTable(tableText);
   const gaps: DeviationGap[] = [];
   for (const { id } of steps) {
-    const row = rows.find((r) => r.step === id);
-    if (row === undefined) gaps.push({ step: id, problem: 'no row in the deviation table' });
-    else if (row.status !== 'implemented' && row.justification === '') gaps.push({ step: id, problem: `${row.status} without a justification` });
+    const count = rows.filter((r) => r.step === id).length;
+    if (count === 0) gaps.push({ step: id, problem: 'no row in the deviation table' });
+    else if (count > 1) gaps.push({ step: id, problem: `${count} rows in the deviation table (one per step)` });
   }
-  const known = new Set(steps.map((s) => s.id));
   for (const r of rows) {
-    if (!known.has(r.step) && r.status !== 'implemented' && r.justification === '') gaps.push({ step: r.step, problem: `${r.status} without a justification` });
+    if (r.status !== 'implemented' && r.justification === '') gaps.push({ step: r.step, problem: `${r.status} without a justification` });
   }
   return gaps;
 }
@@ -175,7 +177,9 @@ export function checkDeviationTable(steps: { id: string }[], tableText: string):
 export function renderDeviationTable(tableText: string): string {
   const rows = parseDeviationTable(tableText);
   if (rows.length === 0) return '';
-  const cell = (t: string): string => t.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  // Agent-written text: a `Closes #N` in a cell must never close an issue on merge (a partial PR says `Part of`).
+  const closingRef = new RegExp(`\\b(?:${CLOSING_KEYWORDS})\\s+[^\\s,;#|]*#\\d+`, 'gi');
+  const cell = (t: string): string => t.replace(/\|/g, '\\|').replace(/\n/g, ' ').replace(closingRef, (m) => `\`${m}\``);
   return [
     '## Deviation table',
     '',
