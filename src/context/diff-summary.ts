@@ -1,4 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { changedFilesOf } from '../runners/re-review.js';
+import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 
 /** Max characters of diff `review-pr` inlines; whole files past it are listed by path and their diff is seeded at OMITTED_DIFF_PATH. */
 export const MAX_INLINE_DIFF_CHARS = 100_000;
@@ -47,6 +51,52 @@ export function diffSummary(diff: string, fetchCmd: string): string {
     ...files.map((f) => `- ${f}`),
     '',
     `Fetch a file's diff on demand with \`${fetchCmd} -- path/to/file\`.`,
+  ].join('\n');
+}
+
+/**
+ * Sandbox directory the reviser reads the PR's diff from. The sandbox repo is a fresh one-commit repo with no
+ * remote, so `git diff <base>...HEAD` cannot work there; it sits outside /workspace, so copy-back never sees it.
+ */
+export const PR_DIFF_DIR = '/tmp/taskcell-pr-diff';
+
+/**
+ * The files seeded at PR_DIFF_DIR (name → content): `full.diff` and one numbered file per changed file.
+ * Numbered, not named after the path: a diff header must not pick where a file is written.
+ */
+export function prDiffFiles(diff: string): Record<string, string> {
+  return { 'full.diff': diff, ...Object.fromEntries(fileSections(diff).map(({ text }, i) => [sectionDiffName(i), text])) };
+}
+
+/** The PR_DIFF_DIR file name holding the diff of the `i`-th (0-based) changed file. */
+function sectionDiffName(i: number): string {
+  return `${i + 1}.diff`;
+}
+
+/** Write prDiffFiles(diff) into the sandbox at PR_DIFF_DIR (nothing for a diff with no file). */
+export async function seedPrDiff(sandbox: IsolatedSandboxProvider, diff: string): Promise<void> {
+  if (fileSections(diff).length === 0) return;
+  const dir = await mkdtemp(join(tmpdir(), 'taskcell-pr-diff-'));
+  try {
+    await Promise.all(Object.entries(prDiffFiles(diff)).map(([name, content]) => writeFile(join(dir, name), content)));
+    await sandbox.copyIn(dir, PR_DIFF_DIR);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** The diff stat and, per changed file, the PR_DIFF_DIR file holding its diff (as seeded by seedPrDiff). */
+export function prDiffSummary(diff: string): string {
+  const sections = fileSections(diff);
+  if (sections.length === 0) return '';
+  return [
+    'Diff stat (paths and counts only; the diff itself is not inlined):',
+    diffStat(diff),
+    '',
+    `${sections.length} changed file(s), each with the file holding its diff (the whole diff is in \`${PR_DIFF_DIR}/full.diff\`):`,
+    ...sections.map(({ file }, i) => `- ${file}: \`${PR_DIFF_DIR}/${sectionDiffName(i)}\``),
+    '',
+    "Read a file's diff on demand from the path listed next to it.",
   ].join('\n');
 }
 

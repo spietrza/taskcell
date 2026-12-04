@@ -1,4 +1,4 @@
-import { diffSummary } from '../context/diff-summary.js';
+import { prDiffSummary } from '../context/diff-summary.js';
 import { hasReviewHeading } from '../core/labels.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
 import { hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
@@ -267,7 +267,7 @@ export interface BaseResolution {
 }
 
 export function buildRevisionPrompt(
-  pr: { repoSlug: string; number: number; headRefOid: string; title: string; diff: string; baseRefName?: string },
+  pr: { repoSlug: string; number: number; headRefOid: string; title: string; diff: string },
   actionable: FeedbackItem[],
   merge?: BaseResolution,
   checklist: readonly string[] = [],
@@ -320,7 +320,7 @@ export function buildRevisionPrompt(
       ? ['<blocking_checklist>', neutralizePromptTags(checklist.map((text, i) => `${i + 1}. ${text}`).join('\n')), '</blocking_checklist>', '']
       : []),
     '<diff_summary>',
-    neutralizePromptTags(diffSummary(pr.diff, `git diff origin/${pr.baseRefName ?? 'main'}...HEAD`)),
+    neutralizePromptTags(prDiffSummary(pr.diff)),
     '</diff_summary>',
   ].join('\n');
 }

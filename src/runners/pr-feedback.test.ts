@@ -664,7 +664,8 @@ describe('buildRevisionPrompt', () => {
     expect(prompt).toContain('sha-xyz');
     expect(prompt).toContain('Add auth guard');
     expect(prompt).toContain('src/auth.ts | +1 -1');
-    expect(prompt).toContain('git diff origin/main...HEAD -- path/to/file');
+    expect(prompt).toContain('- src/auth.ts: `/tmp/taskcell-pr-diff/1.diff`');
+    expect(prompt).not.toContain('git diff origin');
     expect(prompt).not.toContain('secret-body-line');
   });
 
