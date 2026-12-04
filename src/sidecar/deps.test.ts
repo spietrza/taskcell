@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginRun as beginStoredRun, runsRoot, sanitizeTimestamp } from '../core/run-store.js';
-import { CredentialLimited } from '../runners/run-execution.js';
+import { CredentialLimited } from '../runners/limit-policy.js';
 import { ProviderLimitError } from '../core/errors.js';
 import { invokeCoreMethod } from './sidecar.js';
 import type { RunResult } from '../core/types.js';

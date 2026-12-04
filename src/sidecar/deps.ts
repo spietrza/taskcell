@@ -42,7 +42,7 @@ import type { AgentAuth } from '../agents/auth.js';
 import type { RunLinearIssueDeps } from '../runners/linear.js';
 import type { RunEvent } from '../pipeline/events.js';
 import type { SidecarDeps, CreateRunParams, CreateRunResult } from './sidecar.js';
-import { CredentialLimited } from '../runners/run-execution.js';
+import { CredentialLimited } from '../runners/limit-policy.js';
 import type { CredentialRotation, RunCredential } from '../wire.js';
 
 /**
