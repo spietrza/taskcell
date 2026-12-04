@@ -967,9 +967,12 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         const oldNotes = extractPrNotesBlock(pr.body);
         const scannedBody = oldNotes === undefined ? pr.body : pr.body.replace(oldNotes, () => '');
         const closeIssueOnMerge = scanCommitClosingKeywords([scannedBody], issueTaskId).length > 0;
+        // Red verification, or a body already declared partial (`Part of #N` outside the notes), stays partial: without this the
+        // non-closing path emits no issue line and the `Part of` line would be dropped with the rest.
+        const partial = verificationFailed || (!closeIssueOnMerge && /^part of \S+#\d+[ \t]*$/im.test(scannedBody));
         const rederived = reviewRequestBody(issueTaskId, {
           closeIssueOnMerge,
-          ...(verificationFailed ? { verificationFailed: true } : {}),
+          ...(partial ? { verificationFailed: true } : {}),
         });
         // reviewRequestBody only ever rebuilds the closing-keyword section; it knows nothing about the
         // `## Gate config changed` block the first delivery (or an earlier round) wrote into the body.
@@ -986,7 +989,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
           .filter((s): s is string => s !== undefined && s !== '')
           .join('\n\n');
         if (newBody !== pr.body) {
-          log(`revise-pr ${id}: body -> re-derived (${verificationFailed ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
+          log(`revise-pr ${id}: body -> re-derived (${partial ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
           await forge.setBody(newBody);
         }
       } else if (roundNotes !== undefined) {

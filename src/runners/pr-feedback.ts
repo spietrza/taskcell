@@ -266,6 +266,9 @@ export interface BaseResolution {
   rebased?: boolean;
 }
 
+/** `1. a\n2. b` — one numbered line per entry. */
+const numberedList = (entries: readonly string[]): string => entries.map((text, i) => `${i + 1}. ${text}`).join('\n');
+
 export function buildRevisionPrompt(
   pr: { repoSlug: string; number: number; headRefOid: string; title: string; diff: string },
   actionable: FeedbackItem[],
@@ -273,6 +276,7 @@ export function buildRevisionPrompt(
   checklist: readonly string[] = [],
   lessons = '',
   verifyCmd?: string,
+  points: readonly string[] = [],
 ): string {
   const feedbackSection =
     actionable.length === 0
@@ -298,6 +302,12 @@ export function buildRevisionPrompt(
           '`N. FIXED: <file/function and how>`, `N. NOT FIXED: <why>` or `N. DISPUTED: <evidence>`. An item with no answer fails the revision.',
         ]
       : []),
+    ...(points.length > 0
+      ? [
+          `<review_feedback> also lists ${points.length} numbered request(s) in <request_points>. In your final message, before <promise>COMPLETE</promise>, answer EVERY one in one <point_answers> block, one line per point, in this exact form:`,
+          '`N. DONE: <file/line and how>` or `N. NOT DONE: <why>`. Say DONE only for a point you actually changed; a point with no answer counts as not done.',
+        ]
+      : []),
     PR_NOTES_INSTRUCTION,
     'When done, write exactly <promise>COMPLETE</promise>.',
     '',
@@ -317,8 +327,11 @@ export function buildRevisionPrompt(
     '</review_feedback>',
     '',
     ...(lessons !== '' ? ['<lessons>', neutralizePromptTags(lessons), '</lessons>', '']  : []),
+    ...(points.length > 0
+      ? ['<request_points>', neutralizePromptTags(numberedList(points)), '</request_points>', '']
+      : []),
     ...(checklist.length > 0
-      ? ['<blocking_checklist>', neutralizePromptTags(checklist.map((text, i) => `${i + 1}. ${text}`).join('\n')), '</blocking_checklist>', '']
+      ? ['<blocking_checklist>', neutralizePromptTags(numberedList(checklist)), '</blocking_checklist>', '']
       : []),
     '<diff>',
     neutralizePromptTags(pr.diff),
@@ -534,6 +547,94 @@ export function parseChecklistAnswers(text: string, count: number): Array<Checkl
   return answers;
 }
 
+/** One request of a feedback item; `text` is set when the item was split from a numbered/bulleted list. */
+export interface RequestPoint {
+  item: FeedbackItem;
+  text?: string;
+  /** Needs a reviser answer; a base-merge conflict item is resolved by the merge itself and has none. */
+  judged: boolean;
+}
+
+/** The request as shown to the reviser and checked against the diff. */
+export const pointText = (p: RequestPoint): string => p.text ?? oneLine(p.item.body);
+
+/** Top-level numbered/bulleted list items of a comment body (indented lines continue the item above). */
+function listItems(body: string): string[] {
+  const out: string[] = [];
+  let open = false;
+  for (const line of body.split(/\r?\n/)) {
+    const item = TOP_LIST_ITEM_RE.exec(line)?.[1];
+    if (item !== undefined) {
+      out.push(item);
+      open = true;
+    } else if (open && /^\s+\S/.test(line)) out[out.length - 1] += ` ${line.trim()}`;
+    else open = false;
+  }
+  return out.map(oneLine);
+}
+
+/**
+ * One entry per request: a comment with 2+ list items yields one point per list item, any other item is one point.
+ * Only a pure base-merge ask (isBaseMergeAsk) goes unjudged; a code ask that merely says "conflict" is still checked.
+ */
+export function splitRequestPoints(actionable: readonly FeedbackItem[], baseName = ''): RequestPoint[] {
+  return actionable.flatMap((item): RequestPoint[] => {
+    const items = listItems(item.body);
+    const judged = !isBaseMergeAsk(item, baseName);
+    return items.length < 2 ? [{ item, judged }] : items.map((text) => ({ item, text, judged }));
+  });
+}
+
+export interface PointAnswer { done: boolean; detail: string }
+
+const POINT_ANSWER_RE = /^\s*(\d+)[.)]\s*(NOT DONE|DONE)\s*[:—-]\s*(\S.*)$/gim;
+
+/** Parse `N. DONE|NOT DONE: detail` lines; index i answers point i+1 (undefined = unanswered). */
+export function parsePointAnswers(text: string, count: number): Array<PointAnswer | undefined> {
+  const answers: Array<PointAnswer | undefined> = Array.from({ length: count }, () => undefined);
+  for (const m of text.matchAll(POINT_ANSWER_RE)) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= count) answers[n - 1] = { done: (m[2] ?? '').toUpperCase() === 'DONE', detail: oneLine(m[3] ?? '') };
+  }
+  return answers;
+}
+
+/**
+ * A path-like token with any extension (`schema.proto`, `src/a.ts`, `a.ts`, `.env`); a false hit only defers a point, never
+ * addresses one. The abbreviations `e.g` / `i.e` are skipped so they do not defer every point that uses them.
+ */
+const FILE_MENTION_RE = /(?<![\w./-])(?!(?:e\.g|i\.e)(?![\w/-]))[\w./-]*(?:\w|(?<![\w.-]))\.[A-Za-z][A-Za-z0-9]*(?![\w(])/g;
+
+export interface ClassifiedPoints {
+  addressed: Array<{ item: FeedbackItem; point: string; text?: string }>;
+  deferred: Array<{ item: FeedbackItem; reason: string; text?: string }>;
+}
+
+/**
+ * Sort points into addressed and deferred from the reviser's answers. A point is addressed only when the
+ * reviser said DONE and every file it names is in the revision diff; a point that needs no answer stays addressed.
+ * `answers[i]` belongs to the i-th judged point, in order.
+ */
+export function classifyPoints(points: readonly RequestPoint[], answers: ReadonlyArray<PointAnswer | undefined>, diffPaths: readonly string[]): ClassifiedPoints {
+  const out: ClassifiedPoints = { addressed: [], deferred: [] };
+  let n = 0;
+  for (const p of points) {
+    const { item, text } = p;
+    const label = text === undefined ? { item } : { item, text };
+    if (!p.judged) {
+      out.addressed.push({ ...label, point: '' });
+      continue;
+    }
+    const answer = answers[n++];
+    const absent = (pointText(p).match(FILE_MENTION_RE) ?? []).filter((f) => !diffPaths.some((d) => d === f || d.endsWith(`/${f.replace(/^\.\//, '')}`)));
+    if (answer === undefined) out.deferred.push({ ...label, reason: 'the reviser gave no answer for this point' });
+    else if (!answer.done) out.deferred.push({ ...label, reason: answer.detail });
+    else if (absent.length > 0) out.deferred.push({ ...label, reason: `names ${absent.join(', ')}, which is not in the revision diff` });
+    else out.addressed.push({ ...label, point: answer.detail });
+  }
+  return out;
+}
+
 const REPLY_MUTATION = [
   'mutation($threadId:ID!,$body:String!){',
   '  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){',
@@ -717,13 +818,18 @@ export function buildItemReply(
   return [referenceSnippet(item), '', `Addressed in commit ${commitSha}${detail}`, '', revisionMarker(headRefOid, whiteLabel, mergeOnly)].join('\n');
 }
 
+/** Summary label of an entry: the whole item, or one point split from its list. */
+function pointSnippet(item: FeedbackItem, text?: string): string {
+  return text === undefined ? referenceSnippet(item) : `Re: @${item.author}, point — "${text.length > 120 ? `${text.slice(0, 120)}…` : text}"`;
+}
+
 export interface RevisionSummaryInput {
   repoSlug: string;
   number: number;
   headRefOid: string;
   commitSha: string;
-  addressed: Array<{ item: FeedbackItem; point: string }>;
-  deferred: Array<{ item: FeedbackItem; reason: string }>;
+  addressed: ClassifiedPoints['addressed'];
+  deferred: ClassifiedPoints['deferred'];
   verification: { typecheck: 'pass' | 'fail' | 'unknown'; test: 'pass' | 'fail' | 'unknown' };
   /** When true, use the neutral (no-"vanguard") revision marker. */
   whiteLabel?: boolean;
@@ -751,9 +857,9 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
   if (input.addressed.length === 0) {
     lines.push('(none)');
   } else {
-    for (const { item, point } of input.addressed) {
+    for (const { item, point, text } of input.addressed) {
       const detail = point.trim() !== '' ? ` — ${point.trim()}` : '';
-      lines.push(`- ${referenceSnippet(item)}${detail}`);
+      lines.push(`- ${pointSnippet(item, text)}${detail}`);
     }
   }
 
@@ -766,8 +872,8 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
   if (input.deferred.length === 0) {
     lines.push('(none)');
   } else {
-    for (const { item, reason } of input.deferred) {
-      lines.push(`- ${referenceSnippet(item)}: ${reason}`);
+    for (const { item, reason, text } of input.deferred) {
+      lines.push(`- ${pointSnippet(item, text)}: ${reason}`);
     }
   }
 
