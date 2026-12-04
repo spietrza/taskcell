@@ -97,3 +97,27 @@ describe('flow', () => {
     expect(() => runCommand({ flow: 'x; id' })).toThrow(/Invalid flow/);
   });
 });
+
+describe('Line run options', () => {
+  const cfg = { maxRepairIterations: 4, escalateModel: 'opus', plan: true, specModel: 'claude-sonnet-5-5' };
+  it('run carries the repair cap, escalate model and --plan, but not --spec-model', () => {
+    expect(runCommand(cfg)).toContain('--max-repair-iterations 4 --escalate-model opus --plan');
+    expect(runCommand(cfg)).not.toContain('--spec-model');
+  });
+  it('watch also carries --spec-model', () => {
+    expect(watchArgv(cfg, { source: 'github', concurrency: 1, loopV1: false })).toEqual(
+      expect.arrayContaining(['--max-repair-iterations', '4', '--escalate-model', 'opus', '--plan', '--spec-model', 'claude-sonnet-5-5']),
+    );
+  });
+  it('omits unset values, --plan under a flow, and drops an invalid model or cap', () => {
+    expect(runCommand({})).not.toMatch(/--(plan|escalate-model|max-repair-iterations)/);
+    expect(runCommand({ plan: true, flow: 'my-flow' })).not.toContain('--plan');
+    const bad = runCommand({ escalateModel: 'x; id', maxRepairIterations: 0 });
+    expect(bad).not.toMatch(/--(escalate-model|max-repair-iterations)/);
+  });
+  it('passes a model pool, without spaces, and drops a malformed one', () => {
+    expect(runCommand({ escalateModel: 'claude/opus:2, codex/gpt-5:1' })).toContain('--escalate-model claude/opus:2,codex/gpt-5:1');
+    expect(watchArgv({ escalateModel: 'claude/opus,codex/gpt-5' }, { source: 'github', concurrency: 1, loopV1: false })).toEqual(expect.arrayContaining(['--escalate-model', 'claude/opus,codex/gpt-5']));
+    expect(runCommand({ escalateModel: 'opus, sonnet' })).not.toContain('--escalate-model');
+  });
+});

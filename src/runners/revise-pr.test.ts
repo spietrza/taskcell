@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile, mkdir, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -554,6 +554,46 @@ describe('runRevisePullRequest happy path', () => {
 
     expect(agentInputs[0]?.prompt).toContain(body);
     expect(executed.some((c) => c.includes('PWNED'))).toBe(false);
+  });
+
+  it('seeds the PR diff in the sandbox outside /workspace at every path the prompt points the agent at', async () => {
+    const agentInputs: AgentRunInput[] = [];
+    // The fake sandbox's filesystem: a sandbox path P lives at join(sandboxRoot, P).
+    const sandboxRoot = await mkdtemp(join(tmpdir(), 'vg-revise-sbx-'));
+    const sandbox = makeSandbox();
+    sandbox.copyIn = async (hostPath, sandboxPath) => {
+      await cp(hostPath, join(sandboxRoot, sandboxPath), { recursive: true });
+    };
+    const section = (file: string, body: string): string => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+${body}\n`;
+    const diff = section('src/a.ts', 'a-body') + section('src/b.ts', 'b-body');
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'diff') return diff;
+      return makeGh()(args);
+    };
+    try {
+      await runRevisePullRequest('7', {
+        repoPath: repo,
+        repoSlug: 'o/r',
+        gh,
+        _sandbox: sandbox,
+        _agent: agentThatCompletes(agentInputs),
+        _worktrees: new WorktreeManager(repo),
+        _pushRunner: async () => '',
+        _baseBranch: 'feature-branch',
+        provider: 'claude',
+      });
+      const prompt = agentInputs[0]?.prompt ?? '';
+      expect(prompt).not.toContain('+a-body');
+      const paths = [...prompt.matchAll(/`(\/tmp\/taskcell-pr-diff\/[^`]+)`/g)].map((m) => m[1]!);
+      expect(paths).toEqual(['/tmp/taskcell-pr-diff/full.diff', '/tmp/taskcell-pr-diff/1.diff', '/tmp/taskcell-pr-diff/2.diff']);
+      expect(prompt).toContain('- src/b.ts: `/tmp/taskcell-pr-diff/2.diff`');
+      const read = (path: string): Promise<string> => readFile(join(sandboxRoot, path), 'utf8');
+      expect(await read(paths[0]!)).toBe(diff);
+      expect(await read(paths[1]!)).toBe(section('src/a.ts', 'a-body'));
+      expect(await read(paths[2]!)).toBe(section('src/b.ts', 'b-body'));
+    } finally {
+      await rm(sandboxRoot, { recursive: true, force: true });
+    }
   });
 
   it('writes the refusal to the preview file for fork PRs in dry-run mode, posting nothing', async () => {
@@ -1771,10 +1811,11 @@ describe('runRevisePullRequest — revise-pass verification', () => {
       provider: 'claude',
     });
 
-    const body = editBodies.find((b) => b.includes('o/r#42'));
-    expect(body).toBeDefined();
+    // The re-derived body equals the old one here, so no edit may be issued: check the effective body.
+    const body = editBodies.at(-1) ?? prBody;
     // A green round never upgrades the partial delivery to a closing keyword, and keeps the block verbatim.
     expect(body).not.toContain('Closes o/r#42');
+    expect(body).toMatch(/^Part of o\/r#42$/m);
     expect(body).toContain(itemsBlock);
   });
 
@@ -2605,7 +2646,7 @@ describe('runRevisePullRequest base conflicts', () => {
     const copyOut = sandbox.copyFileOut.bind(sandbox);
     const exec = sandbox.exec.bind(sandbox);
     sandbox.exec = async (command: string, options?: Parameters<typeof exec>[1]) => { if (command.includes('-delete')) sandboxCalls.push('wipe'); return exec(command, options); };
-    sandbox.copyIn = async () => { sandboxCalls.push('copyIn'); };
+    sandbox.copyIn = async (_host: string, sandboxPath: string) => { sandboxCalls.push(sandboxPath === '/workspace' ? 'copyIn' : `copyIn ${sandboxPath}`); };
     sandbox.copyFileOut = async (sandboxPath: string, hostPath: string): Promise<void> => {
       if (opts.noop === true) return mkdir(hostPath, { recursive: true }).then(() => undefined);
       // `only`: the agent edits nothing but `sandboxFiles` (the default sandbox also writes fix.txt).
@@ -2924,7 +2965,7 @@ describe('runRevisePullRequest base conflicts', () => {
     await execa('git', ['push', 'origin', 'main'], { cwd: repo });
     const { result, sandboxCalls, tree } = await run({ 'shared.txt': 'both lines\n' });
     expect(result.pushed).toBe(true);
-    expect(sandboxCalls).toEqual(['copyIn', 'wipe', 'copyIn']); // prepare, then wipe + re-copy after the merge
+    expect(sandboxCalls).toEqual(['copyIn', 'wipe', 'copyIn', 'copyIn /tmp/taskcell-pr-diff']); // prepare, then wipe + re-copy after the merge; the PR diff is seeded after, outside /workspace
     expect(tree).not.toContain('README.md');
     expect(tree).toContain('shared.txt');
   });
@@ -3360,5 +3401,84 @@ describe('runRevisePullRequest — per-point summary (#1479 replay)', () => {
     expect(deferred.match(/^- Re: @bob, point/gm)).toHaveLength(3);
     expect(deferred).toContain('src/sidecar/deps.test.ts, which is not in the revision diff');
     expect(deferred).toContain('no answer');
+  });
+});
+
+describe('runRevisePullRequest — <pr_notes>', () => {
+  const notes = (text: string) => ['<!-- vanguard:pr-notes:start -->', '## Notes from the run', '', text, '<!-- vanguard:pr-notes:end -->'].join('\n');
+  const agentSaying = (finalText: string): AgentProvider => ({
+    name: 'claude-code',
+    async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      yield { text: 'applying fix' };
+      return { finalText, turns: 1, sessionId: 'sess-1' };
+    },
+  });
+  const rest = ['Closes o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
+
+  async function round(prBody: string, finalText: string): Promise<string> {
+    const editBodies: string[] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'edit') {
+        const i = args.indexOf('--body');
+        if (i !== -1) editBodies.push(args[i + 1] ?? '');
+        return '';
+      }
+      if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ body: prBody });
+      return makeGh()(args);
+    };
+    await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh,
+      _sandbox: makeSandbox(), _agent: agentSaying(finalText), _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+    });
+    return editBodies.at(-1) ?? prBody;
+  }
+
+  it('replaces the notes section and leaves the rest of the body alone', async () => {
+    const body = await round(`${rest}\n\n${notes('old note')}`, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toContain('new note');
+    expect(body).not.toContain('old note');
+    expect(body).toContain(rest);
+    expect(body.match(/## Notes from the run/g)).toHaveLength(1);
+  });
+
+  it('replacing the notes keeps proof of work and the PR-body items block', async () => {
+    const proof = '## Proof of work: PASS\n\n- command: `pnpm test`';
+    const items = prBodyGapWarningBlock([{ id: 'PR-1', contains: 'name: gate' }]);
+    const prBody = [rest, proof, items, notes('old note')].join('\n\n');
+    const body = await round(prBody, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toContain(proof);
+    expect(body).toContain(items);
+    expect(body).toContain('Closes o/r#42');
+    expect(body).toContain('new note');
+    expect(body).not.toContain('old note');
+  });
+
+  it('a revised body keeps the original section order, notes replaced in place', async () => {
+    // The order the first delivery writes: gate config, head, PR-body items, notes, proof, verdict.
+    const gate = '## Gate config changed\n\n- `vitest.config.ts`';
+    const proof = '## Proof of work: PASS\n\n- command: `pnpm test`';
+    const verdict = '**Review verdict:** approve';
+    const items = prBodyGapWarningBlock([{ id: 'PR-1', contains: 'name: gate' }]);
+    const prBody = [gate, rest, items, notes('old note'), proof, verdict].join('\n\n');
+    const body = await round(prBody, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toBe([gate, rest, items, notes('new note'), proof, verdict].join('\n\n'));
+  });
+
+  it('a closing keyword quoted in the notes never turns Part of into Closes', async () => {
+    const partial = ['Part of o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
+    const body = await round(`${partial}\n\n${notes('old note')}`, 'done <pr_notes>Closes o/r#42</pr_notes> <promise>COMPLETE</promise>');
+    expect(body).toContain('`Closes o/r#42`');
+    expect(body).not.toMatch(/^Closes o\/r#42$/m);
+    expect(body).toMatch(/^Part of o\/r#42$/m);
+    // Next round, the notes now in the body still do not count.
+    const next = await round(body, 'done <promise>COMPLETE</promise>');
+    expect(next).not.toMatch(/^Closes o\/r#42$/m);
+    expect(next).toMatch(/^Part of o\/r#42$/m);
+  });
+
+  it('keeps the previous notes when the round writes none', async () => {
+    const body = await round(`${rest}\n\n${notes('old note')}`, 'done <promise>COMPLETE</promise>');
+    expect(body).toContain('old note');
   });
 });

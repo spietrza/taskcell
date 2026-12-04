@@ -159,11 +159,11 @@ describe('QuickView', () => {
   });
 });
 
-test('a paused pull request card offers no issue-only actions', async () => {
+test('a paused pull request card offers Retry now but no issue-only actions', async () => {
   open({ ...task, id: 'gh-pr-12', url: PR, paused: { reason: 'provider-limit' } });
   expect(await screen.findByText('Paused: provider limit')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Full page' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Retry now' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Retry now' })).toBeInTheDocument();
   expect(screen.queryByText(/skills/i)).toBeNull();
 });
 

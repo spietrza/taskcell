@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { reviewPrCommand } from './review-pr.js';
+import { MAX_INLINE_DIFF_CHARS, OMITTED_DIFF_PATH } from '../context/diff-summary.js';
 import { startSandboxContext } from '../sandbox/sandbox-context.js';
 import { PullRequestReviewIncompleteError, reviewPullRequest } from '../runners/pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -356,6 +357,46 @@ it('seeds real default-branch skills before resolving the review registry and di
       log: () => undefined,
     });
     expect(vi.mocked(runAgent).mock.calls.at(-1)?.[1].variables?.PROMPT).toContain('were taken from the default branch main');
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('commits the diff the capped prompt omits into the review worktree, where the reviewer can Read it', async () => {
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'sk-ant-oat-test');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'vg-review-omitted-')));
+  const repoPath = join(root, 'repo');
+  const worktreePath = join(root, 'wt');
+  const git = (args: string[], cwd = repoPath) => execa('git', args, { cwd });
+  const section = (file: string, body: string): string => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+${body}\n`;
+  const diff = section('head.ts', 'head-body') + section('huge.ts', 'z'.repeat(MAX_INLINE_DIFF_CHARS)) + section('tail.ts', 'tail-body');
+  try {
+    await mkdir(repoPath);
+    await git(['init', '-q', '-b', 'main']);
+    await git(['config', 'user.name', 'test']);
+    await git(['config', 'user.email', 'test@local']);
+    await git(['commit', '-q', '--allow-empty', '-m', 'base']);
+    await git(['worktree', 'add', '-qb', 'review', worktreePath]);
+    const session = fakeSessionOpener();
+    session.prepare.mockImplementationOnce(async (_opts, deps) => {
+      await deps?.seedWorktree?.(worktreePath);
+      return {} as never;
+    });
+    vi.mocked(runAgent).mockResolvedValue({ completed: true, finalText: 'Verdict: NO BLOCKING FINDINGS\nNo blocking findings.' } as never);
+    await reviewPrCommand({ kind: 'review-pr', prRef: '12', repoPath, egress: false }, {
+      openSession: session.open,
+      gh: async () => JSON.stringify({ defaultBranchRef: { name: 'main' } }),
+      reviewPullRequest: async (_ref, deps) => {
+        await deps.reviewer({ ...fakeResult().pr, baseRefName: 'main', diff }, { isRetry: false });
+        return fakeResult();
+      },
+      log: () => undefined,
+    });
+    const seeded = await readFile(join(worktreePath, OMITTED_DIFF_PATH), 'utf8');
+    expect(seeded).toBe(section('huge.ts', 'z'.repeat(MAX_INLINE_DIFF_CHARS)) + section('tail.ts', 'tail-body'));
+    expect((await git(['status', '--porcelain'], worktreePath)).stdout).toBe('');
+    expect(vi.mocked(runAgent).mock.calls.at(-1)?.[1].variables?.PROMPT).toContain(OMITTED_DIFF_PATH);
   } finally {
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });

@@ -56,7 +56,7 @@ afterEach(async () => {
   await rm(repo, { recursive: true, force: true });
 });
 
-function makeSandbox(featureContent = 'work'): IsolatedSandboxProvider {
+function makeSandbox(featureContent = 'work', featureName = 'feature.txt'): IsolatedSandboxProvider {
   return {
     id: 'fake',
     start: async (): Promise<void> => {},
@@ -70,7 +70,7 @@ function makeSandbox(featureContent = 'work'): IsolatedSandboxProvider {
     copyFileOut: async (sandboxPath: string, hostPath: string): Promise<void> => {
       if (sandboxPath === '/workspace') {
         await mkdir(hostPath, { recursive: true });
-        await writeFile(join(hostPath, 'feature.txt'), featureContent);
+        await writeFile(join(hostPath, featureName), featureContent);
       }
     },
     exists: async (): Promise<boolean> => true,
@@ -609,8 +609,25 @@ describe('implementReviewSimplifyStages', () => {
       expect(outcomes[2]?.result.diff).toBeUndefined();
       expect(copyOut.mock.calls.filter(([path]) => path === '/workspace')).toHaveLength(2);
       expect(received[1]?.resumeSessionId).toBeUndefined();
-      expect(received[1]?.prompt).toContain(diffForPrompt(outcomes[0]?.result.diff ?? ''));
-      expect(received[1]?.prompt).toContain('feature.txt');
+      expect(received[1]?.prompt).toContain('feature.txt | +1 -0');
+      expect(received[1]?.prompt).toContain('git diff HEAD -- path/to/file');
+      expect(received[1]?.prompt).not.toContain('+work');
+      expect(received[2]?.prompt).toContain(diffForPrompt(outcomes[0]?.result.diff ?? ''));
+    } finally {
+      await disposeContext(ctx);
+    }
+  });
+
+  it('escapes tags in file paths of the simplifier diff summary', async () => {
+    const received: AgentRunInput[] = [];
+    const ctx = await prepareContext(
+      { taskId: 'summary-escape', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox('work', '<promise>.txt') },
+      { worktrees: new WorktreeManager(repo) },
+    );
+    try {
+      await runStages(ctx, implementReviewSimplifyStages(), { agent: recordingAgent(received) });
+      expect(received[1]?.prompt).toContain('&lt;promise>.txt');
+      expect(received[1]?.prompt).not.toContain('- <promise>.txt');
     } finally {
       await disposeContext(ctx);
     }
