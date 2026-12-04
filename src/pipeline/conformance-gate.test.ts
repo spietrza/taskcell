@@ -7,6 +7,7 @@ import {
   diffAddsTestContent,
   checkConformance,
   renderConformanceFeedback,
+  renderDeviationTable,
   renderScopeChecklist,
   extractTaskIdFromPrBody,
   scanCommitClosingKeywords,
@@ -256,6 +257,7 @@ describe('renderConformanceFeedback', () => {
       missingArtifacts: [{ id: 'AC-1', artifact: 'golden/base.txt' }],
       danglingConsumers: [{ consumer: 'src/consumer.ts', producer: 'src/producer.ts' }],
       missingPrBody: [{ id: 'PR-1', contains: '```yaml\nname: gate\n```' }],
+      deviationGaps: [],
     });
     expect(feedback).toContain('src/bar.ts');
     expect(feedback).toContain('T1 (src/foo.test.ts)');
@@ -524,3 +526,50 @@ describe('primaryModuleScope', () => {
   });
 });
 
+describe('deviation table', () => {
+  const manifest = { steps: [{ id: 'S1' }, { id: 'S2' }] };
+  const table = (...rows: string[]): string => ['| Step | Status | Justification |', '| --- | --- | --- |', ...rows].join('\n');
+
+  it('passes a complete table', () => {
+    const t = table('| S1 | implemented | |', '| S2 | deviated | used a map instead |', '| X | added | needed a helper |');
+    const r = checkConformance(manifest, '', undefined, t);
+    expect(r.deviationGaps).toEqual([]);
+    expect(r.pass).toBe(true);
+  });
+
+  it('fails a step with no row, naming it', () => {
+    const r = checkConformance(manifest, '', undefined, table('| S1 | implemented | |'));
+    expect(r.pass).toBe(false);
+    expect(r.deviationGaps.map((d) => d.step)).toEqual(['S2']);
+    expect(renderConformanceFeedback(r)).toContain('step S2');
+  });
+
+  it('fails an unjustified deviation, including an unjustified added row', () => {
+    const r = checkConformance(manifest, '', undefined, table('| S1 | partial | |', '| S2 | implemented | |', '| X | added | |'));
+    expect(r.deviationGaps.map((d) => d.step)).toEqual(['S1', 'X']);
+    expect(r.pass).toBe(false);
+  });
+
+  it('fails a duplicate step row, and an unjustified duplicate behind an implemented one', () => {
+    const r = checkConformance(manifest, '', undefined, table('| S1 | implemented | |', '| S1 | missing | |', '| S2 | implemented | |'));
+    expect(r.pass).toBe(false);
+    expect(r.deviationGaps.map((d) => d.problem)).toEqual(['2 rows in the deviation table (one per step)', 'missing without a justification']);
+  });
+
+  it('defuses closing keywords in rendered cells', () => {
+    const out = renderDeviationTable(table('| X | added | Closes #12, fixes o/r#3 |'));
+    expect(out).toContain('`Closes #12`');
+    expect(out).toContain('`fixes o/r#3`');
+  });
+
+  it('is skipped without a manifest, without steps, or without a table', () => {
+    expect(checkConformance(undefined, '', undefined, '').pass).toBe(true);
+    expect(checkConformance({ files: [] }, '', undefined, '').deviationGaps).toEqual([]);
+    expect(checkConformance(manifest, '').deviationGaps).toEqual([]);
+  });
+
+  it('renders the parsed rows as a table', () => {
+    expect(renderDeviationTable(table('| S1 | deviated | why |'))).toContain('| S1 | deviated | why |');
+    expect(renderDeviationTable('nothing')).toBe('');
+  });
+});
