@@ -65,10 +65,18 @@ export function assertUnderUsageCap(ctx: RunContext, agent: AgentProvider): void
   enforceUsageCap(agent.name, ctx.log);
 }
 
-/** `input` minus the primary's model and session: a fallback starts fresh on its own model. */
-function fallbackInput(input: StageInput, agent: AgentProvider, model: string | undefined): StageInput {
-  const { model: _model, resumeSessionId: _resume, ...rest } = input;
-  return { ...rest, agent, ...(model !== undefined ? { model } : {}) };
+/**
+ * `input` on the fallback's model. The primary's session is dropped unless `keepSession` (a fallback
+ * entered before the first run on the very same provider still resumes the stage's session).
+ */
+function fallbackInput(input: StageInput, agent: AgentProvider, model: string | undefined, keepSession = false): StageInput {
+  const { model: _model, resumeSessionId, ...rest } = input;
+  return {
+    ...rest,
+    agent,
+    ...(model !== undefined ? { model } : {}),
+    ...(keepSession && resumeSessionId !== undefined ? { resumeSessionId } : {}),
+  };
 }
 
 /**
@@ -95,8 +103,8 @@ export async function attemptStage(
   let effectiveModel: string | undefined = skipPrimary && fallback !== undefined ? fallback.model : input.model;
   // A cap fallback already moved to the fallback: a failure there is rethrown, not retried on the fallback again.
   let onCapFallback = false;
-  // Set once the stage runs on the fallback; the primary's session and model are then dropped, even when
-  // the fallback names the same provider (the --review-model shape).
+  // Set once the stage runs on the fallback; the primary's model is then dropped, and its session too
+  // unless the fallback is the same provider and no run has failed yet.
   let usingFallback = skipPrimary;
   let primaryLimitResetAt: string | undefined;
   let primaryAuthRefused: string | undefined;
@@ -128,7 +136,9 @@ export async function attemptStage(
   });
 
   try {
-    const first = usingFallback ? fallbackInput(input, effectiveAgent, effectiveModel) : input;
+    // A skipped or capped primary whose fallback is the same provider still resumes the session (e.g. one a
+    // same-provider fallback returned on an earlier stage); the mid-run fallback below never does.
+    const first = usingFallback ? fallbackInput(input, effectiveAgent, effectiveModel, effectiveAgent === agent) : input;
     return done(await runAgent(ctx, first));
   } catch (err) {
     const rateLimited = err instanceof AgentError && isRateLimitError(err);
