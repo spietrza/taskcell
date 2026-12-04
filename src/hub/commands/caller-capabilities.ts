@@ -1,6 +1,7 @@
 // Hub command: what the caller may do. One module per feature — contract, validation and handler live here;
 // `pnpm gen:wire` derives Commands, COMMAND_NAMES and dispatch from it (see CONTRIBUTING.md).
 // Every desktop UI gate reads this and nothing else; the handlers it mirrors still enforce for themselves.
+import { readFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { assertMutationsAllowed } from '../allowlist.js';
 import * as teams from '../teams.js';
@@ -11,6 +12,9 @@ export interface CallerCapabilitiesCommands {
   /** HUB_ONLY, read-only: what the caller may do on the hub and, with `repoPath`, on that project. Every `false` carries its reason. */
   caller_capabilities: { args: { repoPath?: string } | undefined; result: CallerCapabilities };
 }
+
+// The package root is three levels above this file in src/ and in dist/ alike.
+const HUB_VERSION = (JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 const OWNER_ONLY = 'only the hub owner can do this';
 const OWNER_OR_ADMIN = 'only the hub owner or a hub admin can do this';
@@ -32,6 +36,7 @@ export const commands = defineCommands<CallerCapabilitiesCommands>({
     const canAdd = capability(mutationsAllowed && (owner || caller.hubAdmin === true), mutationsAllowed ? OWNER_OR_ADMIN : mutationsReason);
     const out: CallerCapabilities = {
       mutationsAllowed,
+      hubVersion: HUB_VERSION,
       ...(mutationsReason !== undefined ? { mutationsReason } : {}),
       owner,
       admin: owner || caller.hubAdmin === true || ctx.userCredentials?.isAdmin(ctx.user) === true,

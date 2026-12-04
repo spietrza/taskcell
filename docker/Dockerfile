@@ -10,7 +10,7 @@ FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9
 # The bins are symlinked into /usr/local/bin, which `sh -lc` keeps on PATH (a login shell resets PATH
 # from /etc/profile, so an `ENV PATH` entry would not survive).
 
-# xz-utils + ca-certificates: the linear-cli npm package downloads and untars an .xz release binary.
+# xz-utils + ca-certificates: kept for the sandbox toolchain.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates openssh-client xz-utils \
  && rm -rf /var/lib/apt/lists/*
@@ -22,7 +22,7 @@ COPY retry.sh /tmp/retry.sh
 RUN chmod +x /tmp/retry.sh
 
 # claude/codex run the agent (selectable via --provider/--review-provider); linear lets the agent use
-# the linear-cli skill; pnpm and bun let it install deps and run the project's typecheck/tests from
+# the linear skill; pnpm and bun let it install deps and run the project's typecheck/tests from
 # inside the sandbox before finishing. bun is required for bun-workspace monorepos (e.g. ModelBox),
 # whose `bun install` / `bun run *` scripts pnpm cannot drive — without it the agent cannot build or
 # verify and ends up confabulating completion. Codex authenticates with CODEX_API_KEY: in direct mode
@@ -37,29 +37,9 @@ RUN /tmp/retry.sh 5 15 -- npm ci --prefix /opt/cli/bun && ln -s /opt/cli/bun/nod
 COPY cli/codex /opt/cli/codex
 RUN /tmp/retry.sh 5 15 -- npm ci --prefix /opt/cli/codex && ln -s /opt/cli/codex/node_modules/.bin/* /usr/local/bin/ && npm cache clean --force && rm -rf /root/.npm
 
-# linear-cli's postinstall downloads its binary from GitHub Releases, which can return 5xx for long
-# stretches (#657). Only `--linear` runs need it, so when every attempt failed on that download (and
-# only then) the image is built without it; `doctor` and run preflight report it for a `--linear` run.
-# An integrity or missing-version error on any attempt still fails the build. LINEAR_RETRY changes the layer's
-# cache key, so `LINEAR_RETRY=1 docker/build.sh` retries a cached build that skipped it.
-ARG LINEAR_RETRY=
-COPY cli/linear /opt/cli/linear
-RUN echo "linear-retry=${LINEAR_RETRY}" >/dev/null; : >/tmp/linear-install.log; \
-    for i in 1 2 3 4 5; do \
-      npm ci --prefix /opt/cli/linear >/tmp/linear-attempt.log 2>&1 \
-        && ln -sf /opt/cli/linear/node_modules/.bin/linear /usr/local/bin/linear && linear --version >/dev/null && npm cache clean --force && rm -rf /root/.npm \
-        && rm -f /tmp/linear-*.log && exit 0; \
-      cat /tmp/linear-attempt.log >&2; cat /tmp/linear-attempt.log >>/tmp/linear-install.log; \
-      [ "$i" -lt 5 ] || break; \
-      echo "linear-cli install failed (attempt $i/5), retrying in $((i * 15))s" >&2; sleep $((i * 15)); \
-    done; \
-    if grep -qE 'EINTEGRITY|E404|ETARGET|Integrity check failed' /tmp/linear-install.log; then exit 1; fi; \
-    grep -qE 'Error fetching release: Request failed with status code 5[0-9][0-9]' /tmp/linear-install.log || exit 1; \
-    rm -f /tmp/linear-*.log; \
-    rm -rf /opt/cli/linear /usr/local/bin/linear; \
-    if command -v linear >/dev/null; then echo "linear still on PATH after uninstall" >&2; exit 1; fi; \
-    npm cache clean --force && rm -rf /root/.npm || exit 1; \
-    echo "WARNING: GitHub Releases unavailable; image built WITHOUT linear-cli (--linear runs will fail preflight)" >&2
+# `linear`: a dependency-free fetch-based reader (linear.mjs) instead of @schpet/linear-cli, whose
+# npm-shrinkwrap pins vulnerable axios and friends that overrides cannot lift.
+COPY linear.mjs /usr/local/bin/linear
 
 # Cursor CLI (`agent`, --provider cursor) is opt-in: ~550 MB unpacked, so it is installed only when a
 # version is given, e.g. CURSOR_CLI_VERSION=2026.10.16-e3cb207 (the id cursor.com/install pins).

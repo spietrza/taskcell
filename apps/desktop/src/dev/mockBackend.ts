@@ -92,7 +92,7 @@ const commandHandlers = {
   caller_capabilities: (args: { repoPath?: string } | undefined) => {
     const yes = { allowed: true };
     return {
-      mutationsAllowed: true, owner: true, admin: true, canAddProject: yes, teamRoles: { default: 'admin' as const },
+      mutationsAllowed: true, hubVersion: '0.0.0-mock', owner: true, admin: true, canAddProject: yes, teamRoles: { default: 'admin' as const },
       ...(args?.repoPath !== undefined ? { project: { teamRole: 'admin' as const, canReply: yes, canMerge: yes, canEnableFactory: yes, canCreateTask: yes, canStartTask: yes, canChangeSettings: yes, canUpdateSkill: yes, canEditSkills: yes } } : {}),
     };
   },

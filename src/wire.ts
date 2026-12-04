@@ -570,6 +570,8 @@ export interface CallerCapabilities {
   /** The hub accepts remote writes (false on a non-loopback bind without TASKCELL_HUB_ALLOW_ADD=1). */
   mutationsAllowed: boolean;
   mutationsReason?: string;
+  /** The hub's release version (its package.json); absent from a hub older than this field. */
+  hubVersion?: string;
   owner: boolean;
   /** Hub owner, hub admin or credentials admin. */
   admin: boolean;

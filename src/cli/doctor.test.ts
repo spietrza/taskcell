@@ -22,7 +22,7 @@ function selfHealingRunner(): { run: PreflightRunner; calls: string[] } {
   let version = '2.1.165';
   const run: PreflightRunner = async (name, args) => {
     calls.push(`${name} ${args.join(' ')}`);
-    if (name === 'docker' && args[0] === 'run' && args.includes('npm')) {
+    if (name === 'docker' && args[0] === 'create' && args.includes('sh')) {
       version = '2.1.326';
       return { stdout: '' };
     }
@@ -54,7 +54,7 @@ function versionRunner(codex: string, installs: string[], install: 'ok' | 'fail'
   let codexNow = codex;
   return async (name, args, o) => {
     if (name === 'docker' && args[0] === 'run' && args.includes('sh')) return { stdout: `claude 2.1.326\ncodex ${codexNow}\nagent \n` };
-    if (name === 'docker' && args[0] === 'run' && args.includes('npm')) {
+    if (name === 'docker' && args[0] === 'create' && args.includes('sh')) {
       installs.push(args.at(-1) ?? '');
       if (install === 'fail') throw new Error('npm down');
       if (install === 'ok') codexNow = '0.169.0';
@@ -91,7 +91,8 @@ describe('doctorCommand cli versions', () => {
     const installs: string[] = [];
     const logs: string[] = [];
     await doctorCommand(fix, { ...base, run: versionRunner('0.100.0', installs), log: (l) => logs.push(l) });
-    expect(installs).toEqual(['@openai/codex@0.169.0']);
+    expect(installs).toHaveLength(1);
+    expect(installs[0]).toContain('npm ci --prefix /opt/cli/codex');
     expect(logs).toContain('doctor --fix: installing codex 0.169.0 into the sandbox image');
   });
 
@@ -180,7 +181,7 @@ describe('doctorCommand --fix', () => {
       { env: { TASKCELL_CLI_VERSION_CHECK: 'off', GH_TOKEN: 'gh', CLAUDE_CODE_OAUTH_TOKEN: 'token' }, nodeVersion: '24.11.1', run, log: (l) => lines.push(l) },
     );
 
-    expect(calls.some((c) => c.includes('npm install -g --force @anthropic-ai/claude-code@2.1.326'))).toBe(true);
+    expect(calls.some((c) => c.includes('npm ci --prefix /opt/cli/claude'))).toBe(true);
     // USER/WorkingDir are restored from the original image, never hardcoded — a commit without them
     // bakes root into the image and the new CLI then refuses to start.
     expect(calls.some((c) => c.startsWith('docker commit') && c.includes('USER '))).toBe(true);
@@ -199,7 +200,7 @@ describe('doctorCommand --fix', () => {
       }),
     ).rejects.toThrow('preflight failed');
 
-    expect(calls.some((c) => c.includes('npm install'))).toBe(false);
+    expect(calls.some((c) => c.includes('npm ci'))).toBe(false);
   });
 });
 
