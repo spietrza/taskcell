@@ -122,9 +122,9 @@ async function resolveRunChoice(params: CreateRunParams, { reviewProvider }: Run
 }
 
 /** {@link recheckFunding}, with a malformed fallback list classified bad-request. */
-async function recheckedFunding(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider: string | undefined): ReturnType<typeof recheckFunding> {
+async function recheckedFunding(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider: string | undefined, hostEnv: NodeJS.ProcessEnv): ReturnType<typeof recheckFunding> {
   try {
-    return await recheckFunding(params, credential, reviewProvider);
+    return await recheckFunding(params, credential, reviewProvider, hostEnv);
   } catch (error) {
     if (error instanceof ModelPoolError) throw new BadRequestError(error.message);
     throw error;
@@ -185,7 +185,7 @@ function linearExtras(
  * which sets the cwd), so the target repo must arrive explicitly as
  * `params.repoPath`, per run. Keep this thin — logic belongs in the runners, not here.
  */
-export function productionDeps(): SidecarDeps {
+export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
   return {
     capabilities,
     // The first WRITE to an external system from the app, and it cannot be undone from inside it.
@@ -269,7 +269,7 @@ export function productionDeps(): SidecarDeps {
     readRun: ({ repoPath, taskId, timestamp }) => readRunDetail(runsRoot(repoPath), taskId, timestamp),
     checkRun: async (raw, credential) => {
       const appSettings = runAppSettings(await readAppConfig(raw.repoPath));
-      const { params, credential: funded } = await recheckedFunding(raw, credential, appSettings.reviewProvider);
+      const { params, credential: funded } = await recheckedFunding(raw, credential, appSettings.reviewProvider, hostEnv);
       const choice = await resolveRunChoice(params, appSettings);
       try {
         agentAuthFromEnv(choice, credentialEnv(funded, choice));
@@ -293,7 +293,7 @@ export function productionDeps(): SidecarDeps {
             registerInjectedSecretValue(v);
           }
           try {
-            return await createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential);
+            return await createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv);
           } catch (error) {
             if (!(error instanceof CredentialLimited) || rotation === undefined || current?.accountId === undefined) throw error;
             const next = await rotation.limited(current.accountId, error.until);
@@ -317,7 +317,7 @@ export function productionDeps(): SidecarDeps {
   };
 }
 
-async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean): Promise<CreateRunResult> {
+async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv): Promise<CreateRunResult> {
       // FIRST statements, before beginRun() and the sandbox: an unresolvable flow (typo, broken or
       // duplicate .hcl) or provider (unknown name, broken customs entry, http custom on this
       // always-egress path) must cost nothing and classify bad-request — and must not leave an
@@ -328,7 +328,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       const appSettings = runAppSettings(await readAppConfig(rawParams.repoPath));
       // The hub's funding plan (hub/run-funding.ts) trimmed the chain and the credential; re-check it against the
       // project's current settings, which may have changed while the run was queued.
-      const { params, credential } = await recheckedFunding(rawParams, fullCredential, appSettings.reviewProvider);
+      const { params, credential } = await recheckedFunding(rawParams, fullCredential, appSettings.reviewProvider, hostEnv);
       const chainWarnings = params.fundingWarnings ?? [];
       const choice = await resolveRunChoice(params, appSettings);
       // A hub run reads every provider key from its resolved credential env. A `user` run must never

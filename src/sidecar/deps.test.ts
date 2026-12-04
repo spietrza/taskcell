@@ -78,7 +78,7 @@ afterEach(() => vi.unstubAllEnvs());
 describe('createRun provider fail-fast (S6)', () => {
   it('unknown provider → BadRequestError BEFORE beginRun and the sandbox (no run record, no cost)', async () => {
     const repoPath = await repoWith([ENTRY]);
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     await expect(
       deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'bogus' }, () => {}),
     ).rejects.toBeInstanceOf(BadRequestError);
@@ -88,7 +88,7 @@ describe('createRun provider fail-fast (S6)', () => {
 
   it('broken customs entry → BadRequestError quoting its recorded error', async () => {
     const repoPath = await repoWith([{ name: 'bad', baseUrl: 'nope', keyEnv: 'K' }]);
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     await expect(deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'bad' }, () => {})).rejects.toThrow(
       /customProviders\[0\].*baseUrl/,
     );
@@ -97,7 +97,7 @@ describe('createRun provider fail-fast (S6)', () => {
 
   it('http custom → BadRequestError (createRun is always-egress; CLI-only endpoint)', async () => {
     const repoPath = await repoWith([{ ...ENTRY, baseUrl: 'http://nas.local:3456' }]);
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     await expect(deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'my-proxy' }, () => {})).rejects.toThrow(
       /http:\/\/ endpoint/,
     );
@@ -106,7 +106,7 @@ describe('createRun provider fail-fast (S6)', () => {
 
   it('a healthy custom resolves: run proceeds with the custom host on the enclave allowlist', async () => {
     const repoPath = await repoWith([ENTRY]);
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     setEnv({ MY_PROXY_API_KEY: 'sk-test' });
     const result = await deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'my-proxy' }, () => {});
     expect(result).toEqual({ prUrl: 'https://example/pr/1' });
@@ -118,7 +118,7 @@ describe('createRun provider fail-fast (S6)', () => {
 
   it('a healthy custom with the key MISSING still fails before beginRun (dispatch fail-fast, key named)', async () => {
     const repoPath = await repoWith([ENTRY]);
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     await expect(deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'my-proxy' }, () => {})).rejects.toBeInstanceOf(
       BadRequestError, // caller-correctable → bad-request kind, uniform with unknown/broken/http (review #340 obs 3)
     );
@@ -145,14 +145,14 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     const { commands } = await import('../hub/commands/tasks.js');
     const listed = (await commands.handlers.list_skills({ args: { repoPath }, allow: async (p: string) => p } as never)) as { skills: string[] };
     expect(listed.skills).toEqual(['code-review']);
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, skills: listed.skills }, () => {});
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, skills: listed.skills }, () => {});
     expect(runGithubIssue.mock.calls[0]?.[1]).toMatchObject({ skillsDir, namedSkills: ['code-review'], namedSkillsOnly: true });
   });
 
   it('an unknown skill is refused before beginRun and the sandbox context, naming the installed ones', async () => {
     const repoPath = await plainRepo();
     setEnv({ SKILLS_DIR: await skillsDirWith('code-review'), CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
-    const run = productionDeps().createRun({ issueRef: 'o/r#1', repoPath, skills: ['nope'] }, () => {});
+    const run = productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, skills: ['nope'] }, () => {});
     await expect(run).rejects.toBeInstanceOf(BadRequestError);
     await expect(run).rejects.toThrow('Unknown skill: nope. Installed skills: code-review.');
     expect(beginRun).not.toHaveBeenCalled();
@@ -162,7 +162,7 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
   it('without a hub list the run keeps the body line: no namedSkills are passed', async () => {
     const repoPath = await plainRepo();
     setEnv({ SKILLS_DIR: undefined, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath }, () => {});
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, () => {});
     const opts = runGithubIssue.mock.calls[0]?.[1] ?? {};
     expect(opts).not.toHaveProperty('namedSkills');
     expect(opts).not.toHaveProperty('namedSkillsOnly');
@@ -181,7 +181,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
 
   it('checkRun refuses a run with no model credential as a bad request, and passes once one is set', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     setEnv({ ...NO_CLAUDE });
     await expect(deps.checkRun!({ issueRef: 'o/r#1', repoPath, provider: 'claude' })).rejects.toMatchObject({ name: 'BadRequestError', message: expect.stringContaining('before running') });
     setEnv({ ...NO_CLAUDE, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' });
@@ -190,7 +190,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
 
   it('a Claude subscription run is proxied: the runner gets the nonce dep, never the token', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const events: RunEvent[] = [];
     setEnv({ ...NO_CLAUDE, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-REAL-TOKEN' });
     await expect(
@@ -206,7 +206,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
 
   it('a Codex-subscription run starts WITHOUT the proxy and warns once (the proxy cannot cover it)', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const events: RunEvent[] = [];
     setEnv({ ...NO_CLAUDE, ...CODEX_SUB });
     await expect(
@@ -224,7 +224,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
 
   it('a Codex-subscription run stays off the proxy even with an Anthropic key exported (nothing uses it)', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const events: RunEvent[] = [];
     setEnv({ ...NO_CLAUDE, ...CODEX_SUB, ANTHROPIC_API_KEY: 'sk-ant-REAL' });
     await expect(
@@ -243,7 +243,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
 
   it('a provider the proxy cannot run at all (repo custom) runs direct, with the same warning', async () => {
     const repoPath = await repoWith([ENTRY]);
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const events: RunEvent[] = [];
     setEnv({ ...NO_CLAUDE, MY_PROXY_API_KEY: 'sk-test' });
     await expect(
@@ -266,7 +266,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
   ] as const) {
     it(`${provider} on ${Object.keys(env)[0]} starts (direct) and warns, instead of failing for want of a sidecar credential`, async () => {
       const repoPath = await plainRepo();
-      const deps = productionDeps();
+      const deps = productionDeps(process.env);
       const events: RunEvent[] = [];
       setEnv({ ...NO_CLAUDE, CODEX_AUTH_JSON: undefined, ...env });
       await expect(
@@ -282,7 +282,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
 
   it("a zai run is proxied on zai's own key: the primary sidecar holds it, no Claude credential needed", async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const events: RunEvent[] = [];
     setEnv({ ...NO_CLAUDE, ZAI_API_KEY: 'zai-REAL-KEY' });
     await expect(
@@ -295,7 +295,7 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
 
   it('a failed dispatch disarms the cancel controller and surfaces the fault unchanged', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     setEnv({ ...NO_CLAUDE, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01' });
     // Every docker/enclave fault startSandboxContext raises is a SandboxError, which classifyCoreError
     // already reports bad-request: passed through, not re-wrapped (re-wrapping would relabel a genuine
@@ -361,7 +361,7 @@ describe('createRun: the real credential never reaches Docker secrets (source-ad
       },
     }));
     const fresh = await import('./deps.js');
-    return { createRun: fresh.productionDeps().createRun, capturedSecrets };
+    return { createRun: fresh.productionDeps(process.env).createRun, capturedSecrets };
   }
 
   afterEach(() => {
@@ -425,7 +425,7 @@ describe('production run-store forwards', () => {
     ]);
     const newer = '2026-06-06T11:00:00.000Z';
     await beginStoredRun(repoPath, 't', newer).writeStages([{ name: 'implement', result }]);
-    const runs = await productionDeps().listRuns({ repoPath });
+    const runs = await productionDeps(process.env).listRuns({ repoPath });
     expect(runs).toHaveLength(2);
     expect(runs.map((run) => run.timestamp)).toEqual([newer, timestamp]);
     expect(runs[1]).toMatchObject({ taskId: 't', stages: ['implement', 'review'], totalCostUsd: 0.2, anyFailed: true });
@@ -441,25 +441,25 @@ describe('production run-store forwards', () => {
     const repoPath = await repo();
     await beginStoredRun(repoPath, 't', timestamp).writeStages([{ name: 'implement', result }]);
     await beginStoredRun(repoPath, 't', proofTs).writeProof(proof);
-    const detail = await invokeCoreMethod(productionDeps(), 'readRun', { repoPath, taskId: 't', timestamp });
+    const detail = await invokeCoreMethod(productionDeps(process.env), 'readRun', { repoPath, taskId: 't', timestamp });
     expect(detail).toMatchObject({ taskId: 't', timestamp });
     expect((detail as { proof?: unknown }).proof !== undefined).toBe(found);
-    expect((await productionDeps().readRun({ repoPath, taskId: 't', timestamp })).proof !== undefined).toBe(found);
+    expect((await productionDeps(process.env).readRun({ repoPath, taskId: 't', timestamp })).proof !== undefined).toBe(found);
   });
 
   it('skips an unreadable record and keeps the good run through core dispatch', async () => {
     const repoPath = await repo();
     await beginStoredRun(repoPath, 't', timestamp).writeStages([{ name: 'review', result }]);
     await mkdir(join(runsRoot(repoPath), 't', sanitizeTimestamp(timestamp) + '-implement.json'));
-    const runs = await invokeCoreMethod(productionDeps(), 'listRuns', { repoPath });
+    const runs = await invokeCoreMethod(productionDeps(process.env), 'listRuns', { repoPath });
     expect(runs).toMatchObject([{ taskId: 't', timestamp, stages: ['review'] }]);
-    expect(await productionDeps().listRuns({ repoPath })).toHaveLength(1);
+    expect(await productionDeps(process.env).listRuns({ repoPath })).toHaveLength(1);
   });
 
   it('retains task-id defence and reports the missing task path', async () => {
     const repoPath = await repo();
-    await expect(productionDeps().readRun({ repoPath, taskId: '../escape', timestamp })).rejects.toBeInstanceOf(BadRequestError);
-    await expect(productionDeps().readRun({ repoPath, taskId: 'missing', timestamp })).rejects.toThrow(join(runsRoot(repoPath), 'missing'));
+    await expect(productionDeps(process.env).readRun({ repoPath, taskId: '../escape', timestamp })).rejects.toBeInstanceOf(BadRequestError);
+    await expect(productionDeps(process.env).readRun({ repoPath, taskId: 'missing', timestamp })).rejects.toThrow(join(runsRoot(repoPath), 'missing'));
   });
 });
 
@@ -467,7 +467,7 @@ describe('createRun with a hub run credential', () => {
   it('a `user` credential replaces the host provider credentials everywhere the run reads them', async () => {
     const repoPath = await plainRepo();
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-HOST-TOKEN', ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: 'sk-host-openai' });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude' }, () => {}, {
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude' }, () => {}, {
       source: 'user',
       env: { ANTHROPIC_API_KEY: 'sk-ant-api03-USER-KEY' },
     });
@@ -483,7 +483,7 @@ describe('createRun with a hub run credential', () => {
   it('an `instance` credential overlays the host env', async () => {
     const repoPath = await plainRepo();
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: undefined, ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: 'sk-host-openai' });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude' }, () => {}, {
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude' }, () => {}, {
       source: 'instance',
       env: { ANTHROPIC_API_KEY: 'sk-ant-api03-INSTANCE' },
     });
@@ -497,7 +497,7 @@ describe('createRun with a `user` credential: no instance key fallback (user-onl
     const repoPath = await repoWith([ENTRY]);
     setEnv({ MY_PROXY_API_KEY: 'sk-host-proxy-key-123456' });
     await expect(
-      productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'my-proxy' }, () => {}, {
+      productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'my-proxy' }, () => {}, {
         source: 'user',
         env: { ANTHROPIC_API_KEY: 'sk-ant-api03-USER-KEY' },
       }),
@@ -509,7 +509,7 @@ describe('createRun with a `user` credential: no instance key fallback (user-onl
   it('a keyless custom provider is refused: it would use the instance\'s proxy', async () => {
     const repoPath = await repoWith([{ name: 'open-proxy', baseUrl: 'https://llm.example.com/api' }]);
     await expect(
-      productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'open-proxy' }, () => {}, {
+      productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'open-proxy' }, () => {}, {
         source: 'user',
         env: { ANTHROPIC_API_KEY: 'sk-ant-api03-USER-KEY' },
       }),
@@ -521,7 +521,7 @@ describe('createRun with a `user` credential: no instance key fallback (user-onl
     const repoPath = await plainRepo();
     setEnv({ MERIDIAN_BASE_URL: 'http://meridian.host:3456' });
     await expect(
-      productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'meridian' }, () => {}, {
+      productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'meridian' }, () => {}, {
         source: 'user',
         env: { MERIDIAN_API_KEY: 'user-meridian-key-123456' },
       }),
@@ -557,7 +557,7 @@ describe('createRun registers a stored CODEX_AUTH_JSON\'s inner tokens for the s
       during = injectedSecretValues({});
       return { prUrl: 'https://example/pr/1' };
     });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'codex' }, () => {}, { source: 'user', env: { CODEX_AUTH_JSON: json } });
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'codex' }, () => {}, { source: 'user', env: { CODEX_AUTH_JSON: json } });
     expect(during).toEqual(expect.arrayContaining(['sk-proj-Ab3Xy9Qm2Kp7Lz4Vw8', ...Object.values(tokens)]));
     const after = injectedSecretValues({});
     for (const v of Object.values(tokens)) expect(after).not.toContain(v);
@@ -591,7 +591,7 @@ describe('createRun credential rotation', () => {
     });
     const events: RunEvent[] = [];
     const rotation = mkRotation(credB);
-    const result = await productionDeps().createRun({ issueRef: 'o/r#1', repoPath }, (e) => events.push(e), credA, rotation as never);
+    const result = await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, (e) => events.push(e), credA, rotation as never);
     expect(result).toEqual({ prUrl: 'https://example/pr/2' });
     expect(rotation.limited).toHaveBeenCalledWith('a', until);
     // each attempt: its own sandbox context holding only its credential
@@ -626,11 +626,11 @@ describe('createRun credential rotation', () => {
       await opts.onCredentialCooled?.(new Date(Date.now() + 3600_000));
       return { prUrl: 'https://example/pr/1' };
     });
-    await productionDeps().createRun(params, () => {}, first, svc.rotationFor(undefined, 'claude', first));
+    await productionDeps(process.env).createRun(params, () => {}, first, svc.rotationFor(undefined, 'claude', first));
     expect((await svc.accountViews('instance'))[0]?.coolingUntil).toBeDefined();
     // Run 2: not refused; it starts with the chain so the engine moves to codex.
     const second = await svc.resolveForRun(undefined, 'claude', ['codex']);
-    await expect(productionDeps().createRun(params, () => {}, second, svc.rotationFor(undefined, 'claude', second))).resolves.toEqual({ prUrl: 'https://example/pr/1' });
+    await expect(productionDeps(process.env).createRun(params, () => {}, second, svc.rotationFor(undefined, 'claude', second))).resolves.toEqual({ prUrl: 'https://example/pr/1' });
     expect(runGithubIssue.mock.calls.at(-1)![1]).toMatchObject({ fallbackProvider: 'codex' });
   });
 
@@ -642,7 +642,7 @@ describe('createRun credential rotation', () => {
       throw new CredentialLimited(new ProviderLimitError('limit'), new Date(Date.now() + 3600_000));
     });
     const events: RunEvent[] = [];
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex' }, (e) => events.push(e), credA, mkRotation(credB) as never);
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'cursor,codex' }, (e) => events.push(e), credA, mkRotation(credB) as never);
     const chain = events.flatMap((e) => (e.type === 'warning' && e.message.startsWith('fallback entry') ? [e.message] : []));
     // credA funds neither entry (the run-start re-check drops both): one warning each, from the first attempt only.
     expect(chain).toEqual(['fallback entry cursor skipped: no stored credential for it', 'fallback entry codex skipped: no stored credential for it']);
@@ -655,7 +655,7 @@ describe('createRun credential rotation', () => {
     runGithubIssue.mockImplementationOnce(async () => {
       throw new CredentialLimited(new ProviderLimitError('limit'), new Date(Date.now() + 1000));
     });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'codex' }, () => {}, withCodex, mkRotation(undefined) as never);
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'codex' }, () => {}, withCodex, mkRotation(undefined) as never);
     expect(runGithubIssue).toHaveBeenCalledTimes(2);
     const opts = runGithubIssue.mock.calls.at(-1)![1] as { fallbackProvider?: string; credentialRotation: { hasNext: () => Promise<boolean> } };
     expect(opts.fallbackProvider).toBe('codex');
@@ -668,14 +668,14 @@ describe('createRun credential rotation', () => {
     runGithubIssue.mockImplementationOnce(async () => {
       throw new CredentialLimited(limit, new Date(Date.now() + 1000));
     });
-    await expect(productionDeps().createRun({ issueRef: 'o/r#1', repoPath }, () => {}, credA, mkRotation(undefined) as never)).rejects.toBe(limit);
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, () => {}, credA, mkRotation(undefined) as never)).rejects.toBe(limit);
   });
 });
 
 describe('createRun with a hub fallback chain', () => {
   it('passes fallbackProvider/fallbackModel into RunOptions and the auth choice; checkRun accepts the same params', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const credential = { source: 'instance' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', CODEX_API_KEY: 'ck', CURSOR_API_KEY: 'cu' } };
     const params = { issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'codex,cursor', fallbackModel: 'gpt-6-sol,' };
     await expect(deps.checkRun!(params, credential)).resolves.toBeUndefined();
@@ -695,7 +695,7 @@ describe('createRun with a hub fallback chain', () => {
 
   it('an entry the user credential cannot fund is dropped with a warning, never refusing the run', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const events: RunEvent[] = [];
     const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', CODEX_API_KEY: 'ck' } };
     const plan = await planned(repoPath, [{ provider: 'cursor' }, { provider: 'codex' }], credential);
@@ -709,12 +709,12 @@ describe('createRun with a hub fallback chain', () => {
     const repoPath = await plainRepo();
     const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', CODEX_API_KEY: 'ck', ZAI_API_KEY: 'zk' } };
     const both = await planned(repoPath, [{ provider: 'cursor' }, { provider: 'codex' }], { ...credential, env: { ...credential.env, CURSOR_API_KEY: 'cu' } });
-    await productionDeps().createRun(both.params, () => {}, both.credential);
+    await productionDeps(process.env).createRun(both.params, () => {}, both.credential);
     const kept = (githubDepsFromEnv.mock.calls.at(-1) as unknown[])[3] as NodeJS.ProcessEnv;
     expect(kept.CURSOR_API_KEY).toBe('cu');
     // A lone zai entry is dropped, and so is its stored key.
     const lone = await planned(repoPath, [{ provider: 'zai' }], credential);
-    await productionDeps().createRun(lone.params, () => {}, lone.credential);
+    await productionDeps(process.env).createRun(lone.params, () => {}, lone.credential);
     const env = (githubDepsFromEnv.mock.calls.at(-1) as unknown[])[3] as NodeJS.ProcessEnv;
     expect(env.ZAI_API_KEY).toBeUndefined();
     expect(env.CODEX_API_KEY).toBe('ck');
@@ -733,7 +733,7 @@ describe('createRun with a hub fallback chain', () => {
     ['[zai, codex] whose codex entry has no stored key', [{ provider: 'zai' }, { provider: 'codex' }], { ZAI_API_KEY: 'zk' }, ['fallback entry codex skipped: no stored credential for it']],
   ])('Engine claude with %s: checkRun and createRun run without a fallback and warn, never refusing', async (_label, chain, keys, unfunded) => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const events: RunEvent[] = [];
     const plan = await planned(repoPath, chain, { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ...keys } });
     await expect(deps.checkRun!(plan.params, plan.credential)).resolves.toBeUndefined();
@@ -748,7 +748,7 @@ describe('createRun with a hub fallback chain', () => {
 
   it('[zai, codex] with both funded stays a list: the engine routes it per run', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const credential = { source: 'instance' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ZAI_API_KEY: 'zk', CODEX_API_KEY: 'ck' } };
     const params = { issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'zai,codex' };
     await expect(deps.checkRun!(params, credential)).resolves.toBeUndefined();
@@ -759,7 +759,7 @@ describe('createRun with a hub fallback chain', () => {
 
   it('a chain on the proxy-ineligible side keeps the run proxied when every entry can sit behind the proxy', async () => {
     const repoPath = await plainRepo();
-    const deps = productionDeps();
+    const deps = productionDeps(process.env);
     const credential = { source: 'instance' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', CODEX_API_KEY: 'ck' } };
     await deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'claude', fallbackProvider: 'codex' }, () => {}, credential);
     expect(startSandboxContext).toHaveBeenCalledWith(expect.objectContaining({ egress: true }));
@@ -776,7 +776,7 @@ async function repoCfg(dir: '.taskcell' | '.vanguard', cfg: unknown): Promise<st
 describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json', () => {
   const runOpts = async (repoPath: string): Promise<Record<string, unknown>> => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: 'sk-x', CODEX_AUTH_JSON: undefined });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath }, () => {});
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, () => {});
     return runGithubIssue.mock.calls[0]?.[1] ?? {};
   };
 
@@ -809,13 +809,13 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
   it('an unknown reviewProvider in a legacy repo names .vanguard/app.json', async () => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
     const repoPath = await repoCfg('.vanguard', { reviewProvider: 'bogus' });
-    await expect(productionDeps().createRun({ issueRef: 'o/r#1', repoPath }, () => {})).rejects.toThrow(/set in the project's \.vanguard\/app\.json/);
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, () => {})).rejects.toThrow(/set in the project's \.vanguard\/app\.json/);
   });
 
   it('an unknown reviewProvider fails the run as bad-request, naming .taskcell/app.json', async () => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
     const repoPath = await repoCfg('.taskcell', { reviewProvider: 'bogus' });
-    const run = productionDeps().createRun({ issueRef: 'o/r#1', repoPath }, () => {});
+    const run = productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, () => {});
     await expect(run).rejects.toBeInstanceOf(BadRequestError);
     await expect(run).rejects.toThrow(/reviewProvider "bogus" is set in the project's \.taskcell\/app\.json/);
     expect(beginRun).not.toHaveBeenCalled();
@@ -825,7 +825,7 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
   it('a bad primary provider is not blamed on app.json, even when the reviewProvider is valid', async () => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
     const repoPath = await repoCfg('.taskcell', { reviewProvider: 'claude' });
-    const run = productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'bogus' }, () => {});
+    const run = productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'bogus' }, () => {});
     await expect(run).rejects.toBeInstanceOf(BadRequestError);
     await expect(run).rejects.not.toThrow(/app\.json/);
   });
@@ -834,7 +834,7 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
 describe('createRun budgetUsd above the ceiling', () => {
   it('is clamped to the ceiling, never uncapped', async () => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath: await repoCfg('.taskcell', { budgetUsd: 1000 }) }, () => {});
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath: await repoCfg('.taskcell', { budgetUsd: 1000 }) }, () => {});
     expect(runGithubIssue.mock.calls[0]?.[1]).toMatchObject({ maxCostUsd: 25 });
   });
 });
@@ -842,7 +842,7 @@ describe('createRun budgetUsd above the ceiling', () => {
 describe('createRun budgetUsd 0', () => {
   it('falls back to the pipeline default cap (the editor placeholder), not a zero budget', async () => {
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
-    await productionDeps().createRun({ issueRef: 'o/r#1', repoPath: await repoCfg('.taskcell', { budgetUsd: 0 }) }, () => {});
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath: await repoCfg('.taskcell', { budgetUsd: 0 }) }, () => {});
     // No maxCostUsd → the pipeline applies its default cap (DEFAULT_RUN_MAX_COST_USD for repairs, see run-execution).
     expect(runGithubIssue).toHaveBeenCalledTimes(1);
     expect(runGithubIssue.mock.calls[0]?.[1]).not.toHaveProperty('maxCostUsd');

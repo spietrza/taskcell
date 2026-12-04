@@ -103,7 +103,7 @@ export const RUNNERS: { readonly [K in RunnableKind]: (command: RunnableCommand[
     const { createInterface } = await import('node:readline');
     installCancelHandler();
     const rl = createInterface({ input: process.stdin });
-    await runSidecar(rl, (l: string) => void process.stdout.write(l + '\n'), productionDeps());
+    await runSidecar(rl, (l: string) => void process.stdout.write(l + '\n'), productionDeps(process.env));
   },
   complete: async () => {
     // Same stdout discipline as the sidecar: the single JSON response line owns stdout, so a stray

@@ -137,7 +137,7 @@ export function fundingParams(funding: RunFunding): { fallbackProvider?: string;
  * providers) change, and an entry that is no longer fundable, reachable or pairable is dropped with a warning — and so is
  * its stored key — never refusing the run. A plan that still holds passes through unchanged.
  */
-export async function recheckFunding(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider: string | undefined, hostEnv: NodeJS.ProcessEnv = process.env): Promise<{ params: CreateRunParams; credential: RunCredential | undefined }> {
+export async function recheckFunding(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider: string | undefined, hostEnv: NodeJS.ProcessEnv): Promise<{ params: CreateRunParams; credential: RunCredential | undefined }> {
   if (params.fallbackProvider === undefined) return { params, credential };
   const chain = parseFallbackList(params.fallbackProvider, params.fallbackModel);
   const customs = await loadCustomProviders(params.repoPath).catch(() => []);
