@@ -14,7 +14,8 @@ import type { RunSpecGeneratorDeps } from './spec.js';
 import { GitHubProjectFetcher } from '../tasks/github-project.js';
 import { implementReviewSimplifyStages } from '../pipeline/pipeline.js';
 import { publishReviewVerdict } from '../pipeline/review-publish.js';
-import { agentAuthFromEnv } from '../agents/auth.js';
+import { resolveRunAuth } from './run-environment.js';
+import type { AgentAuth } from '../agents/auth.js';
 import { githubForgeCi } from '../pipeline/base-ci.js';
 import { fanOut } from '../pipeline/fan-out.js';
 import { runSourcedIssue } from './source-adapter.js';
@@ -128,10 +129,11 @@ export async function runGithubProject(
 }
 
 /** Read the run dependencies from the environment (+ flag overrides), resolving the repo slug from origin. */
-export async function githubDepsFromEnv(repoPath: string, repoSlug?: string, choice: ProviderChoice = {}, env: NodeJS.ProcessEnv = process.env): Promise<RunGithubIssueDeps> {
+/** `resolved`: the auth the command's run environment already resolved; absent, it is resolved here. */
+export async function githubDepsFromEnv(repoPath: string, repoSlug?: string, choice: ProviderChoice = {}, env: NodeJS.ProcessEnv = process.env, resolved?: { auth?: AgentAuth }): Promise<RunGithubIssueDeps> {
   // The whole choice, so every provider that may run (reviewer, implementer fallback) is counted
   // when deciding whether the Anthropic credential must be injected.
-  const auth = agentAuthFromEnv(choice, env);
+  const auth = resolved !== undefined ? resolved.auth : resolveRunAuth({ choice, egress: false, llmProxy: false, env });
   const slug = repoSlug ?? process.env.GITHUB_REPO ?? (await detectRepoSlug(repoPath));
   return { ...(auth !== undefined ? { auth } : {}), repoPath, repoSlug: slug };
 }
