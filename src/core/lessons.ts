@@ -150,9 +150,30 @@ export const ruleKey = (rule: string): string =>
  * globs (repo-wide if any record is repo-wide), so merging never narrows where it applies.
  */
 export function parseLessons(text: string): Lesson[] {
+  return liveClusters(text)
+    .map(({ newest, prs, paths, repoWide }) => ({ ...newest, paths: repoWide ? [] : [...paths], violations: prs.size - 1 }))
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+}
+
+/** Every id of every live lesson, including the earlier ids a merged lesson absorbed: what `lessons dismiss` accepts. */
+export function liveLessonIds(text: string): Set<string> {
+  return new Set(liveClusters(text).flatMap(({ ids }) => [...ids]));
+}
+
+interface LessonCluster {
+  key: string;
+  newest: Lesson;
+  ids: Set<string>;
+  prs: Set<string>;
+  paths: Set<string>;
+  repoWide: boolean;
+}
+
+/** Lesson records merged by id or `ruleKey`, without the clusters any of whose ids is dismissed. */
+function liveClusters(text: string): LessonCluster[] {
   const records = parseJsonlLines(text);
   const dismissed = new Set(records.filter((r) => r.kind === 'dismiss' && typeof r.id === 'string').map((r) => r.id as string));
-  const clusters: { key: string; newest: Lesson; ids: Set<string>; prs: Set<string>; paths: Set<string>; repoWide: boolean }[] = [];
+  const clusters: LessonCluster[] = [];
   for (const l of records.map(asLesson)) {
     if (l === undefined) continue;
     const prKey = `${l.repo}#${l.prNumber}`;
@@ -168,10 +189,7 @@ export function parseLessons(text: string): Lesson[] {
     cur.repoWide ||= l.paths.length === 0;
     if (l.timestamp.localeCompare(cur.newest.timestamp) > 0) cur.newest = l;
   }
-  return clusters
-    .filter(({ ids }) => ![...ids].some((id) => dismissed.has(id)))
-    .map(({ newest, prs, paths, repoWide }) => ({ ...newest, paths: repoWide ? [] : [...paths], violations: prs.size - 1 }))
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  return clusters.filter(({ ids }) => ![...ids].some((id) => dismissed.has(id)));
 }
 
 /** Repo-relative path-like tokens in free text (`src/core/x.ts`, `docs/cli.md`, `package.json`). */
@@ -248,8 +266,16 @@ export async function appendLessonRecords(
   return { branch: opts.branch ?? METRICS_BRANCH_DEFAULT, pushed };
 }
 
+const readLessonsFile = (repoPath: string, opts: { branch?: string }): Promise<string> =>
+  readBranchFile(repoPath, { ...(opts.branch !== undefined ? { branch: opts.branch } : {}), file: LESSONS_FILE });
+
 export async function readLessons(repoPath: string, opts: { branch?: string } = {}): Promise<Lesson[]> {
-  return parseLessons(await readBranchFile(repoPath, { ...(opts.branch !== undefined ? { branch: opts.branch } : {}), file: LESSONS_FILE }));
+  return parseLessons(await readLessonsFile(repoPath, opts));
+}
+
+/** `liveLessonIds` of the lessons file on the metrics branch. */
+export async function readLiveLessonIds(repoPath: string, opts: { branch?: string } = {}): Promise<Set<string>> {
+  return liveLessonIds(await readLessonsFile(repoPath, opts));
 }
 
 /**

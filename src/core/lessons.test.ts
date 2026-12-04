@@ -10,6 +10,7 @@ import {
   finalizeLessons,
   lessonId,
   loadLessonsForTask,
+  liveLessonIds,
   parseLessons,
   readLessons,
   renderLessons,
@@ -157,8 +158,12 @@ describe('selection by files and cap ordering', () => {
     expect(live).toHaveLength(1);
     expect(live[0]!.paths.sort()).toEqual(['docs/**', 'src/**']);
     expect(selectLessons(live, '', ['src/x.ts']).map((l) => l.id)).toEqual(['b']);
-    const dismiss = JSON.stringify({ kind: 'dismiss', id: 'b', timestamp: '2026-11-14T10:00:00.000Z' });
-    expect(parseLessons([...merged, dismiss].join('\n'))).toEqual([]);
+    expect(liveLessonIds(merged.join('\n'))).toEqual(new Set(['a', 'b']));
+    for (const id of ['a', 'b']) {
+      const dismiss = JSON.stringify({ kind: 'dismiss', id, timestamp: '2026-11-14T10:00:00.000Z' });
+      expect(parseLessons([...merged, dismiss].join('\n'))).toEqual([]);
+      expect(liveLessonIds([...merged, dismiss].join('\n'))).toEqual(new Set());
+    }
   });
   it('cuts repo-wide lessons first under the cap', () => {
     const ranked = selectLessons([lesson('repo-wide'), wire], '', ['src/wire.ts']).map((l) => l.rule);
