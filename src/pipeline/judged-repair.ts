@@ -1,9 +1,9 @@
 import { runAgent } from '../core/taskcell.js';
 import { roundUsd } from '../core/usd.js';
 import { diffForPrompt } from '../context/escape.js';
-import { enforceUsageCap } from '../core/usage-cap.js';
-import type { RunContext, StageInput } from '../core/taskcell.js';
+import type { RunContext } from '../core/taskcell.js';
 import { makeFrozenRun } from './pipeline.js';
+import { assertUnderUsageCap, stageInput } from './stage-attempt.js';
 import type { PipelineStage, PipelineResult, StageOutcome } from './pipeline.js';
 import type { AgentProvider } from '../agents/provider.js';
 import type { Judge } from '../evals/types.js';
@@ -29,29 +29,6 @@ export interface JudgedRepairOptions {
   maxCostUsd?: number;
 }
 
-function toStageInput(
-  stage: PipelineStage,
-  agent: AgentProvider,
-  variables: Record<string, string>,
-  signal: AbortSignal | undefined,
-  resumeSessionId: string | undefined,
-  maxBudgetUsd?: number,
-): StageInput {
-  return {
-    promptTemplate: stage.promptTemplate,
-    agent,
-    variables,
-    ...(stage.effort !== undefined ? { effort: stage.effort } : {}),
-    ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
-    ...(stage.model !== undefined ? { model: stage.model } : {}),
-    ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
-    ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
-    ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
-    ...(signal !== undefined ? { signal } : {}),
-    ...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
-  };
-}
-
 /**
  * Generate, then judge-and-repair in a loop. After `maxRejects` consecutive rejections the run is
  * frozen (sandbox + worktree left alive) and returned as `needs_human` with a shell command the
@@ -66,7 +43,11 @@ export async function runJudgedRepair(ctx: RunContext, opts: JudgedRepairOptions
   const generateBudget = maxCostUsd < Number.POSITIVE_INFINITY ? maxCostUsd : undefined;
   let result = await runAgent(
     ctx,
-    toStageInput(opts.generate, opts.agent, baseVariables, opts.signal, undefined, generateBudget),
+    stageInput(opts.generate, opts.agent, {
+      variables: baseVariables,
+      signal: opts.signal,
+      maxBudgetUsd: generateBudget,
+    }),
   );
   outcomes.push({ name: opts.generate.name, result });
   let sessionId = result.sessionId;
@@ -96,10 +77,15 @@ export async function runJudgedRepair(ctx: RunContext, opts: JudgedRepairOptions
     };
     const repairBudget = maxCostUsd < Number.POSITIVE_INFINITY ? roundUsd(maxCostUsd - spentUsd) : undefined;
     // Each repair is a new agent run: not started when the provider is at the usage cap.
-    enforceUsageCap(opts.agent.name, ctx.log);
+    assertUnderUsageCap(ctx, opts.agent);
     result = await runAgent(
       ctx,
-      toStageInput(opts.repair, opts.agent, variables, opts.signal, sessionId, repairBudget),
+      stageInput(opts.repair, opts.agent, {
+        variables,
+        resumeSessionId: sessionId,
+        signal: opts.signal,
+        maxBudgetUsd: repairBudget,
+      }),
     );
     outcomes.push({ name: `${opts.repair.name}#${rejects}`, result });
     if (result.sessionId !== undefined) sessionId = result.sessionId;
