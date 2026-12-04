@@ -1,0 +1,198 @@
+import { delay } from '../core/delay.js';
+import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, isRateLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
+import { parseProviderRateLimitReset } from '../core/rate-limit-marker.js';
+import { runAgent } from '../core/taskcell.js';
+import { enforceUsageCap, UsageCapError } from '../core/usage-cap.js';
+import type { RunContext, StageInput } from '../core/taskcell.js';
+import type { RunResult } from '../core/types.js';
+import type { AgentProvider } from '../agents/provider.js';
+import type { PipelineStage } from './pipeline.js';
+import { MAX_RATE_LIMIT_WAIT_MS } from './pipeline.js';
+
+/** Per-call values layered over what a PipelineStage declares. */
+export interface StageInputOverrides {
+  variables?: Record<string, string> | undefined;
+  /** Present (even as undefined) replaces `stage.model`; absent keeps it. */
+  model?: string | undefined;
+  promptTemplate?: string;
+  resumeSessionId?: string | undefined;
+  forkSession?: boolean | undefined;
+  signal?: AbortSignal | undefined;
+  instructionRef?: string | undefined;
+  maxBudgetUsd?: number | undefined;
+  stageCapUsd?: number | undefined;
+  remainingBudgetUsd?: number | undefined;
+}
+
+/** The one PipelineStage → StageInput mapping. */
+export function stageInput(stage: PipelineStage, agent: AgentProvider, o: StageInputOverrides): StageInput {
+  const model = 'model' in o ? o.model : stage.model;
+  return {
+    promptTemplate: o.promptTemplate ?? stage.promptTemplate,
+    agent,
+    stageName: stage.name,
+    ...(o.variables !== undefined ? { variables: o.variables } : {}),
+    ...(stage.effort !== undefined ? { effort: stage.effort } : {}),
+    ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
+    ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
+    ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
+    ...(o.resumeSessionId !== undefined ? { resumeSessionId: o.resumeSessionId } : {}),
+    ...(o.forkSession !== undefined ? { forkSession: o.forkSession } : {}),
+    ...(o.signal !== undefined ? { signal: o.signal } : {}),
+    ...(o.instructionRef !== undefined ? { instructionRef: o.instructionRef } : {}),
+    ...(o.maxBudgetUsd !== undefined ? { maxBudgetUsd: o.maxBudgetUsd } : {}),
+    ...(o.stageCapUsd !== undefined ? { stageCapUsd: o.stageCapUsd } : {}),
+    ...(o.remainingBudgetUsd !== undefined ? { remainingBudgetUsd: o.remainingBudgetUsd } : {}),
+  };
+}
+
+export interface StageAttempt {
+  result: RunResult;
+  /** The provider that produced `result`. */
+  agent: AgentProvider;
+  /** The model it ran on (the fallback's when it took over). */
+  model?: string;
+  primaryLimitResetAt?: string;
+  primaryAuthRefused?: string;
+  /** The stage ran on its fallback rather than the requested agent. */
+  fellBack: boolean;
+}
+
+/** Throws UsageCapError when `agent`'s provider is at/over the user-set usage cap. */
+export function assertUnderUsageCap(ctx: RunContext, agent: AgentProvider): void {
+  enforceUsageCap(agent.name, ctx.log);
+}
+
+/**
+ * `input` on the fallback's model. The primary's session is dropped unless `keepSession` (a fallback
+ * entered before the first run on the very same provider still resumes the stage's session).
+ */
+function fallbackInput(input: StageInput, agent: AgentProvider, model: string | undefined, keepSession = false): StageInput {
+  const { model: _model, resumeSessionId, ...rest } = input;
+  return {
+    ...rest,
+    agent,
+    ...(model !== undefined ? { model } : {}),
+    ...(keepSession && resumeSessionId !== undefined ? { resumeSessionId } : {}),
+  };
+}
+
+/**
+ * One attempt at a stage: usage cap (with cap fallback), the run itself, and on a provider failure the
+ * stage's fallback (rate-limit wait on the same account included). `req.input` is built for `req.agent`.
+ */
+export async function attemptStage(
+  ctx: RunContext,
+  stage: PipelineStage,
+  req: {
+    agent: AgentProvider;
+    input: StageInput;
+    primaryDown: boolean;
+    holdLimitForRotation?: (p: string) => Promise<boolean>;
+    sleep?: typeof delay;
+    signal?: AbortSignal;
+  },
+): Promise<StageAttempt> {
+  const { agent, input } = req;
+  const fallback = stage.fallback;
+  // A primary known dead from an earlier stage is not retried: go straight to the fallback.
+  const skipPrimary = req.primaryDown && stage.provider === undefined && fallback !== undefined;
+  let effectiveAgent = skipPrimary && fallback !== undefined ? fallback.provider : agent;
+  let effectiveModel: string | undefined = skipPrimary && fallback !== undefined ? fallback.model : input.model;
+  // A cap fallback already moved to the fallback: a failure there is rethrown, not retried on the fallback again.
+  let onCapFallback = false;
+  // Set once the stage runs on the fallback; the primary's model is then dropped, and its session too
+  // unless the fallback is the same provider and no run has failed yet.
+  let usingFallback = skipPrimary;
+  let primaryLimitResetAt: string | undefined;
+  let primaryAuthRefused: string | undefined;
+
+  // User-set usage cap: do not start the stage on a provider at/over it. A capped primary falls back
+  // only when the fallback is under its own cap; otherwise the UsageCapError parks the task.
+  try {
+    assertUnderUsageCap(ctx, effectiveAgent);
+  } catch (capErr) {
+    if (!(capErr instanceof UsageCapError) || fallback === undefined || effectiveAgent === fallback.provider) throw capErr;
+    assertUnderUsageCap(ctx, fallback.provider);
+    ctx.log.warn(
+      { stage: stage.name, from: effectiveAgent.name, to: fallback.provider.name },
+      `${stage.name} provider at the usage cap — falling back to ${fallback.provider.name}`,
+    );
+    effectiveAgent = fallback.provider;
+    effectiveModel = fallback.model;
+    onCapFallback = true;
+    usingFallback = true;
+  }
+
+  const done = (result: RunResult): StageAttempt => ({
+    result,
+    agent: effectiveAgent,
+    ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
+    ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
+    ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
+    fellBack: usingFallback,
+  });
+
+  try {
+    // A skipped or capped primary whose fallback is the same provider still resumes the session (e.g. one a
+    // same-provider fallback returned on an earlier stage); the mid-run fallback below never does.
+    const first = usingFallback ? fallbackInput(input, effectiveAgent, effectiveModel, effectiveAgent === agent) : input;
+    return done(await runAgent(ctx, first));
+  } catch (err) {
+    const rateLimited = err instanceof AgentError && isRateLimitError(err);
+    if (err instanceof ProviderLimitError && fallback !== undefined && !onCapFallback && (await req.holdLimitForRotation?.(effectiveAgent.name)) === true) throw err;
+    if (err instanceof AgentError && fallback !== undefined && !onCapFallback) {
+      // No `reason` here: AgentError carries the CLI's raw stderr, and an auth failure may echo the
+      // credential it was handed — the redactor knows common token shapes, not every vendor's.
+      const authRefused = isProviderAuthError(err);
+      ctx.log.warn(
+        { stage: stage.name, from: agent.name, to: fallback.provider.name, rateLimited, authRefused },
+        rateLimited
+          ? `${stage.name} provider rate-limited or overloaded — falling back to ${fallback.provider.name}`
+          : authRefused
+            ? `${stage.name} provider credential refused — falling back to ${fallback.provider.name}`
+            : `${stage.name} provider unavailable — falling back to ${fallback.provider.name}`,
+      );
+      if (authRefused) primaryAuthRefused = effectiveAgent.name;
+      // A fallback on the SAME provider (the --review-model shape: a reviewer degrading to the
+      // primary agent on the same transport) draws on the account that just refused, so an
+      // immediate retry only fails again. When the refusal names its reset, wait for it first.
+      // Decided before effectiveAgent moves, while it still names the provider that failed.
+      // Same provider AND same model only: a fallback on another model draws on a different limit
+      // (Anthropic's caps are partly per model), so it may well succeed right away.
+      const sameAccountAndModel = fallback.provider.name === effectiveAgent.name && fallback.model === effectiveModel;
+      const waitMs = rateLimited && sameAccountAndModel ? rateLimitResetDelayMs(err) : undefined;
+      if (isProviderLimitError(err)) primaryLimitResetAt = parseProviderRateLimitReset(err.message).toISOString();
+      effectiveAgent = fallback.provider;
+      effectiveModel = fallback.model;
+      usingFallback = true;
+      // A reset past the cap: retrying the same account now only fails again, so hand back instead.
+      if (waitMs !== undefined && waitMs > MAX_RATE_LIMIT_WAIT_MS) throw err;
+      if (waitMs !== undefined) {
+        ctx.log.warn(
+          { stage: stage.name, provider: effectiveAgent.name, waitMs },
+          `${stage.name} retry waits ${Math.round(waitMs / 1000)}s for the provider limit to reset`,
+        );
+        await (req.sleep ?? delay)(waitMs, req.signal);
+      }
+      // Do not resume the failed primary session.
+      try {
+        return done(await runAgent(ctx, fallbackInput(input, effectiveAgent, effectiveModel)));
+      } catch (fallbackErr) {
+        // A fallback that fails for its own reason (not a limit) is named, not hidden behind the primary's error.
+        if (fallbackErr instanceof AgentError && !isRateLimitError(fallbackErr) && !(fallbackErr instanceof UsageCapError)) {
+          throw new FallbackFailedError(agent.name, effectiveAgent.name, err.message, fallbackErr.message);
+        }
+        throw fallbackErr;
+      }
+    }
+    // No fallback to catch this one: at least name a rate limit for what it is before it
+    // propagates — the operator log line that follows (watch-prs / revise-pr) stays generic.
+    if (rateLimited) {
+      ctx.log.warn({ stage: stage.name, provider: agent.name }, `${stage.name} provider rate-limited or overloaded — no fallback configured`);
+    }
+    throw err;
+  }
+}

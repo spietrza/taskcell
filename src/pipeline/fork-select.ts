@@ -2,10 +2,11 @@ import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
 import { runAgent } from '../core/taskcell.js';
 import { roundUsd } from '../core/usd.js';
-import type { RunContext, StageInput } from '../core/taskcell.js';
+import type { RunContext } from '../core/taskcell.js';
 import type { RunResult } from '../core/types.js';
 import type { EvalVerdict } from '../evals/types.js';
 import type { PipelineStage } from './pipeline.js';
+import { stageInput } from './stage-attempt.js';
 import type { AgentProvider } from '../agents/provider.js';
 
 const WORKDIR = '/workspace';
@@ -82,23 +83,13 @@ export async function forkAndSelect(
       ? Math.max(0, roundUsd(opts.stageBudgetUsd - costSoFar))
       : undefined;
 
-    const input: StageInput = {
-      promptTemplate: stage.promptTemplate,
-      agent: opts.agent,
-      stageName: stage.name,
+    const input = stageInput(stage, opts.agent, {
       variables: opts.variables ?? {},
-      ...(stage.effort !== undefined ? { effort: stage.effort } : {}),
-      ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
-      ...(stage.model !== undefined ? { model: stage.model } : {}),
-      ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
-      ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
-      ...(opts.forkFromSessionId !== undefined
-        ? { resumeSessionId: opts.forkFromSessionId, forkSession: true }
-        : {}),
+      ...(opts.forkFromSessionId !== undefined ? { resumeSessionId: opts.forkFromSessionId, forkSession: true } : {}),
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
       ...(residual !== undefined ? { maxBudgetUsd: residual, stageCapUsd: residual } : {}),
       ...(opts.remainingBudgetUsd !== undefined ? { remainingBudgetUsd: opts.remainingBudgetUsd } : {}),
-    };
+    });
 
     const result = await runAgent(ctx, input);
     costSoFar = roundUsd(costSoFar + (result.costUsd ?? 0));
