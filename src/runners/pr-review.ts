@@ -9,24 +9,22 @@ import { GITHUB_GATE_CONFIG_LABEL } from '../github-labels.js';
 import {
   AUTHORITATIVE_BLOCK_INSTRUCTION,
   GATE_CONFIG_REVIEW_INSTRUCTION,
-  LARGE_DIFF_LINES,
   REVIEW_INCOMPLETE,
   RETRY_TRIAGE_INSTRUCTION,
   LIBRARY_API_FINDING_INSTRUCTION,
   VERDICT_INSTRUCTION,
   VERDICT_WITHOUT_COMPLETION_NOTE,
-  diffLineCount,
   extractReviewRisk,
   extractReviewVerdict,
   labelNames,
   neutralizePromptTags,
   omitGeneratedFiles,
-  outputTail,
-  reviewOutcomeUsable,
   stripReviewMarkers,
   VERDICT_CONTRADICTION_LOG,
   verdictContradictsFindings,
 } from './review-prompt.js';
+import { incompleteReviewReason, runReviewPasses } from './review-passes.js';
+import type { ReviewIncompleteReason, ReviewOutcome } from './review-passes.js';
 import type { ReviewRisk, ReviewVerdict } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
@@ -64,19 +62,7 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   linkedIssue?: LinkedIssue;
 }
 
-export interface PullRequestReviewOutcome {
-  text: string;
-  completed: boolean;
-  /** Diagnostics for a pass that ended without a verdict; absent for the legacy string-returning reviewer shape. */
-  turns?: number;
-  outputTokens?: number;
-  /** The CLI's own classification of why the turn ended (e.g. 'success', 'error_max_turns'). */
-  stopReason?: string;
-  /** Truncated summary of the last assistant message's content; set only when text ended up empty. */
-  lastBlock?: string;
-  /** Model the provider actually ran — never the requested/configured model, which can differ (gateway override, alias). */
-  model?: string;
-}
+export type PullRequestReviewOutcome = ReviewOutcome;
 
 export interface PullRequestReviewAttempt {
   isRetry: boolean;
@@ -386,28 +372,15 @@ export const PR_REVIEW_NO_VERDICT_NOTICE =
 
 export { VERDICT_CONTRADICTION_LOG };
 
-export type PullRequestReviewIncompleteReason = 'too-large' | 'no-output' | 'empty-result' | 'no-verdict';
+export type PullRequestReviewIncompleteReason = ReviewIncompleteReason;
+export { incompleteReviewReason };
 
-const INCOMPLETE_NOTICES: Record<PullRequestReviewIncompleteReason, string> = {
+export const INCOMPLETE_NOTICES: Record<PullRequestReviewIncompleteReason, string> = {
   'too-large': PR_REVIEW_INCOMPLETE_NOTICE,
   'no-output': PR_REVIEW_NO_OUTPUT_NOTICE,
   'empty-result': PR_REVIEW_EMPTY_RESULT_NOTICE,
   'no-verdict': PR_REVIEW_NO_VERDICT_NOTICE,
 };
-
-/**
- * Why a review with no verdict is being discarded: blame the diff only when it is actually large, and
- * blame the provider only when nothing came back at all. A pass that spent tokens (or turns) but still
- * ended with empty text is a streaming/output bug, not a provider outage or rate limit — those read
- * very differently to whoever has to act on the notice, so they get distinct reasons.
- */
-export function incompleteReviewReason(
-  outcome: { text: string; outputTokens?: number; turns?: number },
-  diff: string,
-): PullRequestReviewIncompleteReason {
-  if (outcome.text.trim() !== '') return diffLineCount(diff) > LARGE_DIFF_LINES ? 'too-large' : 'no-verdict';
-  return (outcome.outputTokens ?? 0) > 0 || (outcome.turns ?? 0) > 0 ? 'empty-result' : 'no-output';
-}
 
 function appendMarker(visible: string, headRefOid?: string): string {
   return headRefOid === undefined || headRefOid === '' ? visible : `${visible}\n\n${pullRequestReviewMarker(headRefOid)}`;
@@ -534,23 +507,6 @@ export function buildMainLoopReviewComment(
   return oid !== undefined ? `${visible}\n\n${pullRequestReviewMarker(oid)}` : visible;
 }
 
-/**
- * Log line for a discarded pass (#405): the raw text tail when there is one, otherwise the diagnostics
- * that explain an EMPTY tail — turn count, output tokens, the CLI's own stop reason, and the last
- * assistant/tool block it produced. Without this an empty-result pass is undiagnosable: "(no output)"
- * alone does not say whether the provider was ever reached.
- */
-function outcomeLogTail(outcome: PullRequestReviewOutcome): string {
-  const tail = outputTail(outcome.text);
-  if (tail !== '') return tail;
-  return [
-    `stopReason=${outcome.stopReason ?? 'unknown'}`,
-    `turns=${outcome.turns ?? 'unknown'}`,
-    `outputTokens=${outcome.outputTokens ?? 'unknown'}`,
-    `lastBlock=${outcome.lastBlock !== undefined && outcome.lastBlock !== '' ? outputTail(outcome.lastBlock) : '(none)'}`,
-  ].join(', ');
-}
-
 export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps): Promise<ReviewPullRequestResult> {
   const gh = deps.gh ?? defaultGhRunner;
   const target = parsePullRequestRef(ref, deps.repoSlug);
@@ -564,22 +520,9 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
     return { pr, commentBody: '', skipped: true };
   }
   deps.log?.(`review-pr ${id}: agent -> reviewing`);
-  let outcome = normalizePullRequestReviewOutcome(await deps.reviewer(pr, { isRetry: false }));
-  if (!reviewOutcomeUsable(outcome)) {
-    // The discarded reply goes to the log: without it an incomplete pass is undiagnosable (#405).
-    deps.log?.(`review-pr ${id}: pass 1 ended without a verdict; output tail:\n${outcomeLogTail(outcome)}`);
-    deps.log?.(`review-pr ${id}: incomplete -> retry (verdict first, larger budget)`);
-    outcome = normalizePullRequestReviewOutcome(await deps.reviewer(pr, { isRetry: true }));
-  }
-
-  if (!reviewOutcomeUsable(outcome)) {
-    deps.log?.(`review-pr ${id}: pass 2 ended without a verdict; output tail:\n${outcomeLogTail(outcome)}`);
-    // No output at all = the model call itself failed (provider error / rate limit). Tokens spent with
-    // empty text = a streaming/output bug, not an outage — say which, instead of dressing every failure
-    // up as "too large" or blaming the provider when it was actually reached.
-    const reason = incompleteReviewReason(outcome, pr.diff);
-    const modelLine = outcome.model !== undefined && outcome.model !== '' ? ` Model: ${outcome.model}.` : '';
-    const detail = `Diff: ${diffLineCount(pr.diff)} lines; last pass produced ${outcome.text.trim().length} characters of output.${modelLine}`;
+  const passes = await runReviewPasses(async (o) => normalizePullRequestReviewOutcome(await deps.reviewer(pr, o)), pr.diff, (l) => deps.log?.(l), `review-pr ${id}`);
+  if (passes.kind === 'incomplete') {
+    const { reason, detail } = passes;
     const commentBody = buildPullRequestReviewIncompleteComment(reason, detail, pr.headRefOid);
     if (deps.publish !== false) {
       await postPullRequestReview(target, commentBody, 'comment', gh, deps.runId);
@@ -587,6 +530,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
     }
     throw new PullRequestReviewIncompleteError(pr, commentBody);
   }
+  const { outcome } = passes;
 
   if (!outcome.completed) {
     deps.log?.(`review-pr ${id}: verdict stated without completion signal -> accepting (findings may be truncated)`);
