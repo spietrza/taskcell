@@ -59,8 +59,8 @@ export interface ReviewMergeRequestDeps {
    */
   headDedupe?: boolean;
   /**
-   * Post a reason-specific note (with the incomplete marker) when both passes end without a verdict (default false).
-   * Off by default: the watch failure handler (gitlabMergeRequestWatchPrimitives) posts its own marked note and counts those markers for its cap, so a second marked note would exhaust it early. review-mr turns it on.
+   * Post a reason-specific note (with the incomplete marker) when both passes end without a verdict (default true).
+   * watch-mrs turns it off: its failure handler (gitlabMergeRequestWatchPrimitives) posts its own marked note and counts those markers for its cap, so a second marked note would exhaust it early.
    */
   postIncompleteNote?: boolean;
 }
@@ -324,7 +324,7 @@ export async function reviewMergeRequest(
   deps.log?.(`review-mr ${target.project}!${target.iid}: agent -> reviewing`);
   const passes = await runReviewPasses(async (o) => normalizeMergeRequestReviewOutcome(await deps.reviewer(mr, o)), mr.diff, (l) => deps.log?.(l), `review-mr ${id}`);
   if (passes.kind === 'incomplete') {
-    if (deps.postIncompleteNote === true) {
+    if (deps.postIncompleteNote !== false) {
       await postMergeRequestNote(target, buildMergeRequestReviewIncompleteComment(passes.reason, passes.detail, mr.sha), glab);
       deps.log?.(`review-mr ${id}: posted -> incomplete note (${passes.reason})`);
     }

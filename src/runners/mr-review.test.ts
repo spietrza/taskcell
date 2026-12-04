@@ -374,7 +374,7 @@ describe('reviewMergeRequest incomplete retry', () => {
     const { glab, calls } = makeGlab();
     const reviewer = vi.fn(async () => ({ text: 'partial...', completed: false }));
 
-    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer, postIncompleteNote: true })).rejects.toThrow(MergeRequestReviewIncompleteError);
+    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer })).rejects.toThrow(MergeRequestReviewIncompleteError);
     expect(reviewer).toHaveBeenCalledTimes(2);
     expect(posted(calls)).toHaveLength(1);
     expect(posted(calls)[0]?.join(' ')).not.toContain(mergeRequestReviewMarker(HEAD));
@@ -384,7 +384,7 @@ describe('reviewMergeRequest incomplete retry', () => {
     const { glab, calls } = makeGlab();
     const reviewer = vi.fn(async () => 'I read the diff.\n\nVerdict: BLOCKING\nRisk: high — x\n\n- [high] broken');
 
-    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer, postIncompleteNote: true })).rejects.toBeInstanceOf(MergeRequestReviewIncompleteError);
+    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer })).rejects.toBeInstanceOf(MergeRequestReviewIncompleteError);
     expect(reviewer).toHaveBeenCalledTimes(2);
     expect(posted(calls)).toHaveLength(1);
   });
@@ -393,7 +393,7 @@ describe('reviewMergeRequest incomplete retry', () => {
     const { glab, calls } = makeGlab();
     const reviewer = vi.fn(async () => ({ text: 'Still reviewing… the write-up follows.', completed: true }));
 
-    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer, postIncompleteNote: true })).rejects.toBeInstanceOf(
+    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer })).rejects.toBeInstanceOf(
       MergeRequestReviewIncompleteError,
     );
     expect(reviewer).toHaveBeenCalledTimes(2);
@@ -465,7 +465,7 @@ describe('reviewMergeRequest incomplete note', () => {
   it('posts a note naming the reason, with the incomplete marker and no review marker', async () => {
     const { glab, calls } = makeGlab();
     const reviewer = vi.fn(async () => ({ text: '', completed: false }));
-    const error = await reviewMergeRequest('5', { project: 'g/p', glab, reviewer, postIncompleteNote: true }).catch((e: unknown) => e);
+    const error = await reviewMergeRequest('5', { project: 'g/p', glab, reviewer }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(MergeRequestReviewIncompleteError);
     expect((error as MergeRequestReviewIncompleteError).reason).toBe('no-output');
     const posted = notes(calls);
@@ -475,10 +475,18 @@ describe('reviewMergeRequest incomplete note', () => {
     expect(posted[0]).not.toContain(mergeRequestReviewMarker(HEAD));
   });
 
-  it('posts nothing by default (watch-mrs posts its own failure note)', async () => {
+  it('names an empty reply after agent work as empty-result, not a provider failure', async () => {
+    const { glab, calls } = makeGlab();
+    const reviewer = vi.fn(async () => ({ text: '', completed: false, turns: 4, outputTokens: 900 }));
+    const error = await reviewMergeRequest('5', { project: 'g/p', glab, reviewer }).catch((e: unknown) => e);
+    expect((error as MergeRequestReviewIncompleteError).reason).toBe('empty-result');
+    expect(notes(calls)[0]).toContain('final reply was empty');
+  });
+
+  it('posts nothing when turned off (watch-mrs posts its own failure note)', async () => {
     const { glab, calls } = makeGlab();
     const reviewer = vi.fn(async () => ({ text: 'partial', completed: false }));
-    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer })).rejects.toThrow(/no verdict/);
+    await expect(reviewMergeRequest('5', { project: 'g/p', glab, reviewer, postIncompleteNote: false })).rejects.toThrow(/no verdict/);
     expect(notes(calls)).toEqual([]);
   });
 });

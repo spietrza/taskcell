@@ -30,7 +30,7 @@ export interface ReviewMrCommandDeps {
   log?: (line: string) => void;
   /** See ReviewMergeRequestDeps.headDedupe. */
   headDedupe?: boolean;
-  /** See ReviewMergeRequestDeps.postIncompleteNote; review-mr defaults to true. */
+  /** See ReviewMergeRequestDeps.postIncompleteNote (default true). */
   postIncompleteNote?: boolean;
   /** Opens the agent session (default: a real sandboxed one). */
   openSession?: OpenAgentSession;
@@ -111,5 +111,14 @@ async function runDefaultMrReviewer(
     isRetry: opts.isRetry,
     prompt: (overlay) => buildMergeRequestReviewPrompt(mr, { retryTriage: opts.isRetry, ...(overlay !== undefined ? { instructions: overlay } : {}) }),
   });
-  return { text: result.finalText, completed: result.completed };
+  return {
+    text: result.finalText,
+    completed: result.completed,
+    turns: result.turns,
+    ...(result.usage !== undefined ? { outputTokens: result.usage.outputTokens } : {}),
+    ...(result.stopReason !== undefined ? { stopReason: result.stopReason } : {}),
+    ...(result.lastBlock !== undefined ? { lastBlock: result.lastBlock } : {}),
+    // The model the provider reported, not the requested one: a gateway or alias can serve another.
+    ...(result.model !== undefined ? { model: result.model } : {}),
+  };
 }
