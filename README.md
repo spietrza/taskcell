@@ -46,7 +46,7 @@ Every task passes six stations:
 3. **Sealed cell.** The agent implements the change in a Docker sandbox: non-root, capabilities dropped, no repository token, and optionally no network beyond an allowlist.
 4. **Simplify, then review.** A simplify pass tidies the change and the verify gate checks it, then a second model, optionally from another provider, reviews the diff in a fresh context (report-only).
 5. **Gates.** The host runs your verify command (Proof of Work), an optional conformance check against the spec, and a secret scan of the outgoing diff. A red gate sends the change back for up to two repair rounds.
-6. **Pull request.** The host pushes the branch and opens the PR, ready for review when every gate passed and a draft otherwise. The PR body carries a guided review: the change in chapters, most important first, each with a short overview and its files linked into "Files changed". A human reviews and merges.
+6. **Pull request.** The host pushes the branch and opens the PR, ready for review when every gate passed and a draft otherwise. The PR body carries a guided review: the change in chapters, most important first, each with a short overview and its files linked into "Files changed". A PR that changes desktop or hub UI gets a "Screens" section with before/after screenshots of the changed screens, rendered on demo data only; if a capture fails the section says so and the run goes on. A human reviews and merges.
 
 Run it once per ticket with `taskcell run`, or let `taskcell watch` (or the GitHub Actions workflows) pick up labelled tickets on their own. Details: [docs/autonomous-loop.md](docs/autonomous-loop.md) and [docs/architecture.md](docs/architecture.md).
 

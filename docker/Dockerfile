@@ -11,8 +11,10 @@ FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9
 # from /etc/profile, so an `ENV PATH` entry would not survive).
 
 # xz-utils + ca-certificates: kept for the sandbox toolchain.
+# chromium + fonts-liberation: the browser the PR "Screens" capture (src/runners/ui-screens.ts) drives
+# with Playwright at /usr/bin/chromium, so it does not depend on a per-version Playwright browser download.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates openssh-client xz-utils \
+ && apt-get install -y --no-install-recommends git ca-certificates openssh-client xz-utils chromium fonts-liberation \
  && rm -rf /var/lib/apt/lists/*
 
 # Shared retry-with-backoff for every release download below (npm installs here, curl for Cursor):
