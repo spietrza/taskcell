@@ -14,8 +14,11 @@ export interface SetupOptions {
   source?: 'github' | 'gitlab' | 'linear';
   /** Hosted hub to probe (Path B): DNS, the sign-in redirect and the unauthenticated RPC. */
   hubUrl?: string;
-  fetch?: (url: string, init: { redirect: 'manual' }) => Promise<{ status: number; headers: { get(name: string): string | null } }>;
-  lookup?: (host: string) => Promise<unknown>;
+  /** (with hubUrl) The server's IP: the hub's name must resolve to it. */
+  hubIp?: string;
+  fetch?: (url: string, init: { redirect: 'manual'; method?: string }) => Promise<{ status: number; headers: { get(name: string): string | null } }>;
+  /** Every address the host resolves to. */
+  lookup?: (host: string) => Promise<string[]>;
   nodeVersion?: string;
   run?: PreflightRunner;
   env?: NodeJS.ProcessEnv;
@@ -82,12 +85,15 @@ export async function doctorSetupCommand(repoPath: string, opts: SetupOptions = 
   if (checks.some((c) => !c.ok)) throw new CliUsageError('setup checks failed; fix the failing checks above and re-run');
 }
 
-/** Path B checks: the hub's name resolves, `/` sends visitors to /sign-in, the RPC refuses a bare request. */
+/** Path B checks: the hub's name resolves (to --hub-ip when given), `/` sends visitors to /sign-in, the RPC refuses a bare request. */
 async function hubChecks(opts: SetupOptions): Promise<SetupCheck[]> {
   const base = (opts.hubUrl ?? '').replace(/\/+$/, '');
   let host: string;
   try {
-    host = new URL(base).hostname;
+    const url = new URL(base);
+    // The hub serves sign-in and session cookies; a plain-HTTP probe would pass against a misconfigured proxy.
+    if (url.protocol !== 'https:') return [{ name: 'hub url', ok: false, detail: `not https: ${base}` }];
+    host = url.hostname;
   } catch {
     return [{ name: 'hub url', ok: false, detail: `not a URL: ${base}` }];
   }
@@ -95,8 +101,11 @@ async function hubChecks(opts: SetupOptions): Promise<SetupCheck[]> {
   const fail = (e: unknown): string => (e instanceof Error ? e.message.split('\n')[0] ?? 'failed' : String(e));
   const checks: SetupCheck[] = [];
   try {
-    await (opts.lookup ?? dnsLookup)(host);
-    checks.push({ name: 'hub dns', ok: true, detail: host });
+    const addrs = await (opts.lookup ?? ((h: string) => dnsLookup(h, { all: true }).then((a) => a.map((x) => x.address))))(host);
+    const want = opts.hubIp?.trim();
+    const ok = want === undefined || want === '' || addrs.includes(want);
+    checks.push({ name: 'hub dns', ok, detail: ok ? `${host} -> ${addrs.join(', ')}` : `${host} -> ${addrs.join(', ') || 'nothing'}, expected ${want}` });
+    if (!ok) return checks;
   } catch (e: unknown) {
     checks.push({ name: 'hub dns', ok: false, detail: `${host} does not resolve: ${fail(e)}` });
     return checks;
@@ -109,7 +118,7 @@ async function hubChecks(opts: SetupOptions): Promise<SetupCheck[]> {
     checks.push({ name: 'hub sign-in redirect', ok: false, detail: fail(e) });
   }
   try {
-    const r = await doFetch(`${base}/rpc/list_projects`, { redirect: 'manual' });
+    const r = await doFetch(`${base}/rpc/list_projects`, { redirect: 'manual', method: 'POST' });
     checks.push({ name: 'hub rpc auth', ok: r.status === 401, detail: `status ${r.status}` });
   } catch (e: unknown) {
     checks.push({ name: 'hub rpc auth', ok: false, detail: fail(e) });

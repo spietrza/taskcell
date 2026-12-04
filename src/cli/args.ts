@@ -151,6 +151,8 @@ type CommandKind =
       setup?: boolean;
       /** (--setup) Hub address to probe: DNS resolves, `/` redirects to sign-in, `/rpc/list_projects` answers 401. */
       hubUrl?: string;
+      /** (--setup, with hubUrl) The server's IP the hub's name must resolve to. */
+      hubIp?: string;
       source: 'linear' | 'github' | 'project' | 'gitlab';
       label?: string;
       projectNumber?: number;

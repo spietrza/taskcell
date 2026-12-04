@@ -14,7 +14,8 @@ export const parseDoctorCommand = (ctx: ParseCtx): Command => {
   const s = ctx.values.source;
   const source = s === 'github' || s === 'gitlab' || s === 'linear' ? s : 'project';
   const hubUrl = typeof ctx.values['hub-url'] === 'string' ? ctx.values['hub-url'] : undefined;
-  return { kind: 'doctor', setup: true, source, repoPath: ctx.repoPath, ...(hubUrl !== undefined ? { hubUrl } : {}) };
+  const hubIp = typeof ctx.values['hub-ip'] === 'string' ? ctx.values['hub-ip'] : undefined;
+  return { kind: 'doctor', setup: true, source, repoPath: ctx.repoPath, ...(hubUrl !== undefined ? { hubUrl } : {}), ...(hubIp !== undefined ? { hubIp } : {}) };
 };
 
 function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Command {

@@ -47,19 +47,37 @@ describe('doctor --setup', () => {
   });
 
   it('probes a hosted hub: dns, sign-in redirect, rpc 401', async () => {
-    const mk = (root: number, rpc: number) => async (url: string) =>
-      url.endsWith('/rpc/list_projects')
-        ? { status: rpc, headers: { get: () => null } }
+    const calls: { url: string; method?: string }[] = [];
+    const mk = (root: number, rpc: number) => async (url: string, init: { method?: string }) => {
+      calls.push({ url, ...(init.method !== undefined ? { method: init.method } : {}) });
+      return url.endsWith('/rpc/list_projects')
+        ? { status: init.method === 'POST' ? rpc : 405, headers: { get: () => null } }
         : { status: root, headers: { get: () => '/sign-in' } };
-    const hub = (fetch: ReturnType<typeof mk>, lookup: () => Promise<unknown> = async () => ({})) =>
-      runSetupChecks('/r', { run: ok, nodeVersion: '24.0.0', hubUrl: 'https://h.example.com/', fetch, lookup });
-    const good = (await hub(mk(302, 401))).filter((c) => c.name.startsWith('hub'));
+    };
+    const ip = async (): Promise<string[]> => ['203.0.113.7'];
+    const hub = (fetch: ReturnType<typeof mk>, lookup: (h: string) => Promise<string[]> = ip, extra: { hubUrl?: string; hubIp?: string } = {}) =>
+      runSetupChecks('/r', { run: ok, nodeVersion: '24.0.0', hubUrl: 'https://h.example.com/', fetch, lookup, ...extra });
+    const good = (await hub(mk(302, 401), ip, { hubIp: '203.0.113.7' })).filter((c) => c.name.startsWith('hub'));
     expect(good.map((c) => [c.name, c.ok])).toEqual([['hub dns', true], ['hub sign-in redirect', true], ['hub rpc auth', true]]);
+    expect(calls.find((c) => c.url.endsWith('/rpc/list_projects'))?.method).toBe('POST');
     const bad = (await hub(mk(200, 200))).filter((c) => c.name.startsWith('hub') && !c.ok);
     expect(bad.map((c) => c.name)).toEqual(['hub sign-in redirect', 'hub rpc auth']);
     const dns = (await hub(mk(302, 401), async () => { throw new Error('ENOTFOUND'); })).filter((c) => c.name.startsWith('hub'));
     expect(dns).toHaveLength(1);
     expect(dns[0]?.ok).toBe(false);
+  });
+
+  it('fails the hub dns check when the name resolves elsewhere than --hub-ip', async () => {
+    const fetch = async () => ({ status: 302, headers: { get: () => '/sign-in' } });
+    const checks = (await runSetupChecks('/r', { run: ok, nodeVersion: '24.0.0', hubUrl: 'https://h.example.com', hubIp: '203.0.113.7', fetch, lookup: async () => ['198.51.100.1'] }))
+      .filter((c) => c.name.startsWith('hub'));
+    expect(checks).toEqual([{ name: 'hub dns', ok: false, detail: 'h.example.com -> 198.51.100.1, expected 203.0.113.7' }]);
+  });
+
+  it('refuses a plain-http hub url', async () => {
+    const checks = (await runSetupChecks('/r', { run: ok, nodeVersion: '24.0.0', hubUrl: 'http://h.example.com', lookup: async () => ['203.0.113.7'] }))
+      .filter((c) => c.name.startsWith('hub'));
+    expect(checks).toEqual([{ name: 'hub url', ok: false, detail: 'not https: http://h.example.com' }]);
   });
 
   it('fails with one FAIL line per failed check', async () => {

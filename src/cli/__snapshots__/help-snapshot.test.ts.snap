@@ -95,6 +95,7 @@ exports[`--help output > doctor help is unchanged 1`] = `
     --spec-only                                                      Run only the spec pass (needs loop-v1 and a review --agent-label/--agent-state other than the build trigger)
     --setup                                                          Only check the install requirements (node, pnpm, git, Docker, sandbox image, and the --source tracker CLI); one line per check
     --hub-url <https://host>                                         (--setup) Also check a hosted hub: its name resolves, / redirects to /sign-in, and the RPC answers 401 without a session
+    --hub-ip <ip>                                                    (--setup, with --hub-url) The server IP the hub name must resolve to
     --fix                                                            Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check
     --help                                                           Print help for this command"
 `;
@@ -669,6 +670,7 @@ taskcell doctor [options]
     --spec-only                                                      Run only the spec pass (needs loop-v1 and a review --agent-label/--agent-state other than the build trigger)
     --setup                                                          Only check the install requirements (node, pnpm, git, Docker, sandbox image, and the --source tracker CLI); one line per check
     --hub-url <https://host>                                         (--setup) Also check a hosted hub: its name resolves, / redirects to /sign-in, and the RPC answers 401 without a session
+    --hub-ip <ip>                                                    (--setup, with --hub-url) The server IP the hub name must resolve to
     --fix                                                            Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check
     --help                                                           Print help for this command
 

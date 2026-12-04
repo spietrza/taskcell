@@ -63,6 +63,7 @@ export async function doctorCommand(cmd: DoctorCommand, opts: DoctorOptions = {}
   if (cmd.setup === true) {
     return doctorSetupCommand(cmd.repoPath, {
       ...(cmd.hubUrl !== undefined ? { hubUrl: cmd.hubUrl } : {}),
+      ...(cmd.hubIp !== undefined ? { hubIp: cmd.hubIp } : {}),
       ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
       ...(opts.lookup !== undefined ? { lookup: opts.lookup } : {}),
       ...(cmd.source === 'project' ? {} : { source: cmd.source }),

@@ -75,7 +75,7 @@ taskcell run --github owner/repo#42 --repo /path/to/their/clone --llm-proxy
 Use `scripts/hosted/setup-server.sh` on a fresh Ubuntu 24.04 server (2 vCPU and 4 GB run one task at a time). Full reference: `docs/deploy.md`, "Recipe D". Do the human steps first:
 
 1. **Server.** The person rents it and gives you its IP address and root SSH access. Do not choose or pay for one for them.
-2. **Name.** They pick a hostname (e.g. `taskcell.example.com`) and add a DNS `A` record pointing at the server's IP. They tell you the name; the DNS check runs in `taskcell doctor --setup --hub-url https://<name>` after the server script.
+2. **Name.** They pick a hostname (e.g. `taskcell.example.com`) and add a DNS `A` record pointing at the server's IP. They tell you the name; the DNS check runs in `taskcell doctor --setup --hub-url https://<name> --hub-ip <server IP>` after the server script.
 3. **Sign-in app.** They create an OAuth app with the provider their team signs in with. Callback URL: `https://<name>/api/auth/callback/<github|gitlab|google>`.
    - GitHub: Settings → Developer settings → OAuth Apps → New OAuth App; homepage `https://<name>`.
    - GitLab (gitlab.com or self-managed): User Settings → Applications → Add new application, scope `read_user`.
@@ -93,7 +93,7 @@ HUB_DOMAIN=taskcell.example.com SIGNUP_ALLOW=github:alice \
 
 Use `GITLAB_CLIENT_ID`/`GITLAB_CLIENT_SECRET` or `GOOGLE_…` instead for those providers; for a self-managed GitLab add `GITLAB_ISSUER=https://gitlab.example.com` and `CLONE_HOSTS=gitlab.example.com`. To keep the secret out of shell history, put the variables in a file with mode 600 and `set -a; . ./file; set +a` before running the script.
 
-**Check:** `taskcell doctor --setup --hub-url https://<name>` (from any machine with Taskcell installed). Its `hub dns`, `hub sign-in redirect` and `hub rpc auth` lines must be `ok`; interpret any failure.
+**Check:** `taskcell doctor --setup --hub-url https://<name> --hub-ip <server IP>` (from any machine with Taskcell installed). Its `hub dns`, `hub sign-in redirect` and `hub rpc auth` lines must be `ok`; interpret any failure.
 
 If a hub check fails, the DNS record has not propagated yet or ports 80 and 443 are blocked by the provider's firewall.
 
