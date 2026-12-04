@@ -47,7 +47,8 @@ import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
 import { reviewRequestBody } from './review-body.js';
-import { checkTestWeakening, justificationLines, renderTestWeakeningFeedback, testWeakeningWarningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
+import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
+import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead } from './pr-notes.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
@@ -56,7 +57,7 @@ import type { StageOutcome } from '../pipeline/pipeline.js';
 import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
-import { extractGateConfigBlock, loadGateConfig } from '../context/gate-config.js';
+import { loadGateConfig } from '../context/gate-config.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
 import { credentialLabel, releaseToken, tokenProviderFor } from '../core/push-token.js';
 import { resolveToken } from '../pipeline/remote-branch.js';
@@ -213,6 +214,8 @@ export interface ReviseForge {
   /** NOT best-effort: the label is the gate for a gate-config change. */
   flagGateConfig(log: (line: string) => void): Promise<void>;
   markReady(tokenProvider: () => Promise<string | undefined>, log: (line: string) => void): Promise<void>;
+  /** Convert the PR back to a draft (a no-op on one that already is). */
+  markDraft(log: (line: string) => void): Promise<void>;
   requestReReview(log: (line: string) => void): Promise<void>;
   setBody(body: string): Promise<void>;
   replyAndResolve(threadId: string, body: string): Promise<void>;
@@ -248,6 +251,10 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
     },
     flagGateConfig: (l) => addGateConfigLabel(gh, repoSlug, number, l),
     markReady: (tokenProvider, l) => markReady(gh, repoSlug, number, tokenProvider, l),
+    markDraft: async (l) => {
+      l(`revise-pr ${repoSlug}#${number}: draft -> pr ready --undo`);
+      await gh(['pr', 'ready', String(number), '--repo', repoSlug, '--undo']);
+    },
     requestReReview: (l) => requestReReview(gh, repoSlug, number, l),
     setBody: async (body) => { await gh(['pr', 'edit', String(number), '--repo', repoSlug, '--body', body]); },
     replyAndResolve: (threadId, body) => replyAndResolveThread(threadId, body, gh),
@@ -768,6 +775,9 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // Every checklist item needs an answer from the agent; a missing one fails the revision rather than
       // reporting success. Only the implementer is given the checklist: a reviewer or simplifier line shaped
       // like an answer must not stand in for one. --out is a dry run and never posts.
+      // This round's `<pr_notes>`: replaces the notes section; without one the previous section stays.
+      const roundNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+      if (roundNotes?.withheld) log(`revise-pr ${id}: <pr_notes> withheld from the PR body — it matched the secret scan`);
       const answers = parseChecklistAnswers(
         outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
         checklist.length,
@@ -944,6 +954,11 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         if (checklist.length > 0) {
           return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
         }
+        // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
+        if (roundNotes !== undefined && deps.out === undefined) {
+          const updated = withPrNotes(pr.body, roundNotes.block);
+          if (updated !== pr.body) await forge.setBody(updated);
+        }
         log(`revise-pr ${id}: no changes — skipping push`);
         await stepSummary('no-changes');
         return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
@@ -971,10 +986,16 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       // forces the `Part of #N` path, and a commit-level closing keyword is downgraded to `Part of`.
       const issueTaskId = extractTaskIdFromPrBody(pr.body);
       if (issueTaskId !== undefined) {
-        const closeIssueOnMerge = scanCommitClosingKeywords([pr.body], issueTaskId).length > 0;
+        // The agent-written notes section never counts: a quoted `Closes #N` there must not turn `Part of` into `Closes`.
+        const oldNotes = extractPrNotesBlock(pr.body);
+        const scannedBody = oldNotes === undefined ? pr.body : pr.body.replace(oldNotes, () => '');
+        const closeIssueOnMerge = scanCommitClosingKeywords([scannedBody], issueTaskId).length > 0;
+        // Red verification, or a body already declared partial (`Part of #N` outside the notes), stays partial: without this the
+        // non-closing path emits no issue line and the `Part of` line would be dropped with the rest.
+        const partial = verificationFailed || (!closeIssueOnMerge && /^part of \S+#\d+[ \t]*$/im.test(scannedBody));
         const rederived = reviewRequestBody(issueTaskId, {
           closeIssueOnMerge,
-          ...(verificationFailed ? { verificationFailed: true } : {}),
+          ...(partial ? { verificationFailed: true } : {}),
         });
         // reviewRequestBody only ever rebuilds the closing-keyword section; it knows nothing about the
         // `## Gate config changed` block the first delivery (or an earlier round) wrote into the body.
@@ -982,13 +1003,23 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // weakening the gate already flagged (the label survives; the human-readable evidence would not).
         // Same for the required-PR-body-item block: it is the only record of a hand-applied obligation,
         // and holds whatever a human pasted into it.
-        const newBody = [rederived, extractGateConfigBlock(pr.body), testWeakeningWarningBlock(weakened), justificationLines(pr.body), await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log)]
-          .filter((s): s is string => s !== undefined)
-          .join('\n\n');
+        // Each part is rewritten in place, so every section (gate config, proof of work, verdict line, ...)
+        // keeps its position: the gate-config block is left as is, the items block gets discharge applied,
+        // the tests-weakened warning is replaced (added, or dropped once cleared; justification lines stay where a
+        // human wrote them), and the notes section is replaced by this round's `<pr_notes>` (without one the previous section stays).
+        const itemsBlock = extractPrBodyItemsBlock(pr.body);
+        const dischargedItems = await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log);
+        const withItems = itemsBlock !== undefined && dischargedItems !== undefined ? pr.body.replace(itemsBlock, () => dischargedItems) : pr.body;
+        const withHead = withTestWeakeningBlock(withRederivedHead(withItems, rederived), testWeakeningWarningBlock(weakened));
+        const newBody = roundNotes === undefined ? withHead : withPrNotes(withHead, roundNotes.block);
         if (newBody !== pr.body) {
-          log(`revise-pr ${id}: body -> re-derived (${verificationFailed ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
+          log(`revise-pr ${id}: body -> re-derived (${partial ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
           await forge.setBody(newBody);
         }
+      } else if (roundNotes !== undefined) {
+        // No issue reference to re-derive from: only the notes section changes, in place.
+        const updated = withPrNotes(pr.body, roundNotes.block);
+        if (updated !== pr.body) await forge.setBody(updated);
       }
 
       // Reply to and resolve each addressed thread (one reply per unique thread).
@@ -1036,9 +1067,13 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
       await forge.comment([summaryText, configBlock, droppedCiPathsNote(ctx.droppedCiPaths), droppedRulePathsNote(ctx.droppedRulePaths), ruleFilesFallbackNote(ctx.ruleFilesFallback)].filter((part) => part !== '').join('\n\n'));
       if (configPaths.length > 0) await forge.flagGateConfig(log);
 
-      // Weakened tests are a partial delivery: the PR is not marked ready (the body carries the warning).
+      // Weakened tests are a partial delivery: the PR is not marked ready (the body carries the warning),
+      // and one that is already ready goes back to draft so it is not re-reviewed as a full delivery.
       if (weakened.length === 0) await forge.markReady(tokenProvider, log);
-      else log(`revise-pr ${id}: tests weakened -> not marking ready`);
+      else {
+        log(`revise-pr ${id}: tests weakened -> not marking ready`);
+        if (!fb.isDraft) await forge.markDraft(log);
+      }
 
       await handBackLabels(forge, log);
       // A merge-only round that resolved no conflict markers changed nothing the review covered: the previous

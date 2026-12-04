@@ -35,6 +35,7 @@ import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
+import { prNotesSection } from './pr-notes.js';
 import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
 import { roundUsd } from '../core/usd.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
@@ -563,16 +564,17 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         },
       });
       outcomes = staged.outcomes;
-      if (staged.status === 'frozen' && !outcomes.some((o) => o.name === STAGE.REVIEWER)) {
+      const reviewerRan = outcomes.some((o) => o.name === STAGE.REVIEWER);
+      if (staged.status === 'frozen' && !reviewerRan) {
         // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
         reviewerSkipped = true;
         frozenBeforeReview = true;
       }
-      // Only the run budget counts (not a stage cap), and only when the flow has a reviewer; a red gate that
-      // left the reviewer unrun with the budget spent says so too.
-      // A stage-cap freeze (onStageBudgetExceeded: 'freeze') is not the run budget, however much was spent.
+      // Only the run budget counts, and only when the flow has a reviewer; a red gate that left the reviewer
+      // unrun with the budget spent says so too. A stage-cap freeze (onStageBudgetExceeded: 'freeze') is not
+      // the run budget, however much was spent.
       const frozenByStageCap = staged.status === 'frozen' && staged.byRunBudget !== true;
-      if (reviewerSkipped && !frozenByStageCap && reviewerStage !== undefined && !outcomes.some((o) => o.name === STAGE.REVIEWER) && runBudgetSpent()) {
+      if (reviewerSkipped && !frozenByStageCap && reviewerStage !== undefined && !reviewerRan && runBudgetSpent()) {
         console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
         budgetSpentBeforeReview = true;
       }
@@ -718,6 +720,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       : reviewRepairSkippedForBudget
         ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the blocking review findings could be repaired: the gate passed, but the findings are still open.`
         : undefined;
+    const prNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+    if (prNotes?.withheld) console.error(`taskcell: <pr_notes> for ${task.id} withheld from the PR body — it matched the secret scan`);
     const delivery = await deliverChange(ctx, {
       taskId: task.id,
       // Default and white-label share the same type/scope logic as the PR title (conventionalPrTitle):
@@ -743,7 +747,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         body: ({ commitLeaks, facts: { configBlock } }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel
-            ? [baseBody, configBlock, prBodyGapBlock, weakenedBlock, authFallbackBlock, budgetBlock].filter(Boolean).join('\n\n')
+            ? [baseBody, configBlock, prBodyGapBlock, weakenedBlock, authFallbackBlock, budgetBlock, prNotes?.block].filter(Boolean).join('\n\n')
             : [
               configBlock,
               baseBody,
@@ -752,6 +756,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
               weakenedBlock,
               authFallbackBlock,
               budgetBlock,
+              prNotes?.block,
               verification !== undefined ? proofBlock(verification) : verifySkippedBlock(),
               visualProof !== undefined ? visualProofBlock(visualProof) : undefined,
               reviewerOutcome !== undefined ? reviewVerdictLine(reviewVerdictOf(reviewerOutcome.result.finalText)) : undefined,

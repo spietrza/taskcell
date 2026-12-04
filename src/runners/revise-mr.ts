@@ -53,6 +53,7 @@ export function gitlabForge(target: MergeRequestReviewTarget, glab: GlabRunner =
     flagSecretBlocked: () => addMrFailureLabel(target.project, target.iid, GITLAB_SECRET_BLOCKED_LABEL, glab),
     flagGateConfig: () => addMrGateLabel(target.project, target.iid, GITLAB_GATE_CONFIG_LABEL, glab),
     markReady: async () => { await updateMr(glab, target, ['--ready']); },
+    markDraft: async () => { await updateMr(glab, target, ['--draft']); },
     // The review watch polls by the trigger label: drop the reviewed marker and add the trigger back.
     requestReReview: async (log) => {
       try {

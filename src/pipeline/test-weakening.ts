@@ -100,3 +100,13 @@ export function testWeakeningWarningBlock(findings: readonly TestWeakeningFindin
 export function justificationLines(prBody: string): string {
   return prBody.replace(/\r\n/g, '\n').split('\n').filter((l) => /justif/i.test(l) && !l.startsWith('This change deletes')).join('\n');
 }
+
+const WARNING_BLOCK_RE = /## ⚠️ Tests weakened\n\nThis change deletes or weakens existing tests[^\n]*\n\n- [^\n]*(?:\n- [^\n]*)*/;
+
+/** `body` with its tests-weakened warning replaced in place by `block` (appended when absent, removed when `block` is empty). */
+export function withTestWeakeningBlock(body: string, block: string): string {
+  const old = WARNING_BLOCK_RE.exec(body)?.[0];
+  if (old === undefined) return block === '' ? body : `${body}\n\n${block}`;
+  if (block !== '') return body.replace(old, () => block);
+  return body.includes(`\n\n${old}`) ? body.replace(`\n\n${old}`, '') : body.replace(old, '').replace(/^\n+/, '');
+}

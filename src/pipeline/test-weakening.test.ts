@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkTestWeakening, justificationLines, renderTestWeakeningFeedback } from './test-weakening.js';
+import { checkTestWeakening, justificationLines, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from './test-weakening.js';
 
 const mod = (file: string, body: string): string => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,3 +1,3 @@\n${body}\n`;
 
@@ -63,5 +63,16 @@ describe('checkTestWeakening', () => {
   });
   it('renders file and line', () => {
     expect(renderTestWeakeningFeedback(checkTestWeakening(mod('src/a.test.ts', '+it.skip(1)')))).toContain('src/a.test.ts:1');
+  });
+});
+
+describe('withTestWeakeningBlock', () => {
+  const block = (file: string): string => testWeakeningWarningBlock([{ file, line: 1, kind: 'skip', detail: 'skip' } satisfies TestWeakeningFinding]);
+  it('replaces the warning in place, appends it when absent, and drops it once cleared', () => {
+    const body = ['Part of o/r#1', block('a.test.ts'), '## Notes'].join('\n\n');
+    expect(withTestWeakeningBlock(body, block('b.test.ts'))).toBe(['Part of o/r#1', block('b.test.ts'), '## Notes'].join('\n\n'));
+    expect(withTestWeakeningBlock(body, '')).toBe(['Part of o/r#1', '## Notes'].join('\n\n'));
+    expect(withTestWeakeningBlock('Part of o/r#1', block('a.test.ts'))).toBe(`Part of o/r#1\n\n${block('a.test.ts')}`);
+    expect(withTestWeakeningBlock('Closes o/r#1', '')).toBe('Closes o/r#1');
   });
 });
