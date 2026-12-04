@@ -3404,6 +3404,58 @@ describe('runRevisePullRequest — per-point summary (#1479 replay)', () => {
   });
 });
 
+describe('runRevisePullRequest — test weakening', () => {
+  async function weakeningRound(isDraft: boolean): Promise<{ result: Awaited<ReturnType<typeof runRevisePullRequest>>; ghCalls: string[][] }> {
+    await execa('git', ['checkout', 'feature-branch'], { cwd: repo });
+    await writeFile(join(repo, 'a.test.ts'), 'expect(a).toBe(1);\nexpect(b).toBe(2);\n');
+    await execa('git', ['add', '.'], { cwd: repo });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'tests'], { cwd: repo });
+    await execa('git', ['checkout', 'main'], { cwd: repo });
+    const sandbox = makeSandbox();
+    sandbox.copyFileOut = async (sandboxPath: string, hostPath: string): Promise<void> => {
+      if (sandboxPath !== '/workspace') return;
+      await mkdir(hostPath, { recursive: true });
+      await writeFile(join(hostPath, 'a.test.ts'), 'expect(a).toBe(1);\n');
+    };
+    const ghCalls: string[][] = [];
+    const gh = makeGh();
+    const result = await runRevisePullRequest('7', {
+      repoPath: repo,
+      repoSlug: 'o/r',
+      gh: async (args, env) => {
+        ghCalls.push(args);
+        const query = args.find((a) => a.startsWith('query=')) ?? '';
+        if (args[0] === 'api' && query.includes('reviewThreads')) return makeFeedbackJson({ isDraft });
+        return gh(args, env);
+      },
+      _sandbox: sandbox,
+      _agent: agentThatCompletes([]),
+      _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '',
+      _baseBranch: 'feature-branch',
+      provider: 'claude',
+    });
+    return { result, ghCalls };
+  }
+
+  it('a round that removes an assertion is not marked ready', async () => {
+    const { result, ghCalls } = await weakeningRound(true);
+    expect(result.pushed).toBe(true);
+    expect(result.undrafted).toBe(false);
+    expect(ghCalls.some((a) => a[0] === 'pr' && a[1] === 'ready')).toBe(false);
+  });
+
+  it('converts an already-ready PR back to draft before the re-review', async () => {
+    const { result, ghCalls } = await weakeningRound(false);
+    expect(result.pushed).toBe(true);
+    expect(result.undrafted).toBe(false);
+    const ready = ghCalls.filter((a) => a[0] === 'pr' && a[1] === 'ready');
+    expect(ready).toEqual([['pr', 'ready', '7', '--repo', 'o/r', '--undo']]);
+    const reReview = ghCalls.findLastIndex((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('--add-label'));
+    expect(reReview).toBeGreaterThan(ghCalls.findIndex((a) => a.includes('--undo')));
+  });
+});
+
 describe('runRevisePullRequest — <pr_notes>', () => {
   const notes = (text: string) => ['<!-- vanguard:pr-notes:start -->', '## Notes from the run', '', text, '<!-- vanguard:pr-notes:end -->'].join('\n');
   const agentSaying = (finalText: string): AgentProvider => ({

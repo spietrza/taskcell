@@ -167,13 +167,18 @@ export class WorktreeManager {
    * (`-diff`, `binary`), textconv filter or external diff driver can hide content that `git add -A`
    * would still commit. `--text` also overrides git's own NUL-byte binary detection. Kept apart from
    * diff() so prompts, previews and run records keep their usual rendering.
+   * `sinceBase`: diff from the merge-base with that ref instead of HEAD (every commit on the branch
+   * plus the worktree); falls back to HEAD when the ref cannot be resolved.
    */
-  async outgoingDiff(worktreePath: string): Promise<string> {
+  async outgoingDiff(worktreePath: string, sinceBase?: string): Promise<string> {
     try {
       await execa('git', ['add', '-A', '-N'], { cwd: worktreePath });
+      const from = sinceBase === undefined
+        ? 'HEAD'
+        : (await execa('git', hostGitArgs(['merge-base', sinceBase, 'HEAD']), { cwd: worktreePath, reject: false })).stdout.trim() || 'HEAD';
       const { stdout } = await execa(
         'git',
-        ['-c', 'core.attributesFile=/dev/null', 'diff', 'HEAD', '--text', '--no-textconv', '--no-ext-diff', '--no-color'],
+        ['-c', 'core.attributesFile=/dev/null', 'diff', from, '--text', '--no-textconv', '--no-ext-diff', '--no-color'],
         { cwd: worktreePath },
       );
       return stdout;

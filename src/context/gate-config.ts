@@ -242,6 +242,8 @@ export async function loadRuleFilesMode(repoPath: string, base: string): Promise
 export interface GateConfig {
   extraGlobs: string[];
   ruleFiles: RuleFilesMode;
+  /** Extra test-file globs (`testGlobs` in gate-config.json) for the test-weakening check. */
+  testGlobs: string[];
   /** Set when the config could not be resolved or parsed, so `ruleFiles` fell back to "disclose" (a configured "drop" may be lost). */
   ruleFilesFallback?: string;
 }
@@ -252,7 +254,7 @@ export interface GateConfig {
  * file also gives the defaults, with `ruleFilesFallback` naming why.
  */
 export async function loadGateConfig(repoPath: string, base: string): Promise<GateConfig> {
-  const defaults: GateConfig = { extraGlobs: [], ruleFiles: 'disclose' };
+  const defaults: GateConfig = { extraGlobs: [], testGlobs: [], ruleFiles: 'disclose' };
   const fallback = (reason: string): GateConfig => ({ ...defaults, ruleFilesFallback: reason });
   let ref: string;
   try {
@@ -269,7 +271,7 @@ export async function loadGateConfig(repoPath: string, base: string): Promise<Ga
     console.log(`taskcell: gate-config — no .taskcell/gate-config.json (or legacy .vanguard/) found at ${ref}; defaults apply`);
     return defaults;
   }
-  let parsed: { extraGlobs?: unknown; ruleFiles?: unknown } | null;
+  let parsed: { extraGlobs?: unknown; testGlobs?: unknown; ruleFiles?: unknown } | null;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
@@ -279,6 +281,7 @@ export async function loadGateConfig(repoPath: string, base: string): Promise<Ga
   }
   return {
     extraGlobs: Array.isArray(parsed?.extraGlobs) ? parsed.extraGlobs.filter((g): g is string => typeof g === 'string') : [],
+    testGlobs: Array.isArray(parsed?.testGlobs) ? parsed.testGlobs.filter((g): g is string => typeof g === 'string') : [],
     ruleFiles: parsed?.ruleFiles === 'drop' ? 'drop' : 'disclose',
   };
 }

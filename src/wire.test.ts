@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { WIRE_PROVIDER_NAMES, appConfigRangeErrors, fallbackChainErrors, fallbackSlot, FALLBACK_CHAIN_MAX, MAX_RUN_BUDGET_USD } from './wire.js';
+import { WIRE_PROVIDER_NAMES, appConfigRangeErrors, isModelOrPool, fallbackChainErrors, fallbackSlot, FALLBACK_CHAIN_MAX, MAX_RUN_BUDGET_USD } from './wire.js';
 import { HUB_POLICY, type Commands } from './hub/commands/index.js';
 import { commandIndexSource, desktopCommandsSource, readCommandModules } from './hub/command-codegen.js';
 import type { AppConfig, BoardChip, BoardTask, CompleteCallArgs, Finding, Project, ReviewVerdict, RunRecord } from './wire.js';
@@ -175,5 +175,19 @@ describe('appConfigRangeErrors budgetUsd', () => {
     expect(appConfigRangeErrors({ budgetUsd: MAX_RUN_BUDGET_USD + 1 }).budgetUsd).toMatch(/from 0 to 25/);
     expect(appConfigRangeErrors({ budgetUsd: MAX_RUN_BUDGET_USD }).budgetUsd).toBeUndefined();
     expect(appConfigRangeErrors({ budgetUsd: 0 }).budgetUsd).toBeUndefined();
+  });
+});
+
+describe('escalate model grammar (--escalate-model)', () => {
+  it('accepts a plain model and a provider/model[:weight] pool', () => {
+    for (const v of ['opus', 'openrouter/auto', 'claude/opus:2, codex/gpt-5:1', 'claude/opus,codex/gpt-5', 'codex/gpt-5:1']) expect(isModelOrPool(v)).toBe(true);
+  });
+  it('rejects a malformed pool or model, as parseModelPool does at run start', () => {
+    for (const v of ['opus,', 'opus, sonnet', 'claude/opus:0', '/opus:1', 'claude/:1', 'Bad/opus:1', 'x; id', 'claude/opus:2,,codex/gpt-5']) expect(isModelOrPool(v)).toBe(false);
+  });
+  it('is an appConfigRangeErrors field, blank is unset', () => {
+    expect(appConfigRangeErrors({ escalateModel: 'opus, sonnet' }).escalateModel).toMatch(/Escalate model must be/);
+    expect(appConfigRangeErrors({ escalateModel: ' claude/opus:2, codex/gpt-5:1 ' }).escalateModel).toBeUndefined();
+    expect(appConfigRangeErrors({ escalateModel: ' ' }).escalateModel).toBeUndefined();
   });
 });

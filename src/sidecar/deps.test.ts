@@ -779,6 +779,15 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
     });
   }
 
+  it('repair cap, escalate model, plan and spec model reach the run; unset ones do not', async () => {
+    const opts = await runOpts(await repoCfg('.taskcell', { maxRepairIterations: 4, escalateModel: 'opus', plan: true, specModel: 'sonnet' }));
+    expect(opts).toMatchObject({ maxRepairIterations: 4, escalateModel: 'opus', plan: true });
+    expect(opts).not.toHaveProperty('specModel'); // the tech-spec stage runs only under `watch`
+    runGithubIssue.mockClear();
+    const bare = await runOpts(await repoCfg('.taskcell', { maxRepairIterations: null, escalateModel: null, plan: false, specModel: null }));
+    for (const k of ['maxRepairIterations', 'escalateModel', 'plan']) expect(bare).not.toHaveProperty(k);
+  });
+
   it('null or missing keeps the defaults', async () => {
     for (const repo of [await repoCfg('.taskcell', { verifyCmd: null, reviewProvider: null, budgetUsd: null }), await plainRepo()]) {
       runGithubIssue.mockClear();
