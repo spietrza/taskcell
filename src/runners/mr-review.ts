@@ -8,7 +8,10 @@ import { TaskcellError } from '../core/errors.js';
 import type { GlabRunner } from '../tasks/gitlab.js';
 import { defaultGlabRunner, encodeProject, glabUser, neutralizeQuickActions } from '../tasks/gitlab.js';
 import { GITLAB_GATE_CONFIG_LABEL } from '../gitlab-labels.js';
-import { AUTHORITATIVE_BLOCK_INSTRUCTION, LIBRARY_API_FINDING_INSTRUCTION, GATE_CONFIG_REVIEW_INSTRUCTION, labelNames, RETRY_TRIAGE_INSTRUCTION, VERDICT_INSTRUCTION, VERDICT_WITHOUT_COMPLETION_NOTE, neutralizePromptTags, omitGeneratedFiles, outputTail, reviewOutcomeUsable, stripReviewMarkers, VERDICT_CONTRADICTION_LOG, verdictContradictsFindings } from './review-prompt.js';
+import { INCOMPLETE_NOTICES } from './pr-review.js';
+import { runReviewPasses } from './review-passes.js';
+import type { ReviewIncompleteReason, ReviewOutcome } from './review-passes.js';
+import { AUTHORITATIVE_BLOCK_INSTRUCTION, LIBRARY_API_FINDING_INSTRUCTION, GATE_CONFIG_REVIEW_INSTRUCTION, labelNames, RETRY_TRIAGE_INSTRUCTION, VERDICT_INSTRUCTION, VERDICT_WITHOUT_COMPLETION_NOTE, neutralizePromptTags, omitGeneratedFiles, stripReviewMarkers, VERDICT_CONTRADICTION_LOG, verdictContradictsFindings } from './review-prompt.js';
 import { redactForPublish } from '../core/secret-scan.js';
 
 export interface MergeRequestReviewTarget {
@@ -29,10 +32,7 @@ export interface MergeRequestForReview extends MergeRequestReviewTarget {
   labels: string[];
 }
 
-export interface MergeRequestReviewOutcome {
-  text: string;
-  completed: boolean;
-}
+export type MergeRequestReviewOutcome = ReviewOutcome;
 
 export interface MergeRequestReviewAttempt {
   isRetry: boolean;
@@ -58,6 +58,11 @@ export interface ReviewMergeRequestDeps {
    * re-reviews on doubt.
    */
   headDedupe?: boolean;
+  /**
+   * Post a reason-specific note (with the incomplete marker) when both passes end without a verdict (default false).
+   * Off by default: the watch failure handler (gitlabMergeRequestWatchPrimitives) posts its own marked note and counts those markers for its cap, so a second marked note would exhaust it early. review-mr turns it on.
+   */
+  postIncompleteNote?: boolean;
 }
 
 export interface ReviewMergeRequestResult {
@@ -207,24 +212,36 @@ export async function hasMergeRequestReviewForHead(
   glab: GlabRunner = defaultGlabRunner,
 ): Promise<boolean> {
   const self = await glabUser(glab);
-  // Newest first, a few pages deep: any participant can post notes after the review to push its marker
-  // out of a single page, and a head that looks unreviewed is reviewed and noted again.
-  for (let page = 1; page <= NOTE_PAGES; page++) {
-    let notes: GlabMrNoteItem[];
-    try {
-      const out = await glab([
-        'api',
-        `projects/${encodeProject(target.project)}/merge_requests/${target.iid}/notes?per_page=${NOTES_PER_PAGE}&page=${page}&sort=desc&order_by=created_at`,
-      ]);
-      notes = JSON.parse(out) as GlabMrNoteItem[];
-      if (!Array.isArray(notes)) throw new Error('the response is not a list of notes');
-    } catch (error) {
-      throw new Error(`cannot read the MR notes (${errorText(error)})`, { cause: error });
-    }
-    if (reviewedAtHead(notes.map((n) => glabNoteComment(n, self)), sha, 'mr')) return true;
-    if (notes.length < NOTES_PER_PAGE) return false;
+  let reviewed = false;
+  try {
+    await forEachNotePage(target, glab, (notes) => {
+      reviewed = reviewedAtHead(notes.map((n) => glabNoteComment(n, self)), sha, 'mr');
+      return reviewed;
+    });
+  } catch (error) {
+    throw new Error(`cannot read the MR notes (${errorText(error)})`, { cause: error });
   }
-  return false;
+  return reviewed;
+}
+
+/**
+ * Visits the MR's notes newest first, a few pages deep (any participant can post notes after the review to push
+ * its marker out of a single page), until `visit` returns true or the notes run out. Throws when a page cannot be read.
+ */
+export async function forEachNotePage(
+  target: MergeRequestReviewTarget,
+  glab: GlabRunner,
+  visit: (notes: GlabMrNoteItem[]) => boolean,
+): Promise<void> {
+  for (let page = 1; page <= NOTE_PAGES; page++) {
+    const out = await glab([
+      'api',
+      `projects/${encodeProject(target.project)}/merge_requests/${target.iid}/notes?per_page=${NOTES_PER_PAGE}&page=${page}&sort=desc&order_by=created_at`,
+    ]);
+    const notes = JSON.parse(out) as GlabMrNoteItem[];
+    if (!Array.isArray(notes)) throw new Error('the response is not a list of notes');
+    if (visit(notes) || notes.length < NOTES_PER_PAGE) return;
+  }
 }
 
 export function buildMergeRequestReviewComment(agentText: string, sha?: string, opts: { completed?: boolean } = {}): string {
@@ -248,15 +265,24 @@ export async function postMergeRequestNote(
   ]);
 }
 
+/** The note for an incomplete review: names the reason, carries the head's incomplete marker (never the review marker, so a retried job reviews the head again). */
+export function buildMergeRequestReviewIncompleteComment(reason: ReviewIncompleteReason, detail: string, sha: string): string {
+  const marker = sha === '' ? '' : `\n\n${mergeRequestReviewIncompleteMarker(sha)}`;
+  return `${REVIEW_HEADING}\n\n${incompleteNotice(reason)}\n\n${detail}${marker}`;
+}
+
+function incompleteNotice(reason: ReviewIncompleteReason): string {
+  return INCOMPLETE_NOTICES[reason].replace(/\bPR\b/g, 'MR');
+}
+
 /**
- * Both review attempts ended without a verdict. Deliberately posts nothing — unlike review-pr, which
- * posts an incomplete notice — so no note ever carries the review marker for an incomplete review; the
- * CI caller surfaces this failure with its own note (no marker), and a retried job can review the head
- * again instead of being permanently skipped by the per-head dedupe.
+ * Both review attempts ended without a verdict. The message names the reason, so watch-mrs's failure note
+ * says why. No note ever carries the review marker for an incomplete review, so a retried job can review
+ * the head again instead of being permanently skipped by the per-head dedupe.
  */
 export class MergeRequestReviewIncompleteError extends TaskcellError {
-  constructor(readonly mr: MergeRequestForReview) {
-    super(`Taskcell review of ${mr.project}!${mr.iid} did not complete: no verdict for head ${mr.sha.slice(0, 7)}.`);
+  constructor(readonly mr: MergeRequestForReview, readonly reason: ReviewIncompleteReason = 'too-large') {
+    super(`Taskcell review of ${mr.project}!${mr.iid} did not complete: no verdict for head ${mr.sha.slice(0, 7)}. ${incompleteNotice(reason)}`);
   }
 }
 
@@ -296,16 +322,15 @@ export async function reviewMergeRequest(
     return { mr };
   }
   deps.log?.(`review-mr ${target.project}!${target.iid}: agent -> reviewing`);
-  let outcome = normalizeMergeRequestReviewOutcome(await deps.reviewer(mr, { isRetry: false }));
-  if (!reviewOutcomeUsable(outcome)) {
-    deps.log?.(`review-mr ${id}: pass 1 ended without a verdict; output tail:\n${outputTail(outcome.text) || '(no output)'}`);
-    deps.log?.(`review-mr ${id}: incomplete -> retry (verdict first, larger budget)`);
-    outcome = normalizeMergeRequestReviewOutcome(await deps.reviewer(mr, { isRetry: true }));
+  const passes = await runReviewPasses(async (o) => normalizeMergeRequestReviewOutcome(await deps.reviewer(mr, o)), mr.diff, (l) => deps.log?.(l), `review-mr ${id}`);
+  if (passes.kind === 'incomplete') {
+    if (deps.postIncompleteNote === true) {
+      await postMergeRequestNote(target, buildMergeRequestReviewIncompleteComment(passes.reason, passes.detail, mr.sha), glab);
+      deps.log?.(`review-mr ${id}: posted -> incomplete note (${passes.reason})`);
+    }
+    throw new MergeRequestReviewIncompleteError(mr, passes.reason);
   }
-  if (!reviewOutcomeUsable(outcome)) {
-    deps.log?.(`review-mr ${id}: pass 2 ended without a verdict; output tail:\n${outputTail(outcome.text) || '(no output)'}`);
-    throw new MergeRequestReviewIncompleteError(mr);
-  }
+  const { outcome } = passes;
   if (!outcome.completed) {
     deps.log?.(`review-mr ${id}: verdict stated without completion signal -> accepting (findings may be truncated)`);
   }
