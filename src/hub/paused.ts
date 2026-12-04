@@ -7,7 +7,7 @@ import { BadRequestError } from '../sidecar/sidecar.js';
 import { GITHUB_CLAIMED_LABEL, GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_RESEARCHING_LABEL, GITHUB_SPEC_CLAIMED_LABEL } from '../github-labels.js';
 import { latestRateLimitedMarker } from '../core/rate-limit-marker.js';
 import type { RateLimitedMarker } from '../core/rate-limit-marker.js';
-import { hasLabel, sameLabel } from '../core/labels.js';
+import { NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL, hasLabel, labelForms, sameLabel } from '../core/labels.js';
 import { failureReason } from '../core/errors.js';
 import { httpsUrl } from '../core/links.js';
 import { columnFor, isTriggerLabel } from '../tasks/board.js';
@@ -44,6 +44,27 @@ export const forgetRepo = (gh: GhRunner, repoSlug: string): void => {
   if (map === undefined) return;
   for (const key of [...map.keys()]) if (key.startsWith(`${repoSlug}|`)) map.delete(key);
 };
+
+/** A caller workflow of the scheduled `resume-rate-limited` sweep, under its `taskcell-` or the older `vanguard-` name. */
+const RESUME_CALLER = /^(taskcell|vanguard)-resume\.ya?ml$/;
+
+/** Whether the repo's default branch has the resume caller workflow. A failed read counts as none: the hub claims a retry only for a path it saw. */
+export async function hasResumeCaller(repoSlug: string, gh: GhRunner): Promise<boolean> {
+  return cached(gh, `${repoSlug}|resume-caller`, async () => {
+    const out = await gh(['api', `repos/${repoSlug}/contents/.github/workflows`, '--jq', '.[].name']);
+    return out.split('\n').some((name) => RESUME_CALLER.test(name.trim()));
+  }).catch(() => false);
+}
+
+/**
+ * Whether anything the hub can see retries a paused card by itself: the resume caller on the default branch.
+ * The local hub worker and `watch` never run the `resume-rate-limited` sweep (the worker skips rate-limited issues), so they do not count.
+ */
+export const resumePathVisible = (repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<boolean> => hasResumeCaller(repoSlug, gh);
+
+/** Stamp every paused card with whether a resume path will retry it. */
+export const withAutoRetry = <T extends BoardTask>(tasks: T[], autoRetry: boolean): T[] =>
+  tasks.map((t) => (t.paused === undefined ? t : { ...t, paused: { ...t.paused, autoRetry } }));
 
 /** Shared by every repository in one list call, so the all-repositories view cannot multiply the cap. */
 export interface MarkerReadBudget {
@@ -130,9 +151,23 @@ export async function withPausedTasks(repoSlug: string, tasks: BoardTask[], gh: 
 /** Labels meaning the factory already took the issue (as start-task.ts). */
 const STARTED_LABELS: readonly string[] = [GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SPEC_CLAIMED_LABEL, GITHUB_RESEARCHING_LABEL];
 
+/** The triggers a paused pull request's marker names: a revise round, or the PR review in either spelling (as `resume-rate-limited` accepts). */
+const PR_TRIGGER_LABELS: readonly string[] = [NEEDS_REVISION_LABEL, ...labelForms(REVIEW_TRIGGER_LABEL)];
+
+/**
+ * The triggers allowed on a paused pull request. `watch-prs --label` may name a custom review label the hub
+ * cannot see, so the factory marker's own trigger also counts unless it is an issue trigger of the project
+ * or a factory status label (`taskcell:` / `vanguard:`).
+ */
+const prTriggerLabels = (markerTrigger: string, issueTriggers: readonly string[]): readonly string[] => {
+  const t = markerTrigger.trim();
+  const refused = t === '' || /^(taskcell|vanguard):/i.test(t) || isTriggerLabel(t) || issueTriggers.some((x) => sameLabel(x, t));
+  return refused || PR_TRIGGER_LABELS.some((x) => sameLabel(x, t)) ? PR_TRIGGER_LABELS : [...PR_TRIGGER_LABELS, t];
+};
+
 /**
  * "Retry now": do what the marker comment describes — remove the rate-limited label, re-apply the recorded trigger.
- * Refused wherever Start is (pull request, closed, already running) and when there is nothing to retry with
+ * Works on an issue or a pull request; refused when closed or already running and when there is nothing to retry with
  * (not paused, no marker from the factory, a trigger that is not one of the project's). Every refusal is before any write.
  *
  * Race with the scheduled sweep: between our `--add-label` and our hold removal, a sweep that already saw the
@@ -150,7 +185,7 @@ export async function retryPausedTask(repoSlug: string, number: number, triggerL
   if (!Number.isInteger(number) || number <= 0) throw new BadRequestError(`number must be a positive integer, got ${String(number)}`);
   const n = String(number);
   const issue = JSON.parse(await gh(['api', `repos/${repoSlug}/issues/${n}`])) as { state: string; labels: { name: string }[]; pull_request?: unknown };
-  if (issue.pull_request != null) throw new BadRequestError(`#${n} is a pull request, not an issue.`);
+  const kind = issue.pull_request != null ? 'pr' : 'issue';
   if (issue.state !== 'open') throw new BadRequestError(`#${n} is closed; the factory only starts open issues.`);
   const names = issue.labels.map((l) => l.name);
   const held = names.filter((x) => sameLabel(x, GITHUB_RATE_LIMITED_LABEL));
@@ -158,12 +193,13 @@ export async function retryPausedTask(repoSlug: string, number: number, triggerL
   const isStarted = (x: string): boolean => STARTED_LABELS.some((s) => sameLabel(s, x));
   const started = names.filter(isStarted);
   if (started.length > 0) throw new BadRequestError(`#${n} is already running or queued (${started.join(', ')}); nothing was changed.`);
-  const marker = await ownRateLimitMarker(repoSlug, 'issue', number, gh);
+  const marker = await ownRateLimitMarker(repoSlug, kind, number, gh);
   if (marker === undefined) throw new BadRequestError(`#${n} has no rate-limit marker from the factory, so the trigger to re-apply is unknown; re-apply it on GitHub.`);
-  const trigger = triggerLabels.find((t) => t.toLowerCase() === marker.trigger.toLowerCase());
-  if (trigger === undefined) throw new BadRequestError(`"${marker.trigger}" is not a trigger label of this project (${triggerLabels.join(', ')}); nothing was changed.`);
+  const allowed = kind === 'pr' ? prTriggerLabels(marker.trigger, triggerLabels) : triggerLabels;
+  const trigger = allowed.find((t) => t.toLowerCase() === marker.trigger.toLowerCase());
+  if (trigger === undefined) throw new BadRequestError(`"${marker.trigger}" is not a trigger label of this project (${allowed.join(', ')}); nothing was changed.`);
 
-  const edit = (flag: string, l: string): Promise<string> => gh(['issue', 'edit', n, '--repo', repoSlug, flag, l]);
+  const edit = (flag: string, l: string): Promise<string> => gh([kind, 'edit', n, '--repo', repoSlug, flag, l]);
   try {
     // Establish the label before touching the issue. Unlike the shared best-effort helper, every
     // read/create failure surfaces: the hold must remain the durable state until the trigger lands.
@@ -185,7 +221,7 @@ export async function retryPausedTask(repoSlug: string, number: number, triggerL
       if (!retriggered) throw new NoLongerPaused(`#${n} is no longer paused; nothing was changed.`);
       return { label: trigger };
     }
-    const stale = now.filter((name) => triggerLabels.some((candidate) => candidate.toLowerCase() === name.toLowerCase()) || isTriggerLabel(name));
+    const stale = now.filter((name) => allowed.some((candidate) => candidate.toLowerCase() === name.toLowerCase()) || isTriggerLabel(name));
     for (const label of stale) await edit('--remove-label', label);
     await edit('--add-label', trigger);
   } catch (error) {
