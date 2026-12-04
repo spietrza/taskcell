@@ -22,6 +22,8 @@ export const specManifestSchema = z.object({
     .optional(),
   /** Producer/consumer pairs: if `consumer` is in the diff, `producer` must be too (dangling-consumer check). */
   dependencies: z.array(z.object({ consumer: z.string(), producer: z.string() })).optional(),
+  /** Planned implementation steps: the implementer's deviation table must carry one row per step. */
+  steps: z.array(z.object({ id: z.string(), description: z.string().optional() })).optional(),
   /**
    * Obligations that cannot live in the diff at all (e.g. CI workflow YAML — copy-back drops it) and so
    * must instead appear verbatim in the PR body for a human to apply by hand. `contains` is the exact
@@ -120,7 +122,72 @@ export function diffAddsTestContent(diff: string, file: string): boolean {
   return sectionAddsTestContent(diffSections(diff).get(file));
 }
 
+/** Status of one deviation-table row; every status but `implemented` needs a one-line justification. */
+export const DEVIATION_STATUSES = ['implemented', 'deviated', 'partial', 'missing', 'added'] as const;
+export type DeviationStatus = (typeof DEVIATION_STATUSES)[number];
+
+/** Tag the implementer wraps its per-step deviation table in. */
+export const DEVIATION_TABLE_TAG = 'deviation_table';
+
+export interface DeviationRow {
+  step: string;
+  status: DeviationStatus;
+  justification: string;
+}
+
+/** Parse `| step | status | justification |` markdown rows (header, separator and unknown-status rows are skipped). */
+export function parseDeviationTable(text: string): DeviationRow[] {
+  const rows: DeviationRow[] = [];
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('|')) continue;
+    const cells = trimmed.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+    const step = (cells[0] ?? '').replace(/[`*]/g, '');
+    const status = (cells[1] ?? '').replace(/[`*_]/g, '').toLowerCase();
+    if (step === '' || !(DEVIATION_STATUSES as readonly string[]).includes(status)) continue;
+    rows.push({ step, status: status as DeviationStatus, justification: cells.slice(2).join('|').trim() });
+  }
+  return rows;
+}
+
+export interface DeviationGap {
+  step: string;
+  problem: string;
+}
+
+/** Deterministic table-vs-manifest check: every spec step needs a row, every non-`implemented` row a justification. */
+export function checkDeviationTable(steps: { id: string }[], tableText: string): DeviationGap[] {
+  const rows = parseDeviationTable(tableText);
+  const gaps: DeviationGap[] = [];
+  for (const { id } of steps) {
+    const row = rows.find((r) => r.step === id);
+    if (row === undefined) gaps.push({ step: id, problem: 'no row in the deviation table' });
+    else if (row.status !== 'implemented' && row.justification === '') gaps.push({ step: id, problem: `${row.status} without a justification` });
+  }
+  const known = new Set(steps.map((s) => s.id));
+  for (const r of rows) {
+    if (!known.has(r.step) && r.status !== 'implemented' && r.justification === '') gaps.push({ step: r.step, problem: `${r.status} without a justification` });
+  }
+  return gaps;
+}
+
+/** The deviation table as a PR-body section, from the rows parsed out of `tableText`; empty when it has none. */
+export function renderDeviationTable(tableText: string): string {
+  const rows = parseDeviationTable(tableText);
+  if (rows.length === 0) return '';
+  const cell = (t: string): string => t.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  return [
+    '## Deviation table',
+    '',
+    '| Step | Status | Justification |',
+    '| --- | --- | --- |',
+    ...rows.map((r) => `| ${cell(r.step)} | ${r.status} | ${cell(r.justification)} |`),
+  ].join('\n');
+}
+
 export interface ConformanceGap {
+  /** Spec steps with no deviation-table row, or a non-`implemented` row lacking a justification. */
+  deviationGaps: DeviationGap[];
   missingFiles: string[];
   missingTests: { id: string; file: string }[];
   missingArtifacts: { id: string; artifact: string }[];
@@ -149,6 +216,7 @@ export const PASSING_RESULT: ConformanceResult = {
   missingArtifacts: [],
   danglingConsumers: [],
   missingPrBody: [],
+  deviationGaps: [],
   optionalMissingFiles: [],
   optionalMissingTests: [],
   optionalMissingArtifacts: [],
@@ -183,7 +251,12 @@ function partitionByRequired<T extends { required?: boolean | undefined }>(
  * `prBody` manifest check entirely — a caller that has no body yet (e.g. the implement-loop repair
  * gate, which runs before the PR is composed) is not penalized for an obligation it cannot see.
  */
-export function checkConformance(manifest: SpecManifest | undefined, diff: string, prBody?: string): ConformanceResult {
+export function checkConformance(
+  manifest: SpecManifest | undefined,
+  diff: string,
+  prBody?: string,
+  deviationTable?: string,
+): ConformanceResult {
   if (manifest === undefined) return PASSING_RESULT;
 
   const touched = new Set(extractDiffFiles(diff));
@@ -215,7 +288,11 @@ export function checkConformance(manifest: SpecManifest | undefined, diff: strin
   const missingPrBody = prBodyItems.missing.map((p) => ({ id: p.id, contains: p.contains }));
   const optionalMissingPrBody = prBodyItems.optionalMissing.map((p) => ({ id: p.id, contains: p.contains }));
 
+  // Like prBody: only checked when the caller has the table (the implementer's final text) and the spec lists steps.
+  const deviationGaps = deviationTable === undefined ? [] : checkDeviationTable(manifest.steps ?? [], deviationTable);
+
   const pass =
+    deviationGaps.length === 0 &&
     missingFiles.length === 0 &&
     missingTests.length === 0 &&
     missingArtifacts.length === 0 &&
@@ -229,6 +306,7 @@ export function checkConformance(manifest: SpecManifest | undefined, diff: strin
     missingArtifacts,
     danglingConsumers,
     missingPrBody,
+    deviationGaps,
     optionalMissingFiles,
     optionalMissingTests,
     optionalMissingArtifacts,
@@ -254,6 +332,13 @@ export function renderConformanceFeedback(gap: ConformanceGap): string {
       `- Dangling consumers (wired to a producer never implemented): ${gap.danglingConsumers
         .map((d) => `${d.consumer} depends on ${d.producer}`)
         .join(', ')}`,
+    );
+  }
+  if (gap.deviationGaps.length > 0) {
+    lines.push(
+      `- Deviation table (end your final message with <${DEVIATION_TABLE_TAG}> rows \`| step id | implemented/deviated/partial/missing/added | one-line justification |\`</${DEVIATION_TABLE_TAG}>): ${gap.deviationGaps
+        .map((d) => `step ${d.step}: ${d.problem}`)
+        .join('; ')}`,
     );
   }
   if (gap.missingPrBody.length > 0) {
@@ -308,6 +393,15 @@ export function renderScopeChecklist(manifest: SpecManifest, result: Conformance
       const requiredMissing = a.artifact !== undefined && missingArtifactIds.has(a.id);
       const optionalMissing = a.artifact !== undefined && optionalMissingArtifactIds.has(a.id);
       lines.push(renderItem(label, requiredMissing, optionalMissing));
+    }
+  }
+  const steps = manifest.steps ?? [];
+  if (steps.length > 0) {
+    const gapSteps = new Set(result.deviationGaps.map((d) => d.step));
+    lines.push('', '**Steps:**');
+    for (const st of steps) {
+      const label = `${st.id}${st.description !== undefined && st.description !== '' ? `: ${st.description}` : ''}`;
+      lines.push(renderItem(label, gapSteps.has(st.id), false));
     }
   }
   const prBody = manifest.prBody ?? [];

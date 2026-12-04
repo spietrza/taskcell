@@ -42,6 +42,7 @@ export function extractPrNotesBlock(body: string): string | undefined {
 
 /** Prompt clause for the implementer and reviser: the one channel for text that must appear in the PR body. */
 export const PR_NOTES_INSTRUCTION =
+  'When the spec manifest lists `steps`, also end your final message with a <deviation_table>...</deviation_table> block: one markdown row `| step id | status | justification |` per step, status being implemented, deviated, partial, missing or added (added = work not in the spec, use any short id). Every status other than implemented needs a one-line justification; the gate fails on a step with no row or an unjustified row, and the table is rendered in the PR body. ' +
   'When an acceptance criterion asks for something in the PR body or description (a note, a snippet, a disclosure), write it in a <pr_notes>...</pr_notes> block in your final message; the factory puts it in the PR description under "Notes from the run".';
 
 /** `body` with its notes section replaced by `block` in place (appended when it has none); the rest is untouched. */
