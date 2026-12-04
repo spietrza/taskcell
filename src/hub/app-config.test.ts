@@ -2,7 +2,8 @@ import { mkdir, symlink, mkdtemp, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MAX_RUN_BUDGET_USD, readAppConfig, readAppConfigStrict, runAppSettings, writeAppConfig } from './app-config.js';
+import { MAX_RUN_BUDGET_USD } from '../wire.js';
+import { readAppConfig, readAppConfigStrict, runAppSettings, writeAppConfig } from './app-config.js';
 
 describe('app-config', () => {
   let repoPath: string;
