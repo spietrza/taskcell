@@ -868,7 +868,7 @@ describe('resolveForRun with fallback-chain providers (extra)', () => {
     const a = await svc.store.putAccount('instance', { name: 'A', type: 'api-key', value: 'sk-A' });
     await svc.rotationFor(undefined, 'claude', await svc.resolveForRun(undefined, 'claude'))!.cool(a, new Date(Date.now() + 3600_000));
     await svc.store.put('instance', 'ZAI_API_KEY', 'zk');
-    const keys = { acme: ['ACME_KEY'] };
+    const keys = [{ index: 0, name: 'acme', spec: { name: 'acme', baseUrl: 'https://llm.acme.test', keyEnv: 'ACME_KEY' } }];
     await expect(svc.resolveForRun(undefined, 'claude', ['zai', 'acme'], keys)).rejects.toThrow(/cooling down/);
     vi.stubEnv('ACME_KEY', 'host-acme');
     // A lone custom shares the Engine's transport and is dropped by the run; next to zai it takes over.
