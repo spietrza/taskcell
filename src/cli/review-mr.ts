@@ -30,6 +30,8 @@ export interface ReviewMrCommandDeps {
   log?: (line: string) => void;
   /** See ReviewMergeRequestDeps.headDedupe. */
   headDedupe?: boolean;
+  /** See ReviewMergeRequestDeps.postIncompleteNote (default true). */
+  postIncompleteNote?: boolean;
   /** Opens the agent session (default: a real sandboxed one). */
   openSession?: OpenAgentSession;
 }
@@ -38,9 +40,12 @@ export interface ReviewMrCommandDeps {
 export async function reviewMrCommand(cmd: ReviewMrCommand, deps: ReviewMrCommandDeps = {}): Promise<void> {
   const log = deps.log ?? console.log;
   const runReview = deps.reviewMergeRequest ?? reviewMergeRequest;
-  const headDedupe = deps.headDedupe !== undefined ? { headDedupe: deps.headDedupe } : {};
+  const reviewOpts = {
+    ...(deps.headDedupe !== undefined ? { headDedupe: deps.headDedupe } : {}),
+    ...(deps.postIncompleteNote !== undefined ? { postIncompleteNote: deps.postIncompleteNote } : {}),
+  };
   if (deps.reviewer !== undefined) {
-    const result = await runReview(String(cmd.iid), { reviewer: deps.reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...headDedupe });
+    const result = await runReview(String(cmd.iid), { reviewer: deps.reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...reviewOpts });
     logDone(result, log);
     return;
   }
@@ -63,7 +68,7 @@ export async function reviewMrCommand(cmd: ReviewMrCommand, deps: ReviewMrComman
     return await runDefaultMrReviewer(mr, cmd, auth, await sandboxContext, opts, deps.glab ?? defaultGlabRunner, deps.openSession ?? openAgentSession);
   };
   try {
-    const result = await runReview(String(cmd.iid), { reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...headDedupe });
+    const result = await runReview(String(cmd.iid), { reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...reviewOpts });
     logDone(result, log);
   } finally {
     const started = await sandboxContext?.catch(() => undefined);
@@ -106,5 +111,14 @@ async function runDefaultMrReviewer(
     isRetry: opts.isRetry,
     prompt: (overlay) => buildMergeRequestReviewPrompt(mr, { retryTriage: opts.isRetry, ...(overlay !== undefined ? { instructions: overlay } : {}) }),
   });
-  return { text: result.finalText, completed: result.completed };
+  return {
+    text: result.finalText,
+    completed: result.completed,
+    turns: result.turns,
+    ...(result.usage !== undefined ? { outputTokens: result.usage.outputTokens } : {}),
+    ...(result.stopReason !== undefined ? { stopReason: result.stopReason } : {}),
+    ...(result.lastBlock !== undefined ? { lastBlock: result.lastBlock } : {}),
+    // The model the provider reported, not the requested one: a gateway or alias can serve another.
+    ...(result.model !== undefined ? { model: result.model } : {}),
+  };
 }
