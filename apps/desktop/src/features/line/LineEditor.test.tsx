@@ -60,7 +60,7 @@ test('six stations in order; clicking one opens its editor', async () => {
   expect(buttons.map((b) => STATIONS.find((s) => b.textContent?.includes(STATION_SHORT[s]))!)).toEqual([...STATIONS]);
   expect(screen.getByPlaceholderText('pnpm typecheck && pnpm test')).toBeInTheDocument(); // Gates is open by default
   fireEvent.click(screen.getByRole('button', { name: /Cell/ }));
-  expect(screen.getByPlaceholderText('No cap')).toBeInTheDocument();
+  expect(screen.getByPlaceholderText('$5 per repair call (default)')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Cell/ })).toHaveAttribute('aria-pressed', 'true');
 });
 

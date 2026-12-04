@@ -12,18 +12,42 @@ const sameLocalDay = (a: number, b: number): boolean => {
   return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
 };
 
-/** When the scheduled resume retries, in local time: "after HH:MM", "soon" once that time has passed, nothing when the marker is missing. */
+/** The default `resume-rate-limited` schedule: a card still paused longer than this after its retry time was not picked up. */
+const RESUME_INTERVAL_MS = 30 * 60 * 1000;
+
+const untilMs = (paused: PausedState): number => (paused.until === undefined ? NaN : Date.parse(paused.until));
+
+export type RetryKind = 'waiting' | 'overdue' | 'not-retried';
+
+/** `not-retried`: the hub sees no resume path for the repo; `overdue`: the retry time passed by more than one resume interval; else `waiting`. */
+export function retryKind(paused: PausedState, now: number = Date.now()): RetryKind {
+  if (paused.autoRetry !== true) return 'not-retried';
+  const ms = untilMs(paused);
+  return !Number.isNaN(ms) && now - ms > RESUME_INTERVAL_MS ? 'overdue' : 'waiting';
+}
+
+const stamp = (ms: number, now: number): string => `${sameLocalDay(ms, now) ? '' : `${day(ms)}, `}${clock(ms)}`;
+
+/** When the scheduled resume retries, in local time: "after HH:MM", "soon" just after that time, "overdue since HH:MM" past one resume interval, nothing when the marker is missing. */
 export function retryWords(paused: PausedState, now: number = Date.now()): string | undefined {
-  const ms = paused.until === undefined ? NaN : Date.parse(paused.until);
+  const ms = untilMs(paused);
   return Number.isNaN(ms) ? undefined : whenWords(ms, now);
 }
 
-const whenWords = (ms: number, now: number): string => (ms <= now ? 'soon' : `after ${sameLocalDay(ms, now) ? '' : `${day(ms)}, `}${clock(ms)}`);
+const whenWords = (ms: number, now: number): string => (ms > now ? `after ${stamp(ms, now)}` : now - ms > RESUME_INTERVAL_MS ? `overdue since ${stamp(ms, now)}` : 'soon');
 
-/** "retries automatically after 18:30", or just "retries automatically" without a time. */
+/** The retry state in words: "retries automatically after 18:30", "retries automatically overdue since 18:30", or "will not be retried on its own". */
 export function retryLine(paused: PausedState, now?: number): string {
+  if (retryKind(paused, now) === 'not-retried') return 'will not be retried on its own';
   const when = retryWords(paused, now);
   return when === undefined ? 'retries automatically' : `retries automatically ${when}`;
+}
+
+/** A Home row's hint: "retries after 18:30", "overdue since 18:30", "not retried automatically"; nothing for a scheduled card with no time. */
+export function retryHint(paused: PausedState, now?: number): string | undefined {
+  if (retryKind(paused, now) === 'not-retried') return 'not retried automatically';
+  const when = retryWords(paused, now);
+  return when === undefined ? undefined : when.startsWith('overdue') ? when : `retries ${when}`;
 }
 
 /** The card's state line. */
@@ -36,19 +60,31 @@ export function PausedLine({ paused }: { paused: PausedState }) {
   );
 }
 
-/** One banner for the paused tasks of the shown repositories; nothing when none is paused. */
+/** One banner for the paused tasks of the shown repositories; nothing when none is paused. Waiting, overdue and not-retried cards are counted apart. */
 export function PausedBanner({ tasks }: { tasks: Pick<BoardTask, 'paused'>[] }) {
   const paused = tasks.flatMap((t) => (t.paused === undefined ? [] : [t.paused]));
   if (paused.length === 0) return null;
-  const times = paused.flatMap((p) => (p.until === undefined ? [] : [Date.parse(p.until)])).filter((n) => !Number.isNaN(n));
-  const when = times.length > 0 ? whenWords(Math.max(...times), Date.now()) : undefined;
+  const now = Date.now();
+  const kinds = paused.map((p) => retryKind(p, now));
+  const overdue = kinds.filter((k) => k === 'overdue').length;
+  const notRetried = kinds.filter((k) => k === 'not-retried').length;
+  const times = paused.map((p, i) => (kinds[i] === 'waiting' ? untilMs(p) : NaN)).filter((n) => !Number.isNaN(n));
+  const when = times.length > 0 ? whenWords(Math.max(...times), now) : undefined;
+  const waiting = paused.length - overdue - notRetried;
   return (
     <div role="status" data-paused-banner className="mb-3 shrink-0 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
       <div className="font-medium">
         {paused.length === 1 ? '1 card is' : `${paused.length} cards are`} paused by a provider limit
-        {when !== undefined && <span className="font-normal"> · latest retry {when}</span>}
+        {waiting > 0 && <span className="font-normal"> · {waiting} waiting{when !== undefined && `, latest retry ${when}`}</span>}
+        {overdue > 0 && <span className="font-normal"> · {overdue} overdue</span>}
+        {notRetried > 0 && <span className="font-normal"> · {notRetried} not retried automatically</span>}
       </div>
-      <p className="mt-1 text-muted-foreground">They retry automatically; you can wait, or add credit or switch the model in Settings.</p>
+      <p className="mt-1 text-muted-foreground">
+        {waiting > 0 && 'Waiting cards retry automatically. '}
+        {overdue > 0 && 'Overdue cards should have retried by now: check the resume workflow, or use Retry now. '}
+        {notRetried > 0 && 'Cards not retried automatically have no resume path the hub can see (the resume workflow, the local hub worker or a watch worker): use Retry now, or set one up in Enable factory. '}
+        You can also add credit or switch the model in Settings.
+      </p>
     </div>
   );
 }
@@ -59,7 +95,7 @@ export function RetryNowButton({ repoPath, task, onRetried }: { repoPath: string
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useCallerCapabilities(repoPath)?.project?.canStartTask;
-  const number = /^gh-(\d+)$/.exec(task.id)?.[1];
+  const number = /^gh-(?:pr-)?(\d+)$/.exec(task.id)?.[1];
   if (number === undefined) return null;
   const retry = async (): Promise<void> => {
     setBusy(true);

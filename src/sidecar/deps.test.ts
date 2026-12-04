@@ -36,7 +36,7 @@ vi.mock('../runners/github.js', () => ({
     runGithubIssue(...(args as [string, Record<string, unknown>])),
 }));
 
-const { productionDeps, credentialEnv } = await import('./deps.js');
+const { productionDeps, credentialEnv, withoutDroppedKeys } = await import('./deps.js');
 const { injectedSecretValues } = await import('../core/secret-scan.js');
 const { BadRequestError } = await import('./sidecar.js');
 const { SandboxError } = await import('../core/errors.js');
@@ -710,6 +710,15 @@ describe('createRun with a hub fallback chain', () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-x');
   });
 
+  it('a dropped chain entry\'s key stays when the repo\'s reviewProvider reads it, and goes otherwise', async () => {
+    const repoPath = await plainRepo();
+    const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ZAI_API_KEY: 'zk' } };
+    const chain = [{ provider: 'zai' }];
+    const params = { issueRef: 'o/r#1', repoPath, provider: 'claude' };
+    expect((await withoutDroppedKeys(credential, chain, [], params, 'zai'))?.env.ZAI_API_KEY).toBe('zk');
+    expect((await withoutDroppedKeys(credential, chain, [], params))?.env.ZAI_API_KEY).toBeUndefined();
+  });
+
   it.each([
     ['a lone same-transport entry [zai]', 'zai', { ZAI_API_KEY: 'zk' }, []],
     ['[zai, codex] whose codex entry has no stored key', 'zai,codex', { ZAI_API_KEY: 'zk' }, ['fallback entry codex skipped: no stored credential for it']],
@@ -794,6 +803,14 @@ describe('createRun reads verifyCmd / reviewProvider / budgetUsd from app.json',
     await expect(run).rejects.toThrow(/reviewProvider "bogus" is set in the project's \.taskcell\/app\.json/);
     expect(beginRun).not.toHaveBeenCalled();
     expect(runGithubIssue).not.toHaveBeenCalled();
+  });
+
+  it('a bad primary provider is not blamed on app.json, even when the reviewProvider is valid', async () => {
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    const repoPath = await repoCfg('.taskcell', { reviewProvider: 'claude' });
+    const run = productionDeps().createRun({ issueRef: 'o/r#1', repoPath, provider: 'bogus' }, () => {});
+    await expect(run).rejects.toBeInstanceOf(BadRequestError);
+    await expect(run).rejects.not.toThrow(/app\.json/);
   });
 });
 

@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 vi.mock('../../ipc', () => ({ listTasksAll: vi.fn(), callerCapabilities: vi.fn(async () => ({})) }));
 import { callerCapabilities } from '../../ipc';
 import { stubHubCalls, type HubCall } from '../../testHub';
-import { PausedPanel, TaskDetailPaused, retryWords } from './paused';
+import { PausedPanel, TaskDetailPaused, retryKind, retryWords } from './paused';
 
 const listTasks = vi.fn<HubCall<'list_tasks'>>();
 const retryPausedTask = vi.fn<HubCall<'retry_paused_task'>>();
@@ -60,4 +60,20 @@ test('retry wording includes the date when the retry is not today', () => {
   expect(retryWords({ reason: 'provider-limit', until: new Date(tomorrow).toISOString() }, now)).toBe(
     `after ${new Date(tomorrow).toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${new Date(tomorrow).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
   );
+});
+
+test('retryKind: no resume path, waiting, soon and overdue', () => {
+  const now = Date.parse('2026-11-14T12:00:00Z');
+  const at = (minutesAgo: number): string => new Date(now - minutesAgo * 60_000).toISOString();
+  expect(retryKind({ reason: 'provider-limit', until: at(-10) }, now)).toBe('not-retried');
+  expect(retryKind({ reason: 'provider-limit', autoRetry: true, until: at(-10) }, now)).toBe('waiting');
+  expect(retryKind({ reason: 'provider-limit', autoRetry: true, until: at(29) }, now)).toBe('waiting');
+  expect(retryKind({ reason: 'provider-limit', autoRetry: true, until: at(31) }, now)).toBe('overdue');
+  expect(retryWords({ reason: 'provider-limit', autoRetry: true, until: at(5) }, now)).toBe('soon');
+});
+
+test('a card without a resume path offers Retry now and says it will not retry on its own', () => {
+  render(<PausedPanel repoPath="/r" task={{ id: 'gh-7', paused: { reason: 'provider-limit' } }} />);
+  expect(screen.getByText('will not be retried on its own')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Retry now' })).toBeInTheDocument();
 });

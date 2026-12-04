@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { WIRE_PROVIDER_NAMES, fallbackChainErrors, fallbackSlot, FALLBACK_CHAIN_MAX } from './wire.js';
+import { WIRE_PROVIDER_NAMES, appConfigRangeErrors, fallbackChainErrors, fallbackSlot, FALLBACK_CHAIN_MAX, MAX_RUN_BUDGET_USD } from './wire.js';
 import { HUB_POLICY, type Commands } from './hub/commands/index.js';
 import { commandIndexSource, desktopCommandsSource, readCommandModules } from './hub/command-codegen.js';
 import type { AppConfig, BoardChip, BoardTask, CompleteCallArgs, Finding, Project, ReviewVerdict, RunRecord } from './wire.js';
@@ -167,5 +167,13 @@ describe('fallbackSlot', () => {
         expect(fallbackSlot(a) === fallbackSlot(b), `${a} / ${b}`).toBe(collide);
       }
     }
+  });
+});
+
+describe('appConfigRangeErrors budgetUsd', () => {
+  it('rejects a budget above the run ceiling, accepts the ceiling and 0', () => {
+    expect(appConfigRangeErrors({ budgetUsd: MAX_RUN_BUDGET_USD + 1 }).budgetUsd).toMatch(/from 0 to 25/);
+    expect(appConfigRangeErrors({ budgetUsd: MAX_RUN_BUDGET_USD }).budgetUsd).toBeUndefined();
+    expect(appConfigRangeErrors({ budgetUsd: 0 }).budgetUsd).toBeUndefined();
   });
 });
