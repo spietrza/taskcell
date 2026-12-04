@@ -38,6 +38,7 @@ import { reviewRequestBody } from './review-body.js';
 import { prNotesSection } from './pr-notes.js';
 import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
 import { roundUsd } from '../core/usd.js';
+import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { deliverChange, conventionalPrTitle, scanOutgoingForSecrets } from './deliver-change.js';
 import {
   parseSpecManifest,
@@ -427,6 +428,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // by it, even though the base tree had none.
     let verifyCmd: string | undefined;
     let implementerDone = false;
+    let weakened: TestWeakeningFinding[] = [];
     let gatePassed = false;
     // Repairs after the reviewer ran: only those make its verdict stale (the gate-first repairs
     // happened before it saw the diff).
@@ -452,11 +454,14 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       // auto-close the issue.
       const implementerIdx = outcomes.findIndex((o) => o.name === STAGE.IMPLEMENTER);
       implementerDone = implementerIdx === -1 || outcomes[implementerIdx]?.result.completed === true;
-      const pass = conformance.pass && (verification === undefined || verification.passed) && implementerDone;
+      const currentDiff = gateDiff !== '' ? gateDiff : await ctx.wm.diff(ctx.worktreePath);
+      // Attribute-proof diff: a .gitattributes `-diff`/`binary` entry must not hide a weakened test. No PR body exists yet, so nothing can be justified here; delivery flags what is left.
+      weakened = checkTestWeakening(await ctx.wm.outgoingDiff(ctx.worktreePath), '', ctx.gateConfig?.testGlobs ?? []);
+      const pass = conformance.pass && weakened.length === 0 && (verification === undefined || verification.passed) && implementerDone;
       // A red gate: hand the implementer the lessons for the files the diff actually touches.
       let repairLessons: string | undefined;
       if (!pass) {
-        const repair = await loadLessonsForTask(deps.repoPath, `${task.title}\n${task.description}`, { files: extractDiffFiles(gateDiff !== '' ? gateDiff : await ctx.wm.diff(ctx.worktreePath)) });
+        const repair = await loadLessonsForTask(deps.repoPath, `${task.title}\n${task.description}`, { files: extractDiffFiles(currentDiff) });
         repair.ids.forEach((id) => lessonIds.add(id));
         repairLessons = repair.text !== '' ? repair.text : undefined;
       }
@@ -465,6 +470,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
           ? 'The previous session ended before the task was finished (turn cap or timeout). Continue and complete the remaining work.'
           : undefined,
         !conformance.pass ? renderConformanceFeedback(conformance) : undefined,
+        weakened.length > 0 ? renderTestWeakeningFeedback(weakened) : undefined,
         verification !== undefined && !verification.passed ? renderVerificationFeedback(verification) : undefined,
         repairLessons,
       ].filter((part): part is string => part !== undefined).join('\n\n');
@@ -683,12 +689,13 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const delivered: ConformanceResult = checkConformance(manifest, gateDiff, '');
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
     // Skipped review repair: the blocking findings ship unrepaired, so the delivery is partial (no Closes).
-    const partial = !gatePassed || reviewRepairSkippedForBudget || untrustedManifestDropped || !delivered.pass;
+    const partial = !gatePassed || reviewRepairSkippedForBudget || untrustedManifestDropped || !delivered.pass || weakened.length > 0;
+    const weakenedBlock = testWeakeningWarningBlock(weakened);
     const baseBody = reviewRequestBody(task.id, {
       closeIssueOnMerge: !!tracker.closeIssueOnMerge,
       ...(untrustedManifestDropped ? { untrustedManifest: true } : {}),
       ...(manifest !== undefined ? { conformance: delivered, manifest } : {}),
-      ...(verificationFailed ? { verificationFailed: true } : {}),
+      ...(verificationFailed || weakened.length > 0 ? { verificationFailed: true } : {}),
       ...(reviewRepairSkippedForBudget ? { reviewFindingsOpen: true } : {}),
       ...(!implementerDone ? { implementerIncomplete: true } : {}),
       ...(whiteLabel ? { hideAttribution: true } : {}),
@@ -740,12 +747,13 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         body: ({ commitLeaks, facts: { configBlock } }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel
-            ? [baseBody, configBlock, prBodyGapBlock, authFallbackBlock, budgetBlock, prNotes?.block].filter(Boolean).join('\n\n')
+            ? [baseBody, configBlock, prBodyGapBlock, weakenedBlock, authFallbackBlock, budgetBlock, prNotes?.block].filter(Boolean).join('\n\n')
             : [
               configBlock,
               baseBody,
               commitLeaks.length > 0 ? commitLeakWarningBlock(commitLeaks) : undefined,
               prBodyGapBlock,
+              weakenedBlock,
               authFallbackBlock,
               budgetBlock,
               prNotes?.block,

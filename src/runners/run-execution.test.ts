@@ -764,6 +764,34 @@ describe('executeIssueRun: gate scope from the host diff', () => {
   });
 });
 
+describe('executeIssueRun: test-weakening gate', () => {
+  const SKIP_DIFF = "diff --git a/src/a.test.ts b/src/a.test.ts\n--- a/src/a.test.ts\n+++ b/src/a.test.ts\n@@ -1,2 +1,2 @@\n a\n+it.skip('x', () => {});\n";
+
+  it('a skipped test fails the gate, is fed back with file and line, and ships a partial draft', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = SKIP_DIFF;
+    const { agent, calls } = scriptedAgent();
+    const result = await run(f, { maxRepairIterations: 1 }, [], { stages: STAGES, agent });
+    expect(result.prUrl).toBe(PR_URL);
+    expect(calls[1]).toMatchObject({ resumeSessionId: 'sess-0' });
+    expect(calls[1]!.prompt).toContain('src/a.test.ts:2');
+    expect(f.targets[0]).toMatchObject({ draft: true });
+    expect(bodyOf(f)).toContain('Tests weakened');
+    expect(bodyOf(f)).not.toContain(`Closes ${task.id}`);
+  });
+
+  it('a diff that only adds a test does not trigger it', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = SKIP_DIFF.replace('it.skip', 'it');
+    const { agent, calls } = scriptedAgent();
+    await run(f, {}, [], { stages: STAGES, agent });
+    expect(calls.filter((c) => !isReview(c))).toHaveLength(1);
+    expect(bodyOf(f)).not.toContain('Tests weakened');
+  });
+});
+
 describe('executeIssueRun: <pr_notes>', () => {
   const NOTES = '<pr_notes>Add this workflow by hand: `name: gate`</pr_notes>';
   const implementerSays = (finalText: string) => scriptedAgent((input) => (input.prompt.includes('REVIEW') ? {} : { finalText: `${finalText} <promise>COMPLETE</promise>` })).agent;
