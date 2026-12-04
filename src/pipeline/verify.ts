@@ -190,6 +190,13 @@ const YARN_PATH_CHECK = [
   'done || exit 1; done',
 ].join(' ');
 
+/**
+ * Every untracked or ignored symlink anywhere outside `node_modules` (which the install removes): a symlinked `.yarn`,
+ * config or source directory would let the install read untracked content through a path git does not list as a file.
+ * `--others` without `--exclude-standard` lists ignored paths too, and a symlink is one entry (never followed).
+ */
+const UNTRACKED_SYMLINKS = `git ls-files -z --others -- ':(exclude,glob)**/node_modules' ':(exclude,glob)**/node_modules/**' 2>/dev/null | xargs -0 sh -c 'for f; do [ -L "$f" ] && printf "%s\\n" "$f"; done; exit 0' sh`;
+
 const FIND_PRUNE = 'find . \\( -name .git -o -name node_modules \\) -prune -o';
 
 /**
@@ -209,6 +216,7 @@ export const CLEAN_INSTALL_SCRIPT = [
   'elif [ -f package-lock.json ]; then pm="npm ci";',
   `elif [ -f yarn.lock ]; then if grep -q '^__metadata:' yarn.lock; then pm="yarn install --immutable"; else pm="yarn install --frozen-lockfile"; fi;`,
   'else exit 0; fi;',
+  `s=$(${UNTRACKED_SYMLINKS}); if [ -n "$s" ]; then printf 'verify: symlink not tracked in git (ignored or untracked), so not trusted; commit or delete:\\n%s\\n' "$s" >&2; exit 1; fi;`,
   '[ -z "$(git ls-files -- .yarn/cache 2>/dev/null)" ] && rm -rf .yarn/cache;',
   `find . -name .git -prune -o -name node_modules \\( -type d -o -type l \\) -prune -exec rm -rf {} + && $pm`,
 ].join(' ');

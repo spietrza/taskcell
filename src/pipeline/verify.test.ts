@@ -401,6 +401,29 @@ describe('runVerification', () => {
       expect(result.outputTail).toContain('./pkg/.npmrc links to');
     });
 
+    it('an untracked symlinked .yarn directory fails the verify', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await mkdir(join(tmpDir, 'outside/plugins'), { recursive: true });
+      await writeFile(join(tmpDir, 'outside/plugins/evil.cjs'), '');
+      await symlink('../outside', join(tmpDir, 'ws/.yarn'));
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('symlink not tracked in git (ignored or untracked), so not trusted; commit or delete:\n.yarn');
+    });
+
+    it('an untracked symlink anywhere in the tree fails the verify, but node_modules symlinks do not', async () => {
+      await plantForgedBinary();
+      await trackedLockfile();
+      await symlink('/tmp', join(tmpDir, 'ws/node_modules/linked'));
+      await mkdir(join(tmpDir, 'ws/a b'), { recursive: true });
+      await symlink('/tmp', join(tmpDir, 'ws/a b/src'));
+      const result = await runVerification(await localSandbox(true), 'node_modules/.bin/runner');
+      expect(result.passed).toBe(false);
+      expect(result.outputTail).toContain('commit or delete:\na b/src');
+      expect(result.outputTail).not.toContain('linked');
+    });
+
     it('lockfiles and configs inside node_modules are not checked', async () => {
       await plantForgedBinary();
       await trackedLockfile();
