@@ -496,7 +496,7 @@ describe('runRevisePullRequest happy path', () => {
     expect(agentInputs[0]?.prompt).not.toContain('outsider instructions');
     expect(result.pr.repoSlug).toBe('o/r');
     expect(result.pr.number).toBe(7);
-    expect(agentInputs).toHaveLength(3);
+    expect(agentInputs).toHaveLength(2);
     expect(agentInputs[0]?.prompt).toContain('Please rename this.');
 
     // Push was called
@@ -1417,9 +1417,8 @@ describe('runRevisePullRequest — per-item replies for non-thread feedback', ()
     // The sandbox writes fix.txt → the revision diff contains that file.
     expect(aliceBody).toContain('fix.txt');
     expect(bobBody).toContain('fix.txt');
-
-    // Final summary also carries the diff-derived points for each addressed item.
-    expect(summaryBody).toContain('fix.txt');
+    // The summary no longer carries the touched-files / token list.
+    expect(summaryBody).not.toContain('fix.txt');
   });
 });
 
@@ -1612,14 +1611,84 @@ describe('runRevisePullRequest — revise-pass verification', () => {
       provider: 'claude',
     });
 
-    // Green verification → no repair resume (implement/review/simplify only).
-    expect(agentInputs).toHaveLength(3);
+    // Green verification → no repair resume (implement and review only; small diff skips the simplifier).
+    expect(agentInputs).toHaveLength(2);
     // The reviser is told the exact command the host verifies with.
     expect(agentInputs[0]?.prompt).toContain(`\n\`\`\`\n${VERIFY_CMD}\n\`\`\``);
     // Body re-derived to a closing reference for the issue recovered from the PR body.
     const body = editBodies.find((b) => b.includes('o/r#42'));
     expect(body).toBeDefined();
     expect(body).toContain('Closes o/r#42');
+  });
+
+  it('verifies before the reviewer and skips the simplifier on a small round', async () => {
+    const events: string[] = [];
+    const base = makeSandboxVerify(0);
+    const sandbox = { ...base, exec: async (command: string, ...rest: unknown[]): Promise<ExecResult> => {
+      if (command === VERIFY_CMD) events.push('verify');
+      return (base.exec as (c: string, ...r: unknown[]) => Promise<ExecResult>)(command, ...rest);
+    } } as unknown as IsolatedSandboxProvider;
+    const agentInputs: AgentRunInput[] = [];
+    const inner = agentThatCompletes(agentInputs);
+    const agent: AgentProvider = { name: inner.name, run: (input) => {
+      events.push(input.prompt.includes('independent code reviewer') ? 'reviewer' : input.prompt.includes('Improve the changed code') ? 'simplifier' : 'implementer');
+      return inner.run(input);
+    } };
+
+    await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh: makeGh([], []), verifyCmd: VERIFY_CMD,
+      _sandbox: sandbox, _agent: agent, _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+    });
+
+    expect(events.slice(0, 3)).toEqual(['implementer', 'verify', 'reviewer']);
+    expect(events).not.toContain('simplifier');
+  });
+
+  // Records the order of agent stages and verify runs; the sandbox's fix.txt content comes from `content(agentCalls)`, verify exits from `exitFor(verifyRuns)`.
+  async function runOrdered(content: (agentCalls: number) => string, exitFor: (verifyRuns: number) => number): Promise<{ events: string[]; inputs: AgentRunInput[] }> {
+    const events: string[] = [];
+    const inputs: AgentRunInput[] = [];
+    let agentCalls = 0;
+    let verifyRuns = 0;
+    const base = makeSandboxVerify(0);
+    const sandbox = { ...base,
+      exec: async (command: string): Promise<ExecResult> => {
+        if (command === VERIFY_CMD) { events.push('verify'); verifyRuns += 1; return { stdout: 'verify output', stderr: '', exitCode: exitFor(verifyRuns) }; }
+        return command.includes('$HOME') ? { stdout: '/root', stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+      },
+      copyFileOut: async (sandboxPath: string, hostPath: string): Promise<void> => {
+        if (sandboxPath !== '/workspace') return;
+        await mkdir(hostPath, { recursive: true });
+        await writeFile(join(hostPath, 'fix.txt'), content(agentCalls));
+      },
+    } as unknown as IsolatedSandboxProvider;
+    const agent: AgentProvider = { name: 'claude-code', async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      agentCalls += 1;
+      inputs.push(input);
+      events.push(input.prompt.includes('independent code reviewer') ? 'reviewer' : input.prompt.includes('Improve the changed code') ? 'simplifier' : input.resumeSessionId !== undefined ? 'repair' : 'implementer');
+      yield { text: 'ok' };
+      return { finalText: 'done <promise>COMPLETE</promise>', turns: 1, sessionId: 'sess-1' };
+    } };
+    await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh: makeGh([], []), verifyCmd: VERIFY_CMD,
+      _sandbox: sandbox, _agent: agent, _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+    });
+    return { events, inputs };
+  }
+
+  it('runs the simplifier before the gate and reviewer when the round diff is above the threshold', async () => {
+    const big = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
+    const { events } = await runOrdered(() => big, () => 0);
+    expect(events).toEqual(['implementer', 'simplifier', 'verify', 'reviewer']);
+  });
+
+  it('repairs a red gate before the reviewer, who then sees the repaired diff', async () => {
+    const { events, inputs } = await runOrdered((calls) => `repaired-content-v${calls}`, (runs) => (runs === 1 ? 1 : 0));
+    expect(events).toEqual(['implementer', 'verify', 'repair', 'verify', 'reviewer']);
+    expect(inputs[2]?.prompt).toContain('repaired-content-v2');
+    expect(inputs[2]?.prompt).not.toContain('repaired-content-v1');
   });
 
   it('resumes the implement session once on red verification and re-derives the body to Part of', async () => {
@@ -1640,10 +1709,10 @@ describe('runRevisePullRequest — revise-pass verification', () => {
       provider: 'claude',
     });
 
-    // One bounded repair iteration on red: implement/review/simplify + a single resumed repair.
-    expect(agentInputs).toHaveLength(4);
+    // One bounded repair iteration on red: implement + a single resumed repair; the still-red gate stops before the reviewer.
+    expect(agentInputs).toHaveLength(2);
     // No --provider-model: the repair carries no model, so the provider default applies.
-    expect(agentInputs[3]?.model).toBeUndefined();
+    expect(agentInputs[1]?.model).toBeUndefined();
     // A red verification forces the Part-of path — never a silent stale Closes.
     const body = editBodies.find((b) => b.includes('o/r#42'));
     expect(body).toBeDefined();
@@ -1770,9 +1839,9 @@ describe('runRevisePullRequest — revise-pass verification', () => {
       provider: 'claude',
       providerModel: 'claude-sonnet-5',
     });
-    expect(agentInputs).toHaveLength(4);
-    expect(agentInputs[3]?.model).toBe('claude-sonnet-5');
-    expect(agentInputs[3]?.maxTurns).toBe(agentInputs[0]?.maxTurns);
+    expect(agentInputs).toHaveLength(2);
+    expect(agentInputs[1]?.model).toBe('claude-sonnet-5');
+    expect(agentInputs[1]?.maxTurns).toBe(agentInputs[0]?.maxTurns);
   });
 
   // gh runner whose PR body references o/r#42 and whose issue view returns the given labels.
@@ -2102,7 +2171,7 @@ it('uses the fallback model for the failed stage and subsequent stages', async (
     });
     expect(result.dryRunOut).toBeDefined();
     expect(primaryInputs).toHaveLength(1);
-    expect(fallbackInputs).toHaveLength(3);
+    expect(fallbackInputs).toHaveLength(2);
     expect(fallbackInputs.every((input) => input.model === 'fallback-model')).toBe(true);
   } finally {
     spy.mockRestore();
@@ -2140,7 +2209,7 @@ it('keeps an explicit --review-model when the reviewer stage falls back to the s
     // Implementer and simplifier run on the primary (no model pinned); the reviewer's fallback (last) lands
     // there too, carrying --review-model rather than the codex-bound --fallback-model.
     expect(fallbackInputs).toHaveLength(0);
-    expect(primaryInputs.map((input) => input.model)).toEqual([undefined, undefined, 'review-pin']);
+    expect(primaryInputs.map((input) => input.model)).toEqual([undefined, 'review-pin']);
   } finally {
     spy.mockRestore();
   }
@@ -2171,8 +2240,8 @@ it('drops an explicit --review-model when the fallback runs on another provider'
       provider: 'claude', fallbackProvider: 'codex', fallbackModel: 'fallback-model', reviewModel: 'review-pin',
     });
     expect(result.dryRunOut).toBeDefined();
-    expect(fallbackInputs).toHaveLength(3);
-    expect(fallbackInputs.map((input) => input.model)).toEqual(['fallback-model', 'fallback-model', 'fallback-model']);
+    expect(fallbackInputs).toHaveLength(2);
+    expect(fallbackInputs.map((input) => input.model)).toEqual(['fallback-model', 'fallback-model']);
   } finally {
     spy.mockRestore();
   }
@@ -2202,7 +2271,7 @@ it('leaves the reviewer fallback on the fallback provider default when neither m
       provider: 'claude', fallbackProvider: 'codex', reviewModel: 'review-pin',
     });
     expect(result.dryRunOut).toBeDefined();
-    expect(fallbackInputs).toHaveLength(3);
+    expect(fallbackInputs).toHaveLength(2);
     expect(fallbackInputs.every((input) => input.model === undefined)).toBe(true);
   } finally {
     spy.mockRestore();
@@ -2234,7 +2303,7 @@ it('keeps the primary model when a cross-provider reviewer falls back', async ()
     });
     expect(result.dryRunOut).toBeDefined();
     expect(fallbackInputs).toHaveLength(0);
-    expect(primaryInputs.map((input) => input.model)).toEqual(['sonnet', 'sonnet', 'sonnet']);
+    expect(primaryInputs.map((input) => input.model)).toEqual(['sonnet', 'sonnet']);
   } finally {
     spy.mockRestore();
   }
@@ -3227,5 +3296,69 @@ describe('runRevisePullRequest instruction files', () => {
       _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', provider: 'claude',
     });
     expect(copies.some((c) => c.get('CLAUDE.md') === 'trunk rules' && !c.has('README.md'))).toBe(true);
+  });
+});
+
+describe('runRevisePullRequest — per-point summary (#1479 replay)', () => {
+  it('posts 4 addressed and 3 deferred for a 7-point comment, from the reviser answers and the revision diff', async () => {
+    const prCommentBodies: string[] = [];
+    const points = [
+      'fix fix.txt parsing',
+      'rename the helper in fix.txt',
+      'extend src/sidecar/deps.test.ts',
+      'document the flag',
+      'add a guard in fix.txt',
+      'tidy fix.txt exports',
+      'cover it in a test',
+    ];
+    const body = ['Please address:', ...points.map((t, i) => `${i + 1}. ${t}`)].join('\n');
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
+      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/fix.txt';
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        const query = args.find((a) => a.startsWith('query=')) ?? '';
+        if (query.includes('reviewThreads')) {
+          return makeFeedbackJson({
+            reviewThreads: { nodes: [] },
+            comments: { nodes: [{ author: { login: 'bob' }, authorAssociation: 'COLLABORATOR', body, createdAt: '2024-01-11T10:01:00Z' }] },
+          });
+        }
+        return JSON.stringify({ data: {} });
+      }
+      if (args[0] === 'pr' && args[1] === 'comment') {
+        const bodyIdx = args.indexOf('--body');
+        if (bodyIdx !== -1) prCommentBodies.push(args[bodyIdx + 1] ?? '');
+        return '';
+      }
+      return '';
+    };
+    const agent: AgentProvider = {
+      name: 'claude-code',
+      async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        yield { text: 'applying fix' };
+        // 3 claims DONE for a file the diff lacks; 4 is NOT DONE; 7 gets no answer.
+        const answers = ['1. DONE: fix.txt:1', '2. DONE: fix.txt:2', '3. DONE: deps.test.ts', '4. NOT DONE: out of scope', '5. DONE: fix.txt:5', '6. DONE: fix.txt:6'];
+        return { finalText: `<point_answers>\n${answers.join('\n')}\n</point_answers>\n<promise>COMPLETE</promise>`, turns: 1, sessionId: 'sess-1' };
+      },
+    };
+
+    await runRevisePullRequest('7', {
+      repoPath: repo,
+      repoSlug: 'o/r',
+      gh,
+      _sandbox: makeSandbox(),
+      _agent: agent,
+      _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '',
+      _baseBranch: 'feature-branch',
+      provider: 'claude',
+    });
+
+    const summary = prCommentBodies.find((b) => b.includes('## Revision Summary')) ?? '';
+    const [addressed = '', deferred = ''] = summary.split('### Deferred / not addressed');
+    expect(addressed.match(/^- Re: @bob, point/gm)).toHaveLength(4);
+    expect(deferred.match(/^- Re: @bob, point/gm)).toHaveLength(3);
+    expect(deferred).toContain('src/sidecar/deps.test.ts, which is not in the revision diff');
+    expect(deferred).toContain('no answer');
   });
 });

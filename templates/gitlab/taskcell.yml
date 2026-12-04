@@ -23,7 +23,7 @@
     variables: false
   image: node:24-bookworm
   services:
-    - name: docker:27-dind
+    - name: docker:27.5.1-dind
       alias: docker
   # Job-level on purpose: top-level `variables:` would reach every job of the including project.
   # TASKCELL_REF pins the Taskcell release the jobs build; raise it deliberately, the code runs with the secrets.

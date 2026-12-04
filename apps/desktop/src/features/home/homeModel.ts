@@ -3,7 +3,7 @@ import { runsOn } from '../../platform';
 import { titleKey } from '../../runLabels';
 import { STATIONS, STATION_SHORT, stationOf } from '../../stations';
 import { stageLabel } from '../inspector/runStages';
-import { retryWords } from '../board/paused';
+import { retryHint } from '../board/paused';
 import { relTime } from '../../time';
 
 export type Card = BoardTask & RepoStamp;
@@ -31,7 +31,7 @@ export interface MovingRow {
   repoName: string;
   status: string;
   paused: boolean;
-  /** A paused card's retry, as "after 18:30" or "soon". */
+  /** A paused card's retry hint, as "retries after 18:30" or "overdue since 18:30". */
   retry?: string;
   /** A live local run behind the row: the row opens it. */
   run?: StampedActive;
@@ -59,7 +59,8 @@ export function movingRows(tasks: readonly Card[], active: readonly StampedActiv
     const key = titleKey(t.repoPath, t.id);
     const run = runs.get(key);
     if (run) used.add(key);
-    return { key: `${t.repoPath}:${t.id}`, title: t.title, repoPath: t.repoPath, repoName: t.repoName, status: statusLine(t), paused: t.paused !== undefined, ...(t.paused !== undefined && retryWords(t.paused, now) !== undefined ? { retry: retryWords(t.paused, now) as string } : {}), ...(run ? { run } : {}) };
+    const retry = t.paused === undefined ? undefined : retryHint(t.paused, now);
+    return { key: `${t.repoPath}:${t.id}`, title: t.title, repoPath: t.repoPath, repoName: t.repoName, status: statusLine(t), paused: t.paused !== undefined, ...(retry !== undefined ? { retry } : {}), ...(run ? { run } : {}) };
   });
   for (const [key, r] of runs) {
     if (!used.has(key)) rows.push({ key: `run:${key}`, title: r.taskId, repoPath: r.repoPath, repoName: r.repoName, status: `Live run, last activity ${relTime(r.lastActivityMs)}`, paused: false, run: r });

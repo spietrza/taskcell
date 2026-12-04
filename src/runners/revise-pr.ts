@@ -22,6 +22,10 @@ import {
   isConflictItem,
   buildRevisionSummary,
   buildRevisionChecklist,
+  splitRequestPoints,
+  parsePointAnswers,
+  classifyPoints,
+  pointText,
   parseChecklistAnswers,
   buildRevisionDryRun,
   parseRevisionDiff,
@@ -63,7 +67,7 @@ import { runStages, STAGE } from '../pipeline/pipeline.js';
 import { droppedCiPathsNote, droppedRulePathsNote, pushToExistingBranch, ruleFilesFallbackNote } from '../pipeline/remote-branch.js';
 import { defaultGhRunner, githubDefaultBranch, GitHubTaskFetcher } from '../tasks/github.js';
 import { modelFromLabels } from './source-adapter.js';
-import { planRevision, planRevisionPipeline } from './run-plan.js';
+import { planRevision, planRevisionPipeline, skipSmallReviseSimplify } from './run-plan.js';
 import { readCooldowns, recordCooldown } from '../core/model-pool.js';
 import { openAgentSession, coolPoolEntries } from './agent-session.js';
 import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
@@ -501,6 +505,8 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
   // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
   // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
+  const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
+  const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
   const strictBaseMergeAsk = mergeOnlyAsk && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
   const atCap = rounds >= maxRounds;
@@ -624,6 +630,32 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
     try {
       let pipeline = planRevisionPipeline(deps, agents, effectiveModel);
 
+      // Verify (and repair if red) before the reviewer, as the first delivery does: a repair after review would
+      // change code the reviewer already read. Runs inside runStages, ahead of the reviewer stage; a round whose
+      // pipeline never reaches it (agent skipped) runs it after the stages.
+      let verification: VerificationResult | undefined;
+      let gated = false;
+      const runVerifyGate = async (outs: StageOutcome[]): Promise<{ pass: boolean; repaired: boolean }> => {
+        gated = true;
+        // Resolved here, on the tree the round produced: it may have changed the package.json verify/test script.
+        const verifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
+        if (verifyCmd === undefined) return { pass: true, repaired: false };
+        const repair = await repairUntilGreen(ctx, {
+          label: id,
+          gate: async () => {
+            verification = await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
+            return { pass: verification.passed, feedback: verification.passed ? '' : renderVerificationFeedback(verification) };
+          },
+          agent: agents.agent,
+          outcomes: outs,
+          pipeline,
+          maxIterations: MAX_VERIFY_REPAIRS,
+          ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+          log,
+        });
+        return { pass: verification?.passed !== false, repaired: repair.iterations > 0 };
+      };
+
       // A branch that no longer merges into its base (or, in a merge-only round, any branch behind it) is merged here (a merge commit), or, when the base changed CI config and the branch is the factory's, rebased onto it:
       // conflict markers are left in the worktree for the agent, and the gate below runs on the result.
       const baseName = baseBranchOrDefault(pr.baseRefName, `PR ${id}`);
@@ -693,13 +725,24 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         // Lessons for the files the PR actually changes (the diff is known here), recorded on the run.
         const lessons = await loadLessonsForTask(deps.repoPath, '', { files: changedFilesOf(pr.diff) });
         const promptVerifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
-        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd));
+        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText)));
         pipeline = pipeline.map((stage) =>
           stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
         );
         log(`revise-pr ${id}: agent -> implementing`);
         if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;
-        outcomes = await runStages(ctx, pipeline, { agent: agents.agent, variables });
+        outcomes = await runStages(ctx, pipeline, {
+          agent: agents.agent,
+          variables,
+          skipStage: skipSmallReviseSimplify,
+          // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
+          gateBeforeReview: async (outs) => {
+            if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
+            const gate = await runVerifyGate(outs);
+            // A repair changed the tree: the reviewer must see the repaired diff, not the implementer's.
+            return { pass: gate.pass, ...(gate.repaired ? { diff: await ctx.wm.diff(ctx.worktreePath) } : {}) };
+          },
+        });
       }
       const stillConflicted = await filesWithConflictMarkers(ctx.worktreePath, conflicted);
       if (baseMerge.status === 'conflicted') await recordBaseMerge(conflicted, stillConflicted.length > 0 ? 'human' : 'agent');
@@ -747,32 +790,14 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         return await failOpenItems(`Revision failed: ${unanswered.length} blocking item(s) have no answer (fixed / not fixed / disputed), nothing was pushed. This PR needs a hand fix; unanswered:\n${list}\n\nAfter fixing it by hand, re-apply \`needs revision\` to start a normal revision round.`, true);
       }
       if (implementerStop === 'maxTurns') log(`revise-pr ${id}: the implementer hit the turn cap${capLabel}; the revision may be partial`);
+      const pointAnswers = parsePointAnswers(
+        outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
+        askedPoints.length,
+      );
       const checklistAnswers = checklist.map((text, i) => ({ text, answer: answers[i]! }));
 
-      // Run the resolved verification command after applying changes and before pushing, with one
-      // bounded repair iteration on red — reusing renderVerificationFeedback and the same resume
-      // pattern as runSourcedIssue so a red revision never silently ships (alpha-window#901: 5
-      // NameError tests pushed through revise). Auto-detect only touches the worktree, no manifest.
-      const verifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
-      // Same repair gate as the first delivery (shared caps, cost accounting, cancel): a red revision
-      // never silently ships (alpha-window#901: 5 NameError tests pushed through revise).
-      let verification: VerificationResult | undefined;
-      if (verifyCmd !== undefined) {
-        const cmd = verifyCmd;
-        await repairUntilGreen(ctx, {
-          label: id,
-          gate: async () => {
-            verification = await runVerification(ctx.sandbox, cmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
-            return { pass: verification.passed, feedback: verification.passed ? '' : renderVerificationFeedback(verification) };
-          },
-          agent: agents.agent,
-          outcomes,
-          pipeline,
-          maxIterations: MAX_VERIFY_REPAIRS,
-          ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
-          log,
-        });
-      }
+      // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
+      if (!gated) await runVerifyGate(outcomes);
       const verificationFailed = verification !== undefined && !verification.passed;
 
       // Capture round diff BEFORE commit — post-commit git diff HEAD is empty. A git failure here must
@@ -978,8 +1003,7 @@ export async function runReviseChange(forge: ReviseForge, deps: ReviseGithubPrDe
         number: forge.number,
         headRefOid: pr.headRefOid,
         commitSha: sha,
-        addressed: actionable.map((item) => ({ item, point: pointFor(item) })),
-        deferred: [],
+        ...classifyPoints(requestPoints, pointAnswers, diffFiles.map((f) => f.path)),
         verification: { typecheck: verificationStatus, test: verificationStatus },
         whiteLabel,
         ...(checklistAnswers.length > 0 ? { checklist: checklistAnswers } : {}),

@@ -102,6 +102,21 @@ fn page_origin(url: tauri::Result<Url>) -> Option<String> {
     Some(url.ok()?.origin().ascii_serialization())
 }
 
+// `core:app:allow-version`: Settings shows the installed app's version (`getVersion`), the one About shows, which a
+// release can override at bundle time — without it Settings falls back to the build-time version and may disagree.
+const LOCAL_HUB_PERMISSIONS: &[&str] = &[
+    "allow-servers-list", "allow-servers-add", "allow-servers-remove", "allow-servers-switch",
+    "core:window:allow-start-dragging", "core:window:allow-destroy",
+    "core:event:allow-listen", "core:event:allow-unlisten",
+    "core:app:allow-version",
+];
+const SERVER_PERMISSIONS: &[&str] = &[
+    "allow-servers-list", "allow-servers-switch",
+    "core:window:allow-start-dragging", "core:window:allow-destroy",
+    "core:event:allow-listen", "core:event:allow-unlisten",
+    "core:app:allow-version",
+];
+
 fn add_origin_capability(app: &AppHandle, identifier: String, origin: &str, permissions: &[&str]) -> Result<(), String> {
     let capability = serde_json::json!({
         "identifier": identifier,
@@ -120,11 +135,7 @@ pub fn grant_local(app: &AppHandle, launch_url: &str) -> Result<(), String> {
         app,
         "local-hub".into(),
         &origin,
-        &[
-            "allow-servers-list", "allow-servers-add", "allow-servers-remove", "allow-servers-switch",
-            "core:window:allow-start-dragging", "core:window:allow-destroy",
-            "core:event:allow-listen", "core:event:allow-unlisten",
-        ],
+        LOCAL_HUB_PERMISSIONS,
     )
 }
 
@@ -139,11 +150,7 @@ pub fn grant(app: &AppHandle, server: &Server) -> Result<(), String> {
         app,
         format!("server-{}", server.id),
         &origin,
-        &[
-            "allow-servers-list", "allow-servers-switch",
-            "core:window:allow-start-dragging", "core:window:allow-destroy",
-            "core:event:allow-listen", "core:event:allow-unlisten",
-        ],
+        SERVER_PERMISSIONS,
     )
 }
 
@@ -249,6 +256,13 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn hub_pages_may_read_the_installed_app_version() {
+        // Settings reads it via `getVersion`; without the grant it would show the build-time version, not About's.
+        assert!(LOCAL_HUB_PERMISSIONS.contains(&"core:app:allow-version"));
+        assert!(SERVER_PERMISSIONS.contains(&"core:app:allow-version"));
     }
 
     #[test]

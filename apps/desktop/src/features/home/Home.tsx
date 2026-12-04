@@ -223,7 +223,7 @@ export function Home({
               <h2 className="text-xl font-semibold">Moving</h2>
               <span className="caption">{plural(moving.length, 'card', 'cards')} in {plural(projectCount, 'project', 'projects')}</span>
             </div>
-            {anyPaused && <p className="text-xs text-muted-foreground">Paused cards retry automatically; you can wait, or add credit or switch the model in Settings.</p>}
+            {anyPaused && <p className="text-xs text-muted-foreground">Each paused row says whether it retries on its own; use Retry now on the Board for one that does not, or add credit or switch the model in Settings.</p>}
             <ul className="divide-y divide-border rounded-lg border border-border">
               {moving.slice(0, MOVING_SHOWN).map((m) => (
                 <li key={m.key}>
@@ -240,7 +240,7 @@ export function Home({
                     </span>
                     <span className={cn('caption flex shrink-0 items-center gap-1.5', m.paused && 'text-warning-text')}>
                       {!m.paused && <span className="size-2 animate-pulse rounded-full bg-success" aria-hidden />}
-                      {m.paused ? `Paused${m.retry ? ` · retries ${m.retry}` : ''}` : 'Running'}
+                      {m.paused ? `Paused${m.retry ? ` · ${m.retry}` : ''}` : 'Running'}
                     </span>
                   </button>
                 </li>
