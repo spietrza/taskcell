@@ -38,6 +38,7 @@ import { reviewRequestBody } from './review-body.js';
 import { prNotesSection } from './pr-notes.js';
 import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
 import { roundUsd } from '../core/usd.js';
+import { SANDBOX_WORKDIR, gitHostScreens, sandboxBaseCheckout, sandboxCapture, screensSection } from './ui-screens.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { deliverChange, conventionalPrTitle, scanOutgoingForSecrets } from './deliver-change.js';
 import {
@@ -736,6 +737,13 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       // A custom provider's key env var is repo-configured: the secret gate cannot know its name.
       secretEnvVars: credentials.keyEnvNames,
       gateConfigExtraGlobs: extraGlobs,
+      // Before/after screenshots of changed UI screens (demo data only); best effort, no UI change = no cost.
+      screens: (files, push) => screensSection(files, {
+        headDir: SANDBOX_WORKDIR,
+        baseCheckout: sandboxBaseCheckout(ctx.sandbox, ctx.worktreePath, ctx.startRef, SANDBOX_WORKDIR),
+        capture: sandboxCapture(ctx.sandbox),
+        host: gitHostScreens({ repoDir: ctx.worktreePath, runId: runTaskId, ...(push.tokenProvider !== undefined ? { tokenProvider: push.tokenProvider } : {}) }),
+      }),
       target: host.newPrTarget({
         title: `${task.title} (${task.id})`,
         bugLabel,
@@ -744,10 +752,10 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         // landed: an unavailable re-review, or a budget spent (or a stage cap hit) before the review, ships as a draft too.
         guidedReview: (diff) => generateGuidedReview(sandboxComplete(ctx, agents.agent, deps.signal), diff),
         draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview || frozenBeforeReview || reviewRepairSkippedForBudget,
-        body: ({ commitLeaks, facts: { configBlock } }) => {
+        body: ({ commitLeaks, facts: { configBlock }, screensBlock }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel
-            ? [baseBody, configBlock, prBodyGapBlock, weakenedBlock, authFallbackBlock, budgetBlock, prNotes?.block].filter(Boolean).join('\n\n')
+            ? [baseBody, configBlock, prBodyGapBlock, weakenedBlock, authFallbackBlock, budgetBlock, prNotes?.block, screensBlock].filter(Boolean).join('\n\n')
             : [
               configBlock,
               baseBody,
@@ -757,6 +765,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
               authFallbackBlock,
               budgetBlock,
               prNotes?.block,
+              screensBlock,
               verification !== undefined ? proofBlock(verification) : verifySkippedBlock(),
               visualProof !== undefined ? visualProofBlock(visualProof) : undefined,
               reviewerOutcome !== undefined ? reviewVerdictLine(reviewVerdictOf(reviewerOutcome.result.finalText)) : undefined,

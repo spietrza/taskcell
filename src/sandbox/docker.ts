@@ -434,10 +434,17 @@ export class DockerSandboxProvider implements IsolatedSandboxProvider {
     );
   }
 
-  async exec(command: string, options: ExecOptions = {}): Promise<ExecResult> {
+  /** `docker exec` flags shared by exec and execStream: workdir, user, env. */
+  private execFlags(options: ExecOptions): string[] {
     const args = ['exec'];
     if (options.cwd !== undefined) args.push('-w', options.cwd);
+    if (options.user !== undefined) args.push('-u', options.user);
     for (const [k, v] of Object.entries(options.env ?? {})) args.push('-e', `${k}=${v}`);
+    return args;
+  }
+
+  async exec(command: string, options: ExecOptions = {}): Promise<ExecResult> {
+    const args = this.execFlags(options);
     if (options.input !== undefined) args.push('-i');
     args.push(this.name, ...this.shellFor(command, options));
     const result = await execa('docker', args, {
@@ -450,9 +457,7 @@ export class DockerSandboxProvider implements IsolatedSandboxProvider {
   }
 
   execStream(command: string, options: ExecOptions = {}): ExecStream {
-    const args = ['exec'];
-    if (options.cwd !== undefined) args.push('-w', options.cwd);
-    for (const [k, v] of Object.entries(options.env ?? {})) args.push('-e', `${k}=${v}`);
+    const args = this.execFlags(options);
     args.push(this.name, ...this.shellFor(command, options));
     const child = execa('docker', args, {
       reject: false,

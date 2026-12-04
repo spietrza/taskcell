@@ -36,6 +36,8 @@ export interface ExecOptions {
   signal?: AbortSignal;
   /** false: skip the login shell, so agent-owned profile files ($HOME/.profile) cannot change the result (verify, #1180). */
   loginShell?: boolean;
+  /** Run as this user (`uid[:gid]`) instead of the sandbox's run user. */
+  user?: string;
 }
 
 export interface ExecResult {
