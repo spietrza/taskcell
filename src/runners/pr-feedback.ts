@@ -13,6 +13,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
 import { mergeOnlyMarker } from './re-review.js';
 import { verifyInstruction } from '../pipeline/verify-prompt.js';
+import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
 export interface FeedbackItem {
   source: 'thread' | 'review' | 'comment';
@@ -299,6 +300,7 @@ export function buildRevisionPrompt(
           '`N. FIXED: <file/function and how>`, `N. NOT FIXED: <why>` or `N. DISPUTED: <evidence>`. An item with no answer fails the revision.',
         ]
       : []),
+    LIBRARY_DOCS_CLAUSE,
     ...(points.length > 0
       ? [
           `<review_feedback> also lists ${points.length} numbered request(s) in <request_points>. In your final message, before <promise>COMPLETE</promise>, answer EVERY one in one <point_answers> block, one line per point, in this exact form:`,
