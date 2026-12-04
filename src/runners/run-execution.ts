@@ -502,6 +502,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // The run budget (app.json `budgetUsd`) was spent before the reviewer: the reviewer is skipped
     // and the PR opens as a draft that says so.
     let budgetSpentBeforeReview = false;
+    // The run budget was spent before the blocking review findings could be repaired: the gate itself was green.
+    let reviewRepairSkippedForBudget = false;
+    // Frozen (run budget or a stage cap) before the reviewer ran: no review verdict, so the PR is a draft.
+    let frozenBeforeReview = false;
+    const runBudgetSpent = (): boolean => deps.maxCostUsd !== undefined && spentUsd(outcomes) >= deps.maxCostUsd;
     let gateIterations = 0;
     // A secret in the tree the reviewer would see is a hard stop, never repair feedback: the implementer
     // is not resumed, the reviewer never runs and the run ends as secret-blocked (endSecretBlocked).
@@ -553,10 +558,17 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       });
       outcomes = staged.outcomes;
       if (staged.status === 'frozen' && !outcomes.some((o) => o.name === STAGE.REVIEWER)) {
-        // The budget ran out before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
+        // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
+        reviewerSkipped = true;
+        frozenBeforeReview = true;
+      }
+      // Only the run budget counts (not a stage cap), and only when the flow has a reviewer; a red gate that
+      // left the reviewer unrun with the budget spent says so too.
+      // A stage-cap freeze (onStageBudgetExceeded: 'freeze') is not the run budget, however much was spent.
+      const frozenByStageCap = staged.status === 'frozen' && staged.byRunBudget !== true;
+      if (reviewerSkipped && !frozenByStageCap && reviewerStage !== undefined && !outcomes.some((o) => o.name === STAGE.REVIEWER) && runBudgetSpent()) {
         console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
         budgetSpentBeforeReview = true;
-        reviewerSkipped = true;
       }
       if (preReviewSecretBlock !== undefined) return await endSecretBlocked(preReviewSecretBlock);
       if (!gatedBeforeReview) {
@@ -588,7 +600,13 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
           },
           maxIterations: 1,
         });
-        gatePassed = reviewRepair.passed;
+        // No repair started because the budget is spent: the gate never ran again and was green, so it stays green.
+        if (!reviewRepair.passed && reviewRepair.iterations === 0 && runBudgetSpent()) {
+          console.log(`taskcell: run budget of $${deps.maxCostUsd} spent — blocking review findings left unrepaired for ${task.id}`);
+          reviewRepairSkippedForBudget = true;
+        } else {
+          gatePassed = reviewRepair.passed;
+        }
         repairsAfterReview += reviewRepair.iterations;
       }
     } finally {
@@ -662,12 +680,14 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // so there is genuinely no human-authored body text to check prBody items against.
     const delivered: ConformanceResult = checkConformance(manifest, gateDiff, '');
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
-    const partial = !gatePassed || untrustedManifestDropped || !delivered.pass;
+    // Skipped review repair: the blocking findings ship unrepaired, so the delivery is partial (no Closes).
+    const partial = !gatePassed || reviewRepairSkippedForBudget || untrustedManifestDropped || !delivered.pass;
     const baseBody = reviewRequestBody(task.id, {
       closeIssueOnMerge: !!tracker.closeIssueOnMerge,
       ...(untrustedManifestDropped ? { untrustedManifest: true } : {}),
       ...(manifest !== undefined ? { conformance: delivered, manifest } : {}),
       ...(verificationFailed ? { verificationFailed: true } : {}),
+      ...(reviewRepairSkippedForBudget ? { reviewFindingsOpen: true } : {}),
       ...(!implementerDone ? { implementerIncomplete: true } : {}),
       ...(whiteLabel ? { hideAttribution: true } : {}),
     });
@@ -688,7 +708,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       .join('\n') || undefined;
     const budgetBlock = budgetSpentBeforeReview
       ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the review: the reviewer did not run, so this draft has no review verdict.`
-      : undefined;
+      : reviewRepairSkippedForBudget
+        ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the blocking review findings could be repaired: the gate passed, but the findings are still open.`
+        : undefined;
     const delivery = await deliverChange(ctx, {
       taskId: task.id,
       // Default and white-label share the same type/scope logic as the PR title (conventionalPrTitle):
@@ -708,9 +730,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         bugLabel,
         ...(scope !== undefined ? { scope } : {}),
         // Ready for review only after verification, every configured proof and the review verdict
-        // landed: an unavailable re-review, or a budget spent before the review, ships as a draft too.
+        // landed: an unavailable re-review, or a budget spent (or a stage cap hit) before the review, ships as a draft too.
         guidedReview: (diff) => generateGuidedReview(sandboxComplete(ctx, agents.agent, deps.signal), diff),
-        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview,
+        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview || frozenBeforeReview || reviewRepairSkippedForBudget,
         body: ({ commitLeaks, facts: { configBlock } }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel

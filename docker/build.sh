@@ -20,14 +20,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 CURSOR_SHA_ARGS=()
 if [ -n "${CURSOR_CLI_SHA256_X64:-}" ]; then CURSOR_SHA_ARGS+=(--build-arg "CURSOR_CLI_SHA256_X64=${CURSOR_CLI_SHA256_X64}"); fi
 if [ -n "${CURSOR_CLI_SHA256_ARM64:-}" ]; then CURSOR_SHA_ARGS+=(--build-arg "CURSOR_CLI_SHA256_ARM64=${CURSOR_CLI_SHA256_ARM64}"); fi
-# Set LINEAR_RETRY=1 to rebuild the linear-cli layer after a build that skipped it (see Dockerfile).
-LINEAR_RETRY="${LINEAR_RETRY:+$(date +%s)}"
 # Pull-first: when the image for this `docker/` tree is published to GHCR, a factory run must not pay
 # a from-scratch npm + GitHub Releases build. Nothing in this repo publishes that tag yet (no CI job
 # does, and this run may not add one) — push it by hand or point GHCR_SANDBOX_IMAGE at your own
 # registry; until then the pull just fails and the build below runs as before.
 # The tag is the git tree hash of `docker/`, so it is only valid for a committed, clean tree; any
-# build-arg override (Cursor, LINEAR_RETRY) asks for something other than the
+# build-arg override (Cursor) asks for something other than the
 # published default, so those build. Every failure path — no tag, no registry access, no git, a `git`
 # that errors — leaves the chain and builds.
 GHCR_IMAGE="${GHCR_SANDBOX_IMAGE:-ghcr.io/spietrza/taskcell-sandbox}"
@@ -41,7 +39,7 @@ verify_provenance() {
     --signer-workflow "${ATTEST_REPO}/.github/workflows/sandbox-image.yml" >/dev/null 2>&1 \
     || { echo "WARNING: no verifiable provenance for $1; building instead" >&2; return 1; }
 }
-if [ -z "${CURSOR_VERSION}${CURSOR_CLI_SHA256_X64:-}${CURSOR_CLI_SHA256_ARM64:-}${LINEAR_RETRY}" ] \
+if [ -z "${CURSOR_VERSION}${CURSOR_CLI_SHA256_X64:-}${CURSOR_CLI_SHA256_ARM64:-}" ] \
   && DOCKER_TREE="$(git -C "${HERE}" rev-parse HEAD:docker 2>/dev/null)" \
   && DOCKER_DIRTY="$(git -C "${HERE}" status --porcelain -- "${HERE}")" \
   && [ -z "${DOCKER_DIRTY}" ] \
@@ -58,7 +56,7 @@ else
   # (set above) keep `$?` below the real `docker build` exit code, not tee's.
   BUILD_LOG="$(mktemp)"
   trap 'rm -f "${BUILD_LOG}"' EXIT
-  docker build --build-arg "LINEAR_RETRY=${LINEAR_RETRY}" --build-arg "CURSOR_CLI_VERSION=${CURSOR_VERSION}" \
+  docker build --build-arg "CURSOR_CLI_VERSION=${CURSOR_VERSION}" \
     ${CURSOR_SHA_ARGS[@]+"${CURSOR_SHA_ARGS[@]}"} "${TAG_ARGS[@]}" "${HERE}" 2>&1 | tee "${BUILD_LOG}" && BUILD_STATUS=0 || BUILD_STATUS=$?
   if [ "${BUILD_STATUS}" -ne 0 ]; then
     if grep -q 'RETRY_EXHAUSTED_NETWORK' "${BUILD_LOG}"; then
@@ -71,8 +69,7 @@ else
 fi
 # Weryfikacja kontraktu CLI (R4): obecność narzędzi i flag.
 docker run --rm "${TAG}" sh -lc 'claude --version && git --version && bun --version'
-docker run --rm "${TAG}" sh -lc 'linear --version' \
-  || echo "WARNING: ${TAG} has no linear CLI (GitHub Releases was down); --linear runs need LINEAR_RETRY=1 docker/build.sh" >&2
+docker run --rm "${TAG}" sh -lc 'linear --version'
 if [ -n "${CURSOR_VERSION}" ]; then docker run --rm "${TAG}" sh -lc 'agent --version'; fi
 
 # The per-CLI layer split only pays off if no npm cache is committed into the image (see Dockerfile).
