@@ -218,3 +218,19 @@ describe('credentialReport', () => {
     expect(formatCredentials([])).toBe('');
   });
 });
+
+describe('review tier rollup', () => {
+  it('parses reviewTier and groups cost by tier', () => {
+    const line = (taskId: string, reviewTier: string | undefined, costUsd: number): string =>
+      JSON.stringify({ evt: 'run_complete', taskId, stage: 'reviewer', costUsd, costKind: 'estimated', ...(reviewTier !== undefined ? { reviewTier } : {}) });
+    const report = aggregateMetrics(parseMetrics([line('a', 'cheap', 0.1), line('b', 'cheap', 0.2), line('c', 'strong', 1), line('d', undefined, 5)].join('\n')));
+    expect(report.byTier?.map((t) => [t.key, t.entries, Math.round(t.costUsd * 100) / 100])).toEqual([['cheap', 2, 0.3], ['strong', 1, 1]]);
+    expect(formatStats(report)).toContain('BY REVIEW TIER');
+  });
+
+  it('has no tier table when no run carries a tier', () => {
+    const report = aggregateMetrics(parseMetrics(JSON.stringify({ evt: 'run_complete', taskId: 'a', costUsd: 1 })));
+    expect(report.byTier).toBeUndefined();
+    expect(formatStats(report)).not.toContain('BY REVIEW TIER');
+  });
+});

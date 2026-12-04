@@ -40,6 +40,8 @@ export interface MetricRecord {
   pick?: string;
   /** The user-given name of the stored hub credential that funded the stage (never the value). */
   credential?: string;
+  /** Review tier the run used (review-tier.ts); absent when tier selection was off. */
+  reviewTier?: string;
 }
 
 /** Aggregated totals for a group of metric records. */
@@ -83,6 +85,8 @@ export interface StatsReport {
   byStage: Array<{ key: string } & Bucket>;
   /** Keyed by the model actually served (see modelKey), so a model swap can be priced against its predecessor. */
   byModel: Array<{ key: string } & Bucket>;
+  /** Present only when runs carry a review tier: cost per tier, to weigh the tiers against post-merge fixes. */
+  byTier?: Array<{ key: string } & Bucket>;
   total: Bucket;
   /** Present only when decision_probe lines exist: predicted vs observed, per difficulty level. */
   probes?: ProbeBucket[];
@@ -149,6 +153,7 @@ export function parseMetrics(text: string): MetricRecord[] {
       ...(typeof parsed.provider === 'string' ? { provider: parsed.provider } : {}),
       ...(typeof parsed.pick === 'string' ? { pick: parsed.pick } : {}),
       ...(typeof parsed.credential === 'string' ? { credential: parsed.credential } : {}),
+      ...(typeof parsed.reviewTier === 'string' ? { reviewTier: parsed.reviewTier } : {}),
       costUsd: num(parsed.costUsd),
       ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
       inputTokens: num(parsed.inputTokens),
@@ -255,6 +260,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
   const byTask = new Map<string, Bucket>();
   const byStage = new Map<string, Bucket>();
   const byModel = new Map<string, Bucket>();
+  const byTier = new Map<string, Bucket>();
   const total = emptyBucket();
   const addTo = (map: Map<string, Bucket>, key: string, record: MetricRecord): void => {
     const bucket = map.get(key) ?? emptyBucket();
@@ -265,6 +271,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     addTo(byTask, record.taskId, record);
     addTo(byStage, record.stage ?? '(none)', record);
     addTo(byModel, modelKey(record), record);
+    if (record.reviewTier !== undefined) addTo(byTier, record.reviewTier, record);
     add(total, record);
   }
   const entries = (map: Map<string, Bucket>): Array<{ key: string } & Bucket> =>
@@ -273,6 +280,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     byTask: entries(byTask),
     byStage: entries(byStage),
     byModel: entries(byModel),
+    ...(byTier.size > 0 ? { byTier: entries(byTier) } : {}),
     total,
     ...(probes.length > 0 ? { probes: probeReport(records, probes) } : {}),
   };
@@ -324,8 +332,10 @@ export function formatStats(report: StatsReport): string {
     header('BY MODEL'),
     ...report.byModel.map((b) => row(b.key, b, withEst)),
   ]);
+  const tierTable =
+    report.byTier !== undefined ? alignTable([header('BY REVIEW TIER'), ...report.byTier.map((b) => row(b.key, b, withEst))]) : undefined;
   const totalLine = alignTable([row('TOTAL', report.total, withEst)]);
-  const sections = [taskTable, '', stageTable, '', modelTable, '', totalLine, ...(withEst ? [EST_NOTE] : [])];
+  const sections = [taskTable, '', stageTable, '', modelTable, '', ...(tierTable !== undefined ? [tierTable, ''] : []), totalLine, ...(withEst ? [EST_NOTE] : [])];
   if (report.probes !== undefined && report.probes.length > 0) {
     // Predicted vs observed clean-first-attempt rate per predicted difficulty: if the probe is any
     // good, "predicted" tracks "observed" and both fall as the level rises.
