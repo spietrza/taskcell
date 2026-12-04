@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
-import { demoCaptureUrl, gitHostScreens, sandboxCapture, screensForFiles, screensSection, SCREENS_BRANCH, type CapturedImage, type ScreensDeps } from './ui-screens.js';
+import { CAPTURE_USER, demoCaptureUrl, gitHostScreens, sandboxCapture, screensForFiles, screensSection, SCREENS_BRANCH, type CapturedImage, type ScreensDeps } from './ui-screens.js';
 
 const png = (side: 'before' | 'after', screen: string, width: number): CapturedImage => ({ side, screen, width, path: '/tmp/x.png' });
 
@@ -18,6 +18,8 @@ const deps = (over: Partial<ScreensDeps> = {}): ScreensDeps => ({
 describe('screensForFiles', () => {
   it('maps feature folders to screens', () => {
     expect(screensForFiles(['apps/desktop/src/features/fleet/Runs.tsx', 'apps/desktop/src/features/board/a.tsx', 'src/x.ts'])).toEqual([{ screen: 'board' }, { screen: 'runs' }]);
+    // features/task renders on the task screen (Inspector's TaskDraftScreen), not the board.
+    expect(screensForFiles(['apps/desktop/src/features/task/TaskDraft.tsx'])).toEqual([{ screen: 'task' }]);
   });
   it('falls back to Home for shared UI and none for non-UI', () => {
     expect(screensForFiles(['apps/desktop/src/ui/Button.tsx'])).toEqual([{ screen: 'home' }]);
@@ -58,9 +60,9 @@ describe('screensSection', () => {
 
 describe('sandboxCapture', () => {
   it('runs the dev server and Playwright inside the sandbox, only on demo URLs', async () => {
-    const execs: { command: string; input?: string; loginShell?: boolean }[] = [];
+    const execs: { command: string; input?: string; loginShell?: boolean; user?: string }[] = [];
     const sandbox = {
-      exec: async (command: string, o?: { input?: string; loginShell?: boolean }) => { execs.push({ command, ...(o?.input !== undefined ? { input: o.input } : {}), ...(o?.loginShell !== undefined ? { loginShell: o.loginShell } : {}) }); return { stdout: '', stderr: '', exitCode: 0 }; },
+      exec: async (command: string, o?: { input?: string; loginShell?: boolean; user?: string }) => { execs.push({ command, ...o }); return { stdout: '', stderr: '', exitCode: 0 }; },
       copyFileOut: async () => {},
     } as unknown as IsolatedSandboxProvider;
     const imgs = await sandboxCapture(sandbox)('/workspace', [{ screen: 'runs' }, { screen: 'home' }]);
@@ -77,7 +79,14 @@ describe('sandboxCapture', () => {
     expect(execs[0]!.input).toContain('the dev server never came up');
     // PR code runs without the secrets wrap (non-login shell) and with a scrubbed environment.
     expect(execs[0]!.loginShell).toBe(false);
-    expect(execs[0]!.command).toMatch(/^exec env -i PATH="\$PATH" HOME="\$HOME" sh -c /);
+    expect(execs[0]!.command).toMatch(/^exec env -i PATH="\$PATH" HOME=\/tmp\/taskcell-capture\/home sh -c /);
+    // ...as a user other than the run user, so the secrets file is unreadable; and it refuses to run if not.
+    expect(execs[0]!.user).toBe(CAPTURE_USER);
+    expect(CAPTURE_USER).toBe('65534:65534');
+    expect(execs[0]!.command).toContain('if [ -r /run/vanguard/secrets.env ] || [ -r /proc/1/environ ]; then');
+    // Vite keeps its cache outside the run user's tree, and loads the config without a temp file in it.
+    expect(execs[0]!.command).toContain('configLoader: "runner"');
+    expect(execs[0]!.command).toContain('/tmp/taskcell-capture/vite-cache');
     // Drives the browser the sandbox image installs.
     expect(execs[0]!.input).toContain("executablePath: '/usr/bin/chromium'");
     expect(await readFile(new URL('../../docker/Dockerfile', import.meta.url), 'utf8')).toMatch(/apt-get install[^\n]* chromium /);

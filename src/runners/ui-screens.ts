@@ -18,7 +18,7 @@ const UI_PATH_RE = /^(apps\/desktop\/src\/|landing\/hub\/|apps\/mobile\/)/;
 /** Feature folder under `apps/desktop/src/features/` -> the screen that renders it. */
 const FEATURE_SCREEN: Record<string, string> = {
   home: 'home', 'needs-you': 'home', onboarding: 'home', dashboard: 'home',
-  board: 'board', task: 'board', line: 'board', inspector: 'board', skills: 'board',
+  board: 'board', task: 'task', line: 'board', inspector: 'board', skills: 'board',
   fleet: 'runs', audit: 'runs',
   settings: 'settings', lessons: 'settings', workflow: 'settings',
 };
@@ -111,14 +111,28 @@ export async function screensSection(files: readonly string[], deps: ScreensDeps
 
 // --- default wiring -----------------------------------------------------------------------------
 // The agent's tree (vite config, plugins, app code, scripts) is untrusted: it is never run on the host.
-// The dev server and Playwright run inside the run's sandbox (no token, no host env); only the PNGs
-// come back out. The base is checked out on the host as plain files (git does not execute them) and
-// copied in.
+// The dev server and Playwright run inside the run's sandbox (no token, no host env), as a user other
+// than the run user, so they cannot read the sandbox's secrets file; only the PNGs come back out. The
+// base is checked out on the host as plain files (git does not execute them) and copied in.
 
 export const SANDBOX_WORKDIR = '/workspace';
 const SANDBOX_BASE = '/tmp/taskcell-base';
-const SANDBOX_SHOTS = '/tmp/taskcell-shots';
+/** Everything the capture writes (it cannot write the run user's tree): shots, HOME, Vite's cache, the log. */
+const SANDBOX_CAPTURE = '/tmp/taskcell-capture';
+const SANDBOX_SHOTS = `${SANDBOX_CAPTURE}/shots`;
+const CAPTURE_HOME = `${SANDBOX_CAPTURE}/home`;
+const VITE_LOG = `${SANDBOX_CAPTURE}/vite.log`;
+const VITE_PID = `${SANDBOX_CAPTURE}/vite.pid`;
 const DEV_PORT = 1420;
+/** `nobody`: not the run user, so the 0600 secrets file and the run user's /proc/<pid>/environ are unreadable. */
+export const CAPTURE_USER = '65534:65534';
+/** The tmpfs secrets file (src/sandbox/docker.ts). */
+const SECRETS_FILE = '/run/vanguard/secrets.env';
+
+/** The dev server via Vite's API: its cache in SANDBOX_CAPTURE, and a config loader that writes no temp file into the tree. */
+const SERVE_SCRIPT = `import { createServer } from "vite";
+const server = await createServer({ cacheDir: process.argv[1], configLoader: "runner", clearScreen: false, server: { host: "127.0.0.1", port: ${DEV_PORT}, strictPort: true } });
+await server.listen();`;
 
 /** Run in the sandbox (node ESM on stdin): wait for the dev server, then screenshot each URL at each size. */
 const CAPTURE_SCRIPT = `
@@ -157,19 +171,22 @@ export function sandboxCapture(sandbox: IsolatedSandboxProvider): ScreensDeps['c
     const sizes = SCREEN_VIEWPORTS.map((v) => `${v.width}x${v.height}`);
     const desktop = `${dir}/apps/desktop`;
     const script = [
-      `rm -rf ${SANDBOX_SHOTS} && mkdir -p ${SANDBOX_SHOTS}`,
-      `cd ${q(desktop)}`,
-      `(pnpm exec vite --host 127.0.0.1 --port ${DEV_PORT} --strictPort >/tmp/vite.log 2>&1 & echo $! >/tmp/vite.pid)`,
+      // Fail closed if the capture user can still read a secret (the file, or a run-user process's env).
+      `if [ -r ${SECRETS_FILE} ] || [ -r /proc/1/environ ]; then echo 'refusing to capture: the capture user can read the sandbox secrets' >&2; exit 1; fi`,
+      `rm -rf ${SANDBOX_CAPTURE} && mkdir -p ${SANDBOX_SHOTS} ${CAPTURE_HOME} || exit 1`,
+      `cd ${q(desktop)} || exit 1`,
+      `(node --input-type=module -e ${q(SERVE_SCRIPT)} ${SANDBOX_CAPTURE}/vite-cache >${VITE_LOG} 2>&1 & echo $! >${VITE_PID})`,
       `node --input-type=module - ${SANDBOX_SHOTS} ${q(JSON.stringify(urls))} ${q(JSON.stringify(sizes))}`,
       'rc=$?',
-      'kill "$(cat /tmp/vite.pid)" 2>/dev/null',
-      '[ $rc -eq 0 ] || tail -n 5 /tmp/vite.log >&2',
+      `kill "$(cat ${VITE_PID})" 2>/dev/null`,
+      `[ $rc -eq 0 ] || tail -n 5 ${VITE_LOG} >&2`,
       'exit $rc',
     ].join('\n');
-    // PR-controlled code (vite config, plugins, app) runs here: a non-login shell skips the secrets
-    // wrap and agent-owned profiles, and `env -i` drops every other variable the container carries.
-    const clean = `exec env -i PATH="$PATH" HOME="$HOME" sh -c ${q(script)}`;
-    const res = await sandbox.exec(clean, { input: CAPTURE_SCRIPT, timeoutMs: 240_000, loginShell: false });
+    // PR-controlled code (vite config, plugins, app) runs here: as CAPTURE_USER, which cannot read the
+    // secrets file; a non-login shell skips the secrets wrap and agent-owned profiles, and `env -i`
+    // drops every other variable the container carries.
+    const clean = `exec env -i PATH="$PATH" HOME=${CAPTURE_HOME} sh -c ${q(script)}`;
+    const res = await sandbox.exec(clean, { input: CAPTURE_SCRIPT, timeoutMs: 240_000, loginShell: false, user: CAPTURE_USER });
     if (res.exitCode !== 0) throw new Error(res.stderr.trim().split('\n').slice(-1)[0] || `capture exited ${res.exitCode}`);
     const out = await mkdtemp(join(tmpdir(), 'taskcell-shots-'));
     await sandbox.copyFileOut(SANDBOX_SHOTS, out);

@@ -13,11 +13,14 @@ import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import { recordCooldown, entryKey, cooldownUntil } from '../core/model-pool.js';
 import type { StagePick } from './model-pool-routing.js';
 import { decisionDiffScorer } from '../evals/decision-judge.js';
-import { SPEC_TAG } from '../tasks/triage.js';
+import { hasSpecTag } from '../tasks/triage.js';
 import { runBudgetedStages, sandboxComplete, reviewFinalDiff, STAGE } from '../pipeline/pipeline.js';
 import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review-publish.js';
+import { generateGuidedReview } from './guided-review.js';
 import { stripReviewMarkers } from './review-prompt.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
+import { proxyCredential } from '../sandbox/llm-proxy.js';
+import type { ProxyCredential } from '../sandbox/llm-proxy.js';
 import type { RunSkills } from '../core/run-store.js';
 import type { SecretBlock } from '../core/secret-scan.js';
 import { redactForPublish } from '../core/secret-scan.js';
@@ -28,9 +31,11 @@ import { loadLessonsForTask } from '../core/lessons.js';
 import { loadRetrospectiveMemory, refreshRetrospectiveMemory } from '../core/retrospective-memory.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback, proofBlock, redactVerificationOutput, verifySkippedBlock, baseRedBlock } from '../pipeline/verify.js';
 import { verifyInstruction, gateResultBlock } from '../pipeline/verify-prompt.js';
+import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
+import { prNotesSection } from './pr-notes.js';
 import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
 import { roundUsd } from '../core/usd.js';
 import { SANDBOX_WORKDIR, gitHostScreens, sandboxBaseCheckout, sandboxCapture, screensSection } from './ui-screens.js';
@@ -260,7 +265,10 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     if (labelModel !== undefined) {
       console.log(`taskcell: ${task.id} pins the implementer model to ${labelModel} via label (overrides --provider-model)`);
     }
-    const plannedPipeline = planIssuePipeline(plan, agents);
+    // The host decides "is there a spec?": a trusted comment carrying the tag. Without one the
+    // assembler leaves the conformance stage out (the agent session would only write "skipped").
+    const hasSpec = hasSpecTag(specText);
+    const pipeline = planIssuePipeline(plan, agents, hasSpec);
     const probe = await probePromise;
     if (probe !== undefined && deps.signal?.aborted !== true) {
       await persistDecisionProbe(deps.repoPath, runTaskId, probe).catch(() => undefined);
@@ -273,17 +281,13 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // a reviewer-less one (flow-b: adversary+repairer) it would run, cost money, and publish nothing.
     // Fail at assembly rather than surface nothing the user explicitly asked for. Giving conformance
     // its own standalone comment would need its own body format + dedupe marker; this error is that TODO.
-    const hasConformance = plannedPipeline.some((s) => s.name === STAGE.CONFORMANCE);
-    if (hasConformance && !plannedPipeline.some((s) => s.name === STAGE.REVIEWER)) {
+    const conformanceWanted = deps.conformance === true || plan.flowPools.stages.some((s) => s.name === STAGE.CONFORMANCE);
+    if (conformanceWanted && !pipeline.some((s) => s.name === STAGE.REVIEWER)) {
       throw new Error(
         `--conformance needs a flow with a reviewer stage (its verdict rides on the review comment); flow "${flow ?? 'default'}" has none`,
       );
     }
-    // The host decides "is there a spec?": a trusted comment carrying the tag. Without one the agent
-    // session would only write "skipped", so drop the stage and say so here instead.
-    const conformanceSkipped = hasConformance && !specText.includes(`<${SPEC_TAG}`);
-    const pipeline = conformanceSkipped ? plannedPipeline.filter((s) => s.name !== STAGE.CONFORMANCE) : plannedPipeline;
-    if (conformanceSkipped) {
+    if (conformanceWanted && !hasSpec) {
       notes.push('conformance skipped: no spec');
       console.log(`taskcell: ${task.id} conformance skipped: no spec`);
     }
@@ -297,8 +301,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.credentialName !== undefined ? { credentialName: deps.credentialName } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = (): typeof runMeta & { lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick> } => ({
+    const stageMeta = async (): Promise<typeof runMeta & { lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
       ...runMeta,
+      ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       lessonIds: [...lessonIds],
       skills: skillsRecord,
       maxRepairIterations: deps.maxRepairIterations ?? MAX_REPAIR_ITERATIONS,
@@ -344,7 +349,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       const recorded = outcomes.some((outcome) => outcome.name === activeStage && !outcome.result.completed)
         ? outcomes
         : [...outcomes, stopped];
-      await writer.writeStages(recorded.length > 0 ? recorded : [stopped], stageMeta());
+      await writer.writeStages(recorded.length > 0 ? recorded : [stopped], await stageMeta());
     };
     onEvent({
       type: 'run-start',
@@ -373,7 +378,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       notes.push(`baseline: taken from ${forgeGreen}`);
     } else if (baselineCmd !== undefined) {
       const verifyCmd = baselineCmd;
-      const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues());
+      const baselineVerify = await resolveBaselineVerify(deps.repoPath, ctx.startRef, ctx.sandbox, verifyCmd, deps.signal, credentials.secretValues(), await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
       if (!baselineVerify.passed) {
         console.log(
           `taskcell: ${task.id} base branch is red — \`${verifyCmd}\` already fails on ${ctx.baseBranch}@${ctx.startRef.slice(0, 7)} (exit ${baselineVerify.exitCode}); stopping before implementing instead of starting a repair loop.`,
@@ -437,7 +442,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       gateDiff = manifest !== undefined ? await ctx.wm.diff(ctx.worktreePath) : '';
       conformance = checkConformance(manifest, gateDiff);
       gatedTree = await ctx.wm.outgoingDiff(ctx.worktreePath);
-      verification = verifyCmd !== undefined ? await runVerification(ctx.sandbox, verifyCmd) : undefined;
+      verification = verifyCmd !== undefined ? await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch)) : undefined;
       variables.VERIFY_INSTRUCTION = verifyInstruction(verifyCmd);
       variables.GATE_RESULT = gateResultBlock(verification === undefined ? undefined : redactVerificationOutput(verification, credentials.secretValues()), true);
       // Completion is part of the gate (dogfood #352): an implementer that hit its turn cap or timeout
@@ -499,6 +504,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // The run budget (app.json `budgetUsd`) was spent before the reviewer: the reviewer is skipped
     // and the PR opens as a draft that says so.
     let budgetSpentBeforeReview = false;
+    // The run budget was spent before the blocking review findings could be repaired: the gate itself was green.
+    let reviewRepairSkippedForBudget = false;
+    // Frozen (run budget or a stage cap) before the reviewer ran: no review verdict, so the PR is a draft.
+    let frozenBeforeReview = false;
+    const runBudgetSpent = (): boolean => deps.maxCostUsd !== undefined && spentUsd(outcomes) >= deps.maxCostUsd;
     let gateIterations = 0;
     // A secret in the tree the reviewer would see is a hard stop, never repair feedback: the implementer
     // is not resumed, the reviewer never runs and the run ends as secret-blocked (endSecretBlocked).
@@ -509,7 +519,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     };
     const endSecretBlocked = async (block: SecretBlock): Promise<RunIssueResult> => {
       // The blocked diff holds the secret the scan caught: keep it (and the bundle) off disk.
-      await writer.writeStages(outcomes, { ...stageMeta(), omitDiff: true });
+      await writer.writeStages(outcomes, { ...await stageMeta(), omitDiff: true });
       await stepSummary('secret-blocked');
       // White-label runs keep the automation invisible in the client repo: no secret-blocked label,
       // no branded comment. The operator still gets the masked findings on stderr + run record.
@@ -549,11 +559,19 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         },
       });
       outcomes = staged.outcomes;
-      if (staged.status === 'frozen' && !outcomes.some((o) => o.name === STAGE.REVIEWER)) {
-        // The budget ran out before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
+      const reviewerRan = outcomes.some((o) => o.name === STAGE.REVIEWER);
+      if (staged.status === 'frozen' && !reviewerRan) {
+        // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
+        reviewerSkipped = true;
+        frozenBeforeReview = true;
+      }
+      // Only the run budget counts, and only when the flow has a reviewer; a red gate that left the reviewer
+      // unrun with the budget spent says so too. A stage-cap freeze (onStageBudgetExceeded: 'freeze') is not
+      // the run budget, however much was spent.
+      const frozenByStageCap = staged.status === 'frozen' && staged.byRunBudget !== true;
+      if (reviewerSkipped && !frozenByStageCap && reviewerStage !== undefined && !reviewerRan && runBudgetSpent()) {
         console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
         budgetSpentBeforeReview = true;
-        reviewerSkipped = true;
       }
       if (preReviewSecretBlock !== undefined) return await endSecretBlocked(preReviewSecretBlock);
       if (!gatedBeforeReview) {
@@ -585,7 +603,13 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
           },
           maxIterations: 1,
         });
-        gatePassed = reviewRepair.passed;
+        // No repair started because the budget is spent: the gate never ran again and was green, so it stays green.
+        if (!reviewRepair.passed && reviewRepair.iterations === 0 && runBudgetSpent()) {
+          console.log(`taskcell: run budget of $${deps.maxCostUsd} spent — blocking review findings left unrepaired for ${task.id}`);
+          reviewRepairSkippedForBudget = true;
+        } else {
+          gatePassed = reviewRepair.passed;
+        }
         repairsAfterReview += reviewRepair.iterations;
       }
     } finally {
@@ -659,12 +683,14 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // so there is genuinely no human-authored body text to check prBody items against.
     const delivered: ConformanceResult = checkConformance(manifest, gateDiff, '');
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
-    const partial = !gatePassed || untrustedManifestDropped || !delivered.pass;
+    // Skipped review repair: the blocking findings ship unrepaired, so the delivery is partial (no Closes).
+    const partial = !gatePassed || reviewRepairSkippedForBudget || untrustedManifestDropped || !delivered.pass;
     const baseBody = reviewRequestBody(task.id, {
       closeIssueOnMerge: !!tracker.closeIssueOnMerge,
       ...(untrustedManifestDropped ? { untrustedManifest: true } : {}),
       ...(manifest !== undefined ? { conformance: delivered, manifest } : {}),
       ...(verificationFailed ? { verificationFailed: true } : {}),
+      ...(reviewRepairSkippedForBudget ? { reviewFindingsOpen: true } : {}),
       ...(!implementerDone ? { implementerIncomplete: true } : {}),
       ...(whiteLabel ? { hideAttribution: true } : {}),
     });
@@ -685,7 +711,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       .join('\n') || undefined;
     const budgetBlock = budgetSpentBeforeReview
       ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the review: the reviewer did not run, so this draft has no review verdict.`
-      : undefined;
+      : reviewRepairSkippedForBudget
+        ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the blocking review findings could be repaired: the gate passed, but the findings are still open.`
+        : undefined;
+    const prNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+    if (prNotes?.withheld) console.error(`taskcell: <pr_notes> for ${task.id} withheld from the PR body — it matched the secret scan`);
     const delivery = await deliverChange(ctx, {
       taskId: task.id,
       // Default and white-label share the same type/scope logic as the PR title (conventionalPrTitle):
@@ -712,12 +742,13 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         bugLabel,
         ...(scope !== undefined ? { scope } : {}),
         // Ready for review only after verification, every configured proof and the review verdict
-        // landed: an unavailable re-review, or a budget spent before the review, ships as a draft too.
-        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview,
+        // landed: an unavailable re-review, or a budget spent (or a stage cap hit) before the review, ships as a draft too.
+        guidedReview: (diff) => generateGuidedReview(sandboxComplete(ctx, agents.agent, deps.signal), diff),
+        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview || frozenBeforeReview || reviewRepairSkippedForBudget,
         body: ({ commitLeaks, facts: { configBlock }, screensBlock }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel
-            ? [baseBody, configBlock, prBodyGapBlock, authFallbackBlock, budgetBlock, screensBlock].filter(Boolean).join('\n\n')
+            ? [baseBody, configBlock, prBodyGapBlock, authFallbackBlock, budgetBlock, prNotes?.block, screensBlock].filter(Boolean).join('\n\n')
             : [
               configBlock,
               baseBody,
@@ -725,6 +756,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
               prBodyGapBlock,
               authFallbackBlock,
               budgetBlock,
+              prNotes?.block,
               screensBlock,
               verification !== undefined ? proofBlock(verification) : verifySkippedBlock(),
               visualProof !== undefined ? visualProofBlock(visualProof) : undefined,
@@ -735,7 +767,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     });
     if (delivery.kind === 'secret-blocked') return await endSecretBlocked(delivery.block);
     if (delivery.kind === 'no-changes') {
-      await writer.writeStages(outcomes, { ...stageMeta(), noChanges: true });
+      await writer.writeStages(outcomes, { ...await stageMeta(), noChanges: true });
       await stepSummary('no-changes');
       onEvent({ type: 'run-end' });
       return { task, ...(!implementerDone ? { implementerIncomplete: true } : {}) };
@@ -745,7 +777,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ? delivery.facts.configPaths
       : [];
     if (delivery.kind === 'delivered-local') {
-      await writer.writeStages(outcomes, { ...stageMeta(), ...(configPaths.length > 0 ? { configPaths } : {}) });
+      await writer.writeStages(outcomes, { ...await stageMeta(), ...(configPaths.length > 0 ? { configPaths } : {}) });
       await stepSummary(verificationFailed ? 'verify-failed' : 'completed');
       onEvent({ type: 'run-end' });
       return { task, branch: delivery.branch, ...(verificationFailed ? { verificationFailed: true } : {}), ...(!implementerDone ? { implementerIncomplete: true } : {}) };
@@ -772,7 +804,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         ...(deps.reviewGate === true ? { gate: true } : {}),
       });
     }
-    await writer.writeStages(outcomes, { ...stageMeta(), prUrl: pr.prUrl, ...(configPaths.length > 0 ? { configPaths } : {}) });
+    await writer.writeStages(outcomes, { ...await stageMeta(), prUrl: pr.prUrl, ...(configPaths.length > 0 ? { configPaths } : {}) });
     await stepSummary(verificationFailed ? 'verify-failed' : 'completed', { prUrl: pr.prUrl });
     if (verification !== undefined && !verification.passed) await host.addFailureLabel(pr.prUrl, 'verify');
     if (visualProofFailed) await host.addFailureLabel(pr.prUrl, 'visual-proof');
