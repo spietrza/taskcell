@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { lessonsCommand } from './lessons.js';
 import * as store from '../core/lessons.js';
+import * as metrics from '../core/metrics-branch.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { GlabRunner } from '../tasks/gitlab.js';
 import { LESSON_MARKER } from '../runners/pr-lesson.js';
@@ -88,5 +89,23 @@ describe('lessons record for GitHub with TASKCELL_APP_SLUG', () => {
     const { gh, prompt } = await run({ login: 'tc', type: 'User' });
     expect(gh).toHaveBeenCalledWith(expect.arrayContaining(['pr', 'comment', '9']));
     expect(prompt).not.toContain('APP-TEXT');
+  });
+});
+
+describe('lessons dismiss', () => {
+  const dismissCmd = (id: string) => ({ kind: 'lessons', action: 'dismiss', repoPath: '/r', id }) as const;
+  const record = (id: string, rule: string, prNumber: number, timestamp: string): string =>
+    JSON.stringify({ kind: 'lesson', id, rule, why: 'w', evidence: 'https://github.com/o/r/pull/1', paths: [], repo: 'o/r', prNumber, timestamp });
+
+  it('accepts every id of a merged lesson and rejects an unknown one', async () => {
+    const text = [record('old', 'Pin the action versions', 1, '2026-01-01T00:00:00Z'), record('new', 'PIN action-versions!', 2, '2026-02-01T00:00:00Z')].join('\n');
+    vi.spyOn(metrics, 'readBranchFile').mockResolvedValue(text);
+    const append = vi.spyOn(store, 'appendLessonRecords').mockResolvedValue({ branch: 'm', pushed: 1 });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    for (const id of ['old', 'new']) {
+      await lessonsCommand(dismissCmd(id));
+      expect(append).toHaveBeenLastCalledWith('/r', [expect.objectContaining({ kind: 'dismiss', id })], {});
+    }
+    await expect(lessonsCommand(dismissCmd('zzz'))).rejects.toThrow('No live lesson');
   });
 });
