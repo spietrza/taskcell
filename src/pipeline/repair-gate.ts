@@ -3,7 +3,7 @@ import { mergeAttempts } from '../core/run-metric.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { AgentError, isProviderLimitError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
-import { enforceUsageCap } from '../core/usage-cap.js';
+import { assertUnderUsageCap, stageInput } from './stage-attempt.js';
 import { roundUsd } from '../core/usd.js';
 import { DEFAULT_RUN_MAX_COST_USD, STAGE } from './pipeline.js';
 import type { RunContext } from '../core/taskcell.js';
@@ -116,18 +116,21 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
     let repaired: RunResult;
     try {
       // Each repair is a new agent run: not started when the provider is at the usage cap.
-      enforceUsageCap(opts.agent.name, ctx.log);
-      repaired = await run(ctx, {
-        // Gate output is author-controlled text (test output, spec); see literalPrompt.
-        ...literalPrompt(`${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`),
-        agent: opts.agent,
-        resumeSessionId,
-        ...(model !== undefined ? { model } : {}),
-        ...(maxTurns !== undefined ? { maxTurns } : {}),
-        ...(budgetUsd !== undefined ? { maxBudgetUsd: budgetUsd } : {}),
-        // Honor cancel here too, else an aborted run keeps burning repair iterations.
-        ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-      });
+      assertUnderUsageCap(ctx, opts.agent);
+      // Gate output is author-controlled text (test output, spec); see literalPrompt.
+      const prompt = literalPrompt(`${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`);
+      repaired = await run(ctx, stageInput(
+        { name: STAGE.IMPLEMENTER, promptTemplate: prompt.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
+        opts.agent,
+        {
+          variables: prompt.variables,
+          resumeSessionId,
+          model,
+          ...(budgetUsd !== undefined ? { maxBudgetUsd: budgetUsd } : {}),
+          // Honor cancel here too, else an aborted run keeps burning repair iterations.
+          ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+        },
+      ));
     } catch (error) {
       // Always rethrow so the caller sees what actually ended the run; if it was a provider
       // limit (not a gate failure), log that context first.
