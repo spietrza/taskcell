@@ -504,6 +504,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     let budgetSpentBeforeReview = false;
     // The run budget was spent before the blocking review findings could be repaired: the gate itself was green.
     let reviewRepairSkippedForBudget = false;
+    // Frozen (run budget or a stage cap) before the reviewer ran: no review verdict, so the PR is a draft.
+    let frozenBeforeReview = false;
     const runBudgetSpent = (): boolean => deps.maxCostUsd !== undefined && spentUsd(outcomes) >= deps.maxCostUsd;
     let gateIterations = 0;
     // A secret in the tree the reviewer would see is a hard stop, never repair feedback: the implementer
@@ -558,6 +560,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       if (staged.status === 'frozen' && !outcomes.some((o) => o.name === STAGE.REVIEWER)) {
         // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
         reviewerSkipped = true;
+        frozenBeforeReview = true;
       }
       // Only the run budget counts (not a stage cap), and only when the flow has a reviewer; a red gate that
       // left the reviewer unrun with the budget spent says so too.
@@ -727,9 +730,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         bugLabel,
         ...(scope !== undefined ? { scope } : {}),
         // Ready for review only after verification, every configured proof and the review verdict
-        // landed: an unavailable re-review, or a budget spent before the review, ships as a draft too.
+        // landed: an unavailable re-review, or a budget spent (or a stage cap hit) before the review, ships as a draft too.
         guidedReview: (diff) => generateGuidedReview(sandboxComplete(ctx, agents.agent, deps.signal), diff),
-        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview || reviewRepairSkippedForBudget,
+        draft: partial || verifyCmd === undefined || visualProofFailed || reviewUnavailable || budgetSpentBeforeReview || frozenBeforeReview || reviewRepairSkippedForBudget,
         body: ({ commitLeaks, facts: { configBlock } }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
           return whiteLabel

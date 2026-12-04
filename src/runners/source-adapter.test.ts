@@ -348,7 +348,9 @@ describe('runSourcedIssue', () => {
     implementer.result.costUsd = cost;
     runStages.mockResolvedValueOnce({ status: 'frozen', reason: 'budget_exceeded', outcomes: [implementer] });
     await runSourcedIssue('group/project#1', { repoPath: '/repo', maxCostUsd: 1 }, fakeAdapter([], stages));
-    const pr = publishForReview.mock.calls[0]?.[1] as { body: string };
+    const pr = publishForReview.mock.calls[0]?.[1] as { draft: boolean; body: string };
+    // Frozen before any review verdict: never a ready PR.
+    expect(pr.draft).toBe(true);
     expect(pr.body).not.toContain('reviewer did not run');
   });
 
