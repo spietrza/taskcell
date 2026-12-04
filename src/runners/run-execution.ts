@@ -8,7 +8,7 @@ import { hasLabel } from '../core/labels.js';
 import { coolPoolEntries } from './agent-session.js';
 import type { AgentSession } from './agent-session.js';
 import { probeTaskDifficulty, decisionProbeConfig } from '../core/decision-probe.js';
-import { reviewTierConfig, selectReviewTier } from '../core/review-tier.js';
+import { applyReviewTier, reviewTierConfig, selectReviewTier } from '../core/review-tier.js';
 import { TaskcellError, ProviderLimitError } from '../core/errors.js';
 import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import { recordCooldown, entryKey, cooldownUntil } from '../core/model-pool.js';
@@ -276,11 +276,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const tierConfig = reviewTierConfig(credentials.env);
     const tierChoice = tierConfig !== undefined ? selectReviewTier(probe) : undefined;
     const tier = tierChoice?.tier;
-    const tierDeps = {
-      ...deps,
-      ...(tier === 'cheap' ? { conformance: false, ...(tierConfig?.cheapModel !== undefined ? { reviewModel: tierConfig.cheapModel } : {}) } : {}),
-      ...(tier === 'strong' ? { conformance: true, ...(tierConfig?.strongModel !== undefined ? { reviewModel: tierConfig.strongModel } : {}) } : {}),
-    };
+    const flowHasConformance = plan.flowPools.stages.some((s) => s.name === STAGE.CONFORMANCE);
+    const tierDeps = applyReviewTier(deps, tier, tierConfig, {
+      hasReviewer: plan.flowPools.stages.some((s) => s.name === STAGE.REVIEWER),
+      hasConformance: flowHasConformance,
+    });
     const tiered = planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec);
     const pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
     if (tierChoice !== undefined) {
@@ -299,7 +299,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // a reviewer-less one (flow-b: adversary+repairer) it would run, cost money, and publish nothing.
     // Fail at assembly rather than surface nothing the user explicitly asked for. Giving conformance
     // its own standalone comment would need its own body format + dedupe marker; this error is that TODO.
-    const conformanceWanted = tier !== 'cheap' && (tierDeps.conformance === true || plan.flowPools.stages.some((s) => s.name === STAGE.CONFORMANCE));
+    const conformanceWanted = tier !== 'cheap' && (tierDeps.conformance === true || flowHasConformance);
     if (conformanceWanted && !pipeline.some((s) => s.name === STAGE.REVIEWER)) {
       throw new Error(
         `--conformance needs a flow with a reviewer stage (its verdict rides on the review comment); flow "${flow ?? 'default'}" has none`,

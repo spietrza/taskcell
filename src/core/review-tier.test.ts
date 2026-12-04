@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reviewTierConfig, selectReviewTier } from './review-tier.js';
+import { applyReviewTier, reviewTierConfig, selectReviewTier } from './review-tier.js';
 import type { DecisionProbeResult } from './decision-probe.js';
 
 const probe = (difficulty: number, difficultyConfidence = 0.9): DecisionProbeResult => ({
@@ -43,5 +43,32 @@ describe('reviewTierConfig', () => {
   it('reads the tier models when enabled', () => {
     expect(reviewTierConfig({ TASKCELL_REVIEW_TIERS: '1', TASKCELL_REVIEW_MODEL_CHEAP: 'haiku', TASKCELL_REVIEW_MODEL_STRONG: 'opus' })).toEqual({ cheapModel: 'haiku', strongModel: 'opus' });
     expect(reviewTierConfig({ TASKCELL_REVIEW_TIERS: '1' })).toEqual({});
+  });
+});
+
+describe('applyReviewTier', () => {
+  const withReviewer = { hasReviewer: true, hasConformance: false };
+  const config = { cheapModel: 'haiku', strongModel: 'opus' };
+
+  it('leaves the default tier and tiers-off runs as configured', () => {
+    const deps = { conformance: true, reviewModel: 'sonnet' };
+    expect(applyReviewTier(deps, 'default', config, withReviewer)).toBe(deps);
+    expect(applyReviewTier(deps, undefined, undefined, withReviewer)).toBe(deps);
+  });
+
+  it('cheap drops conformance and uses the cheap review model', () => {
+    expect(applyReviewTier({ conformance: true }, 'cheap', config, withReviewer)).toEqual({ conformance: false, reviewModel: 'haiku' });
+  });
+
+  it('strong adds conformance and the strong review model on a flow with a reviewer', () => {
+    expect(applyReviewTier({}, 'strong', config, withReviewer)).toEqual({ conformance: true, reviewModel: 'opus' });
+  });
+
+  it('strong never adds conformance to a reviewer-less flow (it would fail the run)', () => {
+    expect(applyReviewTier({}, 'strong', config, { hasReviewer: false, hasConformance: false })).toEqual({ reviewModel: 'opus' });
+  });
+
+  it('strong does not add a second conformance stage to a flow that carries one', () => {
+    expect(applyReviewTier({}, 'strong', {}, { hasReviewer: true, hasConformance: true })).toEqual({});
   });
 });

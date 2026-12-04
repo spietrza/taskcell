@@ -43,3 +43,20 @@ export function selectReviewTier(probe: DecisionProbeResult | undefined): Review
   if (level === 2) return { tier: 'default', reason: `difficulty ${label}` };
   return { tier: 'strong', reason: `difficulty ${label}` };
 }
+
+/**
+ * The pipeline options a tier runs with. `strong` adds the conformance pass only where it can publish
+ * (a flow with a reviewer stage) and is not already there (a flow that carries its own), so a tier never
+ * fails a run or doubles the pass; `cheap` turns it off. Each tier's model (if set) replaces the reviewer's.
+ */
+export function applyReviewTier<D extends { conformance?: boolean; reviewModel?: string }>(
+  deps: D,
+  tier: ReviewTier | undefined,
+  config: ReviewTierConfig | undefined,
+  flow: { hasReviewer: boolean; hasConformance: boolean },
+): D {
+  if (tier === 'cheap') return { ...deps, conformance: false, ...(config?.cheapModel !== undefined ? { reviewModel: config.cheapModel } : {}) };
+  if (tier !== 'strong') return deps;
+  const addConformance = flow.hasReviewer && !flow.hasConformance;
+  return { ...deps, ...(addConformance ? { conformance: true } : {}), ...(config?.strongModel !== undefined ? { reviewModel: config.strongModel } : {}) };
+}
