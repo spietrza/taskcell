@@ -65,6 +65,33 @@ export async function recordPayout(env, key, session, waitMs = 2000) {
   }
 }
 
+/** Puts a paid pass on the subscriber's Stripe balance, so it comes off their next invoice, and marks both orders used.
+ *  A failure throws: the webhook answers 500, Stripe redelivers, and the idempotency keys keep each transaction single. */
+async function creditPass(env, key, pass, sub, currency) {
+  const moving = pass.pass_credited === 1;
+  let amount = pass.amount_total;
+  if (moving) {
+    // Credited before deployment to the pass's own customer: move what is left of it to the subscriber. The subscriber
+    // is credited first, so a redelivery after a failed move still reads the credit on the pass's customer.
+    const { balance = 0 } = pass.customer && pass.customer !== sub.customer ? await stripe(key, `customers/${pass.customer}`) : {};
+    amount = Math.min(amount, Math.max(0, -balance));
+  }
+  if (amount > 0) {
+    await stripe(key, `customers/${sub.customer}/balance_transactions`, {
+      form: { amount: String(-amount), currency, description: 'Taskcell 7-day pass credited to the subscription' },
+      idempotencyKey: `pass-credit-${pass.session_id}`,
+    });
+    if (moving) {
+      await stripe(key, `customers/${pass.customer}/balance_transactions`, {
+        form: { amount: String(amount), currency, description: 'Taskcell 7-day pass credit moved to the subscription' },
+        idempotencyKey: `pass-move-${pass.session_id}`,
+      });
+    }
+  }
+  // Both rows are marked: the pass is used up, and a redelivered subscription event does not take a second pass.
+  await env.ORDERS.prepare('UPDATE orders SET pass_credited = 2 WHERE session_id IN (?, ?)').bind(pass.session_id, sub.session_id).run();
+}
+
 export async function handleStripeWebhook(request, env, ctx) {
   if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
   const body = await request.text();
@@ -91,24 +118,27 @@ export async function handleStripeWebhook(request, env, ctx) {
     'INSERT OR IGNORE INTO orders (session_id, event_id, livemode, customer, email, price, subscription, amount_total, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).bind(session.id, event.id, live ? 1 : 0, session.customer ?? null, session.customer_details?.email ?? null, price, session.subscription ?? null, session.amount_total ?? null, session.currency ?? null).run();
 
-  // A paid pass is credited to the subscription later bought with the same email, in the same currency, within 30 days.
+  // A paid pass is credited to the subscription bought with the same email, in the same currency, within 30 days.
   // Matching here, instead of the pass link selecting the pass's customer, keeps that link from opening the customer.
+  // Either event may arrive first, so each looks for the other. pass_credited: 0 open, 1 credited to the pass's own
+  // customer (before passes were matched by email), 2 used up by a subscription.
   const email = session.customer_details?.email;
   const order = await env.ORDERS.prepare('SELECT pass_credited FROM orders WHERE session_id = ?').bind(session.id).first();
-  if (session.subscription && session.customer && email && !order.pass_credited) {
-    const pass = await env.ORDERS.prepare(
-      "SELECT session_id, amount_total FROM orders WHERE price = 'solo_pass' AND livemode = ? AND lower(email) = lower(?) AND currency = ? AND pass_credited = 0 AND amount_total > 0 AND created_at >= datetime('now', '-30 days') ORDER BY created_at LIMIT 1",
+  const open = email && !order.pass_credited;
+  let pass = null;
+  let sub = null;
+  if (open && session.subscription && session.customer) {
+    sub = { session_id: session.id, customer: session.customer };
+    pass = await env.ORDERS.prepare(
+      "SELECT session_id, customer, amount_total, pass_credited FROM orders WHERE price = 'solo_pass' AND livemode = ? AND lower(email) = lower(?) AND currency = ? AND pass_credited IN (0, 1) AND amount_total > 0 AND created_at >= datetime('now', '-30 days') ORDER BY created_at LIMIT 1",
     ).bind(live ? 1 : 0, email, session.currency).first();
-    if (pass) {
-      // A failure here answers 500, Stripe redelivers, and the idempotency key keeps the credit single.
-      await stripe(key, `customers/${session.customer}/balance_transactions`, {
-        form: { amount: String(-pass.amount_total), currency: session.currency, description: 'Taskcell 7-day pass credited to the subscription' },
-        idempotencyKey: `pass-credit-${pass.session_id}`,
-      });
-      // Both rows are marked: the pass is used up, and a redelivered subscription event does not take a second pass.
-      await env.ORDERS.prepare('UPDATE orders SET pass_credited = 1 WHERE session_id IN (?, ?)').bind(pass.session_id, session.id).run();
-    }
+  } else if (open && price === 'solo_pass' && session.amount_total > 0) {
+    pass = { session_id: session.id, customer: session.customer ?? null, amount_total: session.amount_total, pass_credited: 0 };
+    sub = await env.ORDERS.prepare(
+      "SELECT session_id, customer FROM orders WHERE subscription IS NOT NULL AND customer IS NOT NULL AND livemode = ? AND lower(email) = lower(?) AND currency = ? AND pass_credited = 0 AND created_at >= datetime('now', '-30 days') ORDER BY created_at LIMIT 1",
+    ).bind(live ? 1 : 0, email, session.currency).first();
   }
+  if (pass && sub) await creditPass(env, key, pass, sub, session.currency);
   // The payout is read after Stripe has its answer: a card charge's balance transaction can appear a second or two
   // after the checkout event, so recordPayout waits for it without holding the event.
   if (session.customer) ctx?.waitUntil(recordPayout(env, key, session));
