@@ -1,5 +1,6 @@
 // Hub-side project/config logic (ported from the removed desktop Rust module).
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { readAppConfig } from './app-config.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
@@ -61,10 +62,24 @@ export async function loadPaths(configDir: string): Promise<string[]> {
   return JSON.parse(raw) as string[];
 }
 
-export async function savePaths(configDir: string, paths: string[]): Promise<void> {
-  await mkdir(configDir, { recursive: true });
-  await writeFile(projectsFile(configDir), JSON.stringify(paths, null, 2));
+/** Serialises project-file read-modify-write cycles per process so concurrent add/remove calls do not lose an update. */
+let saveQueue: Promise<unknown> = Promise.resolve();
+
+function serialised<T>(task: () => Promise<T>): Promise<T> {
+  const run = saveQueue.then(task);
+  saveQueue = run.catch(() => undefined);
+  return run;
 }
+
+/** Atomic (tmp + rename) so a crash mid-write never leaves an unparsable store. Not queued: callers hold the queue. */
+async function writePaths(configDir: string, paths: string[]): Promise<void> {
+  await mkdir(configDir, { recursive: true });
+  const tmp = `${projectsFile(configDir)}.${randomUUID()}.tmp`;
+  await writeFile(tmp, JSON.stringify(paths, null, 2));
+  await rename(tmp, projectsFile(configDir));
+}
+
+export const savePaths = (configDir: string, paths: string[]): Promise<void> => serialised(() => writePaths(configDir, paths));
 
 export const repoDisplayName = (repoPath: string): string => basename(repoPath) || repoPath;
 
@@ -142,18 +157,19 @@ export async function list(configDir: string, only?: readonly string[], markDone
 
 /** Add a path (de-duped — adding an already-present path is a no-op for the stored list). */
 export async function add(configDir: string, path: string): Promise<Project[]> {
-  const paths = await loadPaths(configDir);
-  if (!paths.includes(path)) {
-    paths.push(path);
-  }
-  await savePaths(configDir, paths);
+  await serialised(async () => {
+    const paths = await loadPaths(configDir);
+    if (!paths.includes(path)) {
+      paths.push(path);
+      await writePaths(configDir, paths);
+    }
+  });
   return list(configDir);
 }
 
 /** Remove a path (idempotent — removing an absent path is fine). */
 export async function remove(configDir: string, path: string): Promise<Project[]> {
-  const paths = (await loadPaths(configDir)).filter((p) => p !== path);
-  await savePaths(configDir, paths);
+  await serialised(async () => writePaths(configDir, (await loadPaths(configDir)).filter((p) => p !== path)));
   return list(configDir);
 }
 

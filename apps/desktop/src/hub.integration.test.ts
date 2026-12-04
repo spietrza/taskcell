@@ -214,11 +214,12 @@ beforeEach(async () => {
   window.__TASKCELL_HUB__ = true;
   // What the browser does with the CLI's launch URL (`/#token=…`): the served page carries no token.
   stubBrowserUrl(`${baseUrl}/#token=${hub.token}`);
-  // A same-origin browser page: Origin on every non-GET request, and a one-entry cookie jar for the
-  // `/events` session cookie (Node's fetch keeps none).
+  // A same-origin browser page: Sec-Fetch-Site on every request, Origin on every non-GET request, and a
+  // one-entry cookie jar for the `/events` session cookie (Node's fetch keeps none).
   let cookie: string | undefined;
   vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
+    headers.set('sec-fetch-site', 'same-origin');
     if ((init?.method ?? 'GET') !== 'GET') headers.set('origin', baseUrl);
     if (cookie !== undefined) headers.set('cookie', cookie);
     const res = await realFetch(`${baseUrl}${String(input)}`, { ...init, headers });

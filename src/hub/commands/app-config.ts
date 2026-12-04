@@ -71,6 +71,10 @@ export const commands = defineCommands<AppConfigCommands>({
     for (const b of [baseBranch, ...(Array.isArray(baseBranches) ? baseBranches : [])]) {
       if (typeof b === 'string' && b.trim() !== '') assertSafeBaseBranch(b.trim());
     }
+    const { label } = config as HubAppConfig;
+    if (typeof label === 'string' && (label.startsWith('-') || label.length > 50 || /[\u0000-\u001f\u007f]/.test(label))) {
+      throw new BadRequestError('label must be at most 50 characters, not start with "-", and contain no control characters');
+    }
     const rangeErrors = Object.values(appConfigRangeErrors(config as AppConfig));
     if (rangeErrors.length > 0) throw new BadRequestError(rangeErrors.join(' '));
     const { fallbackChain, provider } = config as HubAppConfig;

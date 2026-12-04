@@ -287,7 +287,7 @@ export function itemNumber(repoSlug: string, id: string): string {
 
 /** Create `label` if missing. No `--force`: it would reset an existing label's color. */
 export async function ensureLabel(repoSlug: string, label: string, gh: GhRunner): Promise<void> {
-  await gh(['label', 'create', label, '--repo', repoSlug]).catch(() => undefined);
+  await gh(['label', 'create', '--repo', repoSlug, '--', label]).catch(() => undefined);
 }
 
 async function issueIsWaiting(repoSlug: string, number: string, gh: GhRunner): Promise<boolean> {

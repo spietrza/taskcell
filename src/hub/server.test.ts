@@ -274,7 +274,7 @@ describe('hub server', () => {
     const cookie = setCookie.split(';', 1)[0]!;
 
     const controller = new AbortController();
-    const stream = await fetch(baseUrl + '/events', { headers: { cookie }, signal: controller.signal });
+    const stream = await fetch(baseUrl + '/events', { headers: { cookie, 'sec-fetch-site': 'same-origin' }, signal: controller.signal });
     expect(stream.status).toBe(200);
     controller.abort();
     // The cookie buys the stream only, never RPC.
@@ -282,6 +282,15 @@ describe('hub server', () => {
       method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: baseUrl }, body: '{}',
     });
     expect(rpc.status).toBe(401);
+  });
+
+  test('/events refuses the cookie on a cross-site request', async () => {
+    const session = await fetch(baseUrl + '/events/session', { method: 'POST', headers: { 'x-vanguard-hub-token': hub.token, origin: baseUrl } });
+    const cookie = session.headers.get('set-cookie')!.split(';', 1)[0]!;
+    expect((await fetch(baseUrl + '/events', { headers: { cookie, 'sec-fetch-site': 'same-site' } })).status).toBe(401);
+    expect((await fetch(baseUrl + '/events', { headers: { cookie, origin: 'http://127.0.0.1:1' } })).status).toBe(401);
+    // Neither Sec-Fetch-Site nor Origin: no proof of same-origin, so the cookie alone is refused.
+    expect((await fetch(baseUrl + '/events', { headers: { cookie } })).status).toBe(401);
   });
 
   test('state-changing routes require an Origin header', async () => {
