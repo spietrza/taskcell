@@ -42,16 +42,16 @@ export async function handleCheckout(request, env, url) {
     'automatic_tax[enabled]': 'true',
     'tax_id_collection[enabled]': 'true',
     billing_address_collection: 'required',
-    // The pass comes back with its session id, which is what lets the later subscription reuse the same customer.
+    // The pass comes back with its session id, which lets the later subscription use the pass's currency.
     success_url: plan === 'pass' ? `${back}&session={CHECKOUT_SESSION_ID}` : back,
     cancel_url: `${url.origin}${home}/#pricing`,
   };
   if (plan === 'pass') form.customer_creation = 'always';
-  // Coming from a paid pass: the same Stripe customer, so the pass credit on their balance comes off this invoice.
-  const pass = q.get('pass') && (await env.ORDERS.prepare("SELECT customer, currency, created_at FROM orders WHERE session_id = ? AND price = 'solo_pass' AND livemode = ?").bind(q.get('pass'), live ? 1 : 0).first());
-  // The session id is a bearer in the URL, so it only works for 30 days and may not overwrite the customer's name or address.
+  // Coming from a paid pass: the pass's currency, so the webhook can credit the pass to this subscription (it matches the
+  // pass by email). The session id in the link is a bearer, so it never selects the pass's Stripe customer, and expires in 30 days.
+  const pass = q.get('pass') && (await env.ORDERS.prepare("SELECT currency, created_at FROM orders WHERE session_id = ? AND price = 'solo_pass' AND livemode = ?").bind(q.get('pass'), live ? 1 : 0).first());
   const age = Date.now() - Date.parse(`${pass?.created_at}Z`.replace(' ', 'T'));
-  if (pass?.customer && age >= 0 && age < PASS_MAX_AGE_MS) Object.assign(form, { customer: pass.customer, currency: pass.currency });
+  if (pass?.currency && age >= 0 && age < PASS_MAX_AGE_MS) form.currency = pass.currency;
   try {
     const prices = await stripe(key, `prices?lookup_keys[]=${lookup}&limit=1`);
     form['line_items[0][price]'] = prices.data[0].id;

@@ -13,7 +13,7 @@ globalThis.fetch = async (url, init) => {
   return Response.json(String(url).includes('/prices') ? { data: [{ id: 'price_1' }] } : { url: 'https://checkout.stripe.com/c/pay/cs_test_1' });
 };
 const stamp = (ms) => new Date(Date.now() - ms).toISOString().slice(0, 19).replace('T', ' ');
-const orders = { cs_pass: { customer: 'cus_1', currency: 'pln', created_at: stamp(1000) }, cs_old: { customer: 'cus_1', currency: 'pln', created_at: stamp(31 * 24 * 3600 * 1000) } };
+const orders = { cs_pass: { currency: 'pln', created_at: stamp(1000) }, cs_old: { currency: 'pln', created_at: stamp(31 * 24 * 3600 * 1000) } };
 const ORDERS = { prepare: () => ({ bind: (id) => ({ first: async () => orders[id] ?? null }) }) };
 const go = (query, env, country = 'PL') => {
   const url = new URL(`https://taskcell.dev/checkout?${query}`);
@@ -37,9 +37,7 @@ assert.deepEqual([calls[3].form.mode, calls[3].form.currency, calls[3].form.cust
 assert.equal(calls[3].form.success_url, 'https://taskcell.dev/pl/hosting/?paid=pass&test=1&session={CHECKOUT_SESSION_ID}');
 
 await go('plan=solo&pass=cs_pass&test=1', { CHECKOUT: 'test' }, 'DE');
-assert.deepEqual([calls[5].form.customer, calls[5].form.currency], ['cus_1', 'pln'], 'a pass buyer keeps their customer and currency');
-assert.equal(calls[5].form['customer_update[name]'], undefined, 'the pass id cannot overwrite the customer');
-assert.equal(calls[5].form['customer_update[address]'], undefined);
+assert.deepEqual([calls[5].form.customer, calls[5].form.currency], [undefined, 'pln'], 'a pass id keeps the currency but never opens the pass customer');
 await go('plan=solo&pass=cs_old&test=1', { CHECKOUT: 'test' }, 'DE');
 assert.deepEqual([calls[7].form.customer, calls[7].form.currency], [undefined, 'eur'], 'a pass older than 30 days is not accepted');
 await go('plan=solo&pass=cs_other&test=1', { CHECKOUT: 'test' }, 'DE');
