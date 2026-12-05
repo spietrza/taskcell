@@ -65,6 +65,7 @@ export function BoardScreen(): ReactNode {
             <Text style={{ color: theme.primary }}>‹ Back to the board</Text>
           </Pressable>
           <Text style={[styles.heading, { color: theme.foreground, paddingHorizontal: 0 }]}>{card.title}</Text>
+          {/* No description or spec summary: the hub's card list (HubTask/CardView) carries no body field to show. */}
           <Text style={{ color: theme.mutedForeground }}>Repository: {card.repo || 'unknown'}</Text>
           <Text style={{ color: theme.foreground }}>Status: {card.status}</Text>
           <Text style={{ color: theme.foreground }}>Latest run: {card.runStatus ?? 'no run yet'}</Text>

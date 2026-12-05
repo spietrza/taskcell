@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { STATIONS, STATION_SHORT, stationOf } from './stations';
+import { STATIONS, STATION_SHORT, stationOf } from './stations.js';
 
 const at = (column: Parameters<typeof stationOf>[0]['column'], stage?: string, opts?: Parameters<typeof stationOf>[1]): number =>
   stationOf({ column, ...(stage !== undefined ? { stage } : {}) }, opts).at;
@@ -34,9 +34,7 @@ describe('stationOf', () => {
   test('strip labels shorten only the cell and the pull request', () => {
     expect(STATIONS.map((s) => STATION_SHORT[s])).toEqual(['Card', 'Spec', 'Cell', 'Gates', 'Review', 'PR']);
   });
-});
 
-describe('stationOf for a failed hub card', () => {
   test('a failed hub card with a stage sits on that stage\'s station; one that asked waits there, not failed', () => {
     expect(stationOf({ column: 'verify-failed', stage: 'implementer' })).toEqual({ at: 2, failed: true });
     expect(stationOf({ column: 'verify-failed', stage: 'implementer', asked: true })).toEqual({ at: 2, failed: false });
