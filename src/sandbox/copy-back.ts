@@ -89,12 +89,19 @@ export const PATH_POLICY: readonly PathSkipRule[] = [
  * impersonating a CI config directory, not a generic skip. */
 const CI_DIR_NAME = /(^|[\\/])\.git(hub|lab)$/i;
 const IN_CI_DIR = /(^|[\\/])\.git(hub|lab)[\\/]/i;
+/** The repo's state dir or anything in it: a symlink there could point a flow `ref` (or one of its
+ * imports) at factory-writable code outside the state dir, so it is held like CI config (docs/flows.md). */
+const STATE_DIR_OR_IN = /^\.(?:taskcell|vanguard)(?:[\\/]|$)/i;
 
 async function standsInForCiDir(stagingRoot: string, rel: string): Promise<boolean> {
   const isCiDirItself = CI_DIR_NAME.test(rel);
-  if (!isCiDirItself && !IN_CI_DIR.test(rel)) return false;
-  const info = await lstat(join(stagingRoot, rel));
-  return isCiDirItself ? !info.isDirectory() : info.isSymbolicLink();
+  if (isCiDirItself || IN_CI_DIR.test(rel)) {
+    const info = await lstat(join(stagingRoot, rel));
+    return isCiDirItself ? !info.isDirectory() : info.isSymbolicLink();
+  }
+  if (!STATE_DIR_OR_IN.test(rel)) return false;
+  // An absent state-dir path is not a symlink; only the CI-dir checks keep failing on a missing entry.
+  return (await lstat(join(stagingRoot, rel)).catch(() => undefined))?.isSymbolicLink() === true;
 }
 
 /** Which policy rule (if any) drops `rel`. `rel` is relative to `stagingRoot`, forward or back slash. */

@@ -112,6 +112,20 @@ describe('classifyPath', () => {
       for (const root of [asFile, asSymlink, inside]) await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('treats a symlink at or under the state dir as CI config (it could point a flow ref at src/)', async () => {
+    const dirLink = await stage({ 'src/x.ts': 'x\n', '.taskcell': { link: 'src' } });
+    const inside = await stage({ 'src/x.ts': 'x\n', '.taskcell/flows/f.hcl': '\n', '.taskcell/scripts': { link: '../src' } });
+    try {
+      expect(await classifyPath(dirLink, '.taskcell')).toBe(CI_CONFIG_RULE);
+      expect(await classifyPath(inside, join('.taskcell', 'scripts'))).toBe(CI_CONFIG_RULE);
+      // Real directories and non-code files in them still sync back.
+      expect(await classifyPath(inside, '.taskcell')).toBeUndefined();
+      expect(await classifyPath(inside, join('.taskcell', 'flows', 'f.hcl'))).toBeUndefined();
+    } finally {
+      for (const root of [dirLink, inside]) await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('copyBackBudget', () => {
