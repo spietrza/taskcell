@@ -74,6 +74,11 @@ describe('checkTestWeakening', () => {
     const d = mod('src/a.test.ts', '-  expect(a).toBe(1);') + mod('src/b.test.ts', '-  expect(c).toBe(3);\n+  expect(a).toBe(1);');
     expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/b.test.ts', kind: 'assertions-removed' }]);
   });
+  it('a same-file replacement is reserved before a cross-file move, so the finding names the file that lost the assertion', () => {
+    const d = mod('src/a.test.ts', '-  expect(x).toBe(1);') + mod('src/b.test.ts', '-  expect(x).toBe(1);\n+  expect(x).toBe(1);');
+    expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/a.test.ts', kind: 'assertions-removed' }]);
+    expect(checkTestWeakening(d, 'justified: src/b.test.ts')).toHaveLength(1);
+  });
   it('a deleted test file is flagged unless all its assertions reappear elsewhere', () => {
     const del = (f: string, body: string): string => `diff --git a/${f} b/${f}\ndeleted file mode 100644\n--- a/${f}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n${body}\n`;
     const body = '-it(\'y\', () => {\n-  expect(a).toBe(1);';

@@ -703,6 +703,7 @@ describe('in-run reviewer sees the task', () => {
     expect(REVIEW_TASK_CLAUSE).toContain('met / not met / cannot tell');
     expect(REVIEW_TASK_CLAUSE).toContain('(a regression)');
     expect(REVIEW_TASK_CLAUSE).toContain('{{DEVIATION_TABLE}}');
+    expect(REVIEW_TASK_CLAUSE).toContain('{{TEST_WEAKENING_JUSTIFICATION}}');
     expect(prompt.indexOf('</task>')).toBeLessThan(prompt.indexOf('{{PREVIOUS_DIFF}}'));
   });
 });

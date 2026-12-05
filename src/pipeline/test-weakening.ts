@@ -100,11 +100,27 @@ export function checkTestWeakening(diff: string, prBody = '', testGlobs: readonl
       pool.set(l.trim(), byFile);
     }
   }
+  // A file that removes and re-adds the same assertion keeps its own added line first, so another file's
+  // removal cannot consume it and leave the finding on the wrong file.
+  const reserved = new Map<TestSection, Set<number>>();
+  for (const s of sections) {
+    const own = new Set<number>();
+    reserved.set(s, own);
+    s.removed.forEach((l, i) => {
+      const byFile = isAssertionLine(l) ? pool.get(l.trim()) : undefined;
+      const n = byFile?.get(s) ?? 0;
+      if (byFile === undefined || n === 0) return;
+      byFile.set(s, n - 1);
+      own.add(i);
+    });
+  }
   const movedIn = new Map<TestSection, number>();
   const unmoved = new Map<TestSection, string[]>();
   for (const s of sections) {
+    const own = reserved.get(s)!;
     const rest: string[] = [];
-    for (const l of s.removed) {
+    for (const [i, l] of s.removed.entries()) {
+      if (own.has(i)) { rest.push(l); continue; }
       const byFile = isAssertionLine(l) ? pool.get(l.trim()) : undefined;
       const donor = byFile === undefined ? undefined : [...byFile].find(([o, n]) => o !== s && n > 0)?.[0];
       if (byFile === undefined || donor === undefined) { rest.push(l); continue; }

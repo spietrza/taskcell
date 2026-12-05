@@ -291,6 +291,7 @@ export const REVIEW_TASK_CLAUSE = [
   'Also flag as high severity: behaviour that works on the base branch and changes although the task did not ask for it (a regression), and a test the task requires that would still pass if the code it covers were broken.',
   'If the implementer produced a deviation table (one row per spec step: implemented / deviated / partial / missing / added, each non-implemented row justified), check it against the diff: flag a row that misstates what the diff did, and a deviation whose justification does not hold.',
   '{{DEVIATION_TABLE}}',
+  '{{TEST_WEAKENING_JUSTIFICATION}}',
   "Apply the repository's own review guidance (CLAUDE.md, AGENTS.md) if it has any; where it would rate one of the classes above lower, the rules above win.",
 ].join('\n');
 

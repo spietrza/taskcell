@@ -380,6 +380,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       VERIFY_INSTRUCTION: verifyInstruction(promptVerifyCmd),
       GATE_RESULT: '',
       DEVIATION_TABLE: '',
+      TEST_WEAKENING_JUSTIFICATION: '',
     };
     // Deterministic spec-manifest vs diff conformance gate, joined with the verify command into a
     // single shared-cap repair loop: either gate failing resumes the implementer's own session with a
