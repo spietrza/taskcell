@@ -27,14 +27,23 @@ interface ClientState {
   res: ServerResponse;
   pendingWrites: number;
   /** Per-subscriber filter (a team member sees only their repositories' events); absent = everything. */
-  visible?: (data: unknown) => boolean;
+  visible?: Visible;
+  /** Re-asks who this client is now: a filter, or undefined when it is no longer authorized (the stream ends). */
+  authorize?: Authorize;
 }
+
+export type Visible = (data: unknown) => boolean;
+export type Authorize = () => Promise<Visible | undefined>;
+
+/** Backstop for a revocation nothing announced: how often an authorized stream is re-checked. */
+export const REVALIDATE_MS = 30_000;
 
 export class EventBus {
   private nextId = 1;
   private readonly ring: BufferedEvent[] = [];
   private readonly clients = new Map<ServerResponse, ClientState>();
   private keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+  private revalidateTimer: ReturnType<typeof setInterval> | undefined;
 
   get clientCount(): number {
     return this.clients.size;
@@ -86,7 +95,7 @@ export class EventBus {
    * client cap is hit. `req`'s `Last-Event-ID` header, when present, replays buffered events newer than
    * it, or emits a single `stream-reset` frame when the gap exceeds the ring's retention.
    */
-  subscribe(req: IncomingMessage, res: ServerResponse, visible?: (data: unknown) => boolean): boolean {
+  subscribe(req: IncomingMessage, res: ServerResponse, visible?: Visible, authorize?: Authorize): boolean {
     if (this.clients.size >= MAX_SSE_CLIENTS) {
       res.writeHead(503, { 'content-type': 'text/plain' });
       res.end('too many connected event-stream clients');
@@ -98,7 +107,12 @@ export class EventBus {
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     });
-    const client: ClientState = { res, pendingWrites: 0, ...(visible !== undefined ? { visible } : {}) };
+    const client: ClientState = {
+      res,
+      pendingWrites: 0,
+      ...(visible !== undefined ? { visible } : {}),
+      ...(authorize !== undefined ? { authorize } : {}),
+    };
     this.clients.set(res, client);
 
     const lastEventIdHeader = req.headers['last-event-id'];
@@ -121,6 +135,23 @@ export class EventBus {
     return true;
   }
 
+  /**
+   * Re-authorize every client that has an `authorize`: a revoked one is ended, others get a fresh filter.
+   * `strict` (an explicit revoke/removal) blocks that client's events until the answer arrives; the TTL
+   * pass does not, so a healthy stream is never interrupted by the backstop.
+   */
+  async revalidate(strict = true): Promise<void> {
+    await Promise.all([...this.clients.values()].map(async (client) => {
+      const { authorize } = client;
+      if (authorize === undefined) return;
+      if (strict) client.visible = () => false;
+      const next = await authorize().catch(() => undefined);
+      if (!this.clients.has(client.res)) return;
+      if (next === undefined) this.drop(client.res);
+      else client.visible = next;
+    }));
+  }
+
   /** Start the keepalive comment timer (idempotent). */
   startKeepalive(intervalMs: number = KEEPALIVE_MS): void {
     if (this.keepaliveTimer !== undefined) return;
@@ -130,6 +161,8 @@ export class EventBus {
       }
     }, intervalMs);
     this.keepaliveTimer.unref?.();
+    this.revalidateTimer = setInterval(() => void this.revalidate(false), REVALIDATE_MS);
+    this.revalidateTimer.unref?.();
   }
 
   /** Dispose all connected clients and stop the keepalive timer. Idempotent. */
@@ -137,6 +170,10 @@ export class EventBus {
     if (this.keepaliveTimer !== undefined) {
       clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = undefined;
+    }
+    if (this.revalidateTimer !== undefined) {
+      clearInterval(this.revalidateTimer);
+      this.revalidateTimer = undefined;
     }
     for (const res of [...this.clients.keys()]) {
       try {

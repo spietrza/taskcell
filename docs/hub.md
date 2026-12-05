@@ -245,8 +245,10 @@ both modes. In server mode the CLI prints the bare URL (a token in the fragment 
 **Security model.** Only the OAuth providers' verified identity plus the allowlist decide who gets an
 account; sessions are Better Auth's signed HttpOnly cookies. The Host check, the same-origin check on
 RPC and the `401`-for-API / redirect-for-pages split above all still apply. A session user's `/events`
-stream authenticates with the session cookie itself (no separate events secret), so signing out or
-revoking the session ends it; only token holders get the `/events` cookie. Anyone holding the token is
+stream authenticates with the session cookie itself (no separate events secret) and is re-authorized
+like an RPC (same user, team and repository checks): signing out, revoking a session or device, removing a
+member or repository from a team, or deleting a team ends or narrows an open stream immediately, and a
+30-second re-check is the backstop for anything that did not announce itself. Only token holders get the `/events` cookie. Anyone holding the token is
 the owner: keep `--token-file` private. Connecting GitHub, GitLab or Linear as a card source is
 separate from sign-in and unchanged. Use HTTPS in front of the hub (cookies are `Secure` when the
 public URL is `https`).
