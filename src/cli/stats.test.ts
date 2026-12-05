@@ -143,3 +143,20 @@ describe('stats --skills', () => {
     expect(readBranchMetrics).not.toHaveBeenCalled();
   });
 });
+
+describe('stats exit reasons', () => {
+  const line = (exitReason: string): string => JSON.stringify({ evt: 'run_complete', taskId: 't', ts: '1', stage: 'implementer', exitReason, costUsd: 1, durationMs: 1000 });
+
+  it('shows idle stops apart from timeouts in text and --json', async () => {
+    vi.mocked(readBranchMetrics).mockResolvedValue([line('idle'), line('timeout')].join('\n'));
+    await runCli(['stats', '--branch', 'm']);
+    const out = logs.join('\n');
+    expect(out).toMatch(/BY EXIT REASON[\s\S]*implementer\s+idle\s+1[\s\S]*implementer\s+timeout\s+1/);
+    logs.length = 0;
+    await runCli(['stats', '--branch', 'm', '--json']);
+    expect(JSON.parse(logs.join('\n')).byExitReason).toEqual([
+      { stage: 'implementer', exitReason: 'idle', runs: 1 },
+      { stage: 'implementer', exitReason: 'timeout', runs: 1 },
+    ]);
+  });
+});

@@ -243,3 +243,38 @@ describe('review tier rollup', () => {
     expect(formatStats(report)).not.toContain('BY REVIEW TIER');
   });
 });
+
+describe('exit reason breakdown', () => {
+  it('counts idle stops apart from stage timeouts, per stage', () => {
+    const run = (stage: string, exitReason: string): string => line({ taskId: 'a', stage, exitReason, costUsd: 0.1, costKind: 'estimated' });
+    const report = aggregateMetrics(parseMetrics([run('implementer', 'idle'), run('implementer', 'idle'), run('implementer', 'timeout'), run('reviewer', 'completed')].join('\n')));
+    expect(report.byExitReason).toEqual([
+      { stage: 'implementer', exitReason: 'idle', runs: 2 },
+      { stage: 'implementer', exitReason: 'timeout', runs: 1 },
+      { stage: 'reviewer', exitReason: 'completed', runs: 1 },
+    ]);
+    const out = formatStats(report);
+    expect(out).toContain('BY EXIT REASON');
+    expect(out).toMatch(/implementer\s+idle\s+2/);
+    expect(out).toMatch(/implementer\s+timeout\s+1/);
+  });
+
+  it('counts an idle stop that a resume finished', () => {
+    const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', stage: 'implementer', exitReason: 'completed', firstExitReason: 'idle', attempts: 2, costUsd: 0.1, costKind: 'estimated' })));
+    expect(report.byExitReason).toEqual([
+      { stage: 'implementer', exitReason: 'idle', runs: 1 },
+      { stage: 'implementer', exitReason: 'completed', runs: 1 },
+    ]);
+  });
+
+  it('counts an idle stop in a middle attempt of a stage resumed more than once', () => {
+    const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', stage: 'implementer', exitReason: 'completed', firstExitReason: 'maxTurns', exitReasons: ['maxTurns', 'idle', 'completed'], attempts: 3, costUsd: 0.1, costKind: 'estimated' })));
+    expect(report.byExitReason?.find((e) => e.exitReason === 'idle')).toEqual({ stage: 'implementer', exitReason: 'idle', runs: 1 });
+  });
+
+  it('has no exit-reason table when no record carries one', () => {
+    const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', costUsd: 1 })));
+    expect(report.byExitReason).toBeUndefined();
+    expect(formatStats(report)).not.toContain('BY EXIT REASON');
+  });
+});

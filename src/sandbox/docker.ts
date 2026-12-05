@@ -460,9 +460,11 @@ export class DockerSandboxProvider implements IsolatedSandboxProvider {
 
   execStream(command: string, options: ExecOptions = {}): ExecStream {
     const args = this.execFlags(options);
+    if (options.input !== undefined) args.push('-i');
     args.push(this.name, ...this.shellFor(command, options));
     const child = execa('docker', args, {
       reject: false,
+      ...(options.input !== undefined ? { input: options.input } : {}),
       ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
       ...(options.signal !== undefined ? { cancelSignal: options.signal } : {}),
     });
