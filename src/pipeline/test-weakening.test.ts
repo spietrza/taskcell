@@ -102,6 +102,9 @@ describe('checkTestWeakening', () => {
   it('justifyingLines needs the whole path: a longer path does not name a shorter one', () => {
     expect(justifyingLines('Removal justified: src/a.test.tsx — old', ['src/a.test.ts'])).toEqual([]);
     expect(justifyingLines('Removal justified: src/a.test.ts.bak', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts..bak', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts~', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts — obsolete', ['src/a.test.ts'])).toHaveLength(1);
     expect(justifyingLines('Removal justified: src/a.test.ts.', ['src/a.test.ts'])).toEqual(['Removal justified: src/a.test.ts.']);
     expect(justifyingLines('Removal justified: `src/a.test.ts`, obsolete', ['src/a.test.ts'])).toHaveLength(1);
   });

@@ -30,9 +30,10 @@ const namesFile = (line: string, file: string): boolean => {
   const at = line.indexOf(file);
   if (at === -1) return false;
   const before = at === 0 || !/[\w./-]/.test(line[at - 1]!);
-  // A trailing sentence period is fine; `src/a.test.tsx` must not name `src/a.test.ts`.
+  // Allow-list the end: whitespace, quotes, brackets, `,;:!?` or a sentence-ending period. Anything else
+  // (`src/a.test.tsx`, `src/a.test.ts..bak`) is a different path.
   const next = line.slice(at + file.length);
-  const after = next === '' || !/^(?:[\w/-]|\.[\w/-])/.test(next);
+  const after = /^(?:$|[\s`'")\]>,;:!?]|\.(?:$|\s))/.test(next);
   return (before && after) || namesFile(line.slice(at + 1), file);
 };
 
