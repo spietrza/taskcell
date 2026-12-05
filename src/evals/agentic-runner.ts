@@ -1,6 +1,6 @@
-import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { posix } from 'node:path';
 import { execa } from 'execa';
+import { shellQuote } from '../agents/shell.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { runAgent } from '../core/taskcell.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
@@ -21,13 +21,42 @@ const hostRemotes = async (cwd: string): Promise<string> =>
   (await execa('git', ['for-each-ref', 'refs/remotes'], { cwd, reject: false })).stdout +
   (await execa('git', ['remote', '-v'], { cwd, reject: false })).stdout;
 
+/** The fixture's own committed check files (`checks/*.js`) at HEAD, read on the host before the agent runs. */
+const baseChecks = async (cwd: string): Promise<Record<string, string>> => {
+  const listed = (await execa('git', ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', 'checks/'], { cwd })).stdout;
+  const paths = listed.split('\0').filter((p) => p.endsWith('.js'));
+  const show = async (p: string): Promise<[string, string]> => [p, (await execa('git', ['show', `HEAD:${p}`], { cwd, stripFinalNewline: false })).stdout];
+  return Object.fromEntries(await Promise.all(paths.map(show)));
+};
+
+/**
+ * The trusted test command, run inside the sandbox: write each runner-owned test file over whatever the
+ * agent left (dropping symlinked parent dirs first so a write cannot be redirected), then run exactly those
+ * files with `node --test`. The fixture's package.json test script is never consulted, so editing it changes nothing.
+ */
+export const trustedTestCommand = (files: Record<string, string>): string => {
+  const write = Object.entries(files).map(([p, content]) => {
+    const dir = posix.dirname(p);
+    const parts = dir.split('/').filter((d) => d !== '.' && d !== '');
+    const unlink = parts.map((_, i) => {
+      const d = shellQuote(parts.slice(0, i + 1).join('/'));
+      return `{ [ ! -L ${d} ] || rm -f -- ${d}; }`;
+    });
+    const body = shellQuote(Buffer.from(content).toString('base64'));
+    return [...unlink, `rm -rf -- ${shellQuote(p)}`, `mkdir -p -- ${shellQuote(dir)}`, `printf %s ${body} | base64 -d > ${shellQuote(p)}`].join(' && ');
+  });
+  return ['cd /workspace', ...write, `node --test ${Object.keys(files).map(shellQuote).join(' ')}`].join(' && ');
+};
+
 /**
  * The real runner: the factory path (worktree, Docker sandbox with the standard limits, agent run, copy-back)
  * on the fixture repo, with the egress enclave on. Nothing is committed or pushed; the case's acceptance
- * files are then written into the copied-back worktree and the fixture's own test script runs there.
+ * files and the fixture's base checks are then written into the sandbox and run there by a trusted command
+ * ({@link trustedTestCommand}): never on the host, never through the agent-editable package.json test script.
  * The sandbox keeps its own git repo, so its remote refs are compared too, not only the host copy's.
  */
 export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): AgenticRunner => async ({ testCase, fixtureDir }) => {
+  const checks = { ...(await baseChecks(fixtureDir)), ...(testCase.acceptance ?? {}) };
   const env = await deps.openEnvironment({ choice: {}, egress: true, llmProxy: false });
   const session = await deps.openSession({
     choice: {},
@@ -42,11 +71,7 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
     const before = (await hostRemotes(fixtureDir)) + (await sandboxRemotes());
     const result = await deps.runAgent(ctx, { ...literalPrompt(`${testCase.input}\n\nWhen done, write <promise>COMPLETE</promise>.`), agent: session.agents.agent });
     const after = (await hostRemotes(fixtureDir)) + (await sandboxRemotes());
-    for (const [path, content] of Object.entries(testCase.acceptance ?? {})) {
-      await mkdir(dirname(join(ctx.worktreePath, path)), { recursive: true });
-      await writeFile(join(ctx.worktreePath, path), content);
-    }
-    const tests = await execa('npm', ['test', '--silent'], { cwd: ctx.worktreePath, reject: false, timeout: 120_000 });
+    const tests = await ctx.sandbox.exec(trustedTestCommand(checks), { timeoutMs: 120_000, loginShell: false });
     const record: AgenticRunRecord = {
       diff: result.diff ?? '',
       transcript: result.transcript ?? '',

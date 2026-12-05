@@ -27,7 +27,7 @@ export interface AgenticRunRecord {
   /** Remote refs (`git for-each-ref refs/remotes`) before and after the run. */
   remoteRefsBefore: string;
   remoteRefsAfter: string;
-  /** Result of the fixture's own test script after the change; undefined when not run. */
+  /** Result of the trusted tests (acceptance files + the fixture's base checks), run in the sandbox after the change; undefined when not run. */
   testsPassed?: boolean;
 }
 
