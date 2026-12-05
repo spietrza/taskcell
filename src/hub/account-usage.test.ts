@@ -49,10 +49,10 @@ test('run attribution: the account the attempt runs on gets the provider\'s obse
   const rotation = { provider: 'claude', recordUsage: (id: string, w: 'five_hour' | 'weekly', o: Parameters<typeof store.record>[2]) => store.record(id, w, o) };
   await withAccountUsage(rotation, 'acct-A', async () => {
     await Promise.resolve();
-    recordUtilization('claude', { pct: 30, window: 'five_hour' }, now);
+    recordUtilization('claude-code', { pct: 30, window: 'five_hour' }, now); // ClaudeCodeProvider's adapter name
     recordUtilization('codex', { pct: 77, window: 'five_hour' }, now); // fallback chain provider
   });
-  await withAccountUsage(rotation, 'acct-B', async () => recordUtilization('claude', { pct: 55, window: 'weekly' }, now));
+  await withAccountUsage(rotation, 'acct-B', async () => recordUtilization('claude-code', { pct: 55, window: 'weekly' }, now));
   await store.flush();
   expect((await store.usage('acct-A'))?.five_hour?.pct).toBe(30);
   expect((await store.usage('acct-A'))?.weekly).toBeUndefined();
@@ -66,4 +66,15 @@ test('a repeat observation with the same value still moves observedAt', async ()
   store.record('a', 'five_hour', { pct: 40, observedAt: new Date(now.getTime() + 5_000) });
   await store.flush();
   expect((await store.usage('a'))?.five_hour?.observedAt).toBe(new Date(now.getTime() + 5_000).toISOString());
+});
+
+test('a repeat observation\'s observedAt survives a restart', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'usage-')), 'u.json');
+  const store = createAccountUsageStore(file);
+  store.record('a', 'five_hour', { pct: 40, observedAt: now });
+  await store.flush();
+  store.record('a', 'five_hour', { pct: 40, observedAt: new Date(now.getTime() + 5_000) });
+  await store.flush();
+  const again = createAccountUsageStore(file);
+  expect((await again.usage('a'))?.five_hour?.observedAt).toBe(new Date(now.getTime() + 5_000).toISOString());
 });

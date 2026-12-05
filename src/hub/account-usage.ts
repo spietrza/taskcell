@@ -52,11 +52,16 @@ export function createAccountUsageStore(file: string, now: () => number = Date.n
       },
       () => new Map<string, AccountUsage>(),
     ));
-  let lastPersist = 0;
   let chain: Promise<unknown> = Promise.resolve();
+  // Writes are coalesced, not throttled: while one is queued and not yet started, later observations ride on it (the
+  // write serializes memory when it runs), so every observation, a repeat one included, reaches disk.
+  let queued = false;
   const persist = (): void => {
+    if (queued) return;
+    queued = true;
     chain = chain
       .then(async () => {
+        queued = false;
         const map = await loaded();
         await mkdir(dirname(file), { recursive: true });
         const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -68,19 +73,13 @@ export function createAccountUsageStore(file: string, now: () => number = Date.n
   return {
     record(accountId, window, observation) {
       void loaded().then((map) => {
-        const prior = map.get(accountId)?.[window];
         const next = {
           pct: observation.pct,
           observedAt: observation.observedAt.toISOString(),
           ...(observation.resetsAt !== undefined ? { resetsAt: observation.resetsAt.toISOString() } : {}),
         };
-        // Every observation updates memory; an unchanged value only moves `observedAt`, so its disk write is throttled.
         map.set(accountId, { ...map.get(accountId), [window]: next });
-        const unchanged = prior !== undefined && prior.pct === next.pct && prior.resetsAt === next.resetsAt;
-        if (!unchanged || Date.parse(next.observedAt) - lastPersist >= 60_000) {
-          lastPersist = Date.parse(next.observedAt);
-          persist();
-        }
+        persist();
       });
     },
     usage: async (accountId) => (await loaded()).get(accountId),
@@ -91,14 +90,18 @@ export function createAccountUsageStore(file: string, now: () => number = Date.n
   };
 }
 
+/** Adapter name (`AgentProvider.name`) → the account/rotation provider it reports for, where they differ. */
+const ACCOUNT_PROVIDER_OF: Readonly<Record<string, string>> = { 'claude-code': 'claude' };
+
 /**
- * Run `work` so plan-window observations of `rotation.provider` land on `accountId`. A different provider's
+ * Run `work` so plan-window observations of `rotation.provider` land on `accountId`. Observations are recorded under
+ * the adapter's name (`claude-code`), normalized to the account provider (`claude`). A different provider's
  * observation (a fallback-chain Codex run riding with a Claude account) is not that account's and is ignored.
  */
 export function withAccountUsage<T>(rotation: Pick<CredentialRotation, 'provider' | 'recordUsage'> | undefined, accountId: string | undefined, work: () => T): T {
   const record = rotation?.recordUsage;
   if (rotation === undefined || record === undefined || accountId === undefined) return work();
   return withUtilizationObserver((window, obs, provider) => {
-    if (provider === rotation.provider) record.call(rotation, accountId, window, obs);
+    if ((ACCOUNT_PROVIDER_OF[provider] ?? provider) === rotation.provider) record.call(rotation, accountId, window, obs);
   }, work);
 }
