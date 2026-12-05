@@ -15,6 +15,7 @@ export interface MetricRecord {
   /** Agent calls folded into the stage (resumes/repairs); absent = 1. */
   attempts?: number;
   firstExitReason?: string;
+  exitReasons?: string[];
   stoppedBy?: 'provider-limit';
   costUsd: number;
   /** API-price estimate for a run without a reported cost; kept apart from `costUsd`. */
@@ -89,6 +90,8 @@ export interface StatsReport {
   byTier?: Array<{ key: string } & Bucket>;
   /** Present with `byTier`: one row per tiered run (`taskId @ ts`, shared by the run's stages) and its tier. */
   byRunTier?: Array<{ key: string; tier: string } & Bucket>;
+  /** Present only when records carry an exit reason: runs per stage × exit reason, so an idle stop and a stage timeout stay apart. */
+  byExitReason?: Array<{ stage: string; exitReason: string; runs: number }>;
   total: Bucket;
   /** Present only when decision_probe lines exist: predicted vs observed, per difficulty level. */
   probes?: ProbeBucket[];
@@ -145,6 +148,7 @@ export function parseMetrics(text: string): MetricRecord[] {
       ...(typeof parsed.exitReason === 'string' ? { exitReason: parsed.exitReason } : {}),
       ...(typeof parsed.attempts === 'number' ? { attempts: parsed.attempts } : {}),
       ...(typeof parsed.firstExitReason === 'string' ? { firstExitReason: parsed.firstExitReason } : {}),
+      ...(Array.isArray(parsed.exitReasons) ? { exitReasons: parsed.exitReasons.filter((r: unknown): r is string => typeof r === 'string') } : {}),
       ...(parsed.stoppedBy === 'provider-limit' ? { stoppedBy: parsed.stoppedBy } : {}),
       ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
       ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
@@ -265,6 +269,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
   const byTier = new Map<string, Bucket>();
   const byRun = new Map<string, Bucket>();
   const runTier = new Map<string, string>();
+  const exitRuns = new Map<string, { stage: string; exitReason: string; runs: number }>();
   const total = emptyBucket();
   const addTo = (map: Map<string, Bucket>, key: string, record: MetricRecord): void => {
     const bucket = map.get(key) ?? emptyBucket();
@@ -272,14 +277,24 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     map.set(key, bucket);
   };
   for (const record of records) {
+    const stage = record.stage ?? '(none)';
     addTo(byTask, record.taskId, record);
-    addTo(byStage, record.stage ?? '(none)', record);
+    addTo(byStage, stage, record);
     addTo(byModel, modelKey(record), record);
     if (record.reviewTier !== undefined) {
       addTo(byTier, record.reviewTier, record);
       const run = `${record.taskId} @ ${record.ts ?? '?'}`;
       addTo(byRun, run, record);
       runTier.set(run, record.reviewTier);
+    }
+    // A resumed stage reads as its final state (an idle stop that a resume finished reads `completed`),
+    // so count every distinct reason any of its attempts ended with.
+    for (const exitReason of new Set([...(record.exitReasons ?? []), record.firstExitReason, record.exitReason])) {
+      if (exitReason === undefined) continue;
+      const key = `${stage}|${exitReason}`;
+      const exit = exitRuns.get(key) ?? { stage, exitReason, runs: 0 };
+      exit.runs += 1;
+      exitRuns.set(key, exit);
     }
     add(total, record);
   }
@@ -290,6 +305,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     byStage: entries(byStage),
     byModel: entries(byModel),
     ...(byTier.size > 0 ? { byTier: entries(byTier), byRunTier: entries(byRun).map((b) => ({ ...b, tier: runTier.get(b.key) ?? '' })) } : {}),
+    ...(exitRuns.size > 0 ? { byExitReason: [...exitRuns.values()] } : {}),
     total,
     ...(probes.length > 0 ? { probes: probeReport(records, probes) } : {}),
   };
@@ -349,8 +365,13 @@ export function formatStats(report: StatsReport): string {
     report.byRunTier !== undefined
       ? alignTable([withTier(header('BY RUN (REVIEW TIER)'), 'tier'), ...report.byRunTier.map((b) => withTier(row(b.key, b, withEst), b.tier))])
       : undefined;
+  // Runs per stage × exit reason: an idle-watchdog stop (`idle`) is counted apart from a stage `timeout`.
+  const exitTable =
+    report.byExitReason !== undefined
+      ? alignTable([['BY EXIT REASON', 'exit', 'runs'], ...report.byExitReason.map((e) => [e.stage, e.exitReason, String(e.runs)])])
+      : undefined;
   const totalLine = alignTable([row('TOTAL', report.total, withEst)]);
-  const sections = [taskTable, '', stageTable, '', modelTable, '', ...(tierTable !== undefined ? [tierTable, ''] : []), ...(runTierTable !== undefined ? [runTierTable, ''] : []), totalLine, ...(withEst ? [EST_NOTE] : [])];
+  const sections = [taskTable, '', stageTable, '', ...(exitTable !== undefined ? [exitTable, ''] : []), modelTable, '', ...(tierTable !== undefined ? [tierTable, ''] : []), ...(runTierTable !== undefined ? [runTierTable, ''] : []), totalLine, ...(withEst ? [EST_NOTE] : [])];
   if (report.probes !== undefined && report.probes.length > 0) {
     // Predicted vs observed clean-first-attempt rate per predicted difficulty: if the probe is any
     // good, "predicted" tracks "observed" and both fall as the level rises.

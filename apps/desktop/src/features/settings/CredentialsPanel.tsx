@@ -3,6 +3,7 @@ import { Button, Input } from '@/ui';
 import { callerCapabilities } from '../../ipc';
 import { hub } from '../../transport';
 import { accountWriteErrors, MAX_ACCOUNTS_PER_PROVIDER, SUBSCRIPTION_TERMS_CAVEAT } from '../../wire';
+import { WINDOW_LABEL, seenAgo, windowState, windowText, type WindowKey } from '../../planUsage';
 import type { AccountType, CredentialAccountView, CredentialPolicy } from '../../wire';
 
 /** Mirrors `CREDENTIAL_NAMES` in src/hub/credentials.ts — the only variables the hub will store. */
@@ -132,6 +133,7 @@ function AccountsSection({
               </label>
             )}
             {renameError !== undefined && <span role="alert" className="text-xs text-destructive-text">{renameError}</span>}
+            <AccountUsageText account={a} />
             {a.coolingUntil !== undefined && <span className="text-muted-foreground">cooling until {new Date(a.coolingUntil).toLocaleString()}</span>}
             <Button disabled={i === 0} aria-label={`Move ${a.name} up`} onClick={() => void run(() => onReorder(move(i, -1)))}>↑</Button>
             <Button disabled={i === accounts.length - 1} aria-label={`Move ${a.name} down`} onClick={() => void run(() => onReorder(move(i, 1)))}>↓</Button>
@@ -240,6 +242,21 @@ function CredentialEditor({
       </div>
       {error !== undefined && <div className="text-xs text-destructive-text">{error}</div>}
     </div>
+  );
+}
+
+/** The plan-window values a run last reported for one account row (the same numbers as the top-bar rings). */
+function AccountUsageText({ account }: { account: CredentialAccountView }) {
+  const now = Date.now();
+  const keys: WindowKey[] = ['five_hour', 'weekly'];
+  const states = keys.map((k) => [k, windowState(account.usage?.[k], now)] as const);
+  const seen = states.flatMap(([, s]) => (s.kind === 'none' ? [] : [s.observedAt]));
+  const parts = states.filter(([k, s]) => k === 'five_hour' || s.kind !== 'none').map(([k, s]) => `${WINDOW_LABEL[k]}: ${windowText(s, now)}`);
+  return (
+    <span className="text-xs text-muted-foreground" aria-label={`Usage of ${account.name}`}>
+      {parts.join(' · ')}
+      {seen.length > 0 && ` · ${seenAgo(Math.max(...seen), now)}`}
+    </span>
   );
 }
 

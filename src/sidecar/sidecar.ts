@@ -195,6 +195,9 @@ function validateCreateRun(params: unknown): void {
   if (p.flow !== undefined && (typeof p.flow !== 'string' || p.flow.trim() === '')) {
     throw new BadRequestError(`flow must be a non-blank string, got ${String(p.flow)}`);
   }
+  if (p.allowFlowRefs !== undefined && typeof p.allowFlowRefs !== 'boolean') {
+    throw new BadRequestError(`allowFlowRefs must be a boolean, got ${String(p.allowFlowRefs)}`);
+  }
   if (p.maxTurns !== undefined && (typeof p.maxTurns !== 'number' || !Number.isInteger(p.maxTurns) || p.maxTurns <= 0)) {
     throw new BadRequestError(`maxTurns must be a positive integer, got ${String(p.maxTurns)}`);
   }

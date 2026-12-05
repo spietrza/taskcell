@@ -273,7 +273,7 @@ function makeDiffScorer(complete: Complete): (diff: string, result: RunResult) =
  */
 /** Appended to implementer prompts: forbid stopping at a partial milestone on a large task. */
 export const DELIVER_FULL_SCOPE_CLAUSE =
-  "Deliver EVERY acceptance criterion and EVERY file in the task's scope. Do not stop at a single layer or a partial milestone. If the task is large, work through all of it. Only write <promise>COMPLETE</promise> when the entire task is implemented; if you genuinely cannot finish, state precisely what remains.";
+  "Deliver EVERY acceptance criterion and EVERY file in the task's scope. Do not stop at a single layer or a partial milestone. If the task is large, work through all of it. Only write <promise>COMPLETE</promise> when the entire task is implemented; if you genuinely cannot finish, state precisely what remains. If the test-weakening check reports a removal you intend (assertions moved to another test file do not count), write a line containing 'justified' and the test file path in your final report or deviation table; do not otherwise weaken or delete tests.";
 
 /**
  * Gives the in-run reviewer the task itself: without it, a run with no <tech_spec> had no acceptance
@@ -291,6 +291,7 @@ export const REVIEW_TASK_CLAUSE = [
   'Also flag as high severity: behaviour that works on the base branch and changes although the task did not ask for it (a regression), and a test the task requires that would still pass if the code it covers were broken.',
   'If the implementer produced a deviation table (one row per spec step: implemented / deviated / partial / missing / added, each non-implemented row justified), check it against the diff: flag a row that misstates what the diff did, and a deviation whose justification does not hold.',
   '{{DEVIATION_TABLE}}',
+  '{{TEST_WEAKENING_JUSTIFICATION}}',
   "Apply the repository's own review guidance (CLAUDE.md, AGENTS.md) if it has any; where it would rate one of the classes above lower, the rules above win.",
 ].join('\n');
 

@@ -245,6 +245,7 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
       const prUrl = httpsUrl(records.find((r) => r.prUrl !== undefined)?.prUrl);
       const ciUrl = httpsUrl(records.find((r) => r.ciUrl !== undefined)?.ciUrl);
       const startedBy = records.find((r) => r.startedBy !== undefined)?.startedBy;
+      const paidFallback = records.find((r) => r.paidFallback !== undefined)?.paidFallback;
       const trigger = records.some((r) => r.trigger === 'watch') ? 'watch' : undefined;
       const extraAttempts = records.reduce((n, r) => n + (typeof r.attempts === 'number' && r.attempts > 1 ? Math.floor(r.attempts) - 1 : 0), 0);
       const failedStage = failed.find((r) => r.stage !== undefined)?.stage;
@@ -274,6 +275,7 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
         ...(ciUrl !== undefined ? { ciUrl } : {}),
         ...(startedBy !== undefined ? { startedBy } : {}),
         ...(trigger !== undefined ? { trigger } : {}),
+        ...(paidFallback !== undefined ? { paidFallback } : {}),
         ...(extraAttempts > 0 ? { extraAttempts } : {}),
         ...(failedStage !== undefined ? { failedStage } : {}),
         ...(proofPassed === false ? { verifyFailed: true as const } : {}),
@@ -571,6 +573,8 @@ export interface WriteStagesOptions {
   credentialSource?: 'instance' | 'user';
   /** The user-given name of the stored credential that funded the run (never the value). */
   credentialName?: string;
+  /** The API-key account (paid usage) the run moved onto after its subscription accounts cooled (never the value). */
+  paidFallback?: string;
   /** Review tier picked from the difficulty probe (review-tier.ts); recorded as `reviewTier` on every metric line. */
   reviewTier?: string;
   /**
@@ -635,6 +639,7 @@ interface WriteRecordOptions {
   maxRepairIterations?: number;
   credentialSource?: 'instance' | 'user';
   credentialName?: string;
+  paidFallback?: string;
   reviewTier?: string;
   startedBy?: string;
   lessonIds?: readonly string[];
@@ -714,6 +719,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.maxRepairIterations !== undefined ? { maxRepairIterations: opts.maxRepairIterations } : {}),
     ...(opts.credentialSource !== undefined ? { credentialSource: opts.credentialSource } : {}),
     ...(opts.credentialName !== undefined ? { credentialName: redactForPublish(opts.credentialName, opts.secretValues) } : {}),
+    ...(opts.paidFallback !== undefined ? { paidFallback: redactForPublish(opts.paidFallback, opts.secretValues) } : {}),
     ...(diffOmitted !== undefined ? { diffOmitted } : {}),
     ...(opts.startedBy !== undefined ? { startedBy: opts.startedBy } : {}),
     ...(runTrigger !== undefined ? { trigger: runTrigger } : {}),
@@ -823,6 +829,7 @@ export function beginRun(
           ...(opts.maxRepairIterations !== undefined ? { maxRepairIterations: opts.maxRepairIterations } : {}),
           ...(opts.credentialSource !== undefined ? { credentialSource: opts.credentialSource } : {}),
           ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
+          ...(opts.paidFallback !== undefined ? { paidFallback: opts.paidFallback } : {}),
           ...(opts.reviewTier !== undefined ? { reviewTier: opts.reviewTier } : {}),
           ...(runOpts.startedBy !== undefined ? { startedBy: runOpts.startedBy } : {}),
           ...(opts.lessonIds !== undefined ? { lessonIds: opts.lessonIds } : {}),
@@ -834,7 +841,7 @@ export function beginRun(
       }
       const first = outcomes[0];
       if (first === undefined) return;
-      const { omitDiff: _omitDiff, credentialName: _credentialName, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,

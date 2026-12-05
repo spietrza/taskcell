@@ -20,7 +20,7 @@ export interface SecretPattern {
   refine?: (value: string, prefix?: string) => boolean;
 }
 
-const ALLOWLIST_MARKER = /(?:vanguard-allow-secret|pragma:\s*allowlist\s*secret|gitleaks:allow)/i;
+export const ALLOWLIST_MARKER = /(?:vanguard-allow-secret|pragma:\s*allowlist\s*secret|gitleaks:allow)/i;
 // An assignment RHS that is a code reference (a member access), not a string literal, is never a
 // secret. Covers common request/context/web objects so e.g. `const cookieToken = request.cookies…`
 // (a cookie read, not a hardcoded credential) isn't flagged.

@@ -6,21 +6,26 @@ import type { CustomProviderEntry } from '../agents/registry.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
 import { STAGE_LIBRARY } from './library.js';
 import type { FlowDoc, StageDecl, StageOverrides } from './types.js';
-import { stateDir } from '../core/state-path.js';
+import { assertStatePath, stateDir } from '../core/state-path.js';
 
 /**
  * Lower a parsed FlowDoc to `PipelineStage[]` — the array the runner consumes. Each stage's base
  * record comes from the library (by name) or a `ref =` TS export (Layer 2), then HCL overrides are
  * spread on top (last-writer-wins, mirroring resolveRouting). `ref` paths are resolved and confined
- * to `<repoPath>/.taskcell/` (no escape). Source order is preserved.
+ * to `<repoPath>/.taskcell/` (no escape, no symlink). Source order is preserved.
+ *
+ * A `ref` is `import()`ed into the controller, with its tokens, so refs are off unless the operator
+ * enabled them outside the repository (`allowRefs`: `--allow-flow-refs`, or the hub run option
+ * `allowFlowRefs`); never from a repo file. With refs on, everything the ref module imports is the
+ * operator's trust decision (docs/flows.md).
  */
 export async function lowerFlow(
   doc: FlowDoc,
-  opts: { repoPath: string; customProviders?: readonly CustomProviderEntry[] },
+  opts: { repoPath: string; customProviders?: readonly CustomProviderEntry[]; allowRefs?: boolean },
 ): Promise<PipelineStage[]> {
   const out: PipelineStage[] = [];
   for (const decl of doc.stages) {
-    const base = await resolveBase(decl, opts.repoPath);
+    const base = await resolveBase(decl, opts.repoPath, opts.allowRefs === true);
     // The run records a stage under its lowered name (a `ref` export's own `name`, not the HCL block's), and
     // `after-<stage>` names the provider-stop record of a step after its stage (persistProviderStop).
     if (base.name.startsWith('after-')) {
@@ -31,8 +36,16 @@ export async function lowerFlow(
   return out;
 }
 
-async function resolveBase(decl: StageDecl, repoPath: string): Promise<PipelineStage> {
-  if (decl.ref !== undefined) return resolveRef(decl.ref, repoPath);
+async function resolveBase(decl: StageDecl, repoPath: string, allowRefs: boolean): Promise<PipelineStage> {
+  if (decl.ref !== undefined) {
+    if (!allowRefs) {
+      throw new Error(
+        `stage "${decl.name}" has ref "${decl.ref}", but flow refs are off: a ref runs repository code in the controller, with its tokens. ` +
+          'Enable them for this run with --allow-flow-refs (or the hub run option allowFlowRefs).',
+      );
+    }
+    return resolveRef(decl.ref, repoPath);
+  }
   // Object.hasOwn: STAGE_LIBRARY inherits Object.prototype, so a plain lookup on a stage named
   // "toString" would return the inherited function and spread it into a corrupt PipelineStage.
   const record = Object.hasOwn(STAGE_LIBRARY, decl.name) ? STAGE_LIBRARY[decl.name] : undefined;
@@ -65,6 +78,10 @@ async function resolveRef(ref: string, repoPath: string): Promise<PipelineStage>
   } catch {
     throw new Error(`ref "${ref}": no file at ${abs}`);
   }
+  // A symlink below the state dir (e.g. `.taskcell/scripts -> ../src`) would point the ref at factory-writable code.
+  await assertStatePath(repoPath, abs).catch((e: unknown) => {
+    throw new Error(`ref "${ref}": ${(e as Error).message} — a ref must be a plain file inside ${root}`);
+  });
   const mod = (await import(`${pathToFileURL(abs).href}?v=${version}`)) as Record<string, unknown>;
   const value = mod[exportName];
   if (value === undefined) throw new Error(`ref "${ref}": export "${exportName}" not found`);

@@ -45,3 +45,5 @@ CLAUDE_CODE_OAUTH_TOKEN=$(op read "op://Vault/Anthropic/token") pnpm tsx example
 ```
 
 `op` (1Password CLI) needs `op signin` or the desktop app integration; its sessions can expire between calls, so prefer reading the secrets in the same command that uses them. On a server there is no 1Password — see [deploy.md](deploy.md#auth-subscription-not-api-credit).
+
+On the Hub, a run whose subscription accounts are all cooling can continue on an API-key account ordered after them. That usage is billed per token; see [hub.md](hub.md#paid-fallback-onto-an-api-key-account).

@@ -86,6 +86,9 @@ export interface CreateRunParams {
   /** Hub only, server-set from Settings (never from the client): the run's fallback chain as `--fallback-provider` / `--fallback-model` values. */
   fallbackProvider?: string;
   fallbackModel?: string;
+  /** Let a repo flow's `ref` stages load for this run (off by default): the operator's `--allow-flow-refs`. A ref runs
+   * repository code in the controller with its tokens, so the switch comes from the run request, never a repo file. */
+  allowFlowRefs?: boolean;
   /** Hub only, server-set: warnings of the run's funding plan (dropped chain entries), shown in the run view. */
   fundingWarnings?: string[];
 }
@@ -108,6 +111,8 @@ export interface CredentialRotation {
   hasNext(): Promise<boolean>;
   /** Cool `accountId` until `until` (cool-down file, plus an in-run set so a failed write still skips it) and return the next account's credential, or undefined when all are out. */
   limited(accountId: string, until: Date): Promise<RunCredential | undefined>;
+  /** Store a plan-window observation a run on `accountId` reported (survives a hub restart). */
+  recordUsage?(accountId: string, span: 'five_hour' | 'weekly', observation: { pct: number; resetsAt?: Date; observedAt: Date }): void;
   /** Cool without switching (a stage fallback rescued the stage). */
   cool(accountId: string, until: Date): Promise<void>;
   /** Re-pick at dequeue: a queued run whose account has since cooled starts on the next one. */
@@ -528,6 +533,8 @@ export interface RunRecord {
   credentialSource?: 'instance' | 'user';
   /** The user-given name of the stored credential that funded the run; never the value. Absent when none was used. */
   credentialName?: string;
+  /** The run moved from a subscription account onto this API-key account (paid usage) because the subscription accounts were cooling; the account's name, never the value. */
+  paidFallback?: string;
   /**
    * `named`: the skills named by hand that the run loaded. `available`: the other installed skills the
    * agent could pick from (not what it used). `notes`: an ignored `Skills:` line, or a provider that
@@ -654,6 +661,8 @@ export interface RunSummary {
   /** The implementer stopped on its own before finishing (`exitReason: 'incomplete'`): the end of its last reply, which
    *  holds what it asks the person. Untrusted agent text, render as plain text. */
   asked?: string;
+  /** Set when the run moved onto an API-key account (paid usage): the account name. */
+  paidFallback?: string;
   /** Set when the run's implementer ran on a fallback entry (`pick` skip-limit | fallback): the entry it used and the entries it passed over (`entry until`). */
   ranOn?: { entry: string; pick: string; skipped?: string[] };
 }
@@ -1433,6 +1442,22 @@ export type CredentialPolicy = 'off' | 'user-first' | 'user-only';
 /** A stored provider credential's kind: a subscription token, an API key, or a gateway auth token. */
 export type AccountType = 'subscription' | 'api-key' | 'auth-token';
 
+/** One plan window's last reported use (from what the CLI already printed during a run). */
+export interface WindowUsage {
+  /** Percent of the window used, 0..100. */
+  pct: number;
+  /** When the window resets, when the CLI said (ISO time). */
+  resetsAt?: string;
+  /** When a run last reported it (ISO time). */
+  observedAt: string;
+}
+
+/** The 5-hour window and, when the provider reports one, the weekly window. A window never observed is absent. */
+export interface AccountUsage {
+  five_hour?: WindowUsage;
+  weekly?: WindowUsage;
+}
+
 /** What any RPC may return about a stored credential: never its value. */
 export interface CredentialAccountView {
   id: string;
@@ -1441,6 +1466,8 @@ export interface CredentialAccountView {
   type: AccountType;
   enabled: boolean;
   coolingUntil?: string;
+  /** Last plan-window utilization a run reported on this account; absent when never observed. */
+  usage?: AccountUsage;
 }
 
 /** Per provider, per scope (the instance scope is hub-wide; each signed-in user has their own). Disabled accounts count. */
@@ -1548,6 +1575,8 @@ export interface Commands {
   delete_instance_credential: { args: { name: string }; result: void };
   /** HUB_ONLY: the signed-in user's OWN credentials (no RPC takes a user id). Write-only. */
   user_credentials_status: { args: undefined; result: { enabled: boolean; admin: boolean; names: string[]; accounts: CredentialAccountView[]; termsWarning?: string } };
+  /** HUB_ONLY: per-account plan usage for the top bar: the instance accounts (owner or admin only) and the caller's OWN accounts, with the usage cap (`TASKCELL_USAGE_CAP_PCT`) when set. Never a value. */
+  account_usage: { args: undefined; result: { accounts: CredentialAccountView[]; capPct?: number } };
   /** HUB_ONLY: the signed-in user's OWN Claude accounts. A second enabled subscription token needs `acknowledgeTerms`, as on the instance (see docs/hub.md). */
   save_user_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string } };
   delete_user_account: { args: { id: string }; result: void };
@@ -1751,6 +1780,7 @@ export interface Commands {
 /** Every command name, derived from the modules in src/hub/commands/. TYPE-CHECKED against `Commands`:
  * the `satisfies` rejects a name not in `Commands`, and `_Exhaustive` rejects a missing one. */
 export const COMMAND_NAMES = [
+  'account_usage',
   'add_project',
   'add_skill_pr',
   'add_team_member',

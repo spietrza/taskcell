@@ -34,6 +34,7 @@ import { recheckFunding } from '../hub/run-funding.js';
 import { ModelPoolError } from '../core/model-pool.js';
 import { codexAuthSecretValues, forgetInjectedSecretValue, registerInjectedSecretValue } from '../core/secret-scan.js';
 import { AgentError } from '../core/errors.js';
+import { withAccountUsage } from '../hub/account-usage.js';
 import type { ProviderChoice } from '../agents/registry.js';
 import type { SandboxContext } from '../sandbox/sandbox-context.js';
 import type { AgentAuth } from '../agents/auth.js';
@@ -283,6 +284,8 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
       // Another run can cool the last free account between the engine's `hasNext()` and `limited()`: the engine then skipped its
       // fallback chain. One retry with `hasNext` false lets the chain take over.
       let chainOnly = false;
+      // The API-key account the run moved onto once its subscription accounts were cooling (paid usage); sticky for the run.
+      let paid: string | undefined;
       const secrets = new Set<string>();
       try {
         for (;;) {
@@ -291,7 +294,9 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
             registerInjectedSecretValue(v);
           }
           try {
-            return await createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv);
+            const attempt = (): Promise<CreateRunResult> => createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv, paid);
+            // Plan-window use the CLI reports during the attempt is stored against the account the attempt runs on.
+            return await withAccountUsage(rotation, current?.accountId, attempt);
           } catch (error) {
             if (!(error instanceof CredentialLimited) || rotation === undefined || current?.accountId === undefined) throw error;
             const next = await rotation.limited(current.accountId, error.until);
@@ -305,6 +310,10 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
               type: 'warning',
               message: `credential "${current.accountName ?? 'unnamed'}" hit a provider limit (cooling until ${error.until.toISOString()}); continuing on "${next.accountName ?? 'unnamed'}"`,
             });
+            if (paid === undefined && current.env.CLAUDE_CODE_OAUTH_TOKEN !== undefined && next.env.ANTHROPIC_API_KEY !== undefined && next.env.CLAUDE_CODE_OAUTH_TOKEN === undefined) {
+              paid = next.accountName ?? 'unnamed';
+              onEvent({ type: 'warning', message: `moved to paid usage: ${paid}, subscription accounts were cooling` });
+            }
             current = next;
           }
         }
@@ -315,7 +324,7 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
   };
 }
 
-async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv): Promise<CreateRunResult> {
+async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv, paid?: string): Promise<CreateRunResult> {
       // FIRST statements, before beginRun() and the sandbox: an unresolvable flow (typo, broken or
       // duplicate .hcl) or provider (unknown name, broken customs entry, http custom on this
       // always-egress path) must cost nothing and classify bad-request — and must not leave an
@@ -424,8 +433,10 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           // resolves it via FLOWS[flow].build() (Subsystem 2). Any registered FLOWS entry works with
           // no per-flow wiring here; validation happened in sidecar.ts::validateCreateRun.
           ...(params.flow !== undefined ? { flow: params.flow } : {}),
+          ...(params.allowFlowRefs === true ? { allowFlowRefs: true } : {}),
           ...(credential !== undefined ? { credentialSource: credential.source, providerEnv: authEnv } : {}),
           ...(credential?.accountName !== undefined ? { credentialName: credential.accountName } : {}),
+          ...(paid !== undefined ? { paidFallback: paid } : {}),
           ...(rotation !== undefined && credential?.accountId !== undefined
             ? {
                 credentialRotation: { provider: rotation.provider, hasNext: () => rotation.hasNext() },

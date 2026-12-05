@@ -276,6 +276,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(imageDigest !== undefined ? { imageDigest } : {}),
       ...(deps.credentialSource !== undefined ? { credentialSource: deps.credentialSource } : {}),
       ...(deps.credentialName !== undefined ? { credentialName: deps.credentialName } : {}),
+      ...(deps.paidFallback !== undefined ? { paidFallback: deps.paidFallback } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
     const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
@@ -380,6 +381,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       VERIFY_INSTRUCTION: verifyInstruction(promptVerifyCmd),
       GATE_RESULT: '',
       DEVIATION_TABLE: '',
+      TEST_WEAKENING_JUSTIFICATION: '',
     };
     // Deterministic spec-manifest vs diff conformance gate, joined with the verify command into a
     // single shared-cap repair loop: either gate failing resumes the implementer's own session with a
@@ -422,6 +424,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       onOutcomes: (next) => { outcomes = next; },
     });
     outcomes = g.outcomes;
+    if (g.verifySkippedRounds > 0 || g.verifyReusedRounds > 0) notes.push(`verify rounds skipped: ${g.verifySkippedRounds}, reused: ${g.verifyReusedRounds}`);
     const { implementerDone, verification, weakened, reviewRepairSkippedForBudget, budgetSpentBeforeReview } = g;
     if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
 
@@ -450,7 +453,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const { partial, draft, delivered } = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed });
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
     const deviationBlock = (manifest?.steps ?? []).length > 0 ? renderDeviationTable(implementerDeviationTable(outcomes)) : '';
-    const weakenedBlock = testWeakeningWarningBlock(weakened);
+    // The implementer's in-run justification lines ride along, so the reviewers see and judge them (and revise-pr carries them).
+    const justified = g.weakenedJustification ? `Test removal reported by the implementer:\n\n${g.weakenedJustification.split('\n').map((l) => `> ${l}`).join('\n')}` : '';
+    const weakenedBlock = [testWeakeningWarningBlock(weakened), justified].filter(Boolean).join('\n\n');
     const baseBody = reviewRequestBody(task.id, {
       closeIssueOnMerge: !!tracker.closeIssueOnMerge,
       ...(untrustedManifestDropped ? { untrustedManifest: true } : {}),

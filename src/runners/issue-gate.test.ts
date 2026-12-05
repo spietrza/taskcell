@@ -9,6 +9,12 @@ const h = vi.hoisted(() => ({
   staged: vi.fn(),
   review: vi.fn(),
   repair: vi.fn(),
+  verify: vi.fn(),
+}));
+vi.mock('../pipeline/verify.js', async (orig) => ({
+  ...(await orig<typeof import('../pipeline/verify.js')>()),
+  resolveVerifyCommand: vi.fn(async () => 'true'),
+  runVerification: h.verify,
 }));
 vi.mock('../pipeline/pipeline.js', async (orig) => ({
   ...(await orig<typeof import('../pipeline/pipeline.js')>()),
@@ -63,6 +69,7 @@ const stagesWith = (final: StageOutcome[]): void => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.verify.mockResolvedValue({ command: 'true', exitCode: 0, passed: true, sha256: '', outputTail: '' });
   h.review.mockResolvedValue(result('re-reviewed'));
 });
 
@@ -96,6 +103,73 @@ describe('runGatedStages', () => {
     expect(g.reviewUnavailable).toBe(false);
   });
 
+  describe('verify scheduling', () => {
+    // Drives the gate callback the repair loop receives: the scripted loop calls it once per entry in `rounds`.
+    const driveGate = async (rounds: Array<{ tree: string; done?: boolean }>): Promise<{ results: GateResult[]; g: GateOutcome }> => {
+      const results: GateResult[] = [];
+      stagesWith([implementer(), reviewer('ok')]);
+      h.repair.mockImplementation(async (_c: unknown, o: RepairGateOptions<GateResult>) => {
+        for (const r of rounds) {
+          vi.mocked(ctx.wm.outgoingDiff).mockResolvedValue(r.tree);
+          results.push(await o.gate());
+        }
+        return { passed: true, iterations: 0, last: { pass: true, feedback: '' } };
+      });
+      const g = await runGatedStages(ctx, pipeline, opts());
+      return { results, g };
+    };
+
+    it('skips verify when a cheap check fails and says so in the feedback', async () => {
+      const bad = { ...implementer(), result: { ...implementer().result, completed: false } };
+      stagesWith([bad]);
+      let res: GateResult | undefined;
+      let verifyCallsInGate = -1;
+      h.repair.mockImplementation(async (_c: unknown, o: RepairGateOptions<GateResult>) => {
+        res = await o.gate();
+        verifyCallsInGate = h.verify.mock.calls.length;
+        return { passed: false, iterations: 0, last: res };
+      });
+      h.staged.mockImplementation(async (_c: unknown, _p: unknown, o: { gateBeforeReview: (outs: StageOutcome[]) => Promise<unknown> }) => {
+        await o.gateBeforeReview([bad]);
+        return { status: 'done', outcomes: [bad] };
+      });
+      const g = await runGatedStages(ctx, pipeline, opts());
+      expect(res?.pass).toBe(false);
+      expect(verifyCallsInGate).toBe(0);
+      expect(g.verifySkippedRounds).toBe(1);
+      expect(res?.feedback).toContain('did not run this round');
+      // Only the delivery-time verify ran.
+      expect(h.verify).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses the verify result for an identical diff and re-runs for a changed one', async () => {
+      const first = await driveGate([{ tree: 'a' }, { tree: 'a' }]);
+      // Round 2 and the delivery check both reuse round 1's result.
+      expect(first.g.verifyReusedRounds).toBe(2);
+      // One in the gate (reused for round 2) — the delivered tree 'a' matches it.
+      expect(h.verify).toHaveBeenCalledTimes(1);
+      h.verify.mockClear();
+      await driveGate([{ tree: 'a' }, { tree: 'b' }]);
+      expect(h.verify).toHaveBeenCalledTimes(2);
+    });
+
+    it('verifies the exact delivered tree when the last gate ran on another one', async () => {
+      stagesWith([implementer(), reviewer('ok')]);
+      h.repair.mockImplementation(async (_c: unknown, o: RepairGateOptions<GateResult>) => {
+        vi.mocked(ctx.wm.outgoingDiff).mockResolvedValue('gated');
+        await o.gate();
+        vi.mocked(ctx.wm.outgoingDiff).mockResolvedValue('delivered');
+        return { passed: true, iterations: 0, last: { pass: true, feedback: '' } };
+      });
+      h.verify.mockResolvedValueOnce({ command: 'true', exitCode: 0, passed: true, sha256: '', outputTail: '' })
+        .mockResolvedValueOnce({ command: 'true', exitCode: 1, passed: false, sha256: '', outputTail: '' });
+      const g = await runGatedStages(ctx, pipeline, opts());
+      expect(h.verify).toHaveBeenCalledTimes(2);
+      expect(g.verification?.passed).toBe(false);
+      expect(g.gatePassed).toBe(false);
+    });
+  });
+
   it('records an unavailable review when the re-review fails', async () => {
     stagesWith([implementer(), reviewer(BLOCKING)]);
     h.repair.mockResolvedValue({ passed: true, iterations: 1, last: { pass: true, feedback: '' } });
@@ -109,7 +183,7 @@ describe('runGatedStages', () => {
 
 const outcome = (over: Partial<GateOutcome> = {}): GateOutcome => ({
   outcomes: [], gatePassed: true, implementerDone: true, verifyCmd: 'true', gateDiff: '', reviewerSkipped: false,
-  reviewUnavailable: false, weakened: [], budgetSpentBeforeReview: false, frozenBeforeReview: false, reviewRepairSkippedForBudget: false, ...over,
+  reviewUnavailable: false, weakened: [], verifySkippedRounds: 0, verifyReusedRounds: 0, budgetSpentBeforeReview: false, frozenBeforeReview: false, reviewRepairSkippedForBudget: false, ...over,
 });
 const decide = (g: GateOutcome, o: Partial<{ untrustedManifestDropped: boolean; visualProofFailed: boolean }> = {}): ReturnType<typeof deliveryDecision> =>
   deliveryDecision(g, undefined, { untrustedManifestDropped: false, visualProofFailed: false, ...o });

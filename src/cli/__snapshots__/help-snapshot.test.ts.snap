@@ -61,6 +61,7 @@ exports[`--help output > doctor help is unchanged 1`] = `
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)
@@ -153,6 +154,7 @@ exports[`--help output > eval help is unchanged 1`] = `
     --bench-models <p/m,...>    With --reviewer-bench: reviewers to compare, e.g. codex/gpt-6-sol,claude/claude-opus-5-5
     --bench-sample <n>          With --reviewer-bench: PRs to sample (default 25; the full set is 200)
     --bench-dataset <file|url>  With --reviewer-bench: dataset file or URL (default: the pinned data/v2 file)
+    --agentic                   Run the agentic cases through the Docker sandbox on fixture repos, scored by what the agent did
     --suggest                   Draft eval-corpus candidates from retrospective memory instead of running the corpus
     --markdown                  With --suggest: force markdown output
     --baseline <file|main>      Gate against a saved baseline: a local file, or "main" for the latest on the metrics branch
@@ -392,6 +394,7 @@ exports[`--help output > run help is unchanged 1`] = `
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --repo <path>                                                    Repo checkout to work in (default: cwd)
     --github-repo <o/r>                                              GitHub repo slug for a bare --github number (default: detected from origin)
@@ -530,6 +533,7 @@ taskcell run [options]
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --repo <path>                                                    Repo checkout to work in (default: cwd)
     --github-repo <o/r>                                              GitHub repo slug for a bare --github number (default: detected from origin)
@@ -578,6 +582,7 @@ taskcell watch [options]
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)
@@ -638,6 +643,7 @@ taskcell doctor [options]
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)
@@ -983,6 +989,7 @@ taskcell eval [options]
     --bench-models <p/m,...>    With --reviewer-bench: reviewers to compare, e.g. codex/gpt-6-sol,claude/claude-opus-5-5
     --bench-sample <n>          With --reviewer-bench: PRs to sample (default 25; the full set is 200)
     --bench-dataset <file|url>  With --reviewer-bench: dataset file or URL (default: the pinned data/v2 file)
+    --agentic                   Run the agentic cases through the Docker sandbox on fixture repos, scored by what the agent did
     --suggest                   Draft eval-corpus candidates from retrospective memory instead of running the corpus
     --markdown                  With --suggest: force markdown output
     --baseline <file|main>      Gate against a saved baseline: a local file, or "main" for the latest on the metrics branch
@@ -1072,6 +1079,7 @@ exports[`--help output > watch help is unchanged 1`] = `
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)

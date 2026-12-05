@@ -341,6 +341,8 @@ type CommandKind =
       produceModel?: string;
       /** Draft eval-corpus candidates from retrospective memory instead of running the corpus (suggest-only). */
       suggest: boolean;
+      /** Run the agentic cases (sandbox, fixture repos, deterministic checks) instead of the text corpus. */
+      agentic?: boolean;
       /** Run the reviewer benchmark (AACR-Bench) instead of the corpus. */
       reviewerBench?: boolean;
       /** With --reviewer-bench: PRs to sample (default 25). */

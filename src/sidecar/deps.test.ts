@@ -613,6 +613,30 @@ describe('createRun credential rotation', () => {
     expect(runGithubIssue.mock.calls.at(-1)![1]).toMatchObject({ credentialName: 'Key B' });
   });
 
+  it.each([
+    ['subscription → API key', { source: 'instance' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-SUB-secret' }, accountId: 'a', accountName: 'Plan' }, credB, 'Key B'],
+    ['API key → API key', credA, credB, undefined],
+  ])('paid-usage mark, %s', async (_n, first, next, mark) => {
+    const repoPath = await plainRepo();
+    const until = new Date(Date.now() + 3600_000);
+    startSandboxContext.mockImplementation(async (opts: { llmProxy?: boolean }) => ({ proxyMode: false, destroy, ...opts }) as never);
+    runGithubIssue.mockImplementationOnce(async () => {
+      throw new CredentialLimited(new ProviderLimitError('limit'), until);
+    });
+    runGithubIssue.mockImplementationOnce(async () => ({ prUrl: 'https://example/pr/3' }));
+    const events: RunEvent[] = [];
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, (e) => events.push(e), first, mkRotation(next) as never);
+    const warnings = events.filter((e) => e.type === 'warning').map((e) => (e as { message: string }).message);
+    const opts = runGithubIssue.mock.calls.at(-1)![1] as Record<string, unknown>;
+    if (mark === undefined) {
+      expect(opts.paidFallback).toBeUndefined();
+      expect(warnings.some((m) => m.includes('moved to paid usage'))).toBe(false);
+    } else {
+      expect(opts.paidFallback).toBe(mark);
+      expect(warnings).toContain('moved to paid usage: Key B, subscription accounts were cooling');
+    }
+  });
+
   it('one account rescued in-run by a [codex] chain: the next run still starts and carries the chain', async () => {
     const { createCredentialService } = await import('../hub/credentials.js');
     const svc = createCredentialService(await plainRepo());
