@@ -5,6 +5,7 @@
 
 const EUROPE = new Set('AD AL AT AX BA BE BG BY CH CY CZ DE DK EE ES FI FO FR GB GG GI GR HR HU IE IM IS IT JE LI LT LU LV MC MD ME MK MT NL NO PT RO RS SE SI SK SM UA VA XK'.split(' '));
 const PLANS = ['solo', 'team', 'pro'];
+const PASS_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 
 /** Złoty in Poland, euro in the rest of Europe and when the country is unknown, dollars elsewhere. */
 export const currencyFor = (country) => (country === 'PL' ? 'pln' : !country || EUROPE.has(country) ? 'eur' : 'usd');
@@ -41,14 +42,16 @@ export async function handleCheckout(request, env, url) {
     'automatic_tax[enabled]': 'true',
     'tax_id_collection[enabled]': 'true',
     billing_address_collection: 'required',
-    // The pass comes back with its session id, which is what lets the later subscription reuse the same customer.
+    // The pass comes back with its session id, which lets the later subscription use the pass's currency.
     success_url: plan === 'pass' ? `${back}&session={CHECKOUT_SESSION_ID}` : back,
     cancel_url: `${url.origin}${home}/#pricing`,
   };
   if (plan === 'pass') form.customer_creation = 'always';
-  // Coming from a paid pass: the same Stripe customer, so the pass credit on their balance comes off this invoice.
-  const pass = q.get('pass') && (await env.ORDERS.prepare("SELECT customer, currency FROM orders WHERE session_id = ? AND price = 'solo_pass' AND livemode = ?").bind(q.get('pass'), live ? 1 : 0).first());
-  if (pass?.customer) Object.assign(form, { customer: pass.customer, currency: pass.currency, 'customer_update[address]': 'auto', 'customer_update[name]': 'auto' });
+  // Coming from a paid pass: the pass's currency, so the webhook can credit the pass to this subscription (it matches the
+  // pass by email). The session id in the link is a bearer, so it never selects the pass's Stripe customer, and expires in 30 days.
+  const pass = q.get('pass') && (await env.ORDERS.prepare("SELECT currency, created_at FROM orders WHERE session_id = ? AND price = 'solo_pass' AND livemode = ?").bind(q.get('pass'), live ? 1 : 0).first());
+  const age = Date.now() - Date.parse(`${pass?.created_at}Z`.replace(' ', 'T'));
+  if (pass?.currency && age >= 0 && age < PASS_MAX_AGE_MS) form.currency = pass.currency;
   try {
     const prices = await stripe(key, `prices?lookup_keys[]=${lookup}&limit=1`);
     form['line_items[0][price]'] = prices.data[0].id;

@@ -1,5 +1,58 @@
 # Changelog
 
+## [1.17.7](https://github.com/spietrza/taskcell/compare/v1.17.6...v1.17.7) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* an implement caller must grant checks: read before moving to a v1 that includes this release; without it the run fails at startup.
+
+### Features
+
+* Agents read the installed package's docs and types before using an unfamiliar library API; reviewer tags library-api findings (spietrza/taskcell[#1418](https://github.com/spietrza/taskcell/issues/1418)) ([#1536](https://github.com/spietrza/taskcell/issues/1536)) ([59fcb73](https://github.com/spietrza/taskcell/commit/59fcb73319801cdee5e6bb11bcf95abcbb8c16b8))
+* Budżet runu: dopracowanie po [#1479](https://github.com/spietrza/taskcell/issues/1479) (spietrza/taskcell[#1515](https://github.com/spietrza/taskcell/issues/1515)) ([#1535](https://github.com/spietrza/taskcell/issues/1535)) ([65b2991](https://github.com/spietrza/taskcell/commit/65b2991978505cb907510963aafa8f6da903cf79))
+* Conformance: per-step deviation table in the PR body (spietrza/taskcell[#1228](https://github.com/spietrza/taskcell/issues/1228)) ([#1546](https://github.com/spietrza/taskcell/issues/1546)) ([d6ad2bf](https://github.com/spietrza/taskcell/commit/d6ad2bfa3d59c2ab226a74ec45166a4a3c44bc00))
+* Factory PRs show before/after screenshots of changed UI (spietrza/taskcell[#1473](https://github.com/spietrza/taskcell/issues/1473)) ([#1489](https://github.com/spietrza/taskcell/issues/1489)) ([c4cdc0f](https://github.com/spietrza/taskcell/commit/c4cdc0f3cee86c90a783476f119bae1c34b55b1b))
+* Flaky tests on CI: llm-proxy chatgpt backoff reset and TaskBoard ?card= close (spietrza/taskcell[#1354](https://github.com/spietrza/taskcell/issues/1354)) ([#1525](https://github.com/spietrza/taskcell/issues/1525)) ([fac83ad](https://github.com/spietrza/taskcell/commit/fac83ada8f35e6bd9d7b1783bb3bfb039f44df3f))
+* Gate: flag weakened or deleted tests between repair attempts (spietrza/taskcell[#1225](https://github.com/spietrza/taskcell/issues/1225)) ([#1537](https://github.com/spietrza/taskcell/issues/1537)) ([141ba11](https://github.com/spietrza/taskcell/commit/141ba11939ccc293f226cad38354973a9df07e65))
+* Hub hardening: atomic projects.json, draft size caps, same-site /events slot exhaustion, label argv (spietrza/taskcell[#1245](https://github.com/spietrza/taskcell/issues/1245)) ([#1539](https://github.com/spietrza/taskcell/issues/1539)) ([abae358](https://github.com/spietrza/taskcell/commit/abae3585a1ca9b052d06ed39e51f5a8e4b9e43a8))
+* Hub: expose repair cap, escalate model and planner in Settings → Line (spietrza/taskcell[#1219](https://github.com/spietrza/taskcell/issues/1219)) ([#1538](https://github.com/spietrza/taskcell/issues/1538)) ([bce108e](https://github.com/spietrza/taskcell/commit/bce108e7e60cae5627cd6efb1eaadec751a71418))
+* Hub: paused banner promises an automatic retry on repos with no resume sweep (spietrza/taskcell[#1437](https://github.com/spietrza/taskcell/issues/1437)) ([#1528](https://github.com/spietrza/taskcell/issues/1528)) ([c2b77f7](https://github.com/spietrza/taskcell/commit/c2b77f74111c6af9c00d9c4ad31383c940015cc3))
+* Lessons: inject a lesson only after it repeats on 2 PRs (spietrza/taskcell[#1453](https://github.com/spietrza/taskcell/issues/1453)) ([#1541](https://github.com/spietrza/taskcell/issues/1541)) ([8f38e70](https://github.com/spietrza/taskcell/commit/8f38e70c094199b44b505ab049d8791d51c30b75))
+* PR body: a notes section the implementer and reviser can write (spietrza/taskcell[#1421](https://github.com/spietrza/taskcell/issues/1421)) ([#1529](https://github.com/spietrza/taskcell/issues/1529)) ([e8bfc95](https://github.com/spietrza/taskcell/commit/e8bfc95ef26abad3d402a242174b323e905b4cab))
+* Re-review block missing or malformed on 18 of 21 factory re-reviews (spietrza/taskcell[#1422](https://github.com/spietrza/taskcell/issues/1422)) ([#1524](https://github.com/spietrza/taskcell/issues/1524)) ([2eb87cd](https://github.com/spietrza/taskcell/commit/2eb87cdc8ce0e6c12e3336c83e346c0561ea7792))
+* Reviewer benchmark on AACR-Bench: precision/recall per review model (spietrza/taskcell[#1470](https://github.com/spietrza/taskcell/issues/1470)) ([#1482](https://github.com/spietrza/taskcell/issues/1482)) ([44e1ec7](https://github.com/spietrza/taskcell/commit/44e1ec7a6e08f3794c431711cce2368594932abb))
+* Sandbox: linear-cli's shrinkwrap pins vulnerable axios 1.13.5 (spietrza/taskcell[#1200](https://github.com/spietrza/taskcell/issues/1200)) ([#1530](https://github.com/spietrza/taskcell/issues/1530)) ([15e21e3](https://github.com/spietrza/taskcell/commit/15e21e3d2196878191873406cc9478c55f2ac614))
+* Secret scan: exact-value gate misses offset base64, hex and line-split copies (spietrza/taskcell[#1244](https://github.com/spietrza/taskcell/issues/1244)) ([#1532](https://github.com/spietrza/taskcell/issues/1532)) ([d8e0000](https://github.com/spietrza/taskcell/commit/d8e00005e54b898cbdcab5560020fb95902a8c40))
+* Supply chain: pin the gh apt keyring, lockfile install in doctor --fix, dind tag, sidecar cap-drop (spietrza/taskcell[#1246](https://github.com/spietrza/taskcell/issues/1246)) ([#1542](https://github.com/spietrza/taskcell/issues/1542)) ([1358c12](https://github.com/spietrza/taskcell/commit/1358c12b3b332fa9f34fe024002e7efd233f3212))
+* Verify clean install: tracked symlinks can expose untracked installer code (spietrza/taskcell[#1544](https://github.com/spietrza/taskcell/issues/1544)) ([#1550](https://github.com/spietrza/taskcell/issues/1550)) ([6ae614b](https://github.com/spietrza/taskcell/commit/6ae614b527fb32d1ceb43e7798f67fb043389d7a))
+* Verify: the clean install still trusts the agent-writable package store and ignored installer config (spietrza/taskcell[#1196](https://github.com/spietrza/taskcell/issues/1196)) ([#1543](https://github.com/spietrza/taskcell/issues/1543)) ([d00b894](https://github.com/spietrza/taskcell/commit/d00b894e58d7f8608c1d00f066c3af4ad21185ab))
+
+
+### Bug Fixes
+
+* Desktop: show the real app version (About says 1.16.0) (spietrza/taskcell[#1472](https://github.com/spietrza/taskcell/issues/1472)) ([#1523](https://github.com/spietrza/taskcell/issues/1523)) ([a806297](https://github.com/spietrza/taskcell/commit/a80629790d98c0f9598b3f970f77a1a6c2a5a87f))
+* implement job declares checks: read for the base-CI skip ([#1522](https://github.com/spietrza/taskcell/issues/1522)) ([61505f6](https://github.com/spietrza/taskcell/commit/61505f63b52175e25b041280dc389daa842288a1))
+* **revise:** revision summary marks review points addressed without checking them (spietrza/taskcell[#1485](https://github.com/spietrza/taskcell/issues/1485)) ([#1526](https://github.com/spietrza/taskcell/issues/1526)) ([6dfd741](https://github.com/spietrza/taskcell/commit/6dfd74144173780b2506958f88ca2c09497b905e))
+* verify gate sets CI so pnpm purges without a TTY ([#1551](https://github.com/spietrza/taskcell/issues/1551)) ([7893918](https://github.com/spietrza/taskcell/commit/78939187a2bd6b4becb4a34cb67851a4a9e94b47))
+
+
+### Performance Improvements
+
+* **context:** stop inlining whole diffs; send diff stat and fetch per file (spietrza/taskcell[#1468](https://github.com/spietrza/taskcell/issues/1468)) ([#1540](https://github.com/spietrza/taskcell/issues/1540)) ([ea7bac7](https://github.com/spietrza/taskcell/commit/ea7bac70391c4121e767a246340d6d81717b1ee4))
+* **revise:** verify before review and skip the simplifier on small revise rounds (spietrza/taskcell[#1465](https://github.com/spietrza/taskcell/issues/1465)) ([#1533](https://github.com/spietrza/taskcell/issues/1533)) ([007c633](https://github.com/spietrza/taskcell/commit/007c6333c6bbeb51a03ca7423354cbf61b5e8924))
+
+
+### Code Refactoring
+
+* **pipeline:** drop dead conformance-skip sentinel; decide conformance membership in one place (spietrza/taskcell[#1487](https://github.com/spietrza/taskcell/issues/1487)) ([#1531](https://github.com/spietrza/taskcell/issues/1531)) ([f7fda86](https://github.com/spietrza/taskcell/commit/f7fda86629be39d12e1b2ed0e66b838856096d67))
+* **skills:** strip mechanical steps from code-review; move setup checks to taskcell doctor (spietrza/taskcell[#1469](https://github.com/spietrza/taskcell/issues/1469)) ([#1534](https://github.com/spietrza/taskcell/issues/1534)) ([f32aa9a](https://github.com/spietrza/taskcell/commit/f32aa9ab99786107b4948bb9610f04d81ab50987))
+
+
+### Miscellaneous
+
+* release 1.17.7 ([b760b1a](https://github.com/spietrza/taskcell/commit/b760b1a957d5a9c3ba8621d39008da997a59e61d))
+
 ## [1.17.6](https://github.com/spietrza/taskcell/compare/v1.17.5...v1.17.6) (2026-12-03)
 
 

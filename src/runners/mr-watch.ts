@@ -6,16 +6,17 @@ import { writeMarker } from '../core/comment-ledger.js';
 import type { LedgerComment } from '../core/comment-ledger.js';
 import { incompleteCapState, reviewWatchLoop, reviewWatchOnce } from './review-watch.js';
 import type { ReviewWatchLoopOptions, ReviewWatchOnceOptions, ReviewWatchPrimitives, ReviewWatchTick } from './review-watch.js';
-import { defaultGlabRunner, encodeProject, glabUser, neutralizeQuickActions } from '../tasks/gitlab.js';
+import { defaultGlabRunner, glabUser, neutralizeQuickActions } from '../tasks/gitlab.js';
 import {
   MergeRequestReviewIncompleteError,
   hasMergeRequestReviewForHead,
+  forEachNotePage,
   glabNoteComment,
   mergeRequestReviewIncompleteMarker,
 } from './mr-review.js';
 import { stripReviewMarkers } from './review-prompt.js';
 import type { GlabRunner } from '../tasks/gitlab.js';
-import type { GlabMrNoteItem, MergeRequestReviewTarget } from './mr-review.js';
+import type { MergeRequestReviewTarget } from './mr-review.js';
 import { redactForPublish } from '../core/secret-scan.js';
 
 export interface MergeRequestWatchItem extends MergeRequestReviewTarget {
@@ -51,9 +52,6 @@ interface GlabMrListItem {
   sha?: string;
   labels?: string[];
 }
-
-const NOTES_PER_PAGE = 100;
-const NOTE_PAGES = 5;
 
 function mrId(item: MergeRequestWatchItem): string {
   return `${item.project}!${item.iid}`;
@@ -129,17 +127,11 @@ async function incompleteReviewAttempts(
 ): Promise<{ attempts: number; capPosted: boolean; stop: boolean }> {
   const self = await glabUser(glab);
   const comments: LedgerComment[] = [];
-  for (let page = 1; page <= NOTE_PAGES; page++) {
-    const out = await glab([
-      'api',
-      `projects/${encodeProject(item.project)}/merge_requests/${item.iid}/notes?per_page=${NOTES_PER_PAGE}&page=${page}&sort=desc&order_by=created_at`,
-    ]);
-    const notes = JSON.parse(out) as GlabMrNoteItem[];
-    if (!Array.isArray(notes)) throw new Error('the response is not a list of notes');
-    // GitLab notes carry no association: the one trusted author is the glab user (Taskcell's own notes).
+  // GitLab notes carry no association: the one trusted author is the glab user (Taskcell's own notes).
+  await forEachNotePage(item, glab, (notes) => {
     for (const note of notes) comments.push(glabNoteComment(note, self));
-    if (notes.length < NOTES_PER_PAGE) break;
-  }
+    return false;
+  });
   // The failure note that carries this attempt's marker is posted after this check: count it.
   return incompleteCapState(comments, item.sha, 'mr', 1);
 }

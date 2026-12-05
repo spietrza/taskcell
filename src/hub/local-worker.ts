@@ -14,7 +14,7 @@ import { parseGitlabProjectFromRemote } from '../runners/gitlab.js';
 import { BadRequestError, type CreateRunResult } from '../sidecar/sidecar.js';
 import { defaultGhRunner, editGithubLabels, isTrustedIssueAuthor, type GhRunner } from '../tasks/github.js';
 import type { LocalWorkerState } from '../wire.js';
-import { chainForRun } from './fallback-chain.js';
+import { fundingParams, planRunFunding } from './run-funding.js';
 import { configuredFlow, readAppConfig } from './app-config.js';
 import { PROVIDER_NAMES, type CredentialService } from './credentials.js';
 import { defaultExec, GITHUB_REPO_SLUG, type FactoryExec } from './enable-factory.js';
@@ -189,12 +189,12 @@ async function startIssue(ctx: LocalWorkerContext, repoPath: string, number: num
   return new Promise<string | Error>((resolve) => {
     void (async () => {
       try {
-        const { credential, flags } = await chainForRun({ configDir: ctx.configDir, repoPath, cfg: config, user: undefined, provider, credentials: ctx.userCredentials });
+        const funding = await planRunFunding({ configDir: ctx.configDir, repoPath, cfg: config, user: undefined, ...(provider !== undefined ? { provider } : {}), ...(ctx.userCredentials !== undefined ? { credentials: ctx.userCredentials } : {}), hostEnv: ctx.userCredentials?.hostEnv ?? {} });
         run = ctx.runSession.createRun(
-          { issueRef: String(number), repoPath, transport: 'github', startedBy: LOCAL_WORKER_LOGIN, ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow } : {}), ...flags },
+          { issueRef: String(number), repoPath, transport: 'github', startedBy: LOCAL_WORKER_LOGIN, ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow } : {}), ...fundingParams(funding) },
           { onStarted: (id) => resolve(id), onQueued: (id) => resolve(id) },
-          credential,
-          credential !== undefined ? ctx.userCredentials?.rotationFor(undefined, provider, credential) : undefined,
+          funding.credential,
+          funding.rotation,
         );
         run.then((r) => { resolve(''); done(r); }, (e: unknown) => { const err = e instanceof Error ? e : new Error(String(e)); resolve(err); done(err); });
       } catch (e) {

@@ -1,6 +1,6 @@
 import { CliUsageError } from '../core/errors.js';
 import { KEYLESS_PLACEHOLDER_TOKEN } from './custom.js';
-import { claudeCliKeyEnv, fallbackProviderNames, llmProxyNeedsNoPrimarySidecar, needsAnthropicAuth, requiresApiKey } from './registry.js';
+import { claudeCliKeyEnv, fallbackProviderNames, needsAnthropicAuth, requiresApiKey } from './registry.js';
 import type { ProviderChoice } from './registry.js';
 
 /** `token` is the one the run uses; `tokens` lists every subscription token (only when the secret held several, in order). */
@@ -94,18 +94,4 @@ function anthropicConsumer(choice: ProviderChoice): string {
   ];
   const [flag, name] = roles.find(([, n]) => n !== undefined && !requiresApiKey(n, choice.customProviders)) ?? primary;
   return `${flag} ${name}`;
-}
-
-/**
- * run/watch/spec/revise-pr always start the primary sidecar under --llm-proxy; skipping it for a choice
- * that needs none (Codex-only) is wired through the review commands only so far. Refuse that combination
- * up front with an accurate message instead of the generic "no sidecar fronts it" one.
- */
-export function refuseLlmProxyWithoutPrimarySidecar(
-  llmProxy: boolean | undefined,
-  choice: ProviderChoice,
-  env: NodeJS.ProcessEnv = process.env,
-): void {
-  if (llmProxy !== true || !llmProxyNeedsNoPrimarySidecar(choice, env)) return;
-  throw new CliUsageError(`--llm-proxy with --provider ${choice.provider ?? 'claude'} is supported on review commands only for now`);
 }

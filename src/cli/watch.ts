@@ -4,11 +4,9 @@ import { watchLinear, watchGithub, watchGithubProject, watchLinearLoopV1, watchG
 import { githubDepsFromEnv } from '../runners/github.js';
 import { gitlabDepsFromEnv } from '../runners/gitlab.js';
 import { pickRunOptions } from '../runners/source-adapter.js';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
 import { ciRunUrl } from '../core/links.js';
 import { setRunTrigger } from '../core/run-store.js';
-import { agentAuthFromEnv, refuseLlmProxyWithoutPrimarySidecar } from '../agents/auth.js';
-import { customEgressHosts } from '../agents/registry.js';
+import { openRunEnvironment, refuseLlmProxyWithoutPrimarySidecar } from '../runners/run-environment.js';
 import { loadProviderChoice } from './provider-choice.js';
 import { LinearCliTaskFetcher } from '../tasks/linear-cli.js';
 import { GitHubTaskFetcher } from '../tasks/github.js';
@@ -34,12 +32,12 @@ export async function watchCommand(cmd: WatchCommand): Promise<void> {
   cmd = choice.customProviders !== undefined ? { ...cmd, customProviders: choice.customProviders } : cmd;
 
   // Before preflight, whose llm-auth check would otherwise report a missing Claude key.
-  refuseLlmProxyWithoutPrimarySidecar(cmd.llmProxy, choice);
+  const request = { choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true };
+  refuseLlmProxyWithoutPrimarySidecar(request);
   const report = await runPreflight(cmd);
   for (const line of formatPreflightReport(report)) console.log(line);
   if (!report.ok) throw preflightFailed();
 
-  const auth = agentAuthFromEnv(choice);
   // The hub's Enable factory checklist counts only these records as "worker seen". The CI factory
   // (implement.yml runs `watch --once`) is not a self-hosted worker, so a run inside CI is not stamped.
   setRunTrigger(ciRunUrl() === undefined ? 'watch' : undefined);
@@ -49,14 +47,7 @@ export async function watchCommand(cmd: WatchCommand): Promise<void> {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 
-  const extraEgressHosts = customEgressHosts(choice);
-  const ctx = await startSandboxContext({
-    egress: cmd.egress,
-    llmProxy: cmd.llmProxy === true,
-    ...(auth !== undefined ? { auth } : {}),
-    ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-    ...(extraEgressHosts.length > 0 ? { extraEgressHosts } : {}),
-  });
+  const { auth, sandbox: ctx, close } = await openRunEnvironment(request);
 
   const labelSuffix = cmd.label !== undefined ? ` labeled "${cmd.label}"` : '';
   console.log(`watch[${cmd.source}]: polling every ${cmd.intervalMs / 1000}s for items${labelSuffix}. Ctrl-C to stop.`);
@@ -73,7 +64,7 @@ export async function watchCommand(cmd: WatchCommand): Promise<void> {
       await watchGithubSource(cmd, auth, ctx, controller.signal);
     }
   } finally {
-    await ctx.destroy();
+    await close();
   }
 }
 
@@ -184,8 +175,7 @@ export async function watchLinearSource(
 }
 
 export async function buildGithubDeps(cmd: WatchCommand, auth: AgentAuth | undefined, ctx: SandboxContext) {
-  const deps = await githubDepsFromEnv(cmd.repoPath, cmd.repoSlug, cmd);
-  if (auth !== undefined) deps.auth = auth;
+  const deps = await githubDepsFromEnv(cmd.repoPath, cmd.repoSlug, cmd, process.env, { ...(auth !== undefined ? { auth } : {}) });
   deps.sandboxContext = ctx;
   Object.assign(deps, pickRunOptions(cmd));
   return deps;
@@ -299,8 +289,7 @@ export async function watchGitlabSource(
   ctx: SandboxContext,
   signal: AbortSignal,
 ): Promise<void> {
-  const deps = await gitlabDepsFromEnv(cmd.repoPath, cmd.project, cmd);
-  if (auth !== undefined) deps.auth = auth;
+  const deps = await gitlabDepsFromEnv(cmd.repoPath, cmd.project, cmd, process.env, { ...(auth !== undefined ? { auth } : {}) });
   deps.sandboxContext = ctx;
   Object.assign(deps, pickRunOptions(cmd));
 

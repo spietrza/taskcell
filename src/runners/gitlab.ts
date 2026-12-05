@@ -1,7 +1,8 @@
 import { gitlabForgeCi } from '../pipeline/base-ci.js';
 import { REVIEW_HEADING, hasLabel } from '../core/labels.js';
 import { execa } from 'execa';
-import { agentAuthFromEnv } from '../agents/auth.js';
+import { resolveRunAuth } from './run-environment.js';
+import type { AgentAuth } from '../agents/auth.js';
 import { applyGitlabDependencyGate } from '../tasks/gitlab-dependencies.js';
 import { runSpecGenerator } from './spec.js';
 import { NO_CHANGE_MSG, holdMessage, failureOrCapComment, runSpecCore, triageAgentRun } from './watch-shared.js';
@@ -239,12 +240,13 @@ export async function knownGitlabProjectFromOrigin(repoPath: string): Promise<st
 }
 
 /** Assemble `RunGitlabIssueDeps` from environment + CLI flags (mirrors `githubDepsFromEnv`). */
-export async function gitlabDepsFromEnv(repoPath: string, project: string | undefined, choice: ProviderChoice = {}, env: NodeJS.ProcessEnv = process.env): Promise<RunGitlabIssueDeps> {
+/** `resolved`: the auth the command's run environment already resolved; absent, it is resolved here. */
+export async function gitlabDepsFromEnv(repoPath: string, project: string | undefined, choice: ProviderChoice = {}, env: NodeJS.ProcessEnv = process.env, resolved?: { auth?: AgentAuth }): Promise<RunGitlabIssueDeps> {
   // Resolve auth first (mirrors githubDepsFromEnv order), so a missing-credential error surfaces
   // before git-remote detection. Without this, deps.auth is undefined and runSourcedIssue injects
   // no token into the sandbox — `run --gitlab` agents fail "Not logged in". The whole choice, so a
   // claude fallback behind a codex implementer gets its credential too.
-  const auth = agentAuthFromEnv(choice, env);
+  const auth = resolved !== undefined ? resolved.auth : resolveRunAuth({ choice, egress: false, llmProxy: false, env });
   let resolvedProject = project;
   if (resolvedProject === undefined) {
     const { stdout } = await execa('git', ['remote', 'get-url', 'origin'], { cwd: repoPath });

@@ -1,8 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execa } from 'execa';
-import { authFromEnv, subscriptionTokens } from '../agents/auth.js';
-import { assertProvidersResolvable, claudeCliKeyEnv, fallbackProviderNames, llmProxyNeedsNoPrimarySidecar, needsAnthropicAuth, providerSecrets, requiresApiKey, validateProviderChoice } from '../agents/registry.js';
+import { assertProvidersResolvable, fallbackProviderNames, providerSecrets, requiresApiKey, validateProviderChoice } from '../agents/registry.js';
 import { loadCustomProviders } from '../agents/custom.js';
 import { SANDBOX_CLAUDE_VERSION, isOlderVersion, resolveSandboxImage, sandboxImage } from '../sandbox/docker.js';
 import { isKnownGitlabRemote, parseGitlabProjectFromRemote, redactRemote, remoteHostname } from '../runners/gitlab.js';
@@ -12,6 +11,7 @@ import type { CustomProviderEntry } from '../agents/registry.js';
 import { approverDoctorChecks } from '../approver/doctor.js';
 import { CliUsageError } from '../core/errors.js';
 import { appBotLogin, readEnv } from '../core/env.js';
+import { checkRunEnvironment } from '../runners/run-environment.js';
 import type { Command } from './args.js';
 
 type WatchCommand = Extract<Command, { kind: 'watch' }>;
@@ -369,12 +369,6 @@ function collectProviders(cmd: PreflightCommand, customs: readonly CustomProvide
   return candidates.filter((name): name is string => name !== undefined && requiresApiKey(name, customs));
 }
 
-/** review-pr/review-mr start no primary sidecar when every credential routes to its own sidecar (Codex-only). */
-function reviewOnlyProxyNeedsNoPrimary(cmd: PreflightCommand, env: NodeJS.ProcessEnv, customs: Awaited<ReturnType<typeof loadCustomProviders>>): boolean {
-  if (cmd.kind !== 'doctor-prs' && cmd.kind !== 'doctor-mrs' && cmd.kind !== 'watch-mrs') return false;
-  return llmProxyNeedsNoPrimarySidecar({ ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}), ...secondaryProviders(cmd), customProviders: customs }, env);
-}
-
 /** Run AFK-readiness checks before a watch loop can claim work. */
 export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions = {}): Promise<PreflightReport> {
   const env = opts.env ?? process.env;
@@ -394,37 +388,16 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
   // built-in providers — broken entries only surface when a custom name is actually selected.
   const customs = await loadCustomProviders(cmd.repoPath);
 
-  // The primary LLM auth: Anthropic token by default, or the transport-owning provider's own key
-  // env (zai, openrouter, meridian, customs — generalized from a stale zai-only literal in S6).
-  // Reported concisely as 'missing' so the preflight summary stays one line.
-  let llmAuthPresent: boolean;
-  try {
-    const keyEnvs = cmd.provider !== undefined ? claudeCliKeyEnv(cmd.provider, customs) : undefined;
-    if (keyEnvs !== undefined) {
-      llmAuthPresent = keyEnvs.length === 0 || keyEnvs.some((name) => hasEnv(env, name)); // [] = keyless custom
-    } else {
-      // Codex/Cursor-only consumes no Anthropic credential in direct mode (#391); --llm-proxy still needs
-      // one for the primary sidecar. Mirrors agentAuthFromEnv so preflight stops exactly when the run would.
-      const anthropicNeeded =
-        (cmd.llmProxy === true && !reviewOnlyProxyNeedsNoPrimary(cmd, env, customs)) ||
-        needsAnthropicAuth({
-          ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-          ...secondaryProviders(cmd),
-          customProviders: customs,
-        });
-      llmAuthPresent = !anthropicNeeded || authFromEnv(env) !== undefined;
-    }
-  } catch {
-    llmAuthPresent = false; // unknown/broken provider name — the 'provider combo' check reports the why
-  }
-  checks.push(llmAuthPresent ? check('llm auth', true) : check('llm auth', false, 'missing'));
-  // CLAUDE_CODE_OAUTH_TOKEN may hold several tokens, one per line: check each (by number, never the value).
-  // A repeated token is fine (auth dedupes it), but whitespace inside a line is a malformed separator (`A B`, a lone
-  // \r, U+2028) that would join two tokens into one, so it is flagged even in a single-line value.
-  const rawTokens = (env.CLAUDE_CODE_OAUTH_TOKEN ?? '').split(/\n/).map((t) => t.trim()).filter((t) => t !== '');
-  const bad = rawTokens.flatMap((t, i) => (/\s/.test(t) ? [`token ${i + 1} contains whitespace (one token per line)`] : []));
-  if (bad.length > 0) checks.push(check('llm auth tokens', false, bad.join('; ')));
-  else if (rawTokens.length > 1) checks.push(check(`llm auth tokens (${subscriptionTokens(env.CLAUDE_CODE_OAUTH_TOKEN).length})`, true));
+  // The primary LLM auth and the subscription-token list, decided by the same module the run uses.
+  checks.push(
+    ...checkRunEnvironment({
+      choice: { ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}), ...secondaryProviders(cmd), customProviders: customs },
+      egress: 'egress' in cmd && cmd.egress === true,
+      llmProxy: cmd.llmProxy === true,
+      reviewOnly: cmd.kind === 'doctor-prs' || cmd.kind === 'doctor-mrs' || cmd.kind === 'watch-mrs',
+      env,
+    }),
+  );
 
   let usedProviders: string[];
   try {

@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { tmpRepo } from './test-kit.js';
-import { chainForRun, fallbackFlags, fundableChain, loneEntryRefused, resolveFallbackChain } from './fallback-chain.js';
+import { fallbackFlags, resolveFallbackChain } from './fallback-chain.js';
+import { chainEntryFundable, loneEntryRefused, planRunFunding } from './run-funding.js';
+import { loadCustomProviders } from '../agents/custom.js';
 import type { CredentialService } from './credentials.js';
 import { saveTeams } from './teams.js';
 
@@ -43,28 +45,34 @@ describe('fallbackFlags', () => {
   });
 });
 
-describe('fundableChain', () => {
-  test('keeps entries with a key in the credential and drops the rest; a user run never borrows host keys', async () => {
-    const repo = await tmpRepo();
-    const chain = [{ provider: 'codex' }, { provider: 'cursor', model: 'm1' }];
-    expect(await fundableChain(chain, repo, { source: 'user', env: { CODEX_API_KEY: 'k' } }, { CURSOR_API_KEY: 'host' })).toEqual({ kept: [{ provider: 'codex' }], dropped: ['cursor/m1'], unreachable: [] });
-    expect(await fundableChain(chain, repo, { source: 'instance', env: { CODEX_API_KEY: 'k' } }, { CURSOR_API_KEY: 'host' })).toEqual({ kept: chain, dropped: [], unreachable: [] });
+describe('resolveFallbackChain (lone entry)', () => {
+  test('resolve keeps a lone same-transport entry, so the run drops it with a warning', async () => {
+    const { configDir, repo } = await setup();
+    expect((await resolveFallbackChain(configDir, repo, { fallbackChain: [{ provider: 'zai' }] })).chain).toEqual([{ provider: 'zai' }]);
+  });
+});
+
+describe('chainEntryFundable', () => {
+  test('a key in the credential funds an entry; the host env only when the caller passes it (a user run never borrows host keys)', () => {
+    expect(chainEntryFundable({ provider: 'codex' }, { CODEX_API_KEY: 'k' }, undefined, [])).toBe(true);
+    expect(chainEntryFundable({ provider: 'cursor', model: 'm1' }, { CODEX_API_KEY: 'k' }, undefined, [])).toBe(false);
+    expect(chainEntryFundable({ provider: 'cursor', model: 'm1' }, {}, { CURSOR_API_KEY: 'host' }, [])).toBe(true);
   });
 
   test('a repo custom is funded by its keyEnv', async () => {
     const repo = await tmpRepo();
     await mkdir(join(repo, '.taskcell'), { recursive: true });
     await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ customProviders: [{ name: 'acme', baseUrl: 'https://llm.acme.test', keyEnv: 'ACME_KEY' }] }));
-    const chain = [{ provider: 'acme' }];
-    expect(await fundableChain(chain, repo, { source: 'user', env: { ACME_KEY: 'k' } }, {})).toEqual({ kept: chain, dropped: [], unreachable: [] });
-    expect(await fundableChain(chain, repo, { source: 'user', env: {} }, { ACME_KEY: 'host' })).toEqual({ kept: [], dropped: ['acme'], unreachable: [] });
+    const customs = await loadCustomProviders(repo);
+    expect(chainEntryFundable({ provider: 'acme' }, { ACME_KEY: 'k' }, undefined, customs)).toBe(true);
+    expect(chainEntryFundable({ provider: 'acme' }, {}, undefined, customs)).toBe(false);
   });
 
-  test('a funded plain-http custom is unreachable through the egress proxy and is not kept', async () => {
+  test('a funded plain-http custom is unreachable through the egress proxy and is not fundable', async () => {
     const repo = await tmpRepo();
     await mkdir(join(repo, '.taskcell'), { recursive: true });
     await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ customProviders: [{ name: 'lan', baseUrl: 'http://10.0.0.5:8080', keyEnv: 'LAN_KEY' }] }));
-    expect(await fundableChain([{ provider: 'lan' }], repo, { source: 'user', env: { LAN_KEY: 'k' } }, {})).toEqual({ kept: [], dropped: [], unreachable: ['lan'] });
+    expect(chainEntryFundable({ provider: 'lan' }, { LAN_KEY: 'k' }, undefined, await loadCustomProviders(repo))).toBe(false);
   });
 });
 
@@ -76,38 +84,34 @@ describe('loneEntryRefused', () => {
     expect(await loneEntryRefused([{ provider: 'codex' }], repo, 'claude')).toBe(false);
     expect(await loneEntryRefused([{ provider: 'zai' }, { provider: 'codex' }], repo, 'claude')).toBe(false);
   });
-
-  test('resolve keeps a lone same-transport entry, so the run drops it with a warning', async () => {
-    const { configDir, repo } = await setup();
-    expect((await resolveFallbackChain(configDir, repo, { fallbackChain: [{ provider: 'zai' }] })).chain).toEqual([{ provider: 'zai' }]);
-  });
 });
 
-describe('chainForRun', () => {
+describe('planRunFunding resolves the chain', () => {
   const recorder = (): { calls: unknown[][]; credentials: CredentialService } => {
     const calls: unknown[][] = [];
-    const credentials = { resolveForRun: async (...args: unknown[]) => (calls.push(args), { source: 'instance' as const, env: {} }) } as unknown as CredentialService;
+    const credentials = { resolveForRun: async (...args: unknown[]) => (calls.push(args), { source: 'instance' as const, env: {} }), rotationFor: () => undefined } as unknown as CredentialService;
     return { calls, credentials };
   };
+  const hostEnv = { CODEX_API_KEY: 'h', CURSOR_API_KEY: 'h' };
 
   test('a client-picked provider is the Engine: the chain is resolved and credentialed against it, not the saved default', async () => {
     const { configDir, repo } = await setup();
     const cfg = { provider: 'claude', fallbackChain: [{ provider: 'codex' }, { provider: 'cursor' }] };
     const saved = recorder();
-    expect((await chainForRun({ configDir, repoPath: repo, cfg, user: undefined, provider: undefined, credentials: saved.credentials })).flags).toEqual({ fallbackProvider: 'codex,cursor' });
+    expect((await planRunFunding({ configDir, repoPath: repo, cfg, user: undefined, credentials: saved.credentials, hostEnv })).chain).toEqual([{ provider: 'codex' }, { provider: 'cursor' }]);
     expect(saved.calls[0]!.slice(1, 3)).toEqual([undefined, ['codex', 'cursor']]);
     // Picking codex makes the codex entry the Engine itself: it leaves the chain and the credential is asked for codex.
     const picked = recorder();
-    expect((await chainForRun({ configDir, repoPath: repo, cfg, user: undefined, provider: 'codex', credentials: picked.credentials })).flags).toEqual({ fallbackProvider: 'cursor' });
+    expect((await planRunFunding({ configDir, repoPath: repo, cfg, user: undefined, provider: 'codex', credentials: picked.credentials, hostEnv })).chain).toEqual([{ provider: 'cursor' }]);
     expect(picked.calls[0]!.slice(1, 3)).toEqual(['codex', ['cursor']]);
   });
 
-  test('a custom entry passes its keyEnv names to the credential resolver', async () => {
+  test('a custom entry passes its custom provider to the credential resolver', async () => {
     const { configDir, repo } = await setup();
     await mkdir(join(repo, '.taskcell'), { recursive: true });
     await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ customProviders: [{ name: 'acme', baseUrl: 'https://llm.acme.test', keyEnv: 'ACME_KEY' }] }));
     const r = recorder();
-    await chainForRun({ configDir, repoPath: repo, cfg: { fallbackChain: [{ provider: 'codex' }, { provider: 'acme' }] }, user: undefined, provider: undefined, credentials: r.credentials });
-    expect(r.calls[0]![3]).toEqual({ acme: ['ACME_KEY'] });
+    await planRunFunding({ configDir, repoPath: repo, cfg: { fallbackChain: [{ provider: 'codex' }, { provider: 'acme' }] }, user: undefined, credentials: r.credentials, hostEnv });
+    expect((r.calls[0]![3] as { name?: string }[]).map((c) => c.name)).toEqual(['acme']);
   });
 });

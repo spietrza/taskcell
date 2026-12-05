@@ -2,7 +2,7 @@
 // `pnpm gen:wire` derives Commands, COMMAND_NAMES and dispatch from it (see CONTRIBUTING.md).
 import { invokeCoreMethod, validateCoreMethod, type CreateRunParams as CoreCreateRunParams } from '../../sidecar/sidecar.js';
 import { readAppConfig } from '../app-config.js';
-import { chainForRun } from '../fallback-chain.js';
+import { fundingParams, planRunFunding } from '../run-funding.js';
 import { auditActorOf, reportAuditFailure, type AuditAction, type AuditOutcome } from '../audit.js';
 import type { Capabilities, CreateRunParams, CreateRunResult } from '../../wire.js';
 import { defineCommands, requireString, optionalString, actorOf, outcomeOf } from '../command-kit.js';
@@ -47,12 +47,12 @@ export const commands = defineCommands<RunSessionCommands>({
       };
       // The credential is resolved from the server-side switch and the caller's identity, BEFORE the
       // run is queued or claims the slot: a `user only` run with no saved credential is refused here.
-      const { credential, flags } = await chainForRun({ configDir: ctx.configDir, repoPath: real, cfg: await readAppConfig(real), user: ctx.user, provider: validated.provider, credentials: ctx.userCredentials });
-      return await ctx.runSession.createRun({ ...validated, startedBy, ...flags }, {
+      const funding = await planRunFunding({ configDir: ctx.configDir, repoPath: real, cfg: await readAppConfig(real), user: ctx.user, ...(validated.provider !== undefined ? { provider: validated.provider } : {}), ...(ctx.userCredentials !== undefined ? { credentials: ctx.userCredentials } : {}), hostEnv: ctx.userCredentials?.hostEnv ?? {} });
+      return await ctx.runSession.createRun({ ...validated, startedBy, ...fundingParams(funding) }, {
         onStarted: (id) => log('run-start', id, 'ok'),
         onQueued: (id) => log('run-queue', id, 'ok'),
         onRefused: (id) => log('run-start', id, 'refused'),
-      }, credential, credential !== undefined ? ctx.userCredentials?.rotationFor(ctx.user, validated.provider, credential) : undefined);
+      }, funding.credential, funding.rotation);
     } catch (err) {
       if (!accepted) {
         const repoPath = optionalString(params, 'repoPath');

@@ -1,7 +1,5 @@
 import { loadProviderChoice } from './provider-choice.js';
-import { customEgressHosts } from '../agents/registry.js';
-import { agentAuthFromEnv, refuseLlmProxyWithoutPrimarySidecar } from '../agents/auth.js';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
+import { openRunEnvironment } from '../runners/run-environment.js';
 import { runRevisePullRequest } from '../runners/revise-pr.js';
 import { runReviseMergeRequest } from '../runners/revise-mr.js';
 import { formatConflictFiles } from '../runners/base-merge.js';
@@ -50,15 +48,7 @@ export async function revisePrCommand(cmd: RevisePrCommand, deps: RevisePrComman
     return;
   }
 
-  refuseLlmProxyWithoutPrimarySidecar(cmd.llmProxy, choice);
-  const auth = agentAuthFromEnv(choice);
-  const sandboxContext = await startSandboxContext({
-    egress: cmd.egress,
-    extraEgressHosts: customEgressHosts(choice),
-    llmProxy: cmd.llmProxy === true,
-    ...(auth !== undefined ? { auth } : {}),
-    ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-  });
+  const { auth, sandbox: sandboxContext, close } = await openRunEnvironment({ choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true });
   try {
     const result = await runRevise(cmd.prRef, {
       ...baseDeps,
@@ -67,7 +57,7 @@ export async function revisePrCommand(cmd: RevisePrCommand, deps: RevisePrComman
     });
     logResult(result, log);
   } finally {
-    await sandboxContext.destroy();
+    await close();
   }
 }
 

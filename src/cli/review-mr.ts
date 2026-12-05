@@ -1,8 +1,7 @@
 import { gitlabDefaultBranch, defaultGlabRunner } from '../tasks/gitlab.js';
 import type { GlabRunner } from '../tasks/gitlab.js';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
-import { agentAuthFromEnv } from '../agents/auth.js';
-import { llmProxyNeedsNoPrimarySidecar } from '../agents/registry.js';
+import { openRunEnvironment, resolveRunAuth } from '../runners/run-environment.js';
+import type { RunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
 import { buildMergeRequestReviewPrompt, reviewMergeRequest } from '../runners/mr-review.js';
@@ -30,6 +29,8 @@ export interface ReviewMrCommandDeps {
   log?: (line: string) => void;
   /** See ReviewMergeRequestDeps.headDedupe. */
   headDedupe?: boolean;
+  /** See ReviewMergeRequestDeps.postIncompleteNote (default true). */
+  postIncompleteNote?: boolean;
   /** Opens the agent session (default: a real sandboxed one). */
   openSession?: OpenAgentSession;
 }
@@ -38,36 +39,34 @@ export interface ReviewMrCommandDeps {
 export async function reviewMrCommand(cmd: ReviewMrCommand, deps: ReviewMrCommandDeps = {}): Promise<void> {
   const log = deps.log ?? console.log;
   const runReview = deps.reviewMergeRequest ?? reviewMergeRequest;
-  const headDedupe = deps.headDedupe !== undefined ? { headDedupe: deps.headDedupe } : {};
+  const reviewOpts = {
+    ...(deps.headDedupe !== undefined ? { headDedupe: deps.headDedupe } : {}),
+    ...(deps.postIncompleteNote !== undefined ? { postIncompleteNote: deps.postIncompleteNote } : {}),
+  };
   if (deps.reviewer !== undefined) {
-    const result = await runReview(String(cmd.iid), { reviewer: deps.reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...headDedupe });
+    const result = await runReview(String(cmd.iid), { reviewer: deps.reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...reviewOpts });
     logDone(result, log);
     return;
   }
 
-  const auth = agentAuthFromEnv(cmd.provider !== undefined ? { provider: cmd.provider } : {});
+  const request = { choice: cmd.provider !== undefined ? { provider: cmd.provider } : {}, egress: cmd.egress, llmProxy: cmd.llmProxy === true, reviewOnly: true };
+  const auth = resolveRunAuth(request); // eager, so a missing credential fails before any MR is fetched
   // Started on the first reviewer call, so an already-reviewed head never starts a sandbox, and shared by
   // the incomplete-retry so it does not rebuild the egress network and llm-proxy sidecar. The promise is
   // cached, not the context, so overlapping attempts could never start a second one. A failed start fails
   // the first attempt, and a thrown attempt ends the review (only an incomplete one is retried), so a
   // cached rejection is never awaited by a retry.
-  let sandboxContext: Promise<SandboxContext> | undefined;
+  let environment: Promise<RunEnvironment> | undefined;
   const reviewer: MergeRequestReviewer = async (mr, opts) => {
-    sandboxContext ??= startSandboxContext({
-      egress: cmd.egress,
-      llmProxy: cmd.llmProxy === true,
-      skipPrimarySidecar: cmd.llmProxy === true && llmProxyNeedsNoPrimarySidecar(cmd),
-      ...(auth !== undefined ? { auth } : {}),
-      ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-    });
-    return await runDefaultMrReviewer(mr, cmd, auth, await sandboxContext, opts, deps.glab ?? defaultGlabRunner, deps.openSession ?? openAgentSession);
+    environment ??= openRunEnvironment(request);
+    return await runDefaultMrReviewer(mr, cmd, auth, (await environment).sandbox, opts, deps.glab ?? defaultGlabRunner, deps.openSession ?? openAgentSession);
   };
   try {
-    const result = await runReview(String(cmd.iid), { reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...headDedupe });
+    const result = await runReview(String(cmd.iid), { reviewer, project: cmd.project, ...(deps.glab !== undefined ? { glab: deps.glab } : {}), log, ...reviewOpts });
     logDone(result, log);
   } finally {
-    const started = await sandboxContext?.catch(() => undefined);
-    await started?.destroy();
+    const started = await environment?.catch(() => undefined);
+    await started?.close();
   }
 }
 
@@ -106,5 +105,14 @@ async function runDefaultMrReviewer(
     isRetry: opts.isRetry,
     prompt: (overlay) => buildMergeRequestReviewPrompt(mr, { retryTriage: opts.isRetry, ...(overlay !== undefined ? { instructions: overlay } : {}) }),
   });
-  return { text: result.finalText, completed: result.completed };
+  return {
+    text: result.finalText,
+    completed: result.completed,
+    turns: result.turns,
+    ...(result.usage !== undefined ? { outputTokens: result.usage.outputTokens } : {}),
+    ...(result.stopReason !== undefined ? { stopReason: result.stopReason } : {}),
+    ...(result.lastBlock !== undefined ? { lastBlock: result.lastBlock } : {}),
+    // The model the provider reported, not the requested one: a gateway or alias can serve another.
+    ...(result.model !== undefined ? { model: result.model } : {}),
+  };
 }

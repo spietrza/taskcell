@@ -2,9 +2,7 @@ import { githubDefaultBranch, defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
-import { agentAuthFromEnv } from '../agents/auth.js';
-import { llmProxyNeedsNoPrimarySidecar } from '../agents/registry.js';
+import { openRunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
 import { buildPullRequestReviewPrompt, PullRequestReviewIncompleteError, reviewPullRequest } from '../runners/pr-review.js';
@@ -106,18 +104,11 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
     return;
   }
 
-  const auth = agentAuthFromEnv(cmd.provider !== undefined ? { provider: cmd.provider } : {});
-  const sandboxContext = await startSandboxContext({
-    egress: cmd.egress,
-    llmProxy: cmd.llmProxy === true,
-    skipPrimarySidecar: cmd.llmProxy === true && llmProxyNeedsNoPrimarySidecar(cmd),
-    ...(auth !== undefined ? { auth } : {}),
-    ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-  });
+  const { auth, sandbox: sandboxContext, close } = await openRunEnvironment({ choice: cmd.provider !== undefined ? { provider: cmd.provider } : {}, egress: cmd.egress, llmProxy: cmd.llmProxy === true, reviewOnly: true });
   try {
     await runAndDeliver((pr, opts) => runDefaultReviewer(pr, cmd, auth, sandboxContext, opts, outcomes, deps.gh ?? defaultGhRunner, deps.openSession ?? openAgentSession));
   } finally {
-    await sandboxContext.destroy();
+    await close();
   }
 }
 

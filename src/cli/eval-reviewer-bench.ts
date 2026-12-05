@@ -2,10 +2,10 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
-import { agentAuthFromEnv } from '../agents/auth.js';
 import { isProviderName } from '../agents/registry.js';
 import { estimatedCostUsd } from '../core/run-metric.js';
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
+import { openRunEnvironment } from '../runners/run-environment.js';
+import type { RunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import {
   AACR_DATASET, AACR_DEFAULT_SAMPLE, AACR_VERSION, datasetHash, findingsOfReply, formatBenchReport, parseAacrDataset,
@@ -13,7 +13,6 @@ import {
 } from '../evals/reviewer-bench.js';
 import type { BenchPr, BenchReport, CloseCallJudge, ReviewRun } from '../evals/reviewer-bench.js';
 import type { ProviderName } from '../agents/registry.js';
-import type { SandboxContext } from '../sandbox/sandbox-context.js';
 import type { SummaryOutcome } from '../core/run-summary.js';
 import type { PullRequestForReview } from '../runners/pr-review.js';
 import { runDefaultReviewer } from './review-pr.js';
@@ -109,17 +108,16 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
     scratchRepo = await makeScratchRepo();
     const repoPath = scratchRepo;
     // One sandbox per provider (its auth), started on first use and torn down at the end.
-    const sandboxes = new Map<string, Promise<SandboxContext>>();
-    const sandboxFor = (provider: ProviderName): Promise<SandboxContext> => {
-      const existing = sandboxes.get(provider);
+    const environments = new Map<string, Promise<RunEnvironment>>();
+    const environmentFor = (provider: ProviderName): Promise<RunEnvironment> => {
+      const existing = environments.get(provider);
       if (existing !== undefined) return existing;
-      const auth = agentAuthFromEnv({ provider });
-      const started = startSandboxContext({ egress: false, llmProxy: false, skipPrimarySidecar: false, ...(auth !== undefined ? { auth } : {}), provider });
-      sandboxes.set(provider, started);
+      const started = openRunEnvironment({ choice: { provider }, egress: false, llmProxy: false });
+      environments.set(provider, started);
       return started;
     };
     cleanup = async () => {
-      for (const s of sandboxes.values()) await (await s).destroy();
+      for (const e of environments.values()) await (await e).close();
     };
     review = async (spec, pr): Promise<ReviewRun> => {
       const { provider, model } = parsed.get(spec)!;
@@ -128,7 +126,8 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
       const started = Date.now();
       // The default-branch lookup is stubbed: the bench PR's repo is not the checkout under review.
       const gh = async (): Promise<string> => JSON.stringify({ defaultBranchRef: { name: 'main' } });
-      const outcome = await runDefaultReviewer(synthPr(pr), reviewCmd, agentAuthFromEnv({ provider }), await sandboxFor(provider), { isRetry: false }, outcomes, gh, openAgentSession, [BENCH_FINDINGS_INSTRUCTION]);
+      const environment = await environmentFor(provider);
+      const outcome = await runDefaultReviewer(synthPr(pr), reviewCmd, environment.auth, environment.sandbox, { isRetry: false }, outcomes, gh, openAgentSession, [BENCH_FINDINGS_INSTRUCTION]);
       const result = outcomes.at(-1)?.result;
       const cost = result?.costUsd ?? (result !== undefined ? estimatedCostUsd(result) : undefined);
       return {

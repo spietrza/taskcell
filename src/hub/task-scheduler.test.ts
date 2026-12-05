@@ -72,6 +72,8 @@ test('a hub task start carries the project\'s fallback chain as server-set run p
       runSession: { createRun: (p: unknown, hooks?: { onStarted?: (id: string) => void }) => { params.push(p); hooks?.onStarted?.('run-1'); return new Promise(() => {}); } } as never,
       deps: { checkRun: async (p) => { checked.push(p); } },
       recheckCaller: async (c) => c,
+      // The hub's own keys (injected through the credential service) fund the chain.
+      userCredentials: { hostEnv: { CODEX_API_KEY: 'h', CURSOR_API_KEY: 'h' }, resolveForRun: async () => ({ source: 'instance', env: {} }), rotationFor: () => undefined } as never,
     });
     const expected = { issueRef: 'hub-1', transport: 'hub', fallbackProvider: 'codex,cursor', fallbackModel: 'gpt-6-sol,' };
     expect(params[0]).toMatchObject(expected);

@@ -223,7 +223,9 @@ export function pnpmStoreVolumeName(repoKey: string): string {
 const GATE_STORE_ENV = [
   'g=$(mktemp -d) || exit 1;',
   'trap \'rc=$?; rm -rf "$g"; exit $rc\' EXIT;',
-  'export HOME="$g/home" npm_config_cache="$g/npm" npm_config_store_dir="$g/pnpm" YARN_CACHE_FOLDER="$g/yarn" YARN_ENABLE_GLOBAL_CACHE=true YARN_GLOBAL_FOLDER="$g/yarn-berry";',
+  // Each exec's fresh store makes pnpm purge node_modules; without a TTY it aborts unless CI is set (pnpm 10 ignores
+  // confirm-modules-purge from the environment).
+  'export CI=true HOME="$g/home" npm_config_cache="$g/npm" npm_config_store_dir="$g/pnpm" YARN_CACHE_FOLDER="$g/yarn" YARN_ENABLE_GLOBAL_CACHE=true YARN_GLOBAL_FOLDER="$g/yarn-berry";',
   'mkdir -p "$HOME";',
 ].join(' ');
 

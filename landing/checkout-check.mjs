@@ -12,8 +12,9 @@ globalThis.fetch = async (url, init) => {
   calls.push({ url: String(url), form: init.body && Object.fromEntries(init.body) });
   return Response.json(String(url).includes('/prices') ? { data: [{ id: 'price_1' }] } : { url: 'https://checkout.stripe.com/c/pay/cs_test_1' });
 };
-const order = { customer: 'cus_1', currency: 'pln' };
-const ORDERS = { prepare: () => ({ bind: (id) => ({ first: async () => (id === 'cs_pass' ? order : null) }) }) };
+const stamp = (ms) => new Date(Date.now() - ms).toISOString().slice(0, 19).replace('T', ' ');
+const orders = { cs_pass: { currency: 'pln', created_at: stamp(1000) }, cs_old: { currency: 'pln', created_at: stamp(31 * 24 * 3600 * 1000) } };
+const ORDERS = { prepare: () => ({ bind: (id) => ({ first: async () => orders[id] ?? null }) }) };
 const go = (query, env, country = 'PL') => {
   const url = new URL(`https://taskcell.dev/checkout?${query}`);
   return handleCheckout(Object.assign(new Request(url), { cf: { country } }), { ORDERS, STRIPE_KEY_TEST: 'sk_test_x', ...env }, url);
@@ -36,9 +37,11 @@ assert.deepEqual([calls[3].form.mode, calls[3].form.currency, calls[3].form.cust
 assert.equal(calls[3].form.success_url, 'https://taskcell.dev/pl/hosting/?paid=pass&test=1&session={CHECKOUT_SESSION_ID}');
 
 await go('plan=solo&pass=cs_pass&test=1', { CHECKOUT: 'test' }, 'DE');
-assert.deepEqual([calls[5].form.customer, calls[5].form.currency], ['cus_1', 'pln'], 'a pass buyer keeps their customer and currency');
+assert.deepEqual([calls[5].form.customer, calls[5].form.currency], [undefined, 'pln'], 'a pass id keeps the currency but never opens the pass customer');
+await go('plan=solo&pass=cs_old&test=1', { CHECKOUT: 'test' }, 'DE');
+assert.deepEqual([calls[7].form.customer, calls[7].form.currency], [undefined, 'eur'], 'a pass older than 30 days is not accepted');
 await go('plan=solo&pass=cs_other&test=1', { CHECKOUT: 'test' }, 'DE');
-assert.deepEqual([calls[7].form.customer, calls[7].form.currency], [undefined, 'eur']);
+assert.deepEqual([calls[9].form.customer, calls[9].form.currency], [undefined, 'eur']);
 
 // The Worker's page rewrite per CHECKOUT mode, on the built pages (run after build.mjs). Node has no HTMLRewriter, so a
 // small one stands in: it knows the selectors worker.js uses (tag, #id, [attr], comma lists) and what its handlers call.
@@ -123,6 +126,23 @@ const page = async (path, CHECKOUT) => {
     console.log = log;
   }
 };
+// The page-view log keeps only a plain label as its source.
+const logged = async (path, referer) => {
+  const lines = [];
+  const log = console.log;
+  console.log = (l) => lines.push(JSON.parse(l));
+  try {
+    const headers = referer ? { referer } : {};
+    await worker.fetch(Object.assign(new Request(`https://taskcell.dev${path}`, { headers }), { cf: { country: 'DE' } }), { ASSETS }, {});
+  } finally {
+    console.log = log;
+  }
+  return lines[0].source;
+};
+assert.equal(await logged('/?ref=producthunt'), 'producthunt');
+assert.equal(await logged('/?utm_source=a%40b.example%20name'), 'other', 'free text is not stored');
+assert.equal(await logged('/?ref=' + 'a'.repeat(41)), 'other');
+assert.equal(await logged('/', 'https://news.ycombinator.com/item?id=1'), 'news.ycombinator.com');
 const LIVE = ['data-live', 'Hosting is open', 'Hosting już działa', 'Subscribe to', 'Subskrybuj', 'Buy the', 'Kup 7', 'Payment received', 'Płatność przyjęta', 'Hosted factory ·', 'Fabryka w hostingu ·'];
 const PLANNED = ['data-planned', 'Request Solo', 'Poproś o Solo', 'Request a hosted factory', 'Poproś o fabrykę', 'Hosting is planned', 'Hosting w planach', 'not open yet', 'jeszcze nie ruszył',
   'None of this exists yet', 'Nic z tego jeszcze nie istnieje', 'planned price', 'planowaną', '· planned', '· w planach', 'Test payment', 'Płatność testowa', 'placeholder form'];
