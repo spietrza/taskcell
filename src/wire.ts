@@ -107,6 +107,8 @@ export interface CredentialRotation {
   hasNext(): Promise<boolean>;
   /** Cool `accountId` until `until` (cool-down file, plus an in-run set so a failed write still skips it) and return the next account's credential, or undefined when all are out. */
   limited(accountId: string, until: Date): Promise<RunCredential | undefined>;
+  /** Store a plan-window observation a run on `accountId` reported (survives a hub restart). */
+  recordUsage?(accountId: string, span: 'five_hour' | 'weekly', observation: { pct: number; resetsAt?: Date; observedAt: Date }): void;
   /** Cool without switching (a stage fallback rescued the stage). */
   cool(accountId: string, until: Date): Promise<void>;
   /** Re-pick at dequeue: a queued run whose account has since cooled starts on the next one. */
@@ -1432,6 +1434,22 @@ export type CredentialPolicy = 'off' | 'user-first' | 'user-only';
 /** A stored provider credential's kind: a subscription token, an API key, or a gateway auth token. */
 export type AccountType = 'subscription' | 'api-key' | 'auth-token';
 
+/** One plan window's last reported use (from what the CLI already printed during a run). */
+export interface WindowUsage {
+  /** Percent of the window used, 0..100. */
+  pct: number;
+  /** When the window resets, when the CLI said (ISO time). */
+  resetsAt?: string;
+  /** When a run last reported it (ISO time). */
+  observedAt: string;
+}
+
+/** The 5-hour window and, when the provider reports one, the weekly window. A window never observed is absent. */
+export interface AccountUsage {
+  five_hour?: WindowUsage;
+  weekly?: WindowUsage;
+}
+
 /** What any RPC may return about a stored credential: never its value. */
 export interface CredentialAccountView {
   id: string;
@@ -1440,6 +1458,8 @@ export interface CredentialAccountView {
   type: AccountType;
   enabled: boolean;
   coolingUntil?: string;
+  /** Last plan-window utilization a run reported on this account; absent when never observed. */
+  usage?: AccountUsage;
 }
 
 /** Per provider, per scope (the instance scope is hub-wide; each signed-in user has their own). Disabled accounts count. */

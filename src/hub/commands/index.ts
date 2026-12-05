@@ -61,6 +61,7 @@ export interface Commands extends
 /** Every command name, derived from the modules in src/hub/commands/. TYPE-CHECKED against `Commands`:
  * the `satisfies` rejects a name not in `Commands`, and `_Exhaustive` rejects a missing one. */
 export const COMMAND_NAMES = [
+  'account_usage',
   'add_project',
   'add_skill_pr',
   'add_team_member',

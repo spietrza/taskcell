@@ -28,7 +28,7 @@ import {
   taskSpecs,
   minsAgo,
 } from './fixtures';
-import { demoProject, demoRuns, demoRunDetails, demoActiveRuns, demoBoardTasks, demoFactoryState, demoLessonsFor, demoNeedsYou, demoRunBacklog, demoSession, demoSpec, DEMO_REPO_PATH, DEMO_RUN_ID, DEMO_REFUSED_WRITES } from './demoData';
+import { demoProject, demoRuns, demoRunDetails, demoActiveRuns, demoBoardTasks, demoFactoryState, demoLessonsFor, demoNeedsYou, demoRunBacklog, demoSession, demoSpec, DEMO_REPO_PATH, DEMO_RUN_ID, DEMO_REFUSED_WRITES, demoAccounts } from './demoData';
 
 let waitingNeedsYou = [...needsYouItems];
 let mockLessons: RepoLesson[] = [
@@ -233,6 +233,7 @@ const commandHandlers = {
   factory_state: () => factoryStateNone,
   factory_refresh: () => factoryStateSettingUp,
   // Hub-only per-user credentials (CredentialsPanel): the dev mock is a signed-in admin with none saved.
+  account_usage: () => ({ accounts: demoAccounts(), capPct: 90 }),
   user_credentials_status: () => ({ enabled: true, admin: true, names: [] as string[], accounts: [] as never[] }),
   save_user_account: () => ({ id: 'mock-account' }),
   delete_user_account: () => undefined,
@@ -244,7 +245,7 @@ const commandHandlers = {
   delete_user_credential: () => undefined,
   get_credential_policy: () => ({ policy: 'off' as const }),
   set_credential_policy: () => undefined,
-  instance_credentials_status: () => ({ names: [] as string[], accounts: [] as never[] }),
+  instance_credentials_status: () => ({ names: [] as string[], accounts: demoAccounts() }),
   save_instance_credential: () => undefined,
   delete_instance_credential: () => undefined,
 } satisfies Partial<{

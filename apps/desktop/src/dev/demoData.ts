@@ -2,7 +2,7 @@
 // project with realistic history. Served by the in-browser fixture backend (mockBackend.ts), so
 // nothing here ever reaches a repo, remote or hub store. Everything is labelled "demo" in the UI.
 import type { Project, ActiveRun, RunSummary, RunDetail, RunRecord } from '../taskcell-output';
-import { WRITE_COMMAND_NAMES, type BoardTask, type FactoryState, type NeedsYouItem, type RepoLesson, type RunEvent, type SessionRead } from '../wire';
+import { WRITE_COMMAND_NAMES, type BoardTask, type CredentialAccountView, type FactoryState, type NeedsYouItem, type RepoLesson, type RunEvent, type SessionRead } from '../wire';
 import { DEMO_REPO_URL } from '../transport';
 
 export const DEMO_REPO_PATH = '/demo/storefront';
@@ -268,3 +268,25 @@ export const DEMO_LOCAL_WRITES: ReadonlySet<string> = new Set(['write_draft', 'd
 
 /** The write commands demo mode refuses: the hub's generated write set, minus the in-browser ones. */
 export const DEMO_REFUSED_WRITES: readonly string[] = WRITE_COMMAND_NAMES.filter((c) => !DEMO_LOCAL_WRITES.has(c));
+
+/**
+ * Subscription accounts for the top-bar usage rings and Settings › Credentials, one per state: normal with both
+ * windows, over the 80% default, cooling, an observation whose reset has passed, never observed — and a provider
+ * whose accounts are all cooling (destructive). Relative to `now` so the demo never goes stale.
+ */
+export function demoAccounts(now: number = Date.now()): CredentialAccountView[] {
+  const min = 60_000;
+  const iso = (ms: number): string => new Date(ms).toISOString();
+  const win = (pct: number, resetsInMin: number, seenMinAgo: number): { pct: number; resetsAt: string; observedAt: string } => ({ pct, resetsAt: iso(now + resetsInMin * min), observedAt: iso(now - seenMinAgo * min) });
+  const sub = { type: 'subscription' as const, enabled: true };
+  return [
+    { id: 'demo-claude-seba', provider: 'claude', name: 'seba', ...sub, usage: { five_hour: win(42, 130, 4), weekly: win(18, 4000, 4) } },
+    { id: 'demo-claude-work', provider: 'claude', name: 'work', ...sub, usage: { five_hour: win(91, 35, 12), weekly: win(64, 2600, 12) } },
+    { id: 'demo-claude-spare', provider: 'claude', name: 'spare', ...sub, coolingUntil: iso(now + 95 * min), usage: { five_hour: win(100, 95, 30) } },
+    { id: 'demo-claude-reset', provider: 'claude', name: 'reset', ...sub, usage: { five_hour: { pct: 97, resetsAt: iso(now - 20 * min), observedAt: iso(now - 200 * min) } } },
+    { id: 'demo-claude-new', provider: 'claude', name: 'new', ...sub },
+    // Every enabled account of this provider is cooling: destructive. (Only Claude accounts are stored today.)
+    { id: 'demo-zai-a', provider: 'zai', name: 'a', ...sub, coolingUntil: iso(now + 50 * min), usage: { five_hour: win(100, 50, 8) } },
+    { id: 'demo-zai-b', provider: 'zai', name: 'b', ...sub, coolingUntil: iso(now + 160 * min), usage: { five_hour: win(100, 160, 20), weekly: win(88, 3000, 20) } },
+  ];
+}
