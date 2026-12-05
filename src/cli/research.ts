@@ -1,6 +1,4 @@
-import { startSandboxContext } from '../sandbox/sandbox-context.js';
-import { agentAuthFromEnv } from '../agents/auth.js';
-import { llmProxyNeedsNoPrimarySidecar } from '../agents/registry.js';
+import { openRunEnvironment } from '../runners/run-environment.js';
 import { runAgent } from '../core/taskcell.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import { DEFAULT_BASE_BRANCH } from '../core/base-branch.js';
@@ -42,18 +40,11 @@ export async function researchCommand(cmd: ResearchCommand, deps: ResearchComman
     return;
   }
 
-  const auth = agentAuthFromEnv(cmd.provider !== undefined ? { provider: cmd.provider } : {});
-  const sandboxContext = await startSandboxContext({
-    egress: cmd.egress,
-    llmProxy: cmd.llmProxy === true,
-    skipPrimarySidecar: cmd.llmProxy === true && llmProxyNeedsNoPrimarySidecar(cmd),
-    ...(auth !== undefined ? { auth } : {}),
-    ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
-  });
+  const { auth, sandbox: sandboxContext, close } = await openRunEnvironment({ choice: cmd.provider !== undefined ? { provider: cmd.provider } : {}, egress: cmd.egress, llmProxy: cmd.llmProxy === true, reviewOnly: true });
   try {
     await runWith((prompt) => runDefaultResearcher(prompt, cmd, auth, sandboxContext, deps.openSession ?? openAgentSession));
   } finally {
-    await sandboxContext.destroy();
+    await close();
   }
 }
 

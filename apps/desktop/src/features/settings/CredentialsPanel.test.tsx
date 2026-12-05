@@ -204,3 +204,24 @@ test('the per-variable editor does not list Claude variables (accounts own them)
   expect(screen.queryAllByText('ANTHROPIC_API_KEY')).toHaveLength(0);
   expect(screen.getAllByText('OPENAI_API_KEY').length).toBeGreaterThan(1);
 });
+
+test('name errors show inline before save and block Add account', async () => {
+  asUser({ enabled: true, admin: false, names: [], accounts: [accountOf(1)] });
+  render(<CredentialsPanel />);
+  const name = await screen.findByLabelText('Your Anthropic accounts name');
+  fireEvent.change(screen.getByLabelText('Your Anthropic accounts secret'), { target: { value: 'sk-x' } });
+  fireEvent.change(name, { target: { value: ' key 1 ' } });
+  expect(screen.getByRole('alert')).toHaveTextContent('another credential already has that name');
+  expect(screen.getByRole('button', { name: 'Add account' })).toBeDisabled();
+  fireEvent.change(name, { target: { value: 'Other' } });
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add account' })).toBeEnabled();
+});
+
+test('a subscription type shows the standing caveat, not a "more than one enabled" claim', async () => {
+  asUser({ enabled: true, admin: false, names: [], accounts: [] });
+  render(<CredentialsPanel />);
+  fireEvent.change(await screen.findByLabelText('Your Anthropic accounts type'), { target: { value: 'subscription' } });
+  expect(screen.getByText(/assume ordinary, individual usage/)).toBeInTheDocument();
+  expect(screen.queryByText(/More than one subscription token is enabled/)).not.toBeInTheDocument();
+});

@@ -7,10 +7,84 @@ import { parseUsageCap } from '../core/usage-cap.js';
 import { KNOWN_OPTIONS, GLOBAL_OPTION_TYPES, findCommand } from './commands.js';
 import type { CommandDecl } from './commands.js';
 import { CUSTOM_NAME_RE, fail, parseCommitAuthor, parseLimit, parseNamedSkills, parseRunOptions } from './flags.js';
-import type { SharedRunOptions, StageOnlyKey, RunOnlyKey } from './flags.js';
+import type { StageOnlyKey, RunOnlyKey } from './flags.js';
 import type { RunOptions } from '../runners/source-adapter.js';
 import type { LessonsCommand } from './lessons.js';
 import { parserFor } from './parsers.js';
+
+/** Watch's flags; `doctor` derives its command from this, so no field list is written twice. */
+type WatchFields = {
+  source: 'linear' | 'github' | 'project' | 'gitlab';
+  /** Required for linear/github; optional for project (label-filter on the board). */
+  label?: string;
+  /** Project number; required when source === 'project'. */
+  projectNumber?: number;
+  /** GitLab project path (e.g. group/project); required when source === 'gitlab'. */
+  project?: string;
+  team?: string;
+  triggerState?: string;
+  triggerStateName?: string;
+  claimedState?: string;
+  reviewState?: string;
+  /** Other repos (owner/repo) a dependency may be read from, besides the watched repo. */
+  dependencyRepos?: string[];
+  repoSlug?: string;
+  repoPath: string;
+  concurrency: number;
+  intervalMs: number;
+  once: boolean;
+  egress: boolean;
+  /** Cap the number of ready tasks claimed and processed per poll. Unset: process all of them. */
+  maxTasks?: number;
+  /**
+   * Run only this GitHub issue (owner/repo#n matching --github-repo, or a bare number) instead
+   * of sweeping every ready issue — same gates as the sweep (open state, labels, author trust,
+   * triage). An issue another run already claimed (carries the claimed label) is skipped with a
+   * log line; that check is best effort, the claim's label swap is what settles a race. Implies
+   * --once. --source github only.
+   */
+  issue?: string;
+  /** Hold the provider credential (Anthropic, or z.ai with --provider zai) in a trusted sidecar; the sandbox gets only a per-run nonce (implies egress). */
+  llmProxy?: boolean;
+  // --- Loop v1 flags ---
+  /** (loop-v1) Cheap model for the spec-generation stage. */
+  specModel?: string;
+  // GitHub loop-v1
+  /** (github loop-v1) Label that triggers the spec pass (issues with this label are specced). */
+  specLabel?: string;
+  /** (github loop-v1) Label the agent pass triggers on (set after spec is generated). */
+  agentLabel?: string;
+  /** (github loop-v1) Label set when a ticket is too vague (e.g. 'needs info'). */
+  needsInfoLabel?: string;
+  /**
+   * (github loop-v1) Label the spec pass moves a claimed ticket to while speccing
+   * (default: 'taskcell:speccing'). Omitted when absent — the default is used.
+   */
+  specClaimedLabel?: string;
+  // Linear loop-v1
+  /** (linear loop-v1) State TYPE that triggers the spec pass (e.g. 'triage'). */
+  specState?: string;
+  /**
+   * (linear loop-v1) Display NAME of the spec-trigger state — used to revert the issue on
+   * spec-pass failure so the next poll re-picks it (e.g. 'Spec'). Required alongside --spec-state.
+   */
+  specStateName?: string;
+  /** (linear loop-v1) State NAME the spec pass advances to (agent-pass trigger, e.g. 'Todo'). */
+  agentState?: string;
+  /** (linear loop-v1) State NAME for vague tickets that need more info (e.g. 'Needs Info'). */
+  needsInfoState?: string;
+  /**
+   * (linear loop-v1) State NAME the spec pass moves a claimed ticket to while speccing
+   * (default: 'Speccing'). Omitted when absent — the default is used.
+   */
+  specClaimedState?: string;
+  /** (loop-v1) Run only the spec pass each tick; the agent pass is skipped (no list, claim or run). */
+  specOnly?: boolean;
+  // customProviders stays: dispatch loads the repo customs onto the command (watch.ts); only RunOnlyKey is excluded.
+} & Omit<RunOptions, RunOnlyKey>;
+
+/** What doctor leaves out of watch's fields: loop timing and egress, stage-only knobs, and the repo-loaded customs. */
+type DoctorOmittedKey = 'concurrency' | 'intervalMs' | 'once' | 'egress' | StageOnlyKey | 'customProviders';
 
 /** A parsed command; `usageCapPct` is the validated `--usage-cap` value, applied to the environment by the CLI entry (parseCli stays pure). */
 export type Command = CommandKind & { usageCapPct?: string };
@@ -153,35 +227,7 @@ type CommandKind =
       hubUrl?: string;
       /** (--setup, with hubUrl) The server's IP the hub's name must resolve to. */
       hubIp?: string;
-      source: 'linear' | 'github' | 'project' | 'gitlab';
-      label?: string;
-      projectNumber?: number;
-      /** GitLab project path (e.g. group/project); required when source === 'gitlab'. */
-      project?: string;
-      team?: string;
-      triggerState?: string;
-      triggerStateName?: string;
-      claimedState?: string;
-      reviewState?: string;
-      repoSlug?: string;
-      repoPath: string;
-      /** Cap on ready tasks per poll; parsed with watch's flags, read by nothing doctor runs. */
-      maxTasks?: number;
-      /** Single-issue selector; parsed with watch's flags, read by nothing doctor runs. */
-      issue?: string;
-      specModel?: string;
-      specLabel?: string;
-      agentLabel?: string;
-      needsInfoLabel?: string;
-      specClaimedLabel?: string;
-      specState?: string;
-      specStateName?: string;
-      agentState?: string;
-      needsInfoState?: string;
-      specClaimedState?: string;
-      specOnly?: boolean;
-      llmProxy?: boolean;
-    } & Omit<SharedRunOptions, StageOnlyKey>)
+    } & Omit<WatchFields, DoctorOmittedKey>)
   | ({
       kind: 'run';
       source: 'linear' | 'github' | 'project' | 'gitlab';
@@ -201,76 +247,7 @@ type CommandKind =
       /** Run the implementer stage as N variants via forkAndSelect, keeping the best-scored diff. */
       forkN?: number;
     } & RunOptions)
-  | ({
-      kind: 'watch';
-      source: 'linear' | 'github' | 'project' | 'gitlab';
-      /** Required for linear/github; optional for project (label-filter on the board). */
-      label?: string;
-      /** Project number; required when source === 'project'. */
-      projectNumber?: number;
-      /** GitLab project path (e.g. group/project); required when source === 'gitlab'. */
-      project?: string;
-      team?: string;
-      triggerState?: string;
-      triggerStateName?: string;
-      claimedState?: string;
-      reviewState?: string;
-      /** Other repos (owner/repo) a dependency may be read from, besides the watched repo. */
-      dependencyRepos?: string[];
-      repoSlug?: string;
-      repoPath: string;
-      concurrency: number;
-      intervalMs: number;
-      once: boolean;
-      egress: boolean;
-      /** Cap the number of ready tasks claimed and processed per poll. Unset: process all of them. */
-      maxTasks?: number;
-      /**
-       * Run only this GitHub issue (owner/repo#n matching --github-repo, or a bare number) instead
-       * of sweeping every ready issue — same gates as the sweep (open state, labels, author trust,
-       * triage). An issue another run already claimed (carries the claimed label) is skipped with a
-       * log line; that check is best effort, the claim's label swap is what settles a race. Implies
-       * --once. --source github only.
-       */
-      issue?: string;
-      /** Hold the provider credential (Anthropic, or z.ai with --provider zai) in a trusted sidecar; the sandbox gets only a per-run nonce (implies egress). */
-      llmProxy?: boolean;
-      // --- Loop v1 flags ---
-      /** (loop-v1) Cheap model for the spec-generation stage. */
-      specModel?: string;
-      // GitHub loop-v1
-      /** (github loop-v1) Label that triggers the spec pass (issues with this label are specced). */
-      specLabel?: string;
-      /** (github loop-v1) Label the agent pass triggers on (set after spec is generated). */
-      agentLabel?: string;
-      /** (github loop-v1) Label set when a ticket is too vague (e.g. 'needs info'). */
-      needsInfoLabel?: string;
-      /**
-       * (github loop-v1) Label the spec pass moves a claimed ticket to while speccing
-       * (default: 'taskcell:speccing'). Omitted when absent — the default is used.
-       */
-      specClaimedLabel?: string;
-      // Linear loop-v1
-      /** (linear loop-v1) State TYPE that triggers the spec pass (e.g. 'triage'). */
-      specState?: string;
-      /**
-       * (linear loop-v1) Display NAME of the spec-trigger state — used to revert the issue on
-       * spec-pass failure so the next poll re-picks it (e.g. 'Spec'). Required alongside --spec-state.
-       */
-      specStateName?: string;
-      /** (linear loop-v1) State NAME the spec pass advances to (agent-pass trigger, e.g. 'Todo'). */
-      agentState?: string;
-      /** (linear loop-v1) State NAME for vague tickets that need more info (e.g. 'Needs Info'). */
-      needsInfoState?: string;
-      /**
-       * (linear loop-v1) State NAME the spec pass moves a claimed ticket to while speccing
-       * (default: 'Speccing'). Omitted when absent — the default is used.
-       */
-      specClaimedState?: string;
-      /** (loop-v1) Run only the spec pass each tick; the agent pass is skipped (no list, claim or run). */
-      specOnly?: boolean;
-      // customProviders stays: dispatch loads the repo customs onto the command (watch.ts); only RunOnlyKey is excluded.
-    } & Omit<RunOptions, RunOnlyKey>)
+  | ({ kind: 'watch' } & WatchFields)
   | {
       kind: 'review-mr';
       iid: number;

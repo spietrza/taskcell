@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { injectedSecretValues } from '../core/secret-scan.js';
 import { tokenRotationFor } from './token-rotation.js';
-import { subscriptionTokens, singleTokenEnv, llmProxyAuth, authSecrets, authFromEnv, agentAuthFromEnv, refuseLlmProxyWithoutPrimarySidecar, SUBSCRIPTION_ENV, API_ENV } from './auth.js';
-import { CliUsageError } from '../core/errors.js';
+import { subscriptionTokens, singleTokenEnv, llmProxyAuth, authSecrets, authFromEnv, agentAuthFromEnv, SUBSCRIPTION_ENV, API_ENV } from './auth.js';
 
 describe('authSecrets', () => {
   it('forwards only the OAuth token in subscription mode', () => {
@@ -85,20 +84,6 @@ describe('agentAuthFromEnv', () => {
   });
 });
 
-describe('refuseLlmProxyWithoutPrimarySidecar', () => {
-  it('refuses a codex-only choice under --llm-proxy with the review-commands-only message', () => {
-    expect(() => refuseLlmProxyWithoutPrimarySidecar(true, { provider: 'codex' }, { CODEX_API_KEY: 'k' })).toThrow(
-      new CliUsageError('--llm-proxy with --provider codex is supported on review commands only for now'),
-    );
-  });
-
-  it('passes without --llm-proxy, or when the run uses the primary sidecar or a provider no sidecar fronts', () => {
-    expect(() => refuseLlmProxyWithoutPrimarySidecar(undefined, { provider: 'codex' }, { CODEX_API_KEY: 'k' })).not.toThrow();
-    expect(() => refuseLlmProxyWithoutPrimarySidecar(true, { provider: 'codex', reviewProvider: 'claude' }, { CODEX_API_KEY: 'k' })).not.toThrow();
-    expect(() => refuseLlmProxyWithoutPrimarySidecar(true, { provider: 'cursor' }, { CURSOR_API_KEY: 'k' })).not.toThrow();
-  });
-});
-
 describe('several subscription tokens (one per line)', () => {
   it('splits, trims and dedupes; a single line is unchanged', () => {
     expect(subscriptionTokens('a\r\n b \n\na\nc\n')).toEqual(['a', 'b', 'c']);
@@ -138,5 +123,14 @@ describe('singleTokenEnv', () => {
     expect(env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'tok-1', PATH: '/bin' });
     expect(singleTokenEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'only' })).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'only' });
     expect(singleTokenEnv({ ANTHROPIC_API_KEY: 'k' })).toEqual({ ANTHROPIC_API_KEY: 'k' });
+  });
+});
+
+describe('agentAuthFromEnv with a repeated subscription token', () => {
+  it('de-dupes the repeat, so a list of one token is not reported as several', () => {
+    expect(agentAuthFromEnv({}, { [SUBSCRIPTION_ENV]: 'a\na' })).toEqual({ mode: 'subscription', token: 'a' });
+    expect(agentAuthFromEnv({}, { [SUBSCRIPTION_ENV]: 'a\nb\na' })).toEqual({ mode: 'subscription', token: 'a', tokens: ['a', 'b'] });
+    expect(authFromEnv({ [SUBSCRIPTION_ENV]: ' a \n\na\n' })).toEqual({ mode: 'subscription', token: 'a' });
+    expect(subscriptionTokens('a\na\na')).toEqual(['a']);
   });
 });

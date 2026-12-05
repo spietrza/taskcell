@@ -1,0 +1,139 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RunContext } from '../core/taskcell.js';
+import type { PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
+import type { RepairGateOptions, GateResult } from '../pipeline/repair-gate.js';
+import type { GateOutcome, GatedStagesOptions } from './issue-gate.js';
+
+// The stage runner and the repair loop are scripted; the gate/review rules under test are issue-gate's own.
+const h = vi.hoisted(() => ({
+  staged: vi.fn(),
+  review: vi.fn(),
+  repair: vi.fn(),
+}));
+vi.mock('../pipeline/pipeline.js', async (orig) => ({
+  ...(await orig<typeof import('../pipeline/pipeline.js')>()),
+  runBudgetedStages: h.staged,
+  reviewFinalDiff: h.review,
+  sandboxComplete: vi.fn(),
+}));
+vi.mock('../pipeline/repair-gate.js', async (orig) => ({
+  ...(await orig<typeof import('../pipeline/repair-gate.js')>()),
+  repairUntilGreen: h.repair,
+}));
+
+const { runGatedStages, deliveryDecision } = await import('./issue-gate.js');
+
+const result = (finalText: string, extra: object = {}): StageOutcome['result'] => ({
+  taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/wt', worktreePreserved: false, finalText, ...extra,
+});
+const implementer = (): StageOutcome => ({ name: 'implementer', result: result('done <promise>COMPLETE</promise>', { sessionId: 's' }) });
+const reviewer = (text: string): StageOutcome => ({ name: 'reviewer', result: result(text) });
+const BLOCKING = '<findings>[{"severity":"blocking","kind":"bug","title":"t","evidence":"e"}]</findings>';
+
+const ctx = {
+  worktreePath: '/wt',
+  baseBranch: 'main',
+  wm: { diff: vi.fn(async () => ''), outgoingDiff: vi.fn(async () => 'tree') },
+  sandbox: {},
+} as unknown as RunContext;
+const reviewerStage = { name: 'reviewer' } as PipelineStage;
+const pipeline = [{ name: 'implementer' }, reviewerStage] as PipelineStage[];
+
+const opts = (deps: object = {}): GatedStagesOptions => ({
+  task: { id: 'g/p#1', title: 't', description: '', labels: [], children: [], comments: [] },
+  runTaskId: 'g/p#1',
+  deps: { repoPath: '/nonexistent', ...deps } as GatedStagesOptions['deps'],
+  agents: { agent: { name: 'claude' } } as GatedStagesOptions['agents'],
+  credentials: { keyEnvNames: [], secretValues: () => [] } as unknown as GatedStagesOptions['credentials'],
+  manifest: undefined,
+  variables: {},
+  verifyOpts: { cmd: 'true' },
+  onEvent: () => undefined,
+  lessonIds: new Set(),
+  onOutcomes: () => undefined,
+});
+
+/** Stages run with the reviewer; the pre-review gate callback is invoked with the implementer's outcomes. */
+const stagesWith = (final: StageOutcome[]): void => {
+  h.staged.mockImplementation(async (_c: unknown, _p: unknown, o: { gateBeforeReview: (outs: StageOutcome[]) => Promise<unknown> }) => {
+    await o.gateBeforeReview([implementer()]);
+    return { status: 'done', outcomes: final };
+  });
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.review.mockResolvedValue(result('re-reviewed'));
+});
+
+describe('runGatedStages', () => {
+  it('spends one shared repair cap across the pre-review gate and the final-tree gate', async () => {
+    stagesWith([implementer(), reviewer('ok')]);
+    const caps: number[] = [];
+    h.repair.mockImplementation(async (_c: unknown, o: RepairGateOptions<GateResult>) => {
+      caps.push(o.maxIterations);
+      return { passed: true, iterations: caps.length === 1 ? 2 : 0, last: { pass: true, feedback: '' } };
+    });
+    // The tree moved after the first gate, so the final-tree gate runs with what is left of the cap.
+    vi.mocked(ctx.wm.outgoingDiff).mockResolvedValueOnce('first').mockResolvedValueOnce('first').mockResolvedValue('moved');
+    await runGatedStages(ctx, pipeline, opts({ maxRepairIterations: 3 }));
+    expect(caps).toEqual([3, 1]);
+  });
+
+  it('re-reviews the final diff only when a repair ran after the reviewer', async () => {
+    stagesWith([implementer(), reviewer('ok')]);
+    h.repair.mockResolvedValue({ passed: true, iterations: 0, last: { pass: true, feedback: '' } });
+    const none = await runGatedStages(ctx, pipeline, opts());
+    expect(h.review).not.toHaveBeenCalled();
+    expect(none.outcomes.filter((o) => o.name === 'reviewer')).toHaveLength(1);
+
+    // A review-findings repair round (#673) resumed the implementer: the verdict is stale (#665).
+    stagesWith([implementer(), reviewer(BLOCKING)]);
+    h.repair.mockResolvedValue({ passed: true, iterations: 1, last: { pass: true, feedback: '' } });
+    const g = await runGatedStages(ctx, pipeline, opts());
+    expect(h.review).toHaveBeenCalledTimes(1);
+    expect(g.outcomes.filter((o) => o.name === 'reviewer').map((o) => o.result.finalText)).toEqual([BLOCKING, 're-reviewed']);
+    expect(g.reviewUnavailable).toBe(false);
+  });
+
+  it('records an unavailable review when the re-review fails', async () => {
+    stagesWith([implementer(), reviewer(BLOCKING)]);
+    h.repair.mockResolvedValue({ passed: true, iterations: 1, last: { pass: true, feedback: '' } });
+    h.review.mockRejectedValue(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const g = await runGatedStages(ctx, pipeline, opts());
+    expect(g.reviewUnavailable).toBe(true);
+    expect(g.outcomes.at(-1)?.result.exitReason).toBe('incomplete');
+  });
+});
+
+const outcome = (over: Partial<GateOutcome> = {}): GateOutcome => ({
+  outcomes: [], gatePassed: true, implementerDone: true, verifyCmd: 'true', gateDiff: '', reviewerSkipped: false,
+  reviewUnavailable: false, weakened: [], budgetSpentBeforeReview: false, frozenBeforeReview: false, reviewRepairSkippedForBudget: false, ...over,
+});
+const decide = (g: GateOutcome, o: Partial<{ untrustedManifestDropped: boolean; visualProofFailed: boolean }> = {}): ReturnType<typeof deliveryDecision> =>
+  deliveryDecision(g, undefined, { untrustedManifestDropped: false, visualProofFailed: false, ...o });
+
+describe('deliveryDecision', () => {
+  it('delivers a green gate as ready for review', () => {
+    expect(decide(outcome())).toMatchObject({ partial: false, draft: false });
+  });
+
+  it.each<[string, Partial<GateOutcome>, Partial<{ untrustedManifestDropped: boolean }>]>([
+    ['red gate', { gatePassed: false }, {}],
+    ['review findings left unrepaired', { reviewRepairSkippedForBudget: true }, {}],
+    ['untrusted manifest', {}, { untrustedManifestDropped: true }],
+  ])('is partial and a draft: %s', (_n, g, o) => {
+    expect(decide(outcome(g), o)).toMatchObject({ partial: true, draft: true });
+  });
+
+  it.each<[string, Partial<GateOutcome>, Partial<{ visualProofFailed: boolean }>]>([
+    ['no verify command', { verifyCmd: undefined as unknown as string }, {}],
+    ['failed visual proof', {}, { visualProofFailed: true }],
+    ['unavailable re-review', { reviewUnavailable: true }, {}],
+    ['budget spent before review', { budgetSpentBeforeReview: true }, {}],
+    ['frozen before review', { frozenBeforeReview: true }, {}],
+  ])('is a draft but not partial: %s', (_n, g, o) => {
+    expect(decide(outcome(g), o)).toMatchObject({ partial: false, draft: true });
+  });
+});

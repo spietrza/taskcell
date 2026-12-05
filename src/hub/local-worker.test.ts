@@ -213,6 +213,7 @@ test('a pick-up carries the project\'s fallback chain (--fallback-provider / --f
   await setLocalWorker(cfg, repo, true, undefined, deps());
   const params: unknown[] = [];
   const session = { createRun: (p: unknown, hooks?: { onStarted?: (id: string) => void }) => { params.push(p); hooks?.onStarted?.('run-1'); return new Promise<CreateRunResult>(() => {}); } } as unknown as RunSession;
-  await sweepLocalWorkers(ctxOf(repo, session, async () => issues(5)));
+  // The hub's own keys (injected through the credential service) fund the chain.
+  await sweepLocalWorkers({ ...ctxOf(repo, session, async () => issues(5)), userCredentials: { hostEnv: { CODEX_API_KEY: 'h', CURSOR_API_KEY: 'h' }, resolveForRun: async () => ({ source: 'instance', env: {} }), rotationFor: () => undefined } as never });
   expect(params[0]).toEqual(expect.objectContaining({ issueRef: '5', fallbackProvider: 'codex,cursor', fallbackModel: ',m1' }));
 });

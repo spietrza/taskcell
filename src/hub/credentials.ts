@@ -5,12 +5,14 @@
 // except to the run that uses it (`RunCredential.env`, never persisted). The retired `credentials.enc` (key from
 // `TASKCELL_HUB_SECRET`) is migrated into the `instance` scope on start.
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { access, chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BadRequestError } from '../sidecar/sidecar.js';
-import { readCooldownFile, recordCooldownFile } from '../core/cooldowns.js';
+import { accountWriteErrors, SUBSCRIPTION_TERMS_WARNING } from '../wire.js';
 import type { AccountType, CredentialAccountView, CredentialRotation, RunCredential } from '../wire.js';
-import { fallbackSlot } from '../wire.js';
+import type { CustomProviderEntry } from '../agents/custom.js';
+import { chainEntryFundable, isLoneEntryRefused, namesOf as chainKeyNames } from './run-funding.js';
+import { accountPool, type AccountPool } from './account-pool.js';
 import { parseSignupAllowlist, type HubUser } from './auth.js';
 
 const LEGACY_MAGIC = 'VHC1';
@@ -130,14 +132,12 @@ const pick = (env: Record<string, string>, names: readonly string[]): Record<str
 /** The caller is known but not allowed (non-admin) — maps to HTTP 403 (src/hub/server.ts). */
 export class ForbiddenError extends BadRequestError {}
 
-type Scope = 'instance' | `user:${string}`;
+export type Scope = 'instance' | `user:${string}`;
 
 /** Stored accounts: several credentials per provider, each named and switchable. Only `claude` for now; other providers keep one value per variable. */
 export const ACCOUNT_TYPES = ['subscription', 'api-key', 'auth-token'] as const satisfies readonly AccountType[];
 export const ACCOUNT_PROVIDERS = ['claude'] as const;
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
-/** Per provider, per scope (the instance scope is hub-wide; each signed-in user has their own). Disabled accounts count. */
-export const MAX_ACCOUNTS_PER_PROVIDER = 20;
 export const ACCOUNT_ENV: Record<AccountType, string> = {
   subscription: 'CLAUDE_CODE_OAUTH_TOKEN',
   'api-key': 'ANTHROPIC_API_KEY',
@@ -194,8 +194,6 @@ const emptySecrets = (): Secrets => ({ v: 2, env: {}, accounts: {} });
 
 const TERMS_ACK_REQUIRED =
   "enabling a second subscription token needs acknowledgeTerms: Anthropic's Claude Code terms say plan limits \"assume ordinary, individual usage\", so rotating several subscription accounts may breach them (API keys are fine)";
-export const TERMS_WARNING =
-  "More than one subscription token is enabled. Anthropic's Claude Code terms say plan limits \"assume ordinary, individual usage\"; rotating several subscription accounts to get past limits may breach the Consumer Terms. API keys are allowed.";
 
 export interface AccountInput {
   id?: string;
@@ -214,22 +212,13 @@ const isEnabledSubscription = (a: StoredAccount | undefined): boolean => a !== u
 
 /** The value-free status warning for a scope (instance or user) while more than one subscription token is enabled in it. */
 export const termsWarningFor = (accounts: readonly StoredAccount[]): string | undefined =>
-  accounts.filter(isEnabledSubscription).length > 1 ? TERMS_WARNING : undefined;
+  accounts.filter(isEnabledSubscription).length > 1 ? SUBSCRIPTION_TERMS_WARNING : undefined;
 
 /** One validation for every account write: cap, unique name, and the subscription-token terms rule (the same in every scope). `next` is the account as it will be stored. */
 function assertAccountAllowed(list: readonly StoredAccount[], prior: StoredAccount | undefined, next: StoredAccount, acknowledgeTerms: boolean): void {
-  const name = next.name;
-  if (name.length < 1 || name.length > 64 || [...name].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) {
-    throw new CredentialStoreError('name must be 1-64 characters with no control characters');
-  }
-  const others = list.filter((a) => a.id !== next.id && a.provider === next.provider);
-  if (others.some((a) => a.name.toLowerCase() === name.toLowerCase())) throw new CredentialStoreError('another credential already has that name');
-  if (prior === undefined && others.length >= MAX_ACCOUNTS_PER_PROVIDER) {
-    throw new CredentialStoreError(`at most ${MAX_ACCOUNTS_PER_PROVIDER} ${next.provider} credentials can be stored`);
-  }
-  if (isEnabledSubscription(next) && !isEnabledSubscription(prior) && others.some(isEnabledSubscription) && !acknowledgeTerms) {
-    throw new CredentialStoreError(TERMS_ACK_REQUIRED);
-  }
+  const errors = accountWriteErrors(list, prior, next);
+  const message = errors.name ?? errors.cap ?? (errors.needsTermsAck && !acknowledgeTerms ? TERMS_ACK_REQUIRED : undefined);
+  if (message !== undefined) throw new CredentialStoreError(message);
 }
 
 /** No usable `TASKCELL_HUB_SECRET` but `credentials.keyed` is present: `credentials.key` is neither read nor written. */
@@ -557,6 +546,8 @@ export interface CredentialService {
   accountViews(scope: Scope): Promise<CredentialAccountView[]>;
   /** Rotation for one run: same scope, same provider, list order. Undefined unless the provider is claude and `first` is a stored account. */
   rotationFor(user: HubUser | undefined, provider: string | undefined, first: RunCredential): CredentialRotation | undefined;
+  /** The hub's own environment, injected at construction: the instance-scope funding source next to the store. */
+  readonly hostEnv: NodeJS.ProcessEnv;
   /** Move the retired `credentials.enc` into the store (names logged, never values). A failure is kept as the
    * status reason and retried on later status reads, so it clears without a restart once it succeeds. */
   migrateLegacy(): Promise<void>;
@@ -568,10 +559,11 @@ export interface CredentialService {
   /** The credential a run started by `user` uses, per the admin switch. Throws a bad-request —
    * BEFORE the run claims the slot — when `user only` is on and the user has none for `provider`
    * (default claude). Resolved per provider: only that provider's variables are returned. */
-  resolveForRun(user: HubUser | undefined, provider?: string, extra?: readonly string[], customKeys?: Readonly<Record<string, readonly string[]>>): Promise<RunCredential>;
+  resolveForRun(user: HubUser | undefined, provider?: string, extra?: readonly string[], customs?: CustomProviderEntry[]): Promise<RunCredential>;
 }
 
-export function createCredentialService(configDir: string, adminLogins: readonly string[] = [], secret?: string, hubAdmins: readonly string[] = []): CredentialService {
+export function createCredentialService(configDir: string, adminLogins: readonly string[] = [], secret?: string, hubAdmins: readonly string[] = [], hostEnv: NodeJS.ProcessEnv = process.env): CredentialService {
+  // `hostEnv` defaults for tests that stub the env; the hub (server.ts) passes its environment explicitly.
   const store = new ScopedCredentialStore(configDir, secret);
   // `--admin-github-login` values are bare GitHub logins; `TASKCELL_HUB_ADMINS` entries use the sign-up allowlist syntax.
   const admins = parseSignupAllowlist([...adminLogins.filter((l) => l.trim() !== '').map((l) => `github:${l.trim()}`), ...hubAdmins]);
@@ -581,42 +573,12 @@ export function createCredentialService(configDir: string, adminLogins: readonly
   let instanceValues: Record<string, string> = {};
   // Credential cool-downs are hub-level (a credential serves every project): same file format as the model pool's.
   const cooldownFile = join(configDir, 'credential-cooldowns.json');
-  let cooldownChain: Promise<unknown> = Promise.resolve();
-  const coolKey = (scope: Scope, id: string): string => `credential:${scope}:${id}`;
-  const readCooling = (): Promise<Map<string, Date>> => readCooldownFile(cooldownFile);
-  const recordCooling = (scope: Scope, id: string, until: Date): Promise<void> => {
-    // Serialised: two runs hitting limits at once must not lose each other's write.
-    const next = cooldownChain.then(() => recordCooldownFile(cooldownFile, coolKey(scope, id), until, {
-      prepare: async (path) => {
-        await mkdir(configDir, { recursive: true });
-        const st = await lstat(path).catch(() => undefined);
-        if (st?.isSymbolicLink()) throw new CredentialStoreError('credential-cooldowns.json is a symbolic link');
-      },
-    }));
-    cooldownChain = next.catch(() => undefined);
-    return next;
-  };
-  const toCredential = (source: 'instance' | 'user', a: StoredAccount): RunCredential => ({ source, env: { [ACCOUNT_ENV[a.type]]: a.value }, accountId: a.id, accountName: a.name });
-  // Only the types the claude provider authenticates with (`authFromEnv`): an auth-token (gateway) account is not rotated onto.
-  const enabledAccounts = async (scope: Scope): Promise<StoredAccount[]> => (await store.accounts(scope)).filter((a) => a.enabled && a.provider === 'claude' && a.type !== 'auth-token');
-  /** The first enabled, non-cooling account (not in `skip`), or why none: how many are enabled and when the first resets. */
-  const pickAccount = async (scope: Scope, source: 'instance' | 'user', skip: ReadonlySet<string> = new Set()): Promise<{ credential?: RunCredential; enabled: number; resets?: Date; soonest?: RunCredential }> => {
-    const enabled = await enabledAccounts(scope);
-    const cooling = await readCooling();
-    const live = enabled.filter((a) => !skip.has(a.id));
-    const free = live.find((a) => !cooling.has(coolKey(scope, a.id)));
-    if (free !== undefined) return { credential: toCredential(source, free), enabled: enabled.length };
-    const byReset = live
-      .map((a) => ({ a, until: cooling.get(coolKey(scope, a.id)) }))
-      .filter((x): x is { a: StoredAccount; until: Date } => x.until !== undefined)
-      .sort((x, y) => x.until.getTime() - y.until.getTime());
-    const first = byReset[0];
-    return { enabled: enabled.length, ...(first !== undefined ? { resets: first.until, soonest: toCredential(source, first.a) } : {}) };
-  };
+  const poolFor = (scope: Scope, source: 'instance' | 'user'): AccountPool => accountPool(store, scope, source, cooldownFile);
   const allCooling = (enabled: number, resets: Date | undefined): BadRequestError =>
     new BadRequestError(`all ${enabled} Claude credentials are cooling down after a provider limit${resets !== undefined ? `; the first resets at ${resets.toISOString()}` : ''}`);
   const service: CredentialService = {
     store,
+    hostEnv,
     // A GitHub or GitLab sign-in carries `login: '<provider>:<login>'`; an e-mail or domain entry needs a verified address.
     // The token owner (unverified `owner@hub.invalid`, no login) never matches.
     isAdmin: (user) => {
@@ -659,48 +621,15 @@ export function createCredentialService(configDir: string, adminLogins: readonly
       }
     },
     async accountViews(scope) {
-      const cooling = await readCooling();
-      return (await store.accounts(scope)).map((a) => toView(a, cooling.get(coolKey(scope, a.id))));
+      return poolFor(scope, scope === 'instance' ? 'instance' : 'user').views();
     },
     rotationFor(user, provider, first) {
       if ((provider ?? 'claude') !== 'claude' || first.accountId === undefined) return undefined;
       const scope: Scope = first.source === 'user' && user !== undefined ? USER_SCOPE(user) : 'instance';
-      const exhausted = new Set<string>();
-      let current = first.accountId;
       // The fallback chain's keys ride along on every account the run moves to; only the Anthropic variable changes.
       const anthropic = new Set(Object.values(ACCOUNT_ENV));
       const chainEnv = Object.fromEntries(Object.entries(first.env).filter(([name]) => !anthropic.has(name)));
-      const withChain = (c: RunCredential | undefined): RunCredential | undefined => (c === undefined ? undefined : { ...c, env: { ...chainEnv, ...c.env } });
-      return {
-        provider: 'claude',
-        async hasNext() {
-          try {
-            return (await pickAccount(scope, first.source, new Set([...exhausted, current]))).credential !== undefined;
-          } catch {
-            return false;
-          }
-        },
-        async limited(accountId, until) {
-          exhausted.add(accountId);
-          await recordCooling(scope, accountId, until).catch(() => undefined);
-          try {
-            const next = (await pickAccount(scope, first.source, exhausted)).credential;
-            if (next?.accountId !== undefined) current = next.accountId;
-            return withChain(next);
-          } catch {
-            return undefined;
-          }
-        },
-        async cool(accountId, until) {
-          await recordCooling(scope, accountId, until);
-        },
-        async refresh(cur) {
-          if (cur.accountId === undefined || !(await readCooling()).has(coolKey(scope, cur.accountId))) return cur;
-          const next = (await pickAccount(scope, first.source, exhausted)).credential;
-          if (next?.accountId !== undefined) current = next.accountId;
-          return withChain(next) ?? cur;
-        },
-      };
+      return poolFor(scope, first.source).rotation(first, chainEnv);
     },
     migrateLegacy() {
       // Single-flight: two status reads retrying at once share one migration.
@@ -731,20 +660,20 @@ export function createCredentialService(configDir: string, adminLogins: readonly
     },
     childEnv(provider) {
       const names = provider === undefined ? CREDENTIAL_NAMES : PROVIDER_NAMES[provider] ?? [];
-      return { ...process.env, ...pick(instanceValues, names) };
+      return { ...hostEnv, ...pick(instanceValues, names) };
     },
-    async resolveForRun(user, provider = 'claude', extra = [], customKeys = {}) {
+    async resolveForRun(user, provider = 'claude', extra = [], customs = []) {
       const policy = await service.policy();
       const names = PROVIDER_NAMES[provider];
       // The fallback chain's providers add their names to the env, but the source is decided by the primary alone.
       // A non-Claude Engine takes Claude from the chain as ONE variable of the account list (`withClaudeVar`), never all three names.
       const anthropic = new Set(Object.values(ACCOUNT_ENV));
-      // A chain entry's key names: a built-in's, else a repo custom's `keyEnv` as the caller resolved it (`customKeys`).
-      const namesOf = (p: string): readonly string[] => PROVIDER_NAMES[p] ?? customKeys[p] ?? [];
+      // A chain entry's key names: a built-in's, else a repo custom's `keyEnv`.
+      const namesOf = (p: string): readonly string[] => chainKeyNames(p, customs);
       const allNames = names === undefined ? undefined : [...new Set([...names, ...extra.flatMap((p) => (provider !== 'claude' && p === 'claude' ? [] : namesOf(p)))])];
       const withClaudeVar = async (credential: RunCredential, scope: Scope): Promise<RunCredential> => {
         if (provider === 'claude' || !extra.includes('claude') || names === undefined) return credential;
-        const picked = await pickAccount(scope, credential.source).catch(() => undefined);
+        const picked = await poolFor(scope, credential.source).pick().catch(() => undefined);
         return picked?.credential === undefined ? credential : { ...credential, env: { ...picked.credential.env, ...credential.env } };
       };
       // A stored Claude account funds the run alone; the chain providers' keys from the same scope join it (still one Anthropic variable).
@@ -755,25 +684,32 @@ export function createCredentialService(configDir: string, adminLogins: readonly
         return { ...credential, env: { ...pick(values, chainNames), ...credential.env } };
       };
       // Every account cooling is no refusal while a chain entry can take the run: it starts and the engine moves to the chain
-      // (as without stored accounts). Mirrors deps' `fundedParams`: a built-in or a repo custom with a key counts (meridian
-      // cannot run on a stored key), and a lone entry on the Engine's own transport (claude → zai or a custom) is dropped there.
+      // (as without stored accounts). The rule is run-funding's: `chainEntryFundable` per entry, and a lone entry the Engine
+      // cannot pair with is dropped.
       const chainFunded = async (scope: Scope): Promise<boolean> => {
         const values: Record<string, string> = await store.values(scope).catch(() => ({}));
         const hostFunds = scope === 'instance';
-        const funded = extra.filter((p) => p !== 'claude' && namesOf(p).some((n) => (values[n] ?? '') !== '' || (hostFunds && (process.env[n] ?? '') !== '')));
-        return funded.length > 1 || (funded.length === 1 && fallbackSlot(funded[0]!) !== fallbackSlot('claude'));
+        const funded = extra.filter((p) => p !== 'claude').map((p) => ({ provider: p })).filter((e) => chainEntryFundable(e, values, hostFunds ? hostEnv : undefined, customs));
+        return funded.length > 0 && !isLoneEntryRefused(funded, 'claude', customs);
+      };
+      // One pick/cool/chain path for both scopes. Undefined: fall through to the plain env read (an unreadable store is
+      // reported there, or the start-up env funds the run); `strict` (user-only) refuses an unreadable store instead.
+      const fromPool = async (scope: Scope, source: 'instance' | 'user', strict: boolean): Promise<RunCredential | undefined> => {
+        try {
+          const { credential, enabled, resets, soonest } = await poolFor(scope, source).pick();
+          if (credential !== undefined) return await withChain(credential, scope);
+          if (soonest !== undefined && (await chainFunded(scope))) return await withChain(soonest, scope);
+          if (enabled > 0) throw allCooling(enabled, resets);
+        } catch (error) {
+          if (error instanceof BadRequestError && !(error instanceof CredentialStoreError)) throw error;
+          if (strict) throw new BadRequestError(shownReason(error, STORE_UNREADABLE));
+        }
+        return undefined;
       };
       const instance = async (): Promise<RunCredential> => {
         if (provider === 'claude') {
-          try {
-            const { credential, enabled, resets, soonest } = await pickAccount('instance', 'instance');
-            if (credential !== undefined) return await withChain(credential, 'instance');
-            if (soonest !== undefined && (await chainFunded('instance'))) return await withChain(soonest, 'instance');
-            if (enabled > 0) throw allCooling(enabled, resets);
-          } catch (error) {
-            if (error instanceof BadRequestError && !(error instanceof CredentialStoreError)) throw error;
-            // An unreadable store falls through to the plain read below, which reports it (or lets the start-up env fund the run).
-          }
+          const funded = await fromPool('instance', 'instance', false);
+          if (funded !== undefined) return funded;
         }
         let env: Record<string, string> = {};
         try {
@@ -783,7 +719,7 @@ export function createCredentialService(configDir: string, adminLogins: readonly
           // keyed this store); with no key there either, the run needs the store and is refused with the reason.
           // Only names this provider can use count: a Claude key cannot fund a meridian run; a custom provider has none.
           const fundable = names ?? (provider === 'meridian' ? ['MERIDIAN_API_KEY'] : []);
-          if (!fundable.some((n) => (process.env[n] ?? '') !== '')) throw new BadRequestError(shownReason(error, STORE_UNREADABLE));
+          if (!fundable.some((n) => (hostEnv[n] ?? '') !== '')) throw new BadRequestError(shownReason(error, STORE_UNREADABLE));
         }
         return withClaudeVar({ source: 'instance', env: allNames === undefined ? env : pick(env, allNames) }, 'instance');
       };
@@ -794,15 +730,8 @@ export function createCredentialService(configDir: string, adminLogins: readonly
       }
       if (provider === 'claude') {
         // The user's own accounts: never silently moved onto the instance's when they are all cooling (that spends the hub's money).
-        try {
-          const { credential, enabled, resets, soonest } = await pickAccount(USER_SCOPE(user), 'user');
-          if (credential !== undefined) return await withChain(credential, USER_SCOPE(user));
-          if (soonest !== undefined && (await chainFunded(USER_SCOPE(user)))) return await withChain(soonest, USER_SCOPE(user));
-          if (enabled > 0) throw allCooling(enabled, resets);
-        } catch (error) {
-          if (error instanceof BadRequestError && !(error instanceof CredentialStoreError)) throw error;
-          if (policy === 'user-only') throw new BadRequestError(shownReason(error, STORE_UNREADABLE));
-        }
+        const funded = await fromPool(USER_SCOPE(user), 'user', policy === 'user-only');
+        if (funded !== undefined) return funded;
       }
       let own: Record<string, string> = {};
       try {

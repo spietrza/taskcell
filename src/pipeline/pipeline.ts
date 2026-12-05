@@ -1,18 +1,16 @@
 import { diffSummary } from '../context/diff-summary.js';
-import { delay } from '../core/delay.js';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
 import { runAgent } from '../core/taskcell.js';
 import { mergeAttempts } from '../core/run-metric.js';
 import { forkAndSelect } from './fork-select.js';
+import { assertUnderUsageCap, attemptStage, stageInput } from './stage-attempt.js';
+import type { StageInputOverrides } from './stage-attempt.js';
 import { buildXmlPrompt } from '../context/xml-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 import { diffForPrompt, neutralizePromptTags } from '../context/escape.js';
 import { extractJson } from '../structured/extract.js';
 import { verdictSchema } from '../evals/judges.js';
-import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, isRateLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
-import { parseProviderRateLimitReset } from '../core/rate-limit-marker.js';
-import { enforceUsageCap, UsageCapError } from '../core/usage-cap.js';
 import { roundUsd } from '../core/usd.js';
 import type { RunContext } from '../core/taskcell.js';
 import type { ReasoningEffort, RunResult } from '../core/types.js';
@@ -291,6 +289,8 @@ export const REVIEW_TASK_CLAUSE = [
   '',
   'If the task has an "Acceptance criteria" section, or a <tech_spec> block lists criteria, check each one against the diff and list it as met / not met / cannot tell. Flag every criterion that is not met as a high-severity finding that quotes the criterion, unless the change explicitly declares it deferred.',
   'Also flag as high severity: behaviour that works on the base branch and changes although the task did not ask for it (a regression), and a test the task requires that would still pass if the code it covers were broken.',
+  'If the implementer produced a deviation table (one row per spec step: implemented / deviated / partial / missing / added, each non-implemented row justified), check it against the diff: flag a row that misstates what the diff did, and a deviation whose justification does not hold.',
+  '{{DEVIATION_TABLE}}',
   "Apply the repository's own review guidance (CLAUDE.md, AGENTS.md) if it has any; where it would rate one of the classes above lower, the rules above win.",
 ].join('\n');
 
@@ -340,6 +340,27 @@ export async function runBudgetedStages(
   const of = stages.length;
   let gated = false;
   const frozenByRunBudget = (): FrozenRun => ({ ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true });
+  // Shared bookkeeping after a stage ran (fork or normal): outcome, carried state, spend, events.
+  const recordOutcome = (
+    stage: PipelineStage,
+    result: RunResult,
+    providerName: string,
+    stageCost: number,
+    extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused'>,
+  ): void => {
+    outcomes.push({ name: stage.name, result, providerName, ...extra });
+    previous = result;
+    if (stage.copyBack !== false) previousDiff = result.diff ?? '';
+    prevName = stage.name;
+    if (result.sessionId !== undefined) {
+      sessionId = result.sessionId;
+      sessionOwner = providerName;
+    }
+    spentUsd = roundUsd(spentUsd + stageCost);
+    emit({ type: 'stage-end', name: stage.name, index, of, outcome: result.completed ? 'completed' : result.exitReason });
+    emit({ type: 'cost', usdSpent: spentUsd });
+    index += 1;
+  };
   for (const stage of stages) {
     if (spentUsd >= maxCostUsd) return frozenByRunBudget();
     if (opts.skipStage?.(stage, previousDiff) === true) continue;
@@ -388,7 +409,7 @@ export async function runBudgetedStages(
 
     if (opts.fork !== undefined && stage.name === (opts.fork.stageName ?? STAGE.IMPLEMENTER)) {
       // Every variant draws on the same plan window: none starts when the provider is at the usage cap.
-      enforceUsageCap(agent.name, ctx.log);
+      assertUnderUsageCap(ctx, agent);
       const forkResult = await forkAndSelect(ctx, stage, {
         agent,
         ...(opts.fork.n !== undefined ? { n: opts.fork.n } : {}),
@@ -405,23 +426,7 @@ export async function runBudgetedStages(
         .filter((_, i) => i !== forkResult.winnerIndex)
         .reduce((acc, loser) => mergeAttempts(loser.result, acc), forkResult.winner);
       const forkStageCost = roundUsd(result.costUsd ?? 0);
-      outcomes.push({
-        name: stage.name,
-        result,
-        providerName: agent.name,
-        ...(stage.model !== undefined ? { model: stage.model } : {}),
-      });
-      previous = result;
-      if (stage.copyBack !== false) previousDiff = result.diff ?? '';
-      prevName = stage.name;
-      if (result.sessionId !== undefined) {
-        sessionId = result.sessionId;
-        sessionOwner = agent.name;
-      }
-      spentUsd = roundUsd(spentUsd + forkStageCost);
-      emit({ type: 'stage-end', name: stage.name, index, of, outcome: result.completed ? 'completed' : result.exitReason });
-      emit({ type: 'cost', usdSpent: spentUsd });
-      index += 1;
+      recordOutcome(stage, result, agent.name, forkStageCost, stage.model !== undefined ? { model: stage.model } : {});
 
       // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
       if (isFiniteCap && forkStageCost >= effectiveCap) {
@@ -431,117 +436,25 @@ export async function runBudgetedStages(
       continue;
     }
 
-    // Effective provider and model; may be overridden when the stage's fallback activates.
-    const skipPrimary = primaryDown && stage.provider === undefined && stage.fallback !== undefined;
-    let effectiveAgent = skipPrimary && stage.fallback !== undefined ? stage.fallback.provider : agent;
-    let effectiveModel: string | undefined = skipPrimary && stage.fallback !== undefined ? stage.fallback.model : stage.model;
-
-    // Stable per-stage options shared by the primary attempt, fallback, and any auto-resume calls.
-    const stageOpts = {
-      stageName: stage.name,
+    // Stable per-stage values shared by the primary attempt, fallback, and any auto-resume calls.
+    const stageOverrides: StageInputOverrides = {
       variables,
-      ...(stage.effort !== undefined ? { effort: stage.effort } : {}),
-      ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
-      ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-      ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
       ...instructionRefFor(ctx, stage.name),
       ...(isFiniteCap ? { maxBudgetUsd: effectiveCap, stageCapUsd: effectiveCap } : {}),
-      ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
       ...(isFiniteGlobal ? { remainingBudgetUsd: remainingGlobal } : {}),
     };
-
-    // User-set usage cap: do not start the stage on a provider at/over it. A capped primary falls back
-    // only when the fallback is under its own cap; otherwise the UsageCapError parks the task.
-    // A cap fallback already moved to the fallback: a failure there is rethrown, not retried on the fallback again.
-    let onCapFallback = false;
-    let primaryLimitResetAt: string | undefined;
-    let primaryAuthRefused: string | undefined;
-    try {
-      enforceUsageCap(effectiveAgent.name, ctx.log);
-    } catch (capErr) {
-      if (!(capErr instanceof UsageCapError) || stage.fallback === undefined || effectiveAgent === stage.fallback.provider) throw capErr;
-      enforceUsageCap(stage.fallback.provider.name, ctx.log);
-      ctx.log.warn(
-        { stage: stage.name, from: effectiveAgent.name, to: stage.fallback.provider.name },
-        `${stage.name} provider at the usage cap — falling back to ${stage.fallback.provider.name}`,
-      );
-      effectiveAgent = stage.fallback.provider;
-      effectiveModel = stage.fallback.model;
-      if (stage.provider === undefined) primaryDown = true;
-      onCapFallback = true;
-    }
-
-    let result: RunResult;
-    try {
-      result = await runAgent(ctx, {
-        ...stageOpts,
-        promptTemplate: stage.promptTemplate,
-        agent: effectiveAgent,
-        ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-        ...(resume && sessionId !== undefined && effectiveAgent === agent ? { resumeSessionId: sessionId } : {}),
-      });
-    } catch (err) {
-      const rateLimited = err instanceof AgentError && isRateLimitError(err);
-      if (err instanceof ProviderLimitError && stage.fallback !== undefined && !onCapFallback && (await opts.holdLimitForRotation?.(effectiveAgent.name)) === true) throw err;
-      if (err instanceof AgentError && stage.fallback !== undefined && !onCapFallback) {
-        // No `reason` here: AgentError carries the CLI's raw stderr, and an auth failure may echo the
-        // credential it was handed — the redactor knows common token shapes, not every vendor's.
-        const authRefused = isProviderAuthError(err);
-        ctx.log.warn(
-          { stage: stage.name, from: agent.name, to: stage.fallback.provider.name, rateLimited, authRefused },
-          rateLimited
-            ? `${stage.name} provider rate-limited or overloaded — falling back to ${stage.fallback.provider.name}`
-            : authRefused
-              ? `${stage.name} provider credential refused — falling back to ${stage.fallback.provider.name}`
-              : `${stage.name} provider unavailable — falling back to ${stage.fallback.provider.name}`,
-        );
-        if (authRefused) primaryAuthRefused = effectiveAgent.name;
-        // A fallback on the SAME provider (the --review-model shape: a reviewer degrading to the
-        // primary agent on the same transport) draws on the account that just refused, so an
-        // immediate retry only fails again. When the refusal names its reset, wait for it first.
-        // Decided before effectiveAgent moves, while it still names the provider that failed.
-        // Same provider AND same model only: a fallback on another model draws on a different limit
-        // (Anthropic's caps are partly per model), so it may well succeed right away.
-        const sameAccountAndModel = stage.fallback.provider.name === effectiveAgent.name && stage.fallback.model === effectiveModel;
-        const waitMs = rateLimited && sameAccountAndModel ? rateLimitResetDelayMs(err) : undefined;
-        if (isProviderLimitError(err)) primaryLimitResetAt = parseProviderRateLimitReset(err.message).toISOString();
-        effectiveAgent = stage.fallback.provider;
-        effectiveModel = stage.fallback.model;
-        if (stage.provider === undefined) primaryDown = true;
-        // A reset past the cap: retrying the same account now only fails again, so hand back instead.
-        if (waitMs !== undefined && waitMs > MAX_RATE_LIMIT_WAIT_MS) throw err;
-        if (waitMs !== undefined) {
-          ctx.log.warn(
-            { stage: stage.name, provider: effectiveAgent.name, waitMs },
-            `${stage.name} retry waits ${Math.round(waitMs / 1000)}s for the provider limit to reset`,
-          );
-          await (opts.sleep ?? delay)(waitMs, opts.signal);
-        }
-        // Do not resume the failed primary session.
-        try {
-          result = await runAgent(ctx, {
-            ...stageOpts,
-            promptTemplate: stage.promptTemplate,
-            agent: effectiveAgent,
-            ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-          });
-        } catch (fallbackErr) {
-          // A fallback that fails for its own reason (not a limit) is named, not hidden behind the primary's error.
-          if (fallbackErr instanceof AgentError && !isRateLimitError(fallbackErr) && !(fallbackErr instanceof UsageCapError)) {
-            throw new FallbackFailedError(agent.name, effectiveAgent.name, err.message, fallbackErr.message);
-          }
-          throw fallbackErr;
-        }
-      } else {
-        // No fallback to catch this one: at least name a rate limit for what it is before it
-        // propagates — the operator log line that follows (watch-prs / revise-pr) stays generic.
-        if (rateLimited) {
-          ctx.log.warn({ stage: stage.name, provider: agent.name }, `${stage.name} provider rate-limited or overloaded — no fallback configured`);
-        }
-        throw err;
-      }
-    }
+    const attempt = await attemptStage(ctx, stage, {
+      agent,
+      input: stageInput(stage, agent, { ...stageOverrides, ...(resume && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) }),
+      primaryDown,
+      ...(opts.holdLimitForRotation !== undefined ? { holdLimitForRotation: opts.holdLimitForRotation } : {}),
+      ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+    });
+    if (attempt.fellBack && stage.provider === undefined) primaryDown = true;
+    const effectiveAgent = attempt.agent;
+    let result = attempt.result;
     let stageCost = roundUsd(result.costUsd ?? 0);
 
     // Auto-resume an incomplete stage: some models (glm) end a turn with prose instead of a tool call
@@ -562,39 +475,24 @@ export async function runBudgetedStages(
         { taskId: ctx.taskId, stage: stage.name, exitReason: result.exitReason, resumesLeft },
         'stage incomplete — resuming session',
       );
-      const resumed = await runAgent(ctx, {
-        ...stageOpts,
+      const resumed = await runAgent(ctx, stageInput(stage, effectiveAgent, {
+        ...stageOverrides,
+        model: attempt.model,
         promptTemplate: stage.resumeNudge ?? RESUME_NUDGE,
-        agent: effectiveAgent,
-        ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
         resumeSessionId: result.sessionId,
         ...(isFiniteCap ? { maxBudgetUsd: effectiveCap - stageCost } : {}),
-      });
+      }));
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
       // the loop's cap check reads the same figure.
       result = mergeAttempts(result, resumed);
       stageCost = roundUsd(result.costUsd ?? 0);
     }
 
-    outcomes.push({
-      name: stage.name,
-      result,
-      providerName: effectiveAgent.name,
-      ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-      ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
-      ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
+    recordOutcome(stage, result, effectiveAgent.name, stageCost, {
+      ...(attempt.model !== undefined ? { model: attempt.model } : {}),
+      ...(attempt.primaryLimitResetAt !== undefined ? { primaryLimitResetAt: attempt.primaryLimitResetAt } : {}),
+      ...(attempt.primaryAuthRefused !== undefined ? { primaryAuthRefused: attempt.primaryAuthRefused } : {}),
     });
-    previous = result;
-    if (stage.copyBack !== false) previousDiff = result.diff ?? '';
-    prevName = stage.name;
-    if (result.sessionId !== undefined) {
-      sessionId = result.sessionId;
-      sessionOwner = effectiveAgent.name;
-    }
-    spentUsd = roundUsd(spentUsd + stageCost);
-    emit({ type: 'stage-end', name: stage.name, index, of, outcome: result.completed ? 'completed' : result.exitReason });
-    emit({ type: 'cost', usdSpent: spentUsd });
-    index += 1;
 
     // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
     if (isFiniteCap && stageCost >= effectiveCap) {
@@ -781,12 +679,9 @@ export async function reviewFinalDiff(
   opts: ReviewFinalDiffOptions,
 ): Promise<RunResult> {
   const agent = stage.provider ?? opts.agent;
-  enforceUsageCap(agent.name, ctx.log);
+  assertUnderUsageCap(ctx, agent);
   const diff = await ctx.wm.diff(ctx.worktreePath);
-  return runAgent(ctx, {
-    stageName: stage.name,
-    promptTemplate: stage.promptTemplate,
-    agent,
+  return runAgent(ctx, stageInput(stage, agent, {
     variables: {
       ...(opts.variables ?? {}),
       PREVIOUS_DIFF: diffForPrompt(diff),
@@ -794,16 +689,10 @@ export async function reviewFinalDiff(
       PREVIOUS_STAGE: STAGE.IMPLEMENTER,
       PREVIOUS_STAGE_TRUNCATED: 'false',
     },
-    ...(stage.model !== undefined ? { model: stage.model } : {}),
-    ...(stage.effort !== undefined ? { effort: stage.effort } : {}),
-    ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
-    ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
-    ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
     ...instructionRefFor(ctx, stage.name),
-    ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
     ...(opts.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-  });
+  }));
 }
 
 /**
@@ -1281,11 +1170,14 @@ export function techSpecStage(opts?: { model?: string; maxTurns?: number }): Pip
         '"tests":[{"id":"T1","file":"src/foo.test.ts","required":true}],',
         '"acceptance":[{"id":"AC-1","description":"...","artifact":"path/to/pre-change/artifact","required":true}],',
         '"dependencies":[{"consumer":"src/consumer.ts","producer":"src/producer.ts"}],',
+        '"steps":[{"id":"S1","description":"one planned implementation step"}],',
         '"prBody":[{"id":"PR-1","description":"...","contains":"exact text the PR body must contain","required":true}]}',
         'List every file the implementation must touch, every test id with the file it belongs in, every',
         'acceptance criterion (with an `artifact` path when the AC defines a pre-change file such as a golden',
         'baseline that must exist before any code change), and any producer/consumer pairs where shipping the',
         'consumer without the producer would be a silent semantic change rather than a partial delivery.',
+        'List the planned implementation steps as `steps` (short stable ids S1, S2, ...): the implementer',
+        'must account for each one in a deviation table.',
         '',
         'Map EVERY item under the issue\'s "## Acceptance criteria" section, and every numbered scope item',
         'that names a file or doc, onto a manifest entry: a `files` entry for a doc or code file, a `tests`',
