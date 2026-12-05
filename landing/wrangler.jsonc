@@ -5,7 +5,8 @@
   "name": "taskcell-landing",
   "main": "worker.js",
   "compatibility_date": "2026-11-06",
-  "observability": { "enabled": true },
+  // Page views are logged by worker.js; the automatic invocation log would add the full URL (pass session ids).
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   "assets": {
     "directory": "dist",
     "binding": "ASSETS",

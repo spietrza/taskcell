@@ -13,10 +13,10 @@ import { scoreValue } from './badges.js';
 const LAUNCH_START = Date.UTC(2026, 10, 24, 8, 1);
 const LAUNCH_END = LAUNCH_START + 48 * 3600 * 1000;
 
-// Where a page view came from: the ref/utm_source parameter, else the referring host. Only the host, never the URL or the IP.
+// Where a page view came from: the ref/utm_source parameter (a plain label, else "other"), else the referring host. Only the host, never the URL or the IP.
 const sourceOf = (request, url) => {
   const tagged = url.searchParams.get('ref') ?? url.searchParams.get('utm_source');
-  if (tagged) return tagged.slice(0, 40);
+  if (tagged) return /^[a-z0-9_.-]{1,40}$/i.test(tagged) ? tagged : 'other';
   try {
     return new URL(request.headers.get('referer') ?? '').hostname || 'direct';
   } catch {

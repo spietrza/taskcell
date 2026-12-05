@@ -66,7 +66,7 @@ The Worker writes the visitor's currency on `<html data-currency>`: złoty in Po
 
 The hosting page shows support@taskcell.dev in every mode.
 
-After a paid pass, `/hosting/` offers Solo with the pass credited; that link carries the pass's checkout session id, which the Worker looks up in the orders database to reuse the same Stripe customer.
+After a paid pass, `/hosting/` offers Solo with the pass credited; that link carries the pass's checkout session id, which the Worker looks up in the orders database only to keep the pass's currency. It never reuses the pass's Stripe customer: the id is a bearer in a URL, and the webhook credits the pass by its email instead.
 
 `node checkout-check.mjs` (part of `pnpm run check`) covers the currency rule, the closed default and what is sent to Stripe.
 
@@ -81,8 +81,8 @@ text in `index.html` too, so the page is right even when an issuer is down.
 
 ## Stripe webhook
 
-`worker.js` also hands `POST /stripe/webhook` to `stripe-webhook.js`. It checks Stripe's signature, records each paid checkout once in the D1 database `taskcell-orders` (binding `ORDERS`, table in `orders.sql`), and credits a paid 7-day pass to the customer's Stripe balance so their first subscription invoice is lower by that amount. Each order keeps what was charged after any credit (`paid_amount`, in the order's `currency`) next to what Stripe pays out after its fee (`payout_amount`, `payout_currency`); the payout currency is the bank account the money lands on. It does not start a server yet: orders stay in status `paid` until provisioning exists. Hosting is still planned and the pricing buttons do not lead to a checkout.
+`worker.js` also hands `POST /stripe/webhook` to `stripe-webhook.js`. It checks Stripe's signature, records each paid checkout once in the D1 database `taskcell-orders` (binding `ORDERS`, table in `orders.sql`), and credits a paid 7-day pass to the Stripe balance of the customer who subscribes with the pass's email, in its currency, within 30 days, whichever of the two events arrives first, so their next invoice is lower by that amount. A pass credited to its own customer before passes were matched by email has what is left of that credit moved to the subscriber. Each order keeps what was charged after any credit (`paid_amount`, in the order's `currency`) next to what Stripe pays out after its fee (`payout_amount`, `payout_currency`); the payout currency is the bank account the money lands on. It does not start a server yet: orders stay in status `paid` until provisioning exists. Hosting is still planned and the pricing buttons do not lead to a checkout.
 
-The Worker needs four secrets, set with `pnpm dlx wrangler@4 secret put <NAME>` and never committed: `STRIPE_WEBHOOK_SECRET_TEST` and `STRIPE_WEBHOOK_SECRET_LIVE` (the signing secret of the webhook endpoint in the Stripe sandbox and in the live account), `STRIPE_KEY_TEST` and `STRIPE_KEY_LIVE` (a Stripe key that can read checkout sessions and charges and write customer balance transactions). An event is checked against the secret of its own mode, so a missing live secret refuses live events and leaves the sandbox working. The checkout must create a customer (`customer_creation: always` for the pass), or there is nobody to credit.
+The Worker needs four secrets, set with `pnpm dlx wrangler@4 secret put <NAME>` and never committed: `STRIPE_WEBHOOK_SECRET_TEST` and `STRIPE_WEBHOOK_SECRET_LIVE` (the signing secret of the webhook endpoint in the Stripe sandbox and in the live account), `STRIPE_KEY_TEST` and `STRIPE_KEY_LIVE` (a Stripe key that can read checkout sessions and charges and write customer balance transactions). An event is checked against the secret of its own mode, so a missing live secret refuses live events and leaves the sandbox working. The checkout must record the buyer's email, or there is no pass to match.
 
-`node stripe-webhook-check.mjs` (part of `pnpm run check`) covers the signature, the repeated delivery and the single credit.
+`node stripe-webhook-check.mjs` (part of `pnpm run check`) covers the signature, the repeated delivery and the single credit, matched by email.

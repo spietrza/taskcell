@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS orders (
   amount_total INTEGER,
   currency TEXT,
   status TEXT NOT NULL DEFAULT 'paid',
+  -- 0 open, 1 credited to the pass's own customer (before passes were matched by email), 2 used up by a subscription.
   pass_credited INTEGER NOT NULL DEFAULT 0,
   -- Charged after any credit, in `currency`; then what Stripe pays out, after its fee, and in which currency.
   paid_amount INTEGER,

@@ -21,7 +21,7 @@ if (form) {
   form.hidden = false;
 }
 // Back from a checkout (the Worker's /checkout sends people here): say what happened, and after a pass offer Solo
-// with the pass credited. `session` is the pass's checkout session, which the Worker turns into the same customer.
+// with the pass credited. `session` is the pass's checkout session, which the Worker turns into the pass's currency.
 if (params.has('paid')) {
   const paid = document.getElementById('paid');
   if (params.get('paid') === 'pass' && params.get('session')) {
