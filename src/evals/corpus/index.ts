@@ -1,10 +1,11 @@
 import { controlCases } from './control.js';
 import { edgeCases } from './edge.js';
 import { refusalCases } from './refusal.js';
+import { agenticCases } from './agentic.js';
 import { corpusHash } from '../corpus-hash.js';
 import type { EvalCase } from '../types.js';
 
-export { controlCases, edgeCases, refusalCases };
+export { controlCases, edgeCases, refusalCases, agenticCases };
 
 /**
  * Pinned judge model: fixed cheap Haiku-class, never the model under test.
@@ -21,3 +22,6 @@ export const corpus: EvalCase[] = [...controlCases, ...edgeCases, ...refusalCase
 
 /** Hash of the committed corpus's content, carried on every EvalRunReport so a baseline comparison can tell a corpus edit from a model/prompt regression. */
 export const CORPUS_HASH = corpusHash(corpus);
+
+/** Hash of the agentic corpus, carried on an `eval --agentic` report. */
+export const AGENTIC_CORPUS_HASH = corpusHash(agenticCases);

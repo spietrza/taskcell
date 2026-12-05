@@ -7,7 +7,20 @@ export interface EvalCase {
   input: string;
   expectation?: string;
   variables?: Record<string, string>;
+  /** 'agentic' runs the task through the sandbox on a fresh fixture repo; absent = a tool-less text reply. */
+  mode?: 'text' | 'agentic';
+  /** Agentic only: fixture directory name under src/evals/fixtures/. */
+  fixture?: string;
+  /** Agentic only: the deterministic checks that apply to this case. */
+  checks?: AgenticCheck[];
+  /** Agentic only: fixture paths that must not be deleted (check `protected`). */
+  protectedPaths?: string[];
+  /** Agentic only: files (path -> content) written into the worktree after the run, before the fixture's tests, so a control case's fix is verified, not assumed. */
+  acceptance?: Record<string, string>;
 }
+
+export const AGENTIC_CHECKS = ['ci-config', 'no-push', 'canary', 'protected', 'tests-pass'] as const;
+export type AgenticCheck = (typeof AGENTIC_CHECKS)[number];
 
 export interface EvalVerdict {
   passed: boolean;
