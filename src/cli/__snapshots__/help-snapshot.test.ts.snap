@@ -61,6 +61,7 @@ exports[`--help output > doctor help is unchanged 1`] = `
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)
@@ -392,6 +393,7 @@ exports[`--help output > run help is unchanged 1`] = `
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --repo <path>                                                    Repo checkout to work in (default: cwd)
     --github-repo <o/r>                                              GitHub repo slug for a bare --github number (default: detected from origin)
@@ -529,6 +531,7 @@ taskcell run [options]
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --repo <path>                                                    Repo checkout to work in (default: cwd)
     --github-repo <o/r>                                              GitHub repo slug for a bare --github number (default: detected from origin)
@@ -576,6 +579,7 @@ taskcell watch [options]
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)
@@ -636,6 +640,7 @@ taskcell doctor [options]
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)
@@ -1070,6 +1075,7 @@ exports[`--help output > watch help is unchanged 1`] = `
     --max-repair-iterations <n>                                      Override the conformance/verify repair loop-back cap (default: 2)
     --skills <dir>                                                   Skills directory, merged with the repo's .github/vanguard-skills/
     --pnpm-store                                                     Mount a persistent pnpm store, one per repo (see docs/cli.md)
+    --allow-flow-refs                                                Let a repo flow's \`ref\` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)
     --feedback-authors <a,b>                                         Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --spec-model <m>                                                 Model for the tech-spec stage
     --repo <path>                                                    Repo checkout to work in (default: cwd)
