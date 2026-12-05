@@ -217,6 +217,7 @@ export const COMMANDS = [
     'bench-models': str('<p/m,...>', 'With --reviewer-bench: reviewers to compare, e.g. codex/gpt-6-sol,claude/claude-opus-5-5'),
     'bench-sample': str('<n>', 'With --reviewer-bench: PRs to sample (default 25; the full set is 200)'),
     'bench-dataset': str('<file|url>', 'With --reviewer-bench: dataset file or URL (default: the pinned data/v2 file)'),
+    agentic: bool('Run the agentic cases through the Docker sandbox on fixture repos, scored by what the agent did'),
     suggest: bool('Draft eval-corpus candidates from retrospective memory instead of running the corpus'),
     markdown: bool('With --suggest: force markdown output'),
     baseline: str('<file|main>', 'Gate against a saved baseline: a local file, or "main" for the latest on the metrics branch'),
