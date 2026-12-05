@@ -1738,6 +1738,43 @@ describe('runRevisePullRequest — revise-pass verification', () => {
     expect(inputs[2]?.prompt).not.toContain('repaired-content-v1');
   });
 
+  it('after an implementer fallback a red verify resumes the fallback with its own session id and model', async () => {
+    const primaryInputs: AgentRunInput[] = [];
+    const fallbackInputs: AgentRunInput[] = [];
+    const primary = agentThatCompletes(primaryInputs);
+    primary.run = async function* (input): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      primaryInputs.push(input);
+      throw new AgentError('HTTP 429');
+    };
+    const fallback = agentThatCompletes(fallbackInputs, 'codex');
+    const spy = vi.spyOn(registry, 'selectAgents').mockReturnValue({
+      agent: primary, fallbackAgent: fallback, secrets: {}, proxySecrets: {}, injectAnthropicAuth: false,
+    });
+    let verifyRuns = 0;
+    const base = makeSandboxVerify(0);
+    const sandbox = { ...base,
+      exec: async (command: string): Promise<ExecResult> => {
+        if (command === VERIFY_CMD) { verifyRuns += 1; return { stdout: 'verify output', stderr: '', exitCode: verifyRuns === 1 ? 1 : 0 }; }
+        return command.includes('$HOME') ? { stdout: '/root', stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+      },
+    } as unknown as IsolatedSandboxProvider;
+    try {
+      await runRevisePullRequest('7', {
+        repoPath: repo, repoSlug: 'o/r', gh: makeGh([], []), verifyCmd: VERIFY_CMD,
+        _sandbox: sandbox, _worktrees: new WorktreeManager(repo),
+        _pushRunner: async () => '', _baseBranch: 'feature-branch',
+        provider: 'claude', fallbackProvider: 'codex', fallbackModel: 'fallback-model',
+      });
+      // The primary only ran (and failed) the implementer; the repair never went back to it.
+      expect(primaryInputs).toHaveLength(1);
+      const repair = fallbackInputs.find((input) => input.resumeSessionId !== undefined);
+      expect(repair?.resumeSessionId).toBe('sess-1');
+      expect(repair?.model).toBe('fallback-model');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('resumes the implement session once on red verification and re-derives the body to Part of', async () => {
     const ghCalls: string[][] = [];
     const editBodies: string[] = [];

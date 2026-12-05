@@ -25,7 +25,7 @@ const gateRedThenGreen = (redTimes: number) => {
 describe('repairUntilGreen', () => {
   it('green gate: no repair, no agent call', async () => {
     const run = stubRun(() => result());
-    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(0), agent, outcomes: outcomesWith(), pipeline, maxIterations: 2, run });
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(0), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, run });
     expect(out).toEqual({ passed: true, iterations: 0, last: { pass: true, feedback: 'gap 1' } });
     expect(run).not.toHaveBeenCalled();
   });
@@ -33,7 +33,7 @@ describe('repairUntilGreen', () => {
   it('red then green: resumes the implementer session on its model with its turn cap and a per-call budget, merges the cost', async () => {
     const run = stubRun(() => result({ sessionId: 'sess-2', costUsd: 0.5, turns: 2 }));
     const outcomes = outcomesWith('claude-sonnet-5-5');
-    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agent, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
     expect(out.passed).toBe(true);
     expect(out.iterations).toBe(1);
     expect(run).toHaveBeenCalledTimes(1);
@@ -46,24 +46,35 @@ describe('repairUntilGreen', () => {
     expect(outcomes[0]!.result.attempts).toBe(2);
   });
 
+  it('ignores escalateModel and resumes on the fallback when the implementer outcome belongs to it', async () => {
+    const run = stubRun(() => result());
+    const fallbackAgent = { name: 'codex', run: vi.fn() } as unknown as AgentProvider;
+    const outcomes: StageOutcome[] = [{ name: STAGE.IMPLEMENTER, result: result({ sessionId: 'codex-sess' }), model: 'gpt-x', providerName: 'codex' }];
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agents: { agent, fallbackAgent }, outcomes, pipeline, maxIterations: 3, escalateModel: 'claude-fable-5-1', run, log: () => {} });
+    expect(run.mock.calls.map((c) => c[1]['model'])).toEqual(['gpt-x', 'gpt-x']);
+    expect(run.mock.calls[0]![1]['resumeSessionId']).toBe('codex-sess');
+    expect(run.mock.calls.every((c) => c[1].agent === fallbackAgent)).toBe(true);
+    expect(outcomes[0]!.model).toBe('gpt-x');
+  });
+
   it('escalates from the second repair on unless a per-task label pinned the model', async () => {
     const run = stubRun(() => result());
     const outcomes = outcomesWith('sonnet');
-    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agent, outcomes, pipeline, maxIterations: 3, escalateModel: 'claude-fable-5-1', run, log: () => {} });
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agents: { agent }, outcomes, pipeline, maxIterations: 3, escalateModel: 'claude-fable-5-1', run, log: () => {} });
     expect(run.mock.calls[0]![1]['model']).toBe('sonnet');
     expect(run.mock.calls[1]![1]['model']).toBe('claude-fable-5-1');
     expect(outcomes[0]!.model).toBe('claude-fable-5-1'); // stats attribute the closing attempt to the model that closed it
 
     const pinned = stubRun(() => result());
     const pinnedOutcomes = outcomesWith('sonnet');
-    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agent, outcomes: pinnedOutcomes, pipeline, maxIterations: 3, escalateModel: 'claude-fable-5-1', modelPinned: true, run: pinned, log: () => {} });
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agents: { agent }, outcomes: pinnedOutcomes, pipeline, maxIterations: 3, escalateModel: 'claude-fable-5-1', modelPinned: true, run: pinned, log: () => {} });
     expect(pinned.mock.calls[1]![1]['model']).toBe('sonnet');
     expect(pinnedOutcomes[0]!.model).toBe('sonnet');
   });
 
   it('stops at the iteration cap and reports the remaining gaps', async () => {
     const run = stubRun(() => result());
-    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(99), agent, outcomes: outcomesWith(), pipeline, maxIterations: 2, run, log: () => {} });
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(99), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, run, log: () => {} });
     expect(out.passed).toBe(false);
     expect(out.iterations).toBe(2);
     expect(run).toHaveBeenCalledTimes(2);
@@ -74,7 +85,7 @@ describe('repairUntilGreen', () => {
     const run = stubRun(() => result());
     const { sessionId: _none, ...noSession } = result();
     const outcomes: StageOutcome[] = [{ name: STAGE.IMPLEMENTER, result: noSession as RunResult }];
-    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(99), agent, outcomes, pipeline, maxIterations: 2, run });
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(99), agents: { agent }, outcomes, pipeline, maxIterations: 2, run });
     expect(out).toEqual({ passed: false, iterations: 0, last: { pass: false, feedback: 'gap 1' } });
     expect(run).not.toHaveBeenCalled();
   });
@@ -82,7 +93,7 @@ describe('repairUntilGreen', () => {
   it('threads the cancel signal into every repair and follows a renewed session id', async () => {
     const signal = new AbortController().signal;
     const run = stubRun(() => result({ sessionId: 'sess-next' }));
-    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agent, outcomes: outcomesWith(), pipeline, maxIterations: 3, signal, run, log: () => {} });
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 3, signal, run, log: () => {} });
     expect(run.mock.calls[0]![1]['signal']).toBe(signal);
     expect(run.mock.calls[1]![1]['resumeSessionId']).toBe('sess-next');
   });
@@ -93,7 +104,7 @@ describe('repairUntilGreen', () => {
     const outcomes = outcomesWith('sonnet');
     const logged: string[] = [];
     const promise = repairUntilGreen(ctx, {
-      label: 't', gate: gateRedThenGreen(99), agent, outcomes, pipeline, maxIterations: 2, run, log: (l) => logged.push(l),
+      label: 't', gate: gateRedThenGreen(99), agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: (l) => logged.push(l),
     });
     await expect(promise).rejects.toBe(limitError);
     expect(run).toHaveBeenCalledTimes(1);
@@ -105,7 +116,7 @@ describe('repairUntilGreen', () => {
 
   it('without an implementer stage in the pipeline the repair runs on runAgent defaults (no turn cap, no USD cap)', async () => {
     const run = stubRun(() => result());
-    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agent, outcomes: outcomesWith('m'), pipeline: [], maxIterations: 1, run, log: () => {} });
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith('m'), pipeline: [], maxIterations: 1, run, log: () => {} });
     const input = run.mock.calls[0]![1];
     expect(input).not.toHaveProperty('maxTurns');
     expect(input).not.toHaveProperty('maxBudgetUsd');
@@ -117,13 +128,13 @@ describe('repairUntilGreen', () => {
     [1.5, 0.5], // floored cap ($1) exceeds what is left of the run budget ($0.50)
   ])('run budget $%s caps each repair at $%s', async (maxCostUsd, cap) => {
     const run = stubRun(() => result());
-    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agent, outcomes: outcomesWith('m'), pipeline, maxIterations: 1, maxCostUsd, run, log: () => {} });
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith('m'), pipeline, maxIterations: 1, maxCostUsd, run, log: () => {} });
     expect(run.mock.calls[0]![1]).toEqual(expect.objectContaining({ maxBudgetUsd: cap }));
   });
 
   it('a spent run budget starts no repair', async () => {
     const run = stubRun(() => result());
-    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agent, outcomes: outcomesWith('m'), pipeline, maxIterations: 2, maxCostUsd: 1, run, log: () => {} });
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith('m'), pipeline, maxIterations: 2, maxCostUsd: 1, run, log: () => {} });
     expect(out).toEqual(expect.objectContaining({ passed: false, iterations: 0 }));
     expect(run).not.toHaveBeenCalled();
   });

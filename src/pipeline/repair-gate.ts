@@ -51,7 +51,8 @@ export interface RepairGateOptions<G extends GateResult> {
   label: string;
   /** Run the gate against the current worktree/sandbox; called before every attempt and once more after the last. */
   gate: () => Promise<G>;
-  agent: AgentProvider;
+  /** The providers the run can use; every repair resumes whichever one the implementer outcome's `providerName` names (after a fallback, the fallback). */
+  agents: { agent: AgentProvider; fallbackAgent?: AgentProvider };
   /** The run's stage outcomes; the implementer entry is updated in place with each repair's cost. */
   outcomes: StageOutcome[];
   /** The pipeline the outcomes came from (turn cap and cost fraction of the implementer stage). */
@@ -83,6 +84,11 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
   // is fixed for the duration.
   const implementerIdx = opts.outcomes.findIndex((o) => o.name === STAGE.IMPLEMENTER);
   let resumeSessionId = implementerIdx !== -1 ? opts.outcomes[implementerIdx]?.result.sessionId : undefined;
+  // The session belongs to the provider that ran the implementer: after a fallback, resume on it, and
+  // never hand its CLI the primary's --escalate-model name.
+  const { agent, fallbackAgent } = opts.agents;
+  const onFallback = fallbackAgent !== undefined && opts.outcomes[implementerIdx]?.providerName === fallbackAgent.name;
+  const resumeAgent = onFallback ? fallbackAgent : agent;
   // Without an implementer stage in the pipeline there is no turn cap or cost fraction to inherit:
   // each repair then runs on runAgent's defaults (6 turns, no USD cap). Every shipped flow has one.
   const stage = opts.pipeline.find((s) => s.name === STAGE.IMPLEMENTER);
@@ -110,7 +116,7 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
     }
     const budgetUsd = remaining === undefined ? perCallUsd : roundUsd(Math.min(perCallUsd ?? remaining, remaining));
     iterations += 1;
-    const escalate = iterations >= 2 && opts.escalateModel !== undefined && opts.modelPinned !== true;
+    const escalate = iterations >= 2 && opts.escalateModel !== undefined && !onFallback && opts.modelPinned !== true;
     log(`taskcell: gate FAILED for ${opts.label} (attempt ${iterations}/${opts.maxIterations}) — resuming implement session${escalate ? ` on ${opts.escalateModel}` : ''}`);
     // The reason the gate is red, in the CI log too — masked, since job logs are public on a public repo.
     log(redactForPublish(last.feedback));
@@ -118,12 +124,12 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
     let repaired: RunResult;
     try {
       // Each repair is a new agent run: not started when the provider is at the usage cap.
-      assertUnderUsageCap(ctx, opts.agent);
+      assertUnderUsageCap(ctx, resumeAgent);
       // Gate output is author-controlled text (test output, spec); see literalPrompt.
       const prompt = literalPrompt(`${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`);
       repaired = await run(ctx, stageInput(
         { name: STAGE.IMPLEMENTER, promptTemplate: prompt.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
-        opts.agent,
+        resumeAgent,
         {
           variables: prompt.variables,
           resumeSessionId,
