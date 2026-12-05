@@ -68,3 +68,10 @@ test('a run that moved to a fallback entry carries a fallback chip naming the pr
   expect(chip.closest('[title]')).toHaveAttribute('title', 'ran on cursor/m1 · claude/ until 2026-07-06T20:00:00.000Z');
   expect(screen.getAllByText(/^fallback:/)).toHaveLength(1);
 });
+
+test('a run that fell back and also moved onto a paid account shows both chips', () => {
+  const run = { taskId: 'gh-3', timestamp: '2026-07-06T19:12:02.123Z', stages: ['implementer'], totalCostUsd: 0, anyFailed: false, ranOn: { entry: 'cursor/m1', pick: 'skip-limit' }, paidFallback: 'work-api-key' };
+  render(<RunList runs={[run].map(withOutcome)} active={[]} onSelect={noop} onOpenActive={noop} />);
+  expect(screen.getByText('fallback: cursor')).toBeInTheDocument();
+  expect(screen.getByText('paid usage').closest('[title]')).toHaveAttribute('title', 'moved to paid usage: work-api-key, subscription accounts were cooling');
+});

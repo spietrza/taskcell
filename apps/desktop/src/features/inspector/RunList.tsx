@@ -245,14 +245,20 @@ export function RunList({
       </>,
       // A CI run has no local record to open: its PR/MR link is the way in.
       ci ? undefined : () => onSelect(r),
-      r.ranOn !== undefined ? (
-        <Chip color="secondary" variant="outlined" title={[`ran on ${r.ranOn.entry}`, ...(r.ranOn.skipped ?? [])].join(' · ')}>
-          fallback: {r.ranOn.entry.split('/')[0]}
-        </Chip>
-      ) : r.paidFallback !== undefined ? (
-        <Chip color="warning" variant="outlined" title={`moved to paid usage: ${r.paidFallback}, subscription accounts were cooling`}>
-          paid usage
-        </Chip>
+      // A run can both fall back to another entry and move onto a paid account: show both marks.
+      r.ranOn !== undefined || r.paidFallback !== undefined ? (
+        <span className="flex items-center gap-2">
+          {r.ranOn !== undefined && (
+            <Chip color="secondary" variant="outlined" title={[`ran on ${r.ranOn.entry}`, ...(r.ranOn.skipped ?? [])].join(' · ')}>
+              fallback: {r.ranOn.entry.split('/')[0]}
+            </Chip>
+          )}
+          {r.paidFallback !== undefined && (
+            <Chip color="warning" variant="outlined" title={`moved to paid usage: ${r.paidFallback}, subscription accounts were cooling`}>
+              paid usage
+            </Chip>
+          )}
+        </span>
       ) : ci ? (
         <span className="flex items-center gap-2 text-xs">
           <Chip color="secondary" variant="outlined">run in CI</Chip>
