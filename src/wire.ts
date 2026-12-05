@@ -85,6 +85,9 @@ export interface CreateRunParams {
   /** Hub only, server-set from Settings (never from the client): the run's fallback chain as `--fallback-provider` / `--fallback-model` values. */
   fallbackProvider?: string;
   fallbackModel?: string;
+  /** Let a repo flow's `ref` stages load for this run (off by default): the operator's `--allow-flow-refs`. A ref runs
+   * repository code in the controller with its tokens, so the switch comes from the run request, never a repo file. */
+  allowFlowRefs?: boolean;
 }
 
 /** Hub-only, server-set (never part of the client's params): the credential a run uses. `env` holds

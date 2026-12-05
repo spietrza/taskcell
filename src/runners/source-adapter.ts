@@ -88,6 +88,12 @@ export interface RunOptions extends ProviderChoice {
    * --pnpm-store / TASKCELL_PNPM_STORE.
    */
   pnpmStore?: boolean;
+  /**
+   * Let a repo flow's `ref` stages load (off by default): a ref is `import()`ed into the controller with
+   * its tokens, so this is the operator's trust decision, never read from a repo file (docs/flows.md).
+   * Set via --allow-flow-refs / the hub run option `allowFlowRefs`.
+   */
+  allowFlowRefs?: boolean;
 }
 
 /**
@@ -125,6 +131,7 @@ export function pickRunOptions(cmd: Readonly<Partial<RunOptions>>): RunOptions {
     ...(cmd.skillsDir !== undefined ? { skillsDir: cmd.skillsDir } : {}),
     ...(cmd.namedSkills !== undefined ? { namedSkills: cmd.namedSkills } : {}),
     ...(cmd.pnpmStore !== undefined ? { pnpmStore: cmd.pnpmStore } : {}),
+    ...(cmd.allowFlowRefs !== undefined ? { allowFlowRefs: cmd.allowFlowRefs } : {}),
   };
 }
 
@@ -320,7 +327,7 @@ async function runSourcedIssueAttempt(
   // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
   // `--flow <name>` selects a FLOWS builder or a repo `.taskcell/flows/*.hcl` flow; `--plan` is
   // the back-compat alias for flow 'plan'.
-  const baseStages = await resolveBaseStages(flowOf(deps), deps.repoPath, tracker, deps.customProviders);
+  const baseStages = await resolveBaseStages(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
   // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
   const [{ task: fetchedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
   const cooldowns = await readCooldowns(deps.repoPath).catch(() => new Map<string, Date>());

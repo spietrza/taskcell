@@ -1,6 +1,5 @@
-import { readFile, stat } from 'node:fs/promises';
-import { isBuiltin } from 'node:module';
-import { dirname, resolve, sep } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { claudeCliKeyEnv, makeProvider } from '../agents/registry.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
@@ -13,15 +12,20 @@ import { assertStatePath, stateDir } from '../core/state-path.js';
  * Lower a parsed FlowDoc to `PipelineStage[]` — the array the runner consumes. Each stage's base
  * record comes from the library (by name) or a `ref =` TS export (Layer 2), then HCL overrides are
  * spread on top (last-writer-wins, mirroring resolveRouting). `ref` paths are resolved and confined
- * to `<repoPath>/.taskcell/` (no escape). Source order is preserved.
+ * to `<repoPath>/.taskcell/` (no escape, no symlink). Source order is preserved.
+ *
+ * A `ref` is `import()`ed into the controller, with its tokens, so refs are off unless the operator
+ * enabled them outside the repository (`allowRefs`: `--allow-flow-refs`, or the hub run option
+ * `allowFlowRefs`); never from a repo file. With refs on, everything the ref module imports is the
+ * operator's trust decision (docs/flows.md).
  */
 export async function lowerFlow(
   doc: FlowDoc,
-  opts: { repoPath: string; customProviders?: readonly CustomProviderEntry[] },
+  opts: { repoPath: string; customProviders?: readonly CustomProviderEntry[]; allowRefs?: boolean },
 ): Promise<PipelineStage[]> {
   const out: PipelineStage[] = [];
   for (const decl of doc.stages) {
-    const base = await resolveBase(decl, opts.repoPath);
+    const base = await resolveBase(decl, opts.repoPath, opts.allowRefs === true);
     // The run records a stage under its lowered name (a `ref` export's own `name`, not the HCL block's), and
     // `after-<stage>` names the provider-stop record of a step after its stage (persistProviderStop).
     if (base.name.startsWith('after-')) {
@@ -32,8 +36,16 @@ export async function lowerFlow(
   return out;
 }
 
-async function resolveBase(decl: StageDecl, repoPath: string): Promise<PipelineStage> {
-  if (decl.ref !== undefined) return resolveRef(decl.ref, repoPath);
+async function resolveBase(decl: StageDecl, repoPath: string, allowRefs: boolean): Promise<PipelineStage> {
+  if (decl.ref !== undefined) {
+    if (!allowRefs) {
+      throw new Error(
+        `stage "${decl.name}" has ref "${decl.ref}", but flow refs are off: a ref runs repository code in the controller, with its tokens. ` +
+          'Enable them for this run with --allow-flow-refs (or the hub run option allowFlowRefs).',
+      );
+    }
+    return resolveRef(decl.ref, repoPath);
+  }
   // Object.hasOwn: STAGE_LIBRARY inherits Object.prototype, so a plain lookup on a stage named
   // "toString" would return the inherited function and spread it into a corrupt PipelineStage.
   const record = Object.hasOwn(STAGE_LIBRARY, decl.name) ? STAGE_LIBRARY[decl.name] : undefined;
@@ -66,7 +78,10 @@ async function resolveRef(ref: string, repoPath: string): Promise<PipelineStage>
   } catch {
     throw new Error(`ref "${ref}": no file at ${abs}`);
   }
-  await assertRefGraphConfined(ref, abs, root, repoPath);
+  // A symlink below the state dir (e.g. `.taskcell/scripts -> ../src`) would point the ref at factory-writable code.
+  await assertStatePath(repoPath, abs).catch((e: unknown) => {
+    throw new Error(`ref "${ref}": ${(e as Error).message} — a ref must be a plain file inside ${root}`);
+  });
   const mod = (await import(`${pathToFileURL(abs).href}?v=${version}`)) as Record<string, unknown>;
   const value = mod[exportName];
   if (value === undefined) throw new Error(`ref "${ref}": export "${exportName}" not found`);
@@ -75,66 +90,6 @@ async function resolveRef(ref: string, repoPath: string): Promise<PipelineStage>
     throw new Error(`ref "${ref}": export "${exportName}" is not a PipelineStage`);
   }
   return record;
-}
-
-/** JS/TS module extensions: exactly the ones copy-back holds under the state dir (CI_CONFIG_RULE). */
-const MODULE_EXT_RE = /\.[cm]?[jt]sx?$/i;
-const MODULE_EXTS = ['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx'];
-// `import … from 'x'`, `export … from 'x'`, `import 'x'`; group 1 marks `import type`/`export type`, which TS erases.
-const STATIC_IMPORT_RE = /\b(?:import|export)\s*(type\b)?(?:[^'"`;()]*?\bfrom)?\s*(['"])([^'"\n]*)\2/g;
-// `import(…)` / `require(…)`; group 2 is the specifier when it is a plain string literal.
-const CALL_IMPORT_RE = /\b(?:import|require)\s*\(\s*(?:(['"])([^'"\n]*)\1\s*\))?/g;
-
-/**
- * A ref is `import()`ed into the controller (with its tokens), so its whole runtime import graph must
- * be human-applied code: copy-back holds JS/TS under the state dir only (docs/flows.md). Walks the graph
- * statically before anything is imported: every module must sit under the state dir with no symlink on
- * its path (assertStatePath), and every runtime import must be a Node builtin or a relative path that
- * stays there. A bare package, a non-literal `import()`/`require()`, or a path leaving the state dir
- * refuses the ref. Type-only imports are erased and skipped. Fails closed: a match inside a comment or
- * string counts too.
- */
-async function assertRefGraphConfined(ref: string, entry: string, root: string, repoPath: string): Promise<void> {
-  const refuse = (file: string, why: string): Error => new Error(`ref "${ref}": ${file} ${why} — a ref and everything it imports must stay inside ${root}`);
-  const confine = async (file: string): Promise<void> => {
-    if (!file.startsWith(root + sep)) throw refuse(file, 'is outside the state dir');
-    await assertStatePath(repoPath, file).catch((e: unknown) => {
-      throw refuse(file, `is not a plain path (${(e as Error).message})`);
-    });
-  };
-  const seen = new Set<string>();
-  const queue = [entry];
-  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
-    if (seen.has(file)) continue;
-    seen.add(file);
-    await confine(file);
-    if (!MODULE_EXT_RE.test(file)) throw refuse(file, 'is not a JS/TS module');
-    const src = await readFile(file, 'utf8');
-    const specs: string[] = [];
-    for (const m of src.matchAll(STATIC_IMPORT_RE)) if (m[1] === undefined) specs.push(m[3] as string);
-    for (const m of src.matchAll(CALL_IMPORT_RE)) {
-      if (m[2] === undefined) throw refuse(file, 'has a non-literal import()/require()');
-      specs.push(m[2]);
-    }
-    for (const spec of specs) {
-      if (isBuiltin(spec)) continue;
-      if (!spec.startsWith('./') && !spec.startsWith('../')) throw refuse(file, `imports "${spec}" (only node builtins and relative paths are allowed)`);
-      const targets = await moduleCandidates(resolve(dirname(file), spec.replace(/[?#].*$/, '')));
-      if (targets.length === 0) throw refuse(file, `imports "${spec}", which does not exist`);
-      for (const target of targets) {
-        if (/\.json$/i.test(target)) await confine(target);
-        else queue.push(target);
-      }
-    }
-  }
-}
-
-/** Every existing file a relative specifier could load (as written, a `.ts` source behind a `.js`
- * specifier, or extensionless): which one wins depends on the loader, so all are checked. */
-async function moduleCandidates(abs: string): Promise<string[]> {
-  const candidates = [...new Set([abs, abs.replace(/\.([cm]?)js(x?)$/i, '.$1ts$2'), ...MODULE_EXTS.map((ext) => abs + ext)])];
-  const isFile = await Promise.all(candidates.map(async (c) => (await stat(c).catch(() => undefined))?.isFile() === true));
-  return candidates.filter((_, i) => isFile[i]);
 }
 
 function applyOverrides(

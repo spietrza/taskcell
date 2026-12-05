@@ -100,6 +100,7 @@ export function parseRunOptions(values: Record<string, string | boolean | undefi
     maxRepairIterations: checked.maxRepairIterations,
     skillsDir: typeof values.skills === 'string' ? values.skills : undefined,
     pnpmStore: values['pnpm-store'] === true ? true : undefined,
+    allowFlowRefs: values['allow-flow-refs'] === true ? true : undefined,
   });
 }
 

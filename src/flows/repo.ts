@@ -139,10 +139,11 @@ export async function resolveRepoFlow(
   name: string,
   repoPath: string,
   customProviders?: readonly CustomProviderEntry[],
+  allowRefs?: boolean,
 ): Promise<PipelineStage[] | undefined> {
   const match = await findDeclaring(name, repoPath);
   if (match === undefined) return undefined;
-  return lowerFlow(match.doc, { repoPath, ...(customProviders !== undefined ? { customProviders } : {}) });
+  return lowerFlow(match.doc, { repoPath, ...(customProviders !== undefined ? { customProviders } : {}), ...(allowRefs === true ? { allowRefs } : {}) });
 }
 
 /** The unknown-flow error, listing built-ins + the repo's valid flow names. */

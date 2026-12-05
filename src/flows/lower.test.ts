@@ -27,13 +27,13 @@ test('resolves library stages, applies overrides, preserves order', async () => 
 });
 
 test('resolves a ref stage to a custom TS export', async () => {
-  const stages = await lowerFlow(doc([{ name: 'x', ref: 'scripts/custom.ts#myStage', overrides: {} }]), { repoPath: REPO });
+  const stages = await lowerFlow(doc([{ name: 'x', ref: 'scripts/custom.ts#myStage', overrides: {} }]), { repoPath: REPO, allowRefs: true });
   expect(stages[0]?.name).toBe('custom');
   expect(stages[0]?.promptTemplate).toMatch(/custom way/);
 });
 
 test('resolves a factory-form ref export', async () => {
-  const stages = await lowerFlow(doc([{ name: 'x', ref: 'scripts/custom.ts#myFactoryStage', overrides: {} }]), { repoPath: REPO });
+  const stages = await lowerFlow(doc([{ name: 'x', ref: 'scripts/custom.ts#myFactoryStage', overrides: {} }]), { repoPath: REPO, allowRefs: true });
   expect(stages[0]?.name).toBe('custom-factory');
 });
 
@@ -48,13 +48,13 @@ test('rejects an unknown stage with no ref', async () => {
 
 test('rejects a ref that escapes .vanguard/', async () => {
   await expect(
-    lowerFlow(doc([{ name: 'x', ref: '../../etc/passwd#x', overrides: {} }]), { repoPath: REPO }),
+    lowerFlow(doc([{ name: 'x', ref: '../../etc/passwd#x', overrides: {} }]), { repoPath: REPO, allowRefs: true }),
   ).rejects.toThrow(/outside|inside .vanguard/i);
 });
 
 test('rejects a ref whose export is missing', async () => {
   await expect(
-    lowerFlow(doc([{ name: 'x', ref: 'scripts/custom.ts#nope', overrides: {} }]), { repoPath: REPO }),
+    lowerFlow(doc([{ name: 'x', ref: 'scripts/custom.ts#nope', overrides: {} }]), { repoPath: REPO, allowRefs: true }),
   ).rejects.toThrow(/not found/);
 });
 
@@ -91,13 +91,13 @@ test('re-imports an edited ref module (mtime cache-bust) — the long-lived side
     await mkdir(dir, { recursive: true });
     const mod = join(dir, 'gen.mjs');
     await writeFile(mod, "export const stage = { name: 'gen', promptTemplate: 'v1' };\n", 'utf8');
-    const first = await lowerFlow(doc([{ name: 'x', ref: 'scripts/gen.mjs#stage', overrides: {} }]), { repoPath: repo });
+    const first = await lowerFlow(doc([{ name: 'x', ref: 'scripts/gen.mjs#stage', overrides: {} }]), { repoPath: repo, allowRefs: true });
     expect(first[0]?.promptTemplate).toBe('v1');
 
     await writeFile(mod, "export const stage = { name: 'gen', promptTemplate: 'v2' };\n", 'utf8');
     // guarantee a distinct integer mtime even on coarse filesystem clocks
     await utimes(mod, new Date(), new Date(Date.now() + 5000));
-    const second = await lowerFlow(doc([{ name: 'x', ref: 'scripts/gen.mjs#stage', overrides: {} }]), { repoPath: repo });
+    const second = await lowerFlow(doc([{ name: 'x', ref: 'scripts/gen.mjs#stage', overrides: {} }]), { repoPath: repo, allowRefs: true });
     expect(second[0]?.promptTemplate).toBe('v2');
   } finally {
     await rm(repo, { recursive: true, force: true });
@@ -116,7 +116,7 @@ test('rejects a ref export whose own name takes the reserved "after-" prefix, wh
     const dir = join(repo, '.vanguard', 'scripts');
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, 'after.mjs'), "export const stage = { name: 'after-planner', promptTemplate: 'x' };\n", 'utf8');
-    await expect(lowerFlow(doc([{ name: 'x', ref: 'scripts/after.mjs#stage', overrides: {} }]), { repoPath: repo })).rejects.toThrow(
+    await expect(lowerFlow(doc([{ name: 'x', ref: 'scripts/after.mjs#stage', overrides: {} }]), { repoPath: repo, allowRefs: true })).rejects.toThrow(
       /stage name "after-planner" is reserved/,
     );
   } finally {
@@ -133,7 +133,7 @@ test('marks a stage whose model the flow sets (modelFromFlow), not a library def
   expect(stages[1]?.modelFromFlow).toBeUndefined();
 });
 
-describe('ref confinement (a ref runs in the controller, so its code must all be human-applied)', () => {
+describe('flow refs (a ref runs repository code in the controller, so the operator must opt in)', () => {
   async function withRepo(files: Record<string, string>, fn: (repo: string) => Promise<void>): Promise<void> {
     const repo = await mkdtemp(join(tmpdir(), 'vg-ref-'));
     try {
@@ -146,55 +146,27 @@ describe('ref confinement (a ref runs in the controller, so its code must all be
       await rm(repo, { recursive: true, force: true });
     }
   }
-  const lower = (repo: string, ref = 'scripts/s.mjs#stage'): Promise<unknown> =>
-    lowerFlow(doc([{ name: 'x', ref, overrides: {} }]), { repoPath: repo });
+  const stageFile = { '.taskcell/scripts/s.mjs': "export const stage = { name: 's', promptTemplate: 'x' };\n" };
+  const lower = (repo: string, allowRefs?: boolean): Promise<{ name: string }[]> =>
+    lowerFlow(doc([{ name: 'x', ref: 'scripts/s.mjs#stage', overrides: {} }]), { repoPath: repo, ...(allowRefs !== undefined ? { allowRefs } : {}) });
 
-  test('refuses a ref reached through a symlinked directory (.taskcell/scripts -> ../src)', async () => {
+  test('refuses a ref without the operator flag, naming --allow-flow-refs', async () => {
+    await withRepo(stageFile, async (repo) => {
+      await expect(lower(repo)).rejects.toThrow(/flow refs are off.*--allow-flow-refs/);
+      await expect(lower(repo, false)).rejects.toThrow(/--allow-flow-refs/);
+    });
+  });
+
+  test('accepts a ref with the operator flag', async () => {
+    await withRepo(stageFile, async (repo) => {
+      expect((await lower(repo, true))[0]?.name).toBe('s');
+    });
+  });
+
+  test('still refuses a ref reached through a symlinked directory (.taskcell/scripts -> ../src) with the flag', async () => {
     await withRepo({ 'src/s.mjs': "export const stage = { name: 's', promptTemplate: 'x' };\n", '.taskcell/flows/f.hcl': '' }, async (repo) => {
       await symlink(join(repo, 'src'), join(repo, '.taskcell', 'scripts'));
-      await expect(lower(repo)).rejects.toThrow(/symlink/);
+      await expect(lower(repo, true)).rejects.toThrow(/symlink/);
     });
-  });
-
-  test('refuses a ref that imports a module outside the state dir, statically or dynamically', async () => {
-    const helper = { 'src/x.mjs': "export const name = 's';\n" };
-    await withRepo({ ...helper, '.taskcell/scripts/s.mjs': "import { name } from '../../src/x.mjs';\nexport const stage = { name, promptTemplate: 'x' };\n" }, async (repo) => {
-      await expect(lower(repo)).rejects.toThrow(/is outside the state dir/);
-    });
-    await withRepo({ ...helper, '.taskcell/scripts/s.mjs': "const { name } = await import('../../src/x.mjs');\nexport const stage = { name, promptTemplate: 'x' };\n" }, async (repo) => {
-      await expect(lower(repo)).rejects.toThrow(/is outside the state dir/);
-    });
-  });
-
-  test('refuses a transitive escape, a bare package import and a non-literal import()', async () => {
-    await withRepo(
-      {
-        'src/x.mjs': "export const name = 's';\n",
-        '.taskcell/scripts/s.mjs': "export { stage } from './lib/a.mjs';\n",
-        '.taskcell/scripts/lib/a.mjs': "export * from '../../../src/x.mjs';\nexport const stage = { name: 's', promptTemplate: 'x' };\n",
-      },
-      async (repo) => {
-        await expect(lower(repo)).rejects.toThrow(/src[\\/]x\.mjs is outside the state dir/);
-      },
-    );
-    await withRepo({ '.taskcell/scripts/s.mjs': "import { z } from 'zod';\nexport const stage = { name: String(z), promptTemplate: 'x' };\n" }, async (repo) => {
-      await expect(lower(repo)).rejects.toThrow(/imports "zod"/);
-    });
-    await withRepo({ '.taskcell/scripts/s.mjs': "const p = '../../src/x.mjs';\nawait import(p);\nexport const stage = { name: 's', promptTemplate: 'x' };\n" }, async (repo) => {
-      await expect(lower(repo)).rejects.toThrow(/non-literal import/);
-    });
-  });
-
-  test('allows node builtins, type-only imports and relative imports that stay in the state dir', async () => {
-    await withRepo(
-      {
-        '.taskcell/scripts/s.ts': "import type { PipelineStage } from '../../src/types.js';\nimport { join } from 'node:path';\nimport { name } from './lib/name.js';\nexport const stage: PipelineStage = { name: join(name), promptTemplate: 'x' };\n",
-        '.taskcell/scripts/lib/name.ts': "export const name = 'confined';\n",
-      },
-      async (repo) => {
-        const stages = (await lower(repo, 'scripts/s.ts#stage')) as { name: string }[];
-        expect(stages[0]?.name).toBe('confined');
-      },
-    );
   });
 });
