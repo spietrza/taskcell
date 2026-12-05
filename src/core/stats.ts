@@ -2,6 +2,7 @@ import { cacheEfficiency } from '../agents/provider.js';
 import { alignTable } from './table.js';
 import { DIFFICULTY_LEVELS } from './decision-probe.js';
 import { sanitizeSkillIds } from './skills-used.js';
+import { medianVerifySteps, sanitizeVerifySteps, type VerifyStepMs } from './verify-steps.js';
 
 /** One parsed `run_complete` line from .taskcell/runs/metrics.jsonl. */
 export interface MetricRecord {
@@ -487,4 +488,20 @@ export function formatCredentials(rows: readonly CredentialRow[]): string {
     ['BY CREDENTIAL', 'runs', '$cost', 'input tok', 'output tok', 'limit stops'],
     ...rows.map((r) => [r.credential, String(r.runs), r.costUsd.toFixed(4), String(r.inputTokens), String(r.outputTokens), String(r.limitStops)]),
   ]);
+}
+
+/** Median wall time per `verify:gate` step over every recorded `verify` line that carries `stepMs`. */
+export function verifyStepReport(text: string): ReturnType<typeof medianVerifySteps> {
+  const rounds: VerifyStepMs[] = [];
+  for (const l of parseJsonlLines(text)) {
+    const steps = l.evt === 'verify' ? sanitizeVerifySteps(l.stepMs) : undefined;
+    if (steps !== undefined) rounds.push(steps);
+  }
+  return medianVerifySteps(rounds);
+}
+
+/** Render the VERIFY STEPS table; empty string when no run recorded step times. */
+export function formatVerifyStepStats(rows: ReturnType<typeof verifyStepReport>): string {
+  if (rows.length === 0) return '';
+  return alignTable([['VERIFY STEPS', 'rounds', 'median'], ...rows.map((r) => [r.step, String(r.rounds), `${(r.medianMs / 1000).toFixed(1)}s`])]);
 }
