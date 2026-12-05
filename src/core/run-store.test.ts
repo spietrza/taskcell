@@ -280,6 +280,14 @@ describe('beginRun — writing', () => {
     expect('credentialSource' in other).toBe(false);
   });
 
+  it('records paidFallback on the stage record and the run summary, and omits it otherwise', async () => {
+    await beginRun(repo, 'TES-1', TS).writeStages([{ name: 'implementer', result }], { paidFallback: 'Key B' });
+    expect((await listRuns(runsRoot(repo)))[0]!.paidFallback).toBe('Key B');
+    await beginRun(repo, 'TES-2', TS).writeStages([{ name: 'implementer', result }]);
+    const other = JSON.parse(await readFile(join(runsRoot(repo), 'TES-2', `${PREFIX}-implementer.json`), 'utf8'));
+    expect('paidFallback' in other).toBe(false);
+  });
+
   it('records credentialName on the stage record and as `credential` on the metric line', async () => {
     await beginRun(repo, 'TES-1', TS).writeStages([{ name: 'implementer', result }], { credentialSource: 'instance', credentialName: 'Team key 2' });
     const record = JSON.parse(await readFile(join(runsRoot(repo), 'TES-1', `${PREFIX}-implementer.json`), 'utf8'));
@@ -876,7 +884,7 @@ describe('committed symlinks under .vanguard', () => {
 
   it('refuses to write records through a symlinked .taskcell/runs and leaves the target untouched', async () => {
     await mkdir(join(repo, '.taskcell'));
-    await symlink(outside, join(repo, '.taskcell', 'runs'));
+    await symlink(outside, runsRoot(repo));
     await expect(beginRun(repo, 'gh-o-r-1', TS).writeProof(proof)).rejects.toThrow(/symlink/);
     await expect(beginRun(repo, 'gh-o-r-1', TS).writeStages([{ name: 'implementer', result }])).rejects.toThrow(/symlink/);
     expect(await readdir(outside)).toEqual([]);
@@ -885,7 +893,7 @@ describe('committed symlinks under .vanguard', () => {
   it('refuses to append through a symlinked metrics.jsonl', async () => {
     const victim = join(outside, 'victim.rc');
     await writeFile(victim, 'export X=1\n');
-    await mkdir(join(repo, '.taskcell', 'runs'), { recursive: true });
+    await mkdir(runsRoot(repo), { recursive: true });
     await symlink(victim, join(repo, '.taskcell', 'runs', 'metrics.jsonl'));
     await expect(beginRun(repo, 'gh-o-r-2', TS).writeProof(proof)).rejects.toThrow(/symlink/);
     expect(await readFile(victim, 'utf8')).toBe('export X=1\n');

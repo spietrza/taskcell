@@ -276,6 +276,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(imageDigest !== undefined ? { imageDigest } : {}),
       ...(deps.credentialSource !== undefined ? { credentialSource: deps.credentialSource } : {}),
       ...(deps.credentialName !== undefined ? { credentialName: deps.credentialName } : {}),
+      ...(deps.paidFallback !== undefined ? { paidFallback: deps.paidFallback } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
     const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({

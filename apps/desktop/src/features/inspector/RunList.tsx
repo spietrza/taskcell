@@ -249,6 +249,10 @@ export function RunList({
         <Chip color="secondary" variant="outlined" title={[`ran on ${r.ranOn.entry}`, ...(r.ranOn.skipped ?? [])].join(' · ')}>
           fallback: {r.ranOn.entry.split('/')[0]}
         </Chip>
+      ) : r.paidFallback !== undefined ? (
+        <Chip color="warning" variant="outlined" title={`moved to paid usage: ${r.paidFallback}, subscription accounts were cooling`}>
+          paid usage
+        </Chip>
       ) : ci ? (
         <span className="flex items-center gap-2 text-xs">
           <Chip color="secondary" variant="outlined">run in CI</Chip>

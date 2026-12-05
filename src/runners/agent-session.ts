@@ -35,6 +35,8 @@ export type CredentialDeps = ProviderChoice & {
   credentialSource?: 'instance' | 'user';
   /** The user-given name of the stored credential that funds the run (never the value). */
   credentialName?: string;
+  /** Hub: the API-key account the run moved onto (paid usage) after its subscription accounts cooled. */
+  paidFallback?: string;
   /** Hub: rotation across the provider's stored accounts; a limit on one moves the run to the next. */
   credentialRotation?: { provider: string; hasNext(): Promise<boolean> };
   /** Hub: this run's account hit a limit that a stage fallback rescued — cool it until `until`. */
