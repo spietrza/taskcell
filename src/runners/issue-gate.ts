@@ -23,7 +23,7 @@ import { hasBlockingFinding } from '../pipeline/review-publish.js';
 import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
 import type { GateResult, RepairGateOptions } from '../pipeline/repair-gate.js';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
-import { checkTestWeakening, renderTestWeakeningFeedback } from '../pipeline/test-weakening.js';
+import { checkTestWeakening, justifyingLines, renderTestWeakeningFeedback } from '../pipeline/test-weakening.js';
 import type { TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { redactVerificationOutput, renderVerificationFeedback, resolveVerifyCommand, runVerification } from '../pipeline/verify.js';
 import type { VerificationResult } from '../pipeline/verify.js';
@@ -51,6 +51,8 @@ export interface GateOutcome {
   /** A secret in the tree the reviewer would see: the run ends as secret-blocked. */
   secretBlock?: SecretBlock;
   weakened: TestWeakeningFinding[];
+  /** The implementer's in-run justification lines for cleared test-weakening findings, for the PR body. */
+  weakenedJustification?: string;
   /** The run budget was spent before the reviewer. */
   budgetSpentBeforeReview: boolean;
   /** Frozen (run budget or a stage cap) before the reviewer ran. */
@@ -122,6 +124,9 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   let conformance: ConformanceResult = PASSING_RESULT;
   let implementerDone = false;
   let weakened: TestWeakeningFinding[] = [];
+  let weakenedJustification = '';
+  // The tree of the previous gate run when test weakening was its only failure: a resume that leaves it unchanged is not repaired again.
+  let weakenedOnlyTree: string | undefined;
   let gatePassed = false;
   // Repairs after the reviewer ran: only those make its verdict stale (the gate-first repairs
   // happened before it saw the diff).
@@ -161,9 +166,17 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     const implementerIdx = outcomes.findIndex((o) => o.name === STAGE.IMPLEMENTER);
     implementerDone = implementerIdx === -1 || outcomes[implementerIdx]?.result.completed === true;
     const currentDiff = gateDiff !== '' ? gateDiff : await ctx.wm.diff(ctx.worktreePath);
-    // Attribute-proof diff: a .gitattributes `-diff`/`binary` entry must not hide a weakened test. No PR body exists yet, so nothing can be justified here; delivery flags what is left.
-    weakened = checkTestWeakening(await ctx.wm.outgoingDiff(ctx.worktreePath), '', ctx.gateConfig?.testGlobs ?? []);
+    // Attribute-proof diff: a .gitattributes `-diff`/`binary` entry must not hide a weakened test. No PR body exists yet, so the implementer's report carries any justification line; it is copied into the PR body.
+    const weakDiff = await ctx.wm.outgoingDiff(ctx.worktreePath);
+    const report = outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n');
+    const testGlobs = ctx.gateConfig?.testGlobs ?? [];
+    weakened = checkTestWeakening(weakDiff, report, testGlobs);
+    const cleared = checkTestWeakening(weakDiff, '', testGlobs).filter((f) => !weakened.some((w) => w.file === f.file)).map((f) => f.file);
+    weakenedJustification = justifyingLines(report, cleared).join('\n');
     const pass = conformance.pass && weakened.length === 0 && (verification === undefined || verification.passed) && implementerDone;
+    const weakenedOnly = !pass && weakened.length > 0 && conformance.pass && (verification === undefined || verification.passed) && implementerDone;
+    const unchangedResume = weakenedOnly && weakenedOnlyTree === gatedTree;
+    weakenedOnlyTree = weakenedOnly ? gatedTree : undefined;
     // A red gate: hand the implementer the lessons for the files the diff actually touches.
     let repairLessons: string | undefined;
     if (!pass) {
@@ -180,7 +193,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       verification !== undefined && !verification.passed ? renderVerificationFeedback(verification) : undefined,
       repairLessons,
     ].filter((part): part is string => part !== undefined).join('\n\n');
-    return { pass, feedback };
+    return { pass, feedback, ...(unchangedResume ? { stop: true } : {}) };
   };
 
   // Shared by the gate loop and the review-findings round below, so the caps, the escalation rule
@@ -228,6 +241,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     reviewUnavailable,
     ...(secretBlock !== undefined ? { secretBlock } : {}),
     weakened,
+    weakenedJustification,
     budgetSpentBeforeReview,
     frozenBeforeReview,
     reviewRepairSkippedForBudget,

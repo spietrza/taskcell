@@ -273,7 +273,7 @@ function makeDiffScorer(complete: Complete): (diff: string, result: RunResult) =
  */
 /** Appended to implementer prompts: forbid stopping at a partial milestone on a large task. */
 export const DELIVER_FULL_SCOPE_CLAUSE =
-  "Deliver EVERY acceptance criterion and EVERY file in the task's scope. Do not stop at a single layer or a partial milestone. If the task is large, work through all of it. Only write <promise>COMPLETE</promise> when the entire task is implemented; if you genuinely cannot finish, state precisely what remains.";
+  "Deliver EVERY acceptance criterion and EVERY file in the task's scope. Do not stop at a single layer or a partial milestone. If the task is large, work through all of it. Only write <promise>COMPLETE</promise> when the entire task is implemented; if you genuinely cannot finish, state precisely what remains. If the test-weakening check reports a removal you intend (assertions moved to another test file do not count), write a line containing 'justified' and the test file path in your final report or deviation table; do not otherwise weaken or delete tests.";
 
 /**
  * Gives the in-run reviewer the task itself: without it, a run with no <tech_spec> had no acceptance

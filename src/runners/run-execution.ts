@@ -450,7 +450,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const { partial, draft, delivered } = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed });
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
     const deviationBlock = (manifest?.steps ?? []).length > 0 ? renderDeviationTable(implementerDeviationTable(outcomes)) : '';
-    const weakenedBlock = testWeakeningWarningBlock(weakened);
+    // The implementer's in-run justification lines ride along, so the reviewers see and judge them (and revise-pr carries them).
+    const justified = g.weakenedJustification ? `Test removal reported by the implementer:\n\n${g.weakenedJustification.split('\n').map((l) => `> ${l}`).join('\n')}` : '';
+    const weakenedBlock = [testWeakeningWarningBlock(weakened), justified].filter(Boolean).join('\n\n');
     const baseBody = reviewRequestBody(task.id, {
       closeIssueOnMerge: !!tracker.closeIssueOnMerge,
       ...(untrustedManifestDropped ? { untrustedManifest: true } : {}),
