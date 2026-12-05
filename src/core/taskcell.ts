@@ -6,6 +6,7 @@ import { SkillRegistry } from '../context/skill-registry.js';
 import { renderPrompt } from '../context/prompt-engine.js';
 import { hasTerminationSignal } from '../structured/extract.js';
 import { captureSession, hostSessionFile, isSafeSessionId, restoreSession, sessionPath } from '../agents/session-store.js';
+import { IDLE_STOP_REASON } from '../agents/claude-stream.js';
 import { agentFamily, cacheEfficiency } from '../agents/provider.js';
 import { stageMetric } from './run-metric.js';
 import { assertStatePath, ensureStateDir, stateDir } from './state-path.js';
@@ -488,7 +489,8 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
         'model mismatch — the provider/gateway served a different model than requested',
       );
     }
-    const completed = hasTerminationSignal(finalText);
+    // An idle stop is never complete, even if an earlier message carried the termination signal.
+    const completed = stopReason !== IDLE_STOP_REASON && hasTerminationSignal(finalText);
 
     const diff = input.copyBack !== false ? await syncSandboxToWorktree(ctx) : '';
 
@@ -510,6 +512,8 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       ? 'completed'
       : timeout.signal.aborted
       ? 'timeout'
+      : stopReason === IDLE_STOP_REASON
+      ? 'idle'
       : stopReason === 'error_max_budget_usd'
       ? 'budget_exceeded'
       : stopReason === 'error_max_turns' || turns >= maxTurns

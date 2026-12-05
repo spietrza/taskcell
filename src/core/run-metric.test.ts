@@ -87,6 +87,15 @@ describe('stageMetric', () => {
 });
 
 describe('mergeAttempts', () => {
+  it('keeps every attempt\'s exit reason in order across repeated resumes', () => {
+    const a: RunResult = { ...baseResult, completed: false, exitReason: 'incomplete' };
+    const b: RunResult = { ...baseResult, completed: false, exitReason: 'idle' };
+    const merged = mergeAttempts(mergeAttempts(a, b), { ...baseResult, exitReason: 'completed' });
+    expect(merged.exitReasons).toEqual(['incomplete', 'idle', 'completed']);
+    expect(merged.firstExitReason).toBe('incomplete');
+    expect(stageMetric(merged).exitReasons).toEqual(['incomplete', 'idle', 'completed']);
+  });
+
   it('prices attempts with different cachedInInput flags each on its own', () => {
     const usage = { inputTokens: 1000, outputTokens: 100, cacheReadInputTokens: 800 };
     const prior: RunResult = { ...baseResult, model: 'gpt-5', usage };
