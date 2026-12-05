@@ -472,3 +472,14 @@ describe('parseCli gitlab run', () => {
     expect(cmd.project).toBe('group/project');
   });
 });
+
+describe('jira source flags', () => {
+  it('parses run --jira and watch/doctor --source jira (by label or by status)', () => {
+    const run = parseCli(['run', '--jira', 'ENG-7'], '/work');
+    expect(run).toMatchObject({ kind: 'run', source: 'jira', id: 'ENG-7' });
+    expect(parseCli(['watch', '--source', 'jira', '--label', 'ready for agent'], '/work')).toMatchObject({ kind: 'watch', source: 'jira', label: 'ready for agent' });
+    expect(parseCli(['watch', '--source', 'jira', '--trigger-state-name', 'Ready'], '/work')).toMatchObject({ kind: 'watch', source: 'jira', triggerStateName: 'Ready' });
+    expect(parseCli(['doctor', '--source', 'jira', '--label', 'ready for agent'], '/work')).toMatchObject({ kind: 'doctor', source: 'jira' });
+    expect(parseCli(['watch', '--source', 'jira', '--spec-label', 'ready for spec', '--agent-label', 'ready for agent'], '/work')).toMatchObject({ source: 'jira', specLabel: 'ready for spec' });
+  });
+});

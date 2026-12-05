@@ -38,7 +38,7 @@ export const isPullRequestCard = (id: string): boolean => /^gh-pr-\d+$/i.test(id
 const isHubTaskCard = (id: string): boolean => /^hub-[1-9]\d*$/.test(id);
 export const isInvalidHubCard = (id: string): boolean => id === 'hub-invalid';
 
-export const TRACKER_NAME = { github: taskSourceLabel('github'), gitlab: taskSourceLabel('gitlab'), linear: taskSourceLabel('linear') } as const;
+export const TRACKER_NAME = { github: taskSourceLabel('github'), gitlab: taskSourceLabel('gitlab'), linear: taskSourceLabel('linear'), jira: taskSourceLabel('jira') } as const;
 
 /** The tracker column of a card, as the quick view's status chip says it (the Board's headers are the stations). */
 export const COLUMN_LABEL: Record<BoardTask['column'], string> = {

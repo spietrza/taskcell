@@ -79,7 +79,7 @@ exports[`--help output > doctor help is unchanged 1`] = `
     --once                                                           Do a single pass
     --egress                                                         Run the sandbox with allow-listed network egress
     --llm-proxy                                                      Hold model credentials in a host sidecar instead of the sandbox
-    --source <linear|github|project|gitlab>                          Task source (default: linear; github when --github-repo is given)
+    --source <linear|github|project|gitlab|jira>                     Task source (default: linear; github when --github-repo is given)
     --project <number>                                               (--source project) GitHub Projects v2 project number
     --team <KEY>                                                     (linear) limit to a team
     --max-tasks <n>                                                  Cap the ready tasks claimed per poll, for each phase (default: unlimited)
@@ -370,7 +370,7 @@ exports[`--help output > revise-pr help is unchanged 1`] = `
 exports[`--help output > run help is unchanged 1`] = `
 "taskcell run [options]
 
-  Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --project).
+  Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --jira, --project).
 
   Options:
     --provider <claude|codex|cursor|zai|openrouter|meridian>         Provider that runs every stage (default: claude)
@@ -406,6 +406,7 @@ exports[`--help output > run help is unchanged 1`] = `
     --llm-proxy                                                      Hold model credentials in a host sidecar instead of the sandbox
     --linear <id>                                                    Linear issue id
     --gitlab <ref>                                                   GitLab issue ref
+    --jira <KEY-123>                                                 Jira Cloud issue key (JIRA_SITE_URL, JIRA_EMAIL, JIRA_API_TOKEN)
     --project <number>                                               GitHub Projects v2 board number: run every ready item
     --parent                                                         (--linear) Run the sub-issues of a parent issue
     --gc-before                                                      Reap stale sandboxes before starting
@@ -478,7 +479,7 @@ exports[`--help output > top-level usage is unchanged 1`] = `
 "taskcell <command>
 
 Commands:
-  run                 Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --project).
+  run                 Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --jira, --project).
   watch               Poll Linear, GitHub or GitLab and run each newly-ready issue automatically (the AFK factory loop).
   doctor              Check whether watch can run AFK before any issue is claimed; takes the same flags as watch.
   review-pr           Review an existing GitHub PR and post a non-blocking review comment.
@@ -508,7 +509,7 @@ Run \`taskcell <command> --help\` for one command. Options by command:
 
 taskcell run [options]
 
-  Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --project).
+  Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --jira, --project).
 
   Options:
     --provider <claude|codex|cursor|zai|openrouter|meridian>         Provider that runs every stage (default: claude)
@@ -544,6 +545,7 @@ taskcell run [options]
     --llm-proxy                                                      Hold model credentials in a host sidecar instead of the sandbox
     --linear <id>                                                    Linear issue id
     --gitlab <ref>                                                   GitLab issue ref
+    --jira <KEY-123>                                                 Jira Cloud issue key (JIRA_SITE_URL, JIRA_EMAIL, JIRA_API_TOKEN)
     --project <number>                                               GitHub Projects v2 board number: run every ready item
     --parent                                                         (--linear) Run the sub-issues of a parent issue
     --gc-before                                                      Reap stale sandboxes before starting
@@ -598,7 +600,7 @@ taskcell watch [options]
     --once                                                           Do a single pass
     --egress                                                         Run the sandbox with allow-listed network egress
     --llm-proxy                                                      Hold model credentials in a host sidecar instead of the sandbox
-    --source <linear|github|project|gitlab>                          Task source (default: linear; github when --github-repo is given)
+    --source <linear|github|project|gitlab|jira>                     Task source (default: linear; github when --github-repo is given)
     --project <number>                                               (--source project) GitHub Projects v2 project number
     --team <KEY>                                                     (linear) limit to a team
     --max-tasks <n>                                                  Cap the ready tasks claimed per poll, for each phase (default: unlimited)
@@ -659,7 +661,7 @@ taskcell doctor [options]
     --once                                                           Do a single pass
     --egress                                                         Run the sandbox with allow-listed network egress
     --llm-proxy                                                      Hold model credentials in a host sidecar instead of the sandbox
-    --source <linear|github|project|gitlab>                          Task source (default: linear; github when --github-repo is given)
+    --source <linear|github|project|gitlab|jira>                     Task source (default: linear; github when --github-repo is given)
     --project <number>                                               (--source project) GitHub Projects v2 project number
     --team <KEY>                                                     (linear) limit to a team
     --max-tasks <n>                                                  Cap the ready tasks claimed per poll, for each phase (default: unlimited)
@@ -1095,7 +1097,7 @@ exports[`--help output > watch help is unchanged 1`] = `
     --once                                                           Do a single pass
     --egress                                                         Run the sandbox with allow-listed network egress
     --llm-proxy                                                      Hold model credentials in a host sidecar instead of the sandbox
-    --source <linear|github|project|gitlab>                          Task source (default: linear; github when --github-repo is given)
+    --source <linear|github|project|gitlab|jira>                     Task source (default: linear; github when --github-repo is given)
     --project <number>                                               (--source project) GitHub Projects v2 project number
     --team <KEY>                                                     (linear) limit to a team
     --max-tasks <n>                                                  Cap the ready tasks claimed per poll, for each phase (default: unlimited)

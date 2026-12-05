@@ -14,7 +14,7 @@ import { parserFor } from './parsers.js';
 
 /** Watch's flags; `doctor` derives its command from this, so no field list is written twice. */
 type WatchFields = {
-  source: 'linear' | 'github' | 'project' | 'gitlab';
+  source: 'linear' | 'github' | 'project' | 'gitlab' | 'jira';
   /** Required for linear/github; optional for project (label-filter on the board). */
   label?: string;
   /** Project number; required when source === 'project'. */
@@ -230,7 +230,7 @@ type CommandKind =
     } & Omit<WatchFields, DoctorOmittedKey>)
   | ({
       kind: 'run';
-      source: 'linear' | 'github' | 'project' | 'gitlab';
+      source: 'linear' | 'github' | 'project' | 'gitlab' | 'jira';
       id: string;
       parent: boolean;
       gcBefore: boolean;

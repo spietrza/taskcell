@@ -33,7 +33,7 @@ export interface Project {
   runLocation?: RunLocationId;
 }
 
-const TASK_SOURCES: readonly string[] = ['github', 'github-project', 'gitlab', 'linear', 'hub'];
+const TASK_SOURCES: readonly string[] = ['github', 'github-project', 'gitlab', 'linear', 'jira', 'hub'];
 const RUN_LOCATIONS: readonly string[] = ['github-actions', 'gitlab-ci', 'watch', 'local'];
 // A hand-edited app.json may hold anything: only known ids reach the wire.
 const isTaskSource = (v: unknown): v is TaskSourceId => typeof v === 'string' && TASK_SOURCES.includes(v);

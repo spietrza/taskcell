@@ -69,3 +69,18 @@ it.each(['leaf', 'dir'])('readBoardConfig ignores a %s symlinked app.json', asyn
   }
   expect(await readBoardConfig(repo)).toEqual({});
 });
+
+it('lists Jira tasks with their "is blocked by" dependencies and the issue link (Open in Jira)', async () => {
+  await writeFile(join(repo, '.vanguard', 'app.json'), JSON.stringify({ taskSource: 'jira' }));
+  const jira: Task = {
+    id: 'ENG-2', ref: 'ENG-2', title: 'blocked', description: '', children: [], comments: [], labels: [], state: 'In Progress',
+    url: 'https://acme.atlassian.net/browse/ENG-2', dependsOn: [{ repo: 'ENG', number: 1 }],
+  };
+  const seen: string[] = [];
+  const { tasks } = await listBoardTasks(repo, async (source) => {
+    seen.push(source);
+    return { list: async (filter) => { expect(filter?.state).toBeUndefined(); return [jira]; }, fetch: async () => jira };
+  });
+  expect(seen).toEqual(['jira']);
+  expect(tasks[0]).toMatchObject({ id: 'jira-eng-2', source: 'jira', state: 'In Progress', column: 'claimed', url: 'https://acme.atlassian.net/browse/ENG-2', blockedBy: ['ENG-1'] });
+});

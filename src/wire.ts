@@ -360,7 +360,7 @@ export interface BoardTask {
   /** Taskcell's own lifecycle labels on the card (`ready for agent`, `taskcell:running`, `needs info`...), as the tracker spells them. Absent when none. */
   factoryLabels?: string[];
   /** The tracker the card came from; names the "Open in …" link. */
-  source?: 'github' | 'gitlab' | 'linear';
+  source?: 'github' | 'gitlab' | 'linear' | 'jira';
   /** The issue's address in that tracker, as the tracker returned it. Absent ⇒ no link. */
   url?: string;
   /** Parked by a provider usage/rate limit (the `rate-limited` label); the factory retries it by itself. Absent when not paused. */
@@ -1021,8 +1021,8 @@ export interface Project {
   runLocation?: RunLocationId | null;
 }
 
-/** Per-project task source: GitHub Issues, GitHub Projects v2, GitLab Issues, Linear or the hub board. */
-export type TaskSourceId = 'github' | 'github-project' | 'gitlab' | 'linear' | 'hub';
+/** Per-project task source: GitHub Issues, GitHub Projects v2, GitLab Issues, Linear, Jira Cloud or the hub board. */
+export type TaskSourceId = 'github' | 'github-project' | 'gitlab' | 'linear' | 'jira' | 'hub';
 /** Per-project run location: GitHub Actions, GitLab CI, the user's own server (`watch`) or the local hub. */
 export type RunLocationId = 'github-actions' | 'gitlab-ci' | 'watch' | 'local';
 

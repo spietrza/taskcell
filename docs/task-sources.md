@@ -6,11 +6,16 @@ Taskcell reads work from GitHub Issues, GitHub Projects v2, GitLab Issues or Lin
 taskcell run --github owner/repo#123        # one GitHub issue
 taskcell run --gitlab group/project#45      # one GitLab issue
 taskcell run --linear ENG-7                 # one Linear issue
+taskcell run --jira ENG-7                   # one Jira Cloud issue
 taskcell run --project 3                    # every item on a GitHub Projects v2 board
 taskcell watch --source <linear|github|project|gitlab> ...   # poll a source (see autonomous-loop.md)
 ```
 
-Setup guides: [GitHub Actions](onboarding-another-repo.md) and [Linear](onboarding-linear.md).
+Setup guides: [GitHub Actions](onboarding-another-repo.md), [Linear](onboarding-linear.md) and [Jira Cloud](onboarding-jira.md).
+
+## Jira Cloud
+
+`JiraTaskFetcher` (`src/tasks/jira.ts`) reads Jira Cloud over REST API v3 with `JIRA_SITE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` (host only; the token is in the outgoing secret scan). `run --jira`, `watch --source jira` and `doctor --source jira` work like the Linear ones: PR or MR by the repo's `origin`, own state changes through workflow transitions. The hub board does not list Jira yet; see [onboarding-jira.md](onboarding-jira.md).
 
 ## In code
 

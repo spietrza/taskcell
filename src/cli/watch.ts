@@ -1,8 +1,10 @@
 import { DEFAULT_LINEAR_AGENT_STATE } from './flags.js';
 import { DEFAULT_GITHUB_AGENT_LABEL } from '../core/labels.js';
-import { watchLinear, watchGithub, watchGithubProject, watchLinearLoopV1, watchGithubLoopV1, watchGitlab, watchGitlabLoopV1 } from '../runners/watch.js';
+import { watchLinear, watchGithub, watchGithubProject, watchLinearLoopV1, watchGithubLoopV1, watchGitlab, watchGitlabLoopV1, watchJira, watchJiraLoopV1 } from '../runners/watch.js';
 import { githubDepsFromEnv } from '../runners/github.js';
 import { gitlabDepsFromEnv } from '../runners/gitlab.js';
+import { jiraDepsFromEnv } from '../runners/jira.js';
+import { JiraTaskFetcher, defaultJiraRequest, jiraConfigFromEnv } from '../tasks/jira.js';
 import { pickRunOptions } from '../runners/source-adapter.js';
 import { ciRunUrl } from '../core/links.js';
 import { setRunTrigger } from '../core/run-store.js';
@@ -58,6 +60,8 @@ export async function watchCommand(cmd: WatchCommand): Promise<void> {
       await watchLinearSource(cmd, auth, ctx, controller.signal);
     } else if (cmd.source === 'project') {
       await watchGithubProjectSource(cmd, auth, ctx, controller.signal);
+    } else if (cmd.source === 'jira') {
+      await watchJiraSource(cmd, auth, ctx, controller.signal);
     } else if (cmd.source === 'gitlab') {
       await watchGitlabSource(cmd, auth, ctx, controller.signal);
     } else {
@@ -280,6 +284,82 @@ export async function watchGithubProjectSource(
     once: cmd.once,
     ...(cmd.maxTasks !== undefined ? { maxTasks: cmd.maxTasks } : {}),
     signal,
+  });
+}
+
+/** Jira: trigger by label (loop-v1: `ready for spec` / `ready for agent`) or status; own state changes are workflow transitions. */
+export async function watchJiraSource(
+  cmd: WatchCommand,
+  auth: AgentAuth | undefined,
+  ctx: SandboxContext,
+  signal: AbortSignal,
+): Promise<void> {
+  const deps = jiraDepsFromEnv(cmd.repoPath, cmd, process.env, { ...(auth !== undefined ? { auth } : {}) });
+  deps.sandboxContext = ctx;
+  Object.assign(deps, pickRunOptions(cmd));
+  const project = process.env['JIRA_PROJECT'];
+  const projectOpt = project !== undefined && project !== '' ? { project } : {};
+  const claimedState = cmd.claimedState ?? 'In Progress';
+  const reviewState = cmd.reviewState ?? 'In Review';
+  const common = {
+    concurrency: cmd.concurrency,
+    intervalMs: cmd.intervalMs,
+    once: cmd.once,
+    ...(cmd.maxTasks !== undefined ? { maxTasks: cmd.maxTasks } : {}),
+    signal,
+  };
+
+  if (cmd.specLabel !== undefined) {
+    if (cmd.agentLabel === undefined) throw new Error('--agent-label is required with --spec-label for jira loop-v1');
+    const needsInfoState = cmd.needsInfoState ?? 'Needs Info';
+    const specDeps: RunSpecGeneratorDeps = {
+      ...(cmd.feedbackAuthors !== undefined ? { feedbackAuthors: cmd.feedbackAuthors } : {}),
+      ...(auth !== undefined ? { auth } : {}),
+      repoPath: cmd.repoPath,
+      fetcher: new JiraTaskFetcher({ siteUrl: deps.siteUrl }, defaultJiraRequest(jiraConfigFromEnv())),
+      sandboxContext: ctx,
+      ...(cmd.provider !== undefined ? { provider: cmd.provider } : {}),
+      ...(cmd.customProviders !== undefined ? { customProviders: cmd.customProviders } : {}),
+      ...(cmd.specModel !== undefined ? { specModel: cmd.specModel } : {}),
+      ...(cmd.baseBranch !== undefined ? { baseBranch: cmd.baseBranch } : {}),
+      ...(cmd.maxTurns !== undefined ? { maxTurns: cmd.maxTurns } : {}),
+      ...(cmd.skillsDir !== undefined ? { skillsDir: cmd.skillsDir } : {}),
+    };
+    await watchJiraLoopV1({
+      spec: {
+        deps: specDeps,
+        siteUrl: deps.siteUrl,
+        ...projectOpt,
+        specLabel: cmd.specLabel,
+        claimedLabel: cmd.specClaimedLabel ?? 'taskcell-speccing',
+        agentLabel: cmd.agentLabel,
+        needsInfoState,
+        ...(cmd.label !== undefined ? { ownerLabel: cmd.label } : {}),
+      },
+      agent: {
+        deps,
+        ...projectOpt,
+        label: cmd.agentLabel,
+        claimedState,
+        reviewState,
+        needsInfoState,
+        ...(cmd.label !== undefined ? { ownerLabel: cmd.label } : {}),
+      },
+      ...common,
+      ...(cmd.specOnly === true ? { specOnly: true } : {}),
+    });
+    return;
+  }
+
+  await watchJira({
+    deps,
+    ...projectOpt,
+    ...(cmd.label !== undefined ? { label: cmd.label } : {}),
+    ...(cmd.triggerStateName !== undefined ? { triggerStatus: cmd.triggerStateName } : {}),
+    claimedState,
+    reviewState,
+    ...(cmd.needsInfoState !== undefined ? { needsInfoState: cmd.needsInfoState } : {}),
+    ...common,
   });
 }
 

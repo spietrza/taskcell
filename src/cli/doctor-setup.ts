@@ -1,6 +1,10 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { resolveSandboxImage, sandboxImage } from '../sandbox/docker.js';
 import { CliUsageError } from '../core/errors.js';
+import { defaultJiraRequest, jiraProjectFromEnv } from '../tasks/jira.js';
+import type { JiraConfig, JiraRequest } from '../tasks/jira.js';
+import { jiraSetupChecks } from '../tasks/jira-doctor.js';
+import type { JiraDoctorOptions } from '../tasks/jira-doctor.js';
 import { defaultRunner, type PreflightRunner } from './preflight.js';
 
 export interface SetupCheck {
@@ -11,7 +15,7 @@ export interface SetupCheck {
 
 export interface SetupOptions {
   /** Tracker whose CLI must be signed in; omitted skips that check (the Hub board needs none). */
-  source?: 'github' | 'gitlab' | 'linear';
+  source?: 'github' | 'gitlab' | 'linear' | 'jira';
   /** Hosted hub to probe (Path B): DNS, the sign-in redirect and the unauthenticated RPC. */
   hubUrl?: string;
   /** (with hubUrl) The server's IP: the hub's name must resolve to it. */
@@ -22,11 +26,15 @@ export interface SetupOptions {
   nodeVersion?: string;
   run?: PreflightRunner;
   env?: NodeJS.ProcessEnv;
+  /** (jira) Injected request function; default talks to JIRA_SITE_URL with JIRA_EMAIL + JIRA_API_TOKEN. */
+  jiraRequest?: JiraRequest;
+  /** (jira) Project key and trigger label/status/transitions to check. */
+  jira?: JiraDoctorOptions;
   log?: (line: string) => void;
 }
 
 const MIN_NODE_MAJOR = 24;
-const TRACKER_AUTH: Record<NonNullable<SetupOptions['source']>, [string, string[]]> = {
+const TRACKER_AUTH: Record<Exclude<NonNullable<SetupOptions['source']>, 'jira'>, [string, string[]]> = {
   github: ['gh', ['auth', 'status']],
   gitlab: ['glab', ['auth', 'status']],
   linear: ['linear', ['auth', 'token']],
@@ -67,7 +75,17 @@ export async function runSetupChecks(repoPath: string, opts: SetupOptions = {}):
     await probe('docker', 'docker', ['info', '--format', '{{.ServerVersion}}']),
     await imageCheck(),
   ];
-  if (opts.source !== undefined) {
+  if (opts.source === 'jira') {
+    const env = opts.env ?? process.env;
+    const config: Partial<JiraConfig> = {
+      siteUrl: (env['JIRA_SITE_URL'] ?? '').trim().replace(/\/+$/, ''),
+      email: (env['JIRA_EMAIL'] ?? '').trim(),
+      apiToken: (env['JIRA_API_TOKEN'] ?? '').trim(),
+    };
+    const request = opts.jiraRequest ?? defaultJiraRequest(config as JiraConfig);
+    const project = jiraProjectFromEnv(env);
+    checks.push(...(await jiraSetupChecks(config, request, { ...(project !== undefined ? { project } : {}), ...opts.jira })));
+  } else if (opts.source !== undefined) {
     const [cmd, args] = TRACKER_AUTH[opts.source];
     // Linear also accepts LINEAR_API_KEY in place of a CLI login (src/tasks/linear-cli.ts).
     const keyed = opts.source === 'linear' && ((opts.env ?? process.env)['LINEAR_API_KEY'] ?? '').trim() !== '';

@@ -188,4 +188,4 @@ export interface ParseCtx {
   runOptions: SharedRunOptions;
 }
 
-export type WatchSource = 'linear' | 'github' | 'project' | 'gitlab';
+export type WatchSource = 'linear' | 'github' | 'project' | 'gitlab' | 'jira';

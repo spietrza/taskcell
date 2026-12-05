@@ -13,7 +13,7 @@ import type { Task } from './fetcher.js';
  * in Rust was the split-brain this subsystem killed. Test table ported verbatim.
  */
 
-export type BoardSource = 'github' | 'gitlab' | 'linear';
+export type BoardSource = 'github' | 'gitlab' | 'linear' | 'jira';
 
 /**
  * True if `word` appears in `t` as a whole token (bounded by non-alphanumerics), not a substring.
@@ -64,9 +64,9 @@ export function columnFor(text: string): 'queued' | 'claimed' | 'running' | 'ver
   return 'queued';
 }
 
-/** Mint the board id from source + provider-native ref: `gh-904` / `gl-42` / `linear-dev-639`. */
+/** Mint the board id from source + provider-native ref: `gh-904` / `gl-42` / `linear-dev-639` / `jira-eng-7`. */
 export function mintBoardId(source: BoardSource, ref: string): string {
-  if (source === 'linear') return `linear-${ref.toLowerCase()}`;
+  if (source === 'linear' || source === 'jira') return `${source}-${ref.toLowerCase()}`;
   return `${source === 'github' ? 'gh' : 'gl'}-${ref}`;
 }
 
@@ -94,6 +94,11 @@ export function resolveTaskRef(taskId: string): ResolvedTaskRef | undefined {
     if (rest === '') return undefined;
     return { source: 'linear', reference: rest.toUpperCase() };
   }
+  // `jira-eng-7` → ENG-7 (jiraTracker lowercases the key into the task id).
+  if (lower.startsWith('jira-')) {
+    const rest = lower.slice('jira-'.length);
+    return /^[a-z][a-z0-9_]*-\d+$/.test(rest) ? { source: 'jira', reference: rest.toUpperCase() } : undefined;
+  }
   // A paused pull request's card (src/hub/paused.ts): not an issue, so nothing issue-shaped may act on it.
   if (/^gh-pr-\d+$/.test(lower)) return undefined;
   if (lower.startsWith('gh-')) {
@@ -110,7 +115,7 @@ export function resolveTaskRef(taskId: string): ResolvedTaskRef | undefined {
 /**
  * Map a fetched core Task to its board card. The chip ("display state") rule is PER-PROVIDER
  * (S9 spec §2.6): github/gitlab show the first label else the provider state; Linear ALWAYS shows
- * the workflow state, even with labels present. The column folds labels + state either way
+ * the workflow state, even with labels present (Jira too). The column folds labels + state either way
  * (a vanguard lifecycle label overrides Linear's workflow state for the column).
  */
 export function toBoardTask(source: BoardSource, task: Task): BoardTask {
@@ -136,7 +141,7 @@ export function toBoardTask(source: BoardSource, task: Task): BoardTask {
     id: mintBoardId(source, task.ref ?? task.id),
     title: task.title,
     column,
-    state: source === 'linear' ? state : (stateLabels[0] ?? state),
+    state: source === 'linear' || source === 'jira' ? state : (stateLabels[0] ?? state),
     source,
     ...(waiting ? { waiting: true } : {}),
     ...(paused ? { paused: { reason: 'provider-limit' as const } } : {}),

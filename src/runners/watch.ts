@@ -20,6 +20,11 @@ export type { WatchGithubOptions, WatchGithubSpecOptions, WatchGithubProjectOpti
 export { gitlabWatchPrimitives, gitlabSpecPrimitives } from './gitlab.js';
 export type { WatchGitlabOptions, WatchGitlabSpecOptions } from './gitlab.js';
 
+export { jiraWatchPrimitives, jiraSpecPrimitives } from './jira.js';
+export type { WatchJiraOptions, WatchJiraSpecOptions } from './jira.js';
+import { jiraWatchPrimitives, jiraSpecPrimitives } from './jira.js';
+import type { WatchJiraOptions, WatchJiraSpecOptions } from './jira.js';
+
 export interface WatchTick {
   opened: string[];
   noChange: string[];
@@ -396,4 +401,25 @@ export async function watchGitlab(opts: WatchGitlabOptions, log: (msg: string) =
 /** Loop v1 over GitLab Issues: each poll runs the spec pass then the agent pass. */
 export async function watchGitlabLoopV1(opts: WatchGitlabLoopV1Options, log: (msg: string) => void = console.log): Promise<void> {
   await runLoopV1(gitlabSpecPrimitives(opts.spec), gitlabWatchPrimitives(opts.agent), opts, log);
+}
+
+export interface WatchJiraLoopV1Options {
+  spec: WatchJiraSpecOptions;
+  agent: WatchJiraOptions;
+  concurrency?: number;
+  intervalMs?: number;
+  once?: boolean;
+  maxTasks?: number;
+  specOnly?: boolean;
+  signal?: AbortSignal;
+}
+
+/** Poll Jira and run each newly-ready issue. */
+export async function watchJira(opts: WatchJiraOptions, log: (msg: string) => void = console.log): Promise<void> {
+  await runWatchLoop(jiraWatchPrimitives(opts), opts, log);
+}
+
+/** Loop v1 over Jira: each poll runs the spec pass then the agent pass. */
+export async function watchJiraLoopV1(opts: WatchJiraLoopV1Options, log: (msg: string) => void = console.log): Promise<void> {
+  await runLoopV1(jiraSpecPrimitives(opts.spec), jiraWatchPrimitives(opts.agent), opts, log);
 }
