@@ -782,6 +782,55 @@ describe('executeIssueRun: test-weakening gate', () => {
     expect(bodyOf(f)).not.toContain(`Closes ${task.id}`);
   });
 
+  const RM_DIFF = 'diff --git a/src/a.test.ts b/src/a.test.ts\n--- a/src/a.test.ts\n+++ b/src/a.test.ts\n@@ -1,2 +1 @@\n a\n-expect(1).toBe(1);\n';
+
+  it('an in-run justified line clears that file and is carried into the PR body', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = RM_DIFF;
+    const { agent, calls } = scriptedAgent((i) => (isReview(i) ? {} : { finalText: 'Test removal justified: src/a.test.ts — obsolete <promise>COMPLETE</promise>' }));
+    await run(f, {}, [], { stages: STAGES, agent });
+    expect(calls.filter((c) => !isReview(c))).toHaveLength(1);
+    expect(bodyOf(f)).not.toContain('Tests weakened');
+    expect(bodyOf(f)).toContain('> Test removal justified: src/a.test.ts — obsolete');
+  });
+
+  it('the in-run reviewer is given the final-report justification to judge', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = RM_DIFF;
+    const stages: PipelineStage[] = [STAGES[0]!, { name: 'reviewer', promptTemplate: 'REVIEW\n{{TEST_WEAKENING_JUSTIFICATION}}', maxTurns: 20 }];
+    const { agent, calls } = scriptedAgent((i) => (isReview(i) ? {} : { finalText: 'Test removal justified: src/a.test.ts — obsolete <promise>COMPLETE</promise>' }));
+    await run(f, {}, [], { stages, agent });
+    const rev = calls.find(isReview)!.prompt;
+    expect(rev).toContain('<test_removal_justification>\nTest removal justified: src/a.test.ts — obsolete');
+    expect(rev).toContain('Judge each');
+  });
+
+  it('a justification line that trips the secret scan is not accepted and never reaches the PR body', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = RM_DIFF;
+    const token = `ghp_${'a'.repeat(36)}`;
+    const { agent } = scriptedAgent((i) => (isReview(i) ? {} : { finalText: `Test removal justified: src/a.test.ts — ${token} <promise>COMPLETE</promise>` }));
+    await run(f, { maxRepairIterations: 1 }, [], { stages: STAGES, agent });
+    expect(bodyOf(f)).not.toContain(token);
+    expect(bodyOf(f)).toContain('Tests weakened');
+  });
+
+  it('a resume that leaves the diff unchanged ends the repair loop and ships the warning', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    f.state.diff = RM_DIFF;
+    const { agent, calls } = scriptedAgent();
+    await run(f, { maxRepairIterations: 5, ...verifyDeps }, [], { stages: STAGES, agent });
+    expect(calls.filter((c) => !isReview(c))).toHaveLength(2);
+    // One gate before the resume, one after: the unchanged diff ends the loop without a third.
+    expect(verifyRuns(f)).toBe(2);
+    expect(f.targets[0]).toMatchObject({ draft: true });
+    expect(bodyOf(f)).toContain('Tests weakened');
+  });
+
   it('a diff that only adds a test does not trigger it', async () => {
     const f = fakes(true);
     await dirtyTree(f);

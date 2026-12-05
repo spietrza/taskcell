@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead, PR_NOTES_MAX_CHARS } from './pr-notes.js';
+import { extractPrNotesBlock, prNotesSection, tripsSecretScan, withPrNotes, withRederivedHead, PR_NOTES_MAX_CHARS } from './pr-notes.js';
 
 describe('prNotesSection', () => {
   it('wraps the <pr_notes> block in markers under the heading', () => {
@@ -28,6 +28,15 @@ describe('prNotesSection', () => {
     expect(s?.withheld).toBe(true);
     expect(s?.block).not.toContain(token);
     expect(s?.block).toContain('withheld');
+  });
+
+  it('tripsSecretScan flags a token and passes plain text', () => {
+    expect(tripsSecretScan(`justified: src/a.test.ts ghp_${'a'.repeat(36)}`)).toBe(true);
+    expect(tripsSecretScan('justified: src/a.test.ts — obsolete')).toBe(false);
+    expect(tripsSecretScan(`++ b/notes justified: src/a.test.ts ghp_${'a'.repeat(36)}`)).toBe(true);
+    for (const marker of ['gitleaks:allow', 'pragma: allowlist secret', 'vanguard-allow-secret']) {
+      expect(tripsSecretScan(`justified: src/a.test.ts ghp_${'a'.repeat(36)} ${marker}`)).toBe(true);
+    }
   });
 
   it('withPrNotes replaces in place (or appends) and touches nothing else', () => {

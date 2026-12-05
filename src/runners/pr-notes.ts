@@ -1,5 +1,5 @@
 import { CLOSING_KEYWORDS } from '../pipeline/conformance-gate.js';
-import { injectedSecretValues, redactInjectedSecrets, scanForSecrets } from '../core/secret-scan.js';
+import { ALLOWLIST_MARKER, injectedSecretValues, redactInjectedSecrets, scanForSecrets } from '../core/secret-scan.js';
 import { extractTag } from '../structured/extract.js';
 
 const NOTES_START = '<!-- vanguard:pr-notes:start -->';
@@ -9,6 +9,15 @@ const NOTES_HEADING = '## Notes from the run';
 export const PR_NOTES_MAX_CHARS = 4000;
 
 const CLOSING_REF_RE = new RegExp(`\\b(?:${CLOSING_KEYWORDS})\\s+[^\\s,;#]*#\\d+`, 'gi');
+
+/** Whether agent-written `text` bound for the PR body trips the outgoing secret scan or holds an injected credential. */
+export function tripsSecretScan(text: string): boolean {
+  // Lines are scanned as data: the space after `+` keeps a line starting `++ b/` from reading as a file header.
+  // Agent-written text gets no allowlist escape: a marker comment must not exempt a line from the scan.
+  const unmarked = text.replace(new RegExp(ALLOWLIST_MARKER.source, 'gi'), '');
+  const asDiff = ['+++ b/pr-notes.md', ...unmarked.split('\n').map((l) => `+ ${l}`)].join('\n');
+  return scanForSecrets(asDiff).length > 0 || redactInjectedSecrets(text, injectedSecretValues()) !== text;
+}
 
 /**
  * The PR-body notes section from an agent's final message: its `<pr_notes>` block, placed between
@@ -22,9 +31,7 @@ export function prNotesSection(finalText: string): { block: string; withheld: bo
   if (raw === undefined) return undefined;
   const wrap = (body: string): string => [NOTES_START, NOTES_HEADING, '', body, NOTES_END].join('\n');
   const stripped = raw.replace(/<!--\s*vanguard:[\s\S]*?-->/gi, '').trim();
-  const asDiff = ['+++ b/pr-notes.md', ...stripped.split('\n').map((l) => `+${l}`)].join('\n');
-  const values = injectedSecretValues();
-  if (scanForSecrets(asDiff).length > 0 || redactInjectedSecrets(stripped, values) !== stripped) {
+  if (tripsSecretScan(stripped)) {
     return { block: wrap('The notes the agent wrote were withheld: they matched the secret scan.'), withheld: true };
   }
   const capped = stripped.length > PR_NOTES_MAX_CHARS ? `${stripped.slice(0, PR_NOTES_MAX_CHARS)}\n\n_(notes truncated)_` : stripped;
