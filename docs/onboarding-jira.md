@@ -16,7 +16,7 @@ Jira labels cannot contain spaces, so `ready for agent` is stored as `ready-for-
 
 The review surface is chosen by the repo's `origin` as for Linear (a PR, or an MR on gitlab.com / `GITLAB_HOST`), and the link is commented on the Jira issue.
 
-Status: the hub board (Jira tasks, dependencies, "Open in Jira") is not wired yet; track it as a follow-up.
+The hub board lists Jira tasks (choose **Jira** as the task source in Settings), with their "is blocked by" dependencies and an "Open in Jira" link; `JIRA_PROJECT` scopes it as it scopes `watch`.
 
 ## Credentials
 
@@ -45,4 +45,4 @@ Jira has no author-association model. As on GitLab, comments count as instructio
 
 ## Transitions
 
-Claim (`In Progress`), review (`In Review`) and needs-info state changes are workflow transitions, matched by transition name or target status name. When the project's workflow does not allow the move, the error lists the transitions it does offer.
+Claim (`In Progress`), review (`In Review`), needs-info and Done state changes are workflow transitions, matched by transition name or target status name. Each poll, `watch` moves an issue in the review status to `Done` once the PR/MR Taskcell linked on it is merged. When the project's workflow does not allow the move, the error lists the transitions it does offer.

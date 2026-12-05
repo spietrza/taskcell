@@ -7,6 +7,7 @@ export const TASK_SOURCES: { id: TaskSourceId; label: string; planned?: true }[]
   { id: 'github-project', label: 'GitHub Projects' },
   { id: 'gitlab', label: 'GitLab' },
   { id: 'linear', label: 'Linear' },
+  { id: 'jira', label: 'Jira' },
   { id: 'hub', label: 'Taskcell board' },
 ];
 
@@ -77,6 +78,9 @@ export function combinationNote(source: string | null | undefined, location: str
   }
   if (s === 'linear') {
     return 'Linear only supplies cards: you still need a code host (GitHub or GitLab) for the PR/MR.';
+  }
+  if (s === 'jira' && l !== 'watch') {
+    return 'Jira is read by `taskcell run --jira` / `watch --source jira`, not by CI events or the hub: run it self-hosted (watch).';
   }
   if (s === 'gitlab' && l === 'github-actions') {
     return 'GitLab cards with GitHub Actions: Actions cannot read GitLab issues, so use GitLab CI or run `watch` yourself.';

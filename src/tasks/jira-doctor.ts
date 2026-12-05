@@ -1,9 +1,10 @@
 import type { SetupCheck } from '../cli/doctor-setup.js';
+import { jiraLabel } from './jira.js';
 import type { JiraConfig, JiraRequest } from './jira.js';
 
 export interface JiraDoctorOptions {
   project?: string;
-  /** Trigger label (e.g. `ready for agent`), checked as usable in JQL. */
+  /** Trigger label (e.g. `ready for agent`), checked as usable in JQL in the form watch stores it (`jiraLabel`). */
   label?: string;
   /** Trigger status name, must exist in the project. */
   status?: string;
@@ -32,7 +33,22 @@ export async function jiraSetupChecks(config: Partial<JiraConfig>, request: Jira
   } catch (e) {
     return [...checks, { name: 'jira credentials', ok: false, detail: msg(e) }];
   }
-  if (opts.project === undefined) return checks;
+  // The label check needs no project; JIRA_PROJECT is optional and only scopes it.
+  const labelCheck = async (): Promise<void> => {
+    if (opts.label === undefined) return;
+    const label = jiraLabel(opts.label);
+    const scope = opts.project !== undefined ? `project = "${opts.project}" AND ` : '';
+    try {
+      await request('POST', '/rest/api/3/search/jql', { jql: `${scope}labels = "${label.replaceAll('"', '')}"`, maxResults: 1 });
+      checks.push({ name: 'jira trigger label', ok: true, detail: label });
+    } catch (e) {
+      checks.push({ name: 'jira trigger label', ok: false, detail: msg(e) });
+    }
+  };
+  if (opts.project === undefined) {
+    await labelCheck();
+    return checks;
+  }
   const project = encodeURIComponent(opts.project);
   try {
     await request('GET', `/rest/api/3/project/${project}`);
@@ -54,14 +70,7 @@ export async function jiraSetupChecks(config: Partial<JiraConfig>, request: Jira
     const ok = statusNames.has(opts.status.toLowerCase());
     checks.push({ name: 'jira trigger status', ok, detail: ok ? opts.status : `"${opts.status}" is not a status in ${opts.project}` });
   }
-  if (opts.label !== undefined) {
-    try {
-      await request('POST', '/rest/api/3/search/jql', { jql: `project = "${opts.project}" AND labels = "${opts.label.replaceAll('"', '')}"`, maxResults: 1 });
-      checks.push({ name: 'jira trigger label', ok: true, detail: opts.label });
-    } catch (e) {
-      checks.push({ name: 'jira trigger label', ok: false, detail: msg(e) });
-    }
-  }
+  await labelCheck();
   if (statusNames !== undefined && (opts.transitions ?? []).length > 0) {
     // A transition needs a target status in the project's workflow; whether it is reachable from an issue's
     // current status depends on the workflow, and a disallowed move fails at run time with the offered list.

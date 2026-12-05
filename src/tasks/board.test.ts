@@ -359,3 +359,12 @@ test('toBoardTask lists the factory lifecycle labels apart from the team tags', 
   expect(card.factoryLabels).toEqual(['taskcell::running', 'needs info', 'ready for agent']);
   expect(card.labels).toEqual(['frontend', 'needs info']);
 });
+
+describe('Jira board ids', () => {
+  it('mints jira-<key> and resolves it back to the issue key, like the Jira runner task id', () => {
+    expect(mintBoardId('jira', 'ENG-7')).toBe('jira-eng-7');
+    expect(resolveTaskRef('jira-eng-7')).toEqual({ source: 'jira', reference: 'ENG-7' });
+    expect(resolveTaskRef('jira-')).toBeUndefined();
+    expect(boardFilterFor('jira', 'x')).toEqual({ limit: BOARD_FETCH_CAP, labels: ['x'] });
+  });
+});

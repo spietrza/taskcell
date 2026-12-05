@@ -4,7 +4,8 @@ import { combinationNote, effectiveRunLocation, legacySource, resolveTaskSource,
 describe('platform', () => {
   test('unset or unknown values fall back to GitHub Issues + GitHub Actions', () => {
     expect(taskSourceOf(undefined)).toBe('github');
-    expect(taskSourceOf('jira')).toBe('github');
+    expect(taskSourceOf('trello')).toBe('github');
+    expect(taskSourceOf('jira')).toBe('jira');
     expect(runLocationOf(null)).toBe('github-actions');
     expect(taskSourceLabel('github-project')).toBe('GitHub Projects');
     expect(runLocationLabel('watch')).toBe('Self-hosted (watch)');
@@ -14,8 +15,8 @@ describe('platform', () => {
     expect(resolveTaskSource({})).toBeUndefined();
     expect(resolveTaskSource({ source: 'gitlab' })).toBe('gitlab');
     expect(resolveTaskSource({ taskSource: 'hub', source: 'github' })).toBe('hub');
-    expect(resolveTaskSource({ taskSource: 'jira', source: 'linear' })).toBe('linear');
-    expect(resolveTaskSource({ source: 'jira' })).toBeUndefined();
+    expect(resolveTaskSource({ taskSource: 'trello', source: 'linear' })).toBe('linear');
+    expect(resolveTaskSource({ source: 'trello' })).toBeUndefined();
   });
 
   test('legacy source maps only the sources the board reads', () => {

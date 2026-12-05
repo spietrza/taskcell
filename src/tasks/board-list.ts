@@ -7,6 +7,7 @@ import { parseGitlabProjectFromRemote } from '../runners/gitlab.js';
 import { GitHubTaskFetcher } from './github.js';
 import { GitLabTaskFetcher } from './gitlab.js';
 import { LinearCliTaskFetcher, linearGraphql } from './linear-cli.js';
+import { JiraTaskFetcher, defaultJiraRequest, jiraConfigFromEnv, jiraProjectFromEnv } from './jira.js';
 import { columnFor, mintBoardId, resolveTaskRef, taskRefKey, toBoardTask } from './board.js';
 import type { BoardSource } from './board.js';
 import type { TaskFetcher } from './fetcher.js';
@@ -54,14 +55,14 @@ export async function readBoardConfig(repoPath: string): Promise<BoardConfig> {
   }
 }
 
-const isBoardSource = (v: string | undefined): v is BoardSource => v === 'github' || v === 'gitlab' || v === 'linear';
+const isBoardSource = (v: string | undefined): v is BoardSource => v === 'github' || v === 'gitlab' || v === 'linear' || v === 'jira';
 
 function requireBoardSource(cfg: BoardConfig): BoardSource {
   if (isBoardSource(cfg.taskSource)) return cfg.taskSource;
   if (cfg.taskSource === 'hub' || cfg.taskSource === 'github-project') {
     // A source IS chosen in Settings: say why the board cannot show it rather than asking for one.
     throw new TaskcellError(
-      `This project's task source (${cfg.taskSource === 'hub' ? 'Hub board' : 'GitHub Projects'}) is not listed on this board, which reads GitHub Issues, GitLab Issues or Linear.`,
+      `This project's task source (${cfg.taskSource === 'hub' ? 'Hub board' : 'GitHub Projects'}) is not listed on this board, which reads GitHub Issues, GitLab Issues, Linear or Jira.`,
     );
   }
   if (isBoardSource(cfg.source)) return cfg.source;
@@ -139,8 +140,15 @@ async function assertLinearTeam(team: string, send: Awaited<ReturnType<typeof li
  */
 export function boardFilterFor(source: BoardSource, label?: string): { state?: string; labels?: string[]; limit: number } {
   const labels = label !== undefined ? { labels: [label] } : {};
-  if (source === 'linear') return { limit: BOARD_FETCH_CAP, ...labels };
+  // Jira's list() state is a status NAME (unset = not Done), so 'all' would match nothing as for Linear.
+  if (source === 'linear' || source === 'jira') return { limit: BOARD_FETCH_CAP, ...labels };
   return { state: 'all', limit: BOARD_FETCH_CAP, ...labels };
+}
+
+/** Jira Cloud from the host's JIRA_* env; JIRA_PROJECT (optional) scopes the board as it scopes `watch`. */
+function jiraFetcher(env: NodeJS.ProcessEnv = process.env): JiraTaskFetcher {
+  const config = jiraConfigFromEnv(env);
+  return new JiraTaskFetcher(config, defaultJiraRequest(config), jiraProjectFromEnv(env));
 }
 
 /** Injectable fetcher construction (tests swap it; production resolves slugs/teams for real). */
@@ -149,6 +157,7 @@ export type BoardFetcherFactory = (source: BoardSource, cfg: BoardConfig, repoPa
 const defaultFetcherFactory: BoardFetcherFactory = async (source, cfg, repoPath) => {
   if (source === 'github') return new GitHubTaskFetcher(await githubSlug(repoPath));
   if (source === 'gitlab') return new GitLabTaskFetcher(await gitlabProject(repoPath));
+  if (source === 'jira') return jiraFetcher();
   const team = cfg.team;
   if (team === undefined) throw new TaskcellError('Set a Linear team key (e.g. DEV) in Settings to load the board.');
   // ONE credential resolution for probe + list — linearGraphql shells `linear auth token` when
@@ -191,7 +200,9 @@ export async function listBoardTasks(
   return {
     tasks: tasks.map((task) => {
       const t = toBoardTask(source, task);
-      const deps = slug === undefined ? [] : parseBodyDependencies(slug, task.description).map((r) => (r.repo === slug ? `#${r.number}` : `${r.repo}#${r.number}`));
+      // Jira's "is blocked by" links arrive on the task already (toJiraTask): `ENG-1`.
+      const deps = source === 'jira' ? (task.dependsOn ?? []).map((r) => `${r.repo}-${r.number}`)
+        : slug === undefined ? [] : parseBodyDependencies(slug, task.description).map((r) => (r.repo === slug ? `#${r.number}` : `${r.repo}#${r.number}`));
       const start = slug === undefined ? undefined : parseStartDate(task.description);
       const key = taskRefKey(t.id);
       const stage = stages.get(key);
@@ -225,13 +236,14 @@ export async function fetchTaskSpec(repoPath: string, taskId: string): Promise<{
   const resolved = resolveTaskRef(taskId);
   if (resolved === undefined) {
     throw new TaskcellError(
-      `Couldn't resolve a Task Source from task id \`${taskId}\`. Recognized prefixes: \`gh-\` (GitHub), \`gl-\` (GitLab), \`linear-\` (Linear).`,
+      `Couldn't resolve a Task Source from task id \`${taskId}\`. Recognized prefixes: \`gh-\` (GitHub), \`gl-\` (GitLab), \`linear-\` (Linear), \`jira-\` (Jira).`,
     );
   }
   const { source, reference } = resolved;
   let fetcher: TaskFetcher;
   if (source === 'github') fetcher = new GitHubTaskFetcher(await githubSlug(repoPath));
   else if (source === 'gitlab') fetcher = new GitLabTaskFetcher(await gitlabProject(repoPath));
+  else if (source === 'jira') fetcher = jiraFetcher();
   else {
     // Guard the Linear identifier before it reaches argv (spec.rs's flag-smuggling check, ported).
     if (reference.startsWith('-') || !reference.includes('-') || !/^[A-Za-z0-9-]+$/.test(reference)) {

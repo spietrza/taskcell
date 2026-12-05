@@ -1,7 +1,7 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { resolveSandboxImage, sandboxImage } from '../sandbox/docker.js';
 import { CliUsageError } from '../core/errors.js';
-import { defaultJiraRequest } from '../tasks/jira.js';
+import { defaultJiraRequest, jiraProjectFromEnv } from '../tasks/jira.js';
 import type { JiraConfig, JiraRequest } from '../tasks/jira.js';
 import { jiraSetupChecks } from '../tasks/jira-doctor.js';
 import type { JiraDoctorOptions } from '../tasks/jira-doctor.js';
@@ -83,7 +83,8 @@ export async function runSetupChecks(repoPath: string, opts: SetupOptions = {}):
       apiToken: (env['JIRA_API_TOKEN'] ?? '').trim(),
     };
     const request = opts.jiraRequest ?? defaultJiraRequest(config as JiraConfig);
-    checks.push(...(await jiraSetupChecks(config, request, { ...(env['JIRA_PROJECT'] !== undefined ? { project: env['JIRA_PROJECT'] } : {}), ...opts.jira })));
+    const project = jiraProjectFromEnv(env);
+    checks.push(...(await jiraSetupChecks(config, request, { ...(project !== undefined ? { project } : {}), ...opts.jira })));
   } else if (opts.source !== undefined) {
     const [cmd, args] = TRACKER_AUTH[opts.source];
     // Linear also accepts LINEAR_API_KEY in place of a CLI login (src/tasks/linear-cli.ts).

@@ -12,7 +12,7 @@ import { approverDoctorChecks } from '../approver/doctor.js';
 import { CliUsageError } from '../core/errors.js';
 import { appBotLogin, readEnv } from '../core/env.js';
 import { checkRunEnvironment } from '../runners/run-environment.js';
-import { defaultJiraRequest } from '../tasks/jira.js';
+import { defaultJiraRequest, jiraProjectFromEnv } from '../tasks/jira.js';
 import type { JiraRequest } from '../tasks/jira.js';
 import { jiraSetupChecks } from '../tasks/jira-doctor.js';
 import type { Command } from './args.js';
@@ -552,14 +552,13 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
         email: (env['JIRA_EMAIL'] ?? '').trim(),
         apiToken: (env['JIRA_API_TOKEN'] ?? '').trim(),
       };
-      const project = (env['JIRA_PROJECT'] ?? '').trim();
+      const project = jiraProjectFromEnv(env);
       const jira = await jiraSetupChecks(config, opts.jiraRequest ?? defaultJiraRequest(config), {
-        ...(project !== '' ? { project } : {}),
+        ...(project !== undefined ? { project } : {}),
         ...(cmd.specLabel !== undefined ? { label: cmd.specLabel } : cmd.label !== undefined ? { label: cmd.label } : {}),
         ...(cmd.triggerStateName !== undefined ? { status: cmd.triggerStateName } : {}),
         transitions: [cmd.claimedState ?? 'In Progress', cmd.reviewState ?? 'In Review', ...(cmd.needsInfoState !== undefined ? [cmd.needsInfoState] : [])],
       });
-      if (project === '') jira.push({ name: 'jira project', ok: false, detail: 'JIRA_PROJECT is not set; the trigger, status and transition checks need it' });
       for (const c of jira) checks.push(c.ok ? check(c.name, true) : check(c.name, false, c.detail));
     }
 

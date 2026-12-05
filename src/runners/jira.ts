@@ -1,3 +1,4 @@
+import { execa } from 'execa';
 import { resolveRunAuth } from './run-environment.js';
 import { runSpecGenerator } from './spec.js';
 import { NO_CHANGE_MSG, holdMessage, commentAndRevert, failureOrCapComment, runSpecCore, triageAgentRun } from './watch-shared.js';
@@ -9,7 +10,7 @@ import { knownGitlabProjectFromOrigin, gitlabReviewHost } from './gitlab.js';
 import { githubReviewHost } from './github.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
 import {
-  JiraTaskFetcher, commentJiraIssue, defaultJiraRequest, editJiraLabels, jiraConfigFromEnv, jiraLabel,
+  JiraTaskFetcher, commentJiraIssue, defaultJiraRequest, editJiraLabels, jiraConfigFromEnv, jiraLabel, jiraReviewUrls,
   linkJiraReview, transitionJiraIssue, unmetJiraDependencies,
 } from '../tasks/jira.js';
 import type { JiraRequest } from '../tasks/jira.js';
@@ -86,6 +87,10 @@ export interface WatchJiraOptions {
   reviewState: string;
   /** When set, a vague ticket is commented and moved here (triage gate), spending no implement budget. */
   needsInfoState?: string;
+  /** Transition target once the issue's PR/MR is merged (completion); default `Done`. */
+  doneState?: string;
+  /** Injected for tests; default asks `gh` (PR) or `glab` (MR) whether the review is merged. */
+  reviewMerged?: (url: string) => Promise<boolean>;
   concurrency?: number;
   intervalMs?: number;
   once?: boolean;
@@ -100,7 +105,44 @@ function triggerFilter(opts: { label?: string; ownerLabel?: string; triggerStatu
   };
 }
 
-/** Jira primitives: trigger by label and/or status; claim, review and needs-info are workflow transitions. */
+export const DEFAULT_JIRA_DONE_STATE = 'Done';
+
+/** Whether a PR (`gh`) or MR (`glab`, a `/-/merge_requests/` URL) is merged. */
+export async function defaultReviewMerged(url: string, cwd: string): Promise<boolean> {
+  if (url.includes('/-/merge_requests/')) {
+    const { stdout } = await execa('glab', ['mr', 'view', url, '--output', 'json'], { cwd });
+    return (JSON.parse(stdout) as { state?: string }).state === 'merged';
+  }
+  const { stdout } = await execa('gh', ['pr', 'view', url, '--json', 'state'], { cwd });
+  return (JSON.parse(stdout) as { state?: string }).state === 'MERGED';
+}
+
+/**
+ * Completion: move each issue in the review status whose Taskcell-linked PR/MR has merged to the done status.
+ * Only issues carrying Taskcell's own link-back comment are touched. Best-effort per issue: one failure never
+ * stops the sweep or the poll.
+ */
+export async function completeMergedJiraIssues(
+  request: JiraRequest,
+  fetcher: JiraTaskFetcher,
+  opts: { reviewState: string; doneState: string; ownerLabel?: string; reviewMerged: (url: string) => Promise<boolean> },
+): Promise<string[]> {
+  const inReview = await fetcher.list({ state: opts.reviewState, labels: opts.ownerLabel !== undefined ? [jiraLabel(opts.ownerLabel)] : [], limit: 50 });
+  const done: string[] = [];
+  for (const { id } of inReview) {
+    try {
+      const url = jiraReviewUrls(await fetcher.fetch(id)).at(-1);
+      if (url === undefined || !(await opts.reviewMerged(url))) continue;
+      await transitionJiraIssue(request, id, opts.doneState);
+      done.push(id);
+    } catch {
+      // Retried next poll.
+    }
+  }
+  return done;
+}
+
+/** Jira primitives: trigger by label and/or status; claim, review, needs-info and done (on merge) are workflow transitions. */
 export function jiraWatchPrimitives(opts: WatchJiraOptions): WatchPrimitives {
   const request = requestOf(opts.deps);
   const fetcher = new JiraTaskFetcher({ siteUrl: opts.deps.siteUrl }, request, opts.project);
@@ -110,11 +152,18 @@ export function jiraWatchPrimitives(opts: WatchJiraOptions): WatchPrimitives {
     if (opts.triggerStatus !== undefined) await transitionJiraIssue(request, id, opts.triggerStatus);
   };
   const needsInfoState = opts.needsInfoState;
+  const reviewMerged = opts.reviewMerged ?? ((url: string) => defaultReviewMerged(url, opts.deps.repoPath));
   return {
     listReady: async () => {
       const tasks = await fetcher.list(triggerFilter(opts));
       const ready: Task[] = [];
       for (const task of tasks) if ((await unmetJiraDependencies(request, task)).length === 0) ready.push(task);
+      await completeMergedJiraIssues(request, fetcher, {
+        reviewState: opts.reviewState,
+        doneState: opts.doneState ?? DEFAULT_JIRA_DONE_STATE,
+        ...(opts.ownerLabel !== undefined ? { ownerLabel: opts.ownerLabel } : {}),
+        reviewMerged,
+      }).catch(() => undefined);
       return ready.map((task) => ({ id: task.id }));
     },
     claim: async (id) => {

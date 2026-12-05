@@ -67,6 +67,46 @@ describe('jiraWatchPrimitives', () => {
   });
 });
 
+describe('jira completion (Done transition)', () => {
+  const base = { deps: { repoPath: '/r', siteUrl }, claimedState: 'In Progress', reviewState: 'In Review' } as const;
+  const linkBack = (url: string, author = 'bot'): unknown => ({ author: { accountId: author }, body: `Taskcell opened a review for this issue: ${url}` });
+
+  it('moves an In Review issue to Done once its Taskcell-linked PR merged, leaving unmerged and unlinked ones', async () => {
+    const comments: Record<string, unknown[]> = {
+      'ENG-5': [linkBack('https://github.com/o/r/pull/5')],
+      'ENG-6': [linkBack('https://github.com/o/r/pull/6')],
+      'ENG-7': [linkBack('https://github.com/o/r/pull/7', 'someone-else')],
+    };
+    const { request, calls } = recorder({
+      'POST /rest/api/3/search/jql': (body) =>
+        (body as { jql: string }).jql.includes('status = "In Review"') ? { issues: [issue('ENG-5'), issue('ENG-6'), issue('ENG-7')] } : { issues: [] },
+      'GET /rest/api/3/myself': () => ({ accountId: 'bot' }),
+      ...Object.fromEntries(Object.keys(comments).flatMap((k) => [
+        [`GET /rest/api/3/issue/${k}`, () => issue(k)],
+        [`GET /rest/api/3/issue/${k}/comment`, () => ({ comments: comments[k], total: comments[k]?.length })],
+        [`GET /rest/api/3/issue/${k}/transitions`, () => ({ transitions: [{ id: '41', name: 'Close', to: { name: 'Done' } }] })],
+      ])),
+    });
+    const reviewMerged = vi.fn(async (url: string) => url.endsWith('/pull/5') || url.endsWith('/pull/7'));
+    const p = jiraWatchPrimitives({ ...base, deps: { ...base.deps, request }, label: 'ready for agent', reviewMerged });
+    expect(await p.listReady()).toEqual([]);
+    const moved = calls.filter((c) => c.method === 'POST' && c.path.endsWith('/transitions')).map((c) => c.path);
+    expect(moved).toEqual(['/rest/api/3/issue/ENG-5/transitions']);
+    expect(reviewMerged).not.toHaveBeenCalledWith('https://github.com/o/r/pull/7');
+  });
+
+  it('a failing sweep never breaks the poll', async () => {
+    const { request } = recorder({
+      'POST /rest/api/3/search/jql': (body) => {
+        if ((body as { jql: string }).jql.includes('In Review')) throw new Error('boom');
+        return { issues: [issue('ENG-3')] };
+      },
+    });
+    const p = jiraWatchPrimitives({ ...base, deps: { ...base.deps, request }, label: 'ready for agent', reviewMerged: async () => true });
+    expect(await p.listReady()).toEqual([{ id: 'ENG-3' }]);
+  });
+});
+
 describe('jiraSpecPrimitives', () => {
   it('swaps labels and moves vague tickets to needs-info by transition', async () => {
     const { request, calls } = recorder({ 'GET /rest/api/3/issue/ENG-3/transitions': () => ({ transitions: [{ id: '31', name: 'Needs Info' }] }) });

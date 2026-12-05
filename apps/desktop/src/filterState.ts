@@ -5,7 +5,7 @@ import { issueNumber } from './runLabels';
 import { taskSourceLabel } from './platform';
 
 export type Triage = 'all' | 'running' | 'needs' | 'merged';
-export type CardSource = 'github' | 'gitlab' | 'linear' | 'taskcell';
+export type CardSource = 'github' | 'gitlab' | 'linear' | 'jira' | 'taskcell';
 export type Grouping = 'none' | 'project' | 'source' | 'triage';
 
 export interface HubFilter {
@@ -31,6 +31,7 @@ export const SOURCES: { value: CardSource; label: string }[] = [
   { value: 'github', label: taskSourceLabel('github') },
   { value: 'gitlab', label: taskSourceLabel('gitlab') },
   { value: 'linear', label: taskSourceLabel('linear') },
+  { value: 'jira', label: taskSourceLabel('jira') },
   { value: 'taskcell', label: taskSourceLabel('hub') },
 ];
 export const GROUPINGS: { value: Grouping; label: string }[] = [
@@ -114,15 +115,16 @@ export function cardSource(t: Pick<BoardTask, 'source'>): CardSource {
   return t.source ?? 'taskcell';
 }
 
-/** A run's source, from the task id prefix the runners mint (`gh-`, `gl-`, `linear-`). */
+/** A run's source, from the task id prefix the runners mint (`gh-`, `gl-`, `linear-`, `jira-`). */
 export function runSource(taskId: string): CardSource {
   if (/^gh-/i.test(taskId)) return 'github';
   if (/^gl-/i.test(taskId)) return 'gitlab';
   if (/^linear-/i.test(taskId)) return 'linear';
+  if (/^jira-/i.test(taskId)) return 'jira';
   return 'taskcell';
 }
 
-const SOURCE_OF: Record<TaskSourceId, CardSource> = { github: 'github', 'github-project': 'github', gitlab: 'gitlab', linear: 'linear', hub: 'taskcell' };
+const SOURCE_OF: Record<TaskSourceId, CardSource> = { github: 'github', 'github-project': 'github', gitlab: 'gitlab', linear: 'linear', jira: 'jira', hub: 'taskcell' };
 
 /** The card sources the projects in scope are configured for (unset = GitHub). */
 export function configuredSources(projects: { path: string; taskSource?: TaskSourceId | null }[], scope: string[]): CardSource[] {

@@ -40,7 +40,10 @@ describe('per-project platform', () => {
     const p = await aggregate(repo);
     expect([p.taskSource, p.runLocation]).toEqual(['linear', 'watch']);
 
-    await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ taskSource: 'jira', runLocation: 7 }));
+    await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ taskSource: 'jira', runLocation: 'watch' }));
+    expect((await aggregate(repo)).taskSource).toBe('jira');
+
+    await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ taskSource: 'trello', runLocation: 7 }));
     const bad = await aggregate(repo);
     expect(bad.taskSource).toBeUndefined();
     expect(bad.runLocation).toBeUndefined();
@@ -52,7 +55,7 @@ describe('per-project platform', () => {
     await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ source: 'gitlab' }));
     expect((await aggregate(repo)).taskSource).toBe('gitlab');
 
-    await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ taskSource: 'jira', source: 'linear' }));
+    await writeFile(join(repo, '.taskcell', 'app.json'), JSON.stringify({ taskSource: 'trello', source: 'linear' }));
     expect((await aggregate(repo)).taskSource).toBe('linear');
   });
 });

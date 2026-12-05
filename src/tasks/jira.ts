@@ -23,6 +23,12 @@ export function jiraConfigFromEnv(env: NodeJS.ProcessEnv = process.env): JiraCon
   return { siteUrl: get('JIRA_SITE_URL').replace(/\/+$/, ''), email: get('JIRA_EMAIL'), apiToken: get('JIRA_API_TOKEN') };
 }
 
+/** The optional JIRA_PROJECT scope, trimmed; undefined when unset or blank. */
+export function jiraProjectFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const project = (env['JIRA_PROJECT'] ?? '').trim();
+  return project !== '' ? project : undefined;
+}
+
 export function defaultJiraRequest(config: JiraConfig): JiraRequest {
   const auth = `Basic ${Buffer.from(`${config.email}:${config.apiToken}`).toString('base64')}`;
   return async (method, path, body) => {
@@ -278,9 +284,19 @@ export async function commentJiraIssue(request: JiraRequest, key: string, body: 
   await request('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: textToAdf(redactForPublish(body)) });
 }
 
+const REVIEW_LINK_PREFIX = 'Taskcell opened a review for this issue: ';
+
 /** Comment the PR/MR link back onto the source Jira issue (closes the loop). */
 export async function linkJiraReview(request: JiraRequest, key: string, reviewUrl: string): Promise<void> {
-  await commentJiraIssue(request, key, `Taskcell opened a review for this issue: ${reviewUrl}`);
+  await commentJiraIssue(request, key, `${REVIEW_LINK_PREFIX}${reviewUrl}`);
+}
+
+/** The PR/MR URLs named by Taskcell's own link-back comments (MEMBER, see JiraTaskFetcher) on `task`. */
+export function jiraReviewUrls(task: Task): string[] {
+  return task.comments
+    .filter((c) => c.authorAssociation === 'MEMBER' && c.body.startsWith(REVIEW_LINK_PREFIX))
+    .map((c) => c.body.slice(REVIEW_LINK_PREFIX.length).trim().split(/\s/)[0] ?? '')
+    .filter((url) => url.startsWith('https://'));
 }
 
 /** Jira labels cannot contain spaces: `ready for agent` is stored as `ready-for-agent`. */
