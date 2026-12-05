@@ -607,6 +607,14 @@ By default a run that hits a provider usage or rate limit is parked (see "Paused
 
 A chain holds at most 8 entries, no duplicates, and a single entry on the Engine's own provider or transport (claude → zai) is refused (add a second entry or pick another provider).
 
+## Paid fallback onto an API-key account
+
+When every subscription account (`CLAUDE_CODE_OAUTH_TOKEN`) in a credential scope is cooling after a provider limit, a run continues on an enabled **API-key** account (`ANTHROPIC_API_KEY`) if one is listed after the subscription accounts. Order is the opt-in: put an API-key account last in Settings → Credentials to make it the paid fallback; leave it out (or disabled) and the run stops on the limit as before. There is no separate switch.
+
+- **Billed per token.** An API-key account is billed at API rates on its own Anthropic account, not against the plan. There is no spend cap here; the project's per-run `budgetUsd` still applies.
+- **What you see.** The run detail shows "Moved to paid usage: <account name>, subscription accounts were cooling", the Runs list shows a "paid usage" chip, and the live view gets a warning. A run that used only subscription accounts shows none of these.
+- **Codex.** Not covered; it waits on a separate change.
+
 ## Plan usage rings
 
 The top bar shows one ring per connected subscription account (enabled, type `subscription`), right of the server switcher, with the provider's initial as the mark. The outer ring is the 5-hour window; the inner ring is the weekly window, when the provider reported one. Click the cluster (it is a button, so Tab reaches it) for a popover listing each account: label, % per window, reset time, "seen N min ago" and "cooling until HH:MM". Escape closes it. Every ring has an accessible name such as "Claude, seba: 73% of 5-hour window, resets 17:40". Below `md` (a phone) the bar shows one ring for the highest usage; it opens the same list as a bottom drawer. Settings → Credentials shows the same values in each account row.

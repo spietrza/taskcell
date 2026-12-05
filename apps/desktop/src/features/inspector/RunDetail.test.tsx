@@ -105,6 +105,15 @@ test('the overview shows the stored credential name, never a value', () => {
   expect(screen.getByText(/billed to the hub's account "Team key 2"/)).toBeInTheDocument();
 });
 
+test('marks a run that moved onto an API-key account, and shows nothing otherwise', () => {
+  const paid: StageDetail = { record: { ...stage().record, paidFallback: 'Key B' } };
+  const { unmount } = render(<RunDetail detail={{ taskId: 'task-1', timestamp: stage().record.timestamp, stages: [paid] }} project="/repo" />);
+  expect(screen.getByRole('note')).toHaveTextContent('Moved to paid usage: Key B, subscription accounts were cooling');
+  unmount();
+  render(<RunDetail detail={{ taskId: 'task-1', timestamp: 't', stages: [stage()] }} project="/repo" />);
+  expect(screen.queryByText(/paid usage/)).toBeNull();
+});
+
 test('shows the flow line when the run has a flow, and none without', () => {
   const detail: RunDetailT = { taskId: 'task-1', timestamp: 't', stages: [stage()] };
   const { unmount } = render(<RunDetail detail={detail} project="/repo" flow="plan" />);

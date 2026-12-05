@@ -533,6 +533,8 @@ export interface RunRecord {
   credentialSource?: 'instance' | 'user';
   /** The user-given name of the stored credential that funded the run; never the value. Absent when none was used. */
   credentialName?: string;
+  /** The run moved from a subscription account onto this API-key account (paid usage) because the subscription accounts were cooling; the account's name, never the value. */
+  paidFallback?: string;
   /**
    * `named`: the skills named by hand that the run loaded. `available`: the other installed skills the
    * agent could pick from (not what it used). `notes`: an ignored `Skills:` line, or a provider that
@@ -659,6 +661,8 @@ export interface RunSummary {
   /** The implementer stopped on its own before finishing (`exitReason: 'incomplete'`): the end of its last reply, which
    *  holds what it asks the person. Untrusted agent text, render as plain text. */
   asked?: string;
+  /** Set when the run moved onto an API-key account (paid usage): the account name. */
+  paidFallback?: string;
   /** Set when the run's implementer ran on a fallback entry (`pick` skip-limit | fallback): the entry it used and the entries it passed over (`entry until`). */
   ranOn?: { entry: string; pick: string; skipped?: string[] };
 }
