@@ -9,7 +9,8 @@ import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/p
 import { join } from 'node:path';
 import { BadRequestError } from '../sidecar/sidecar.js';
 import { accountWriteErrors, SUBSCRIPTION_TERMS_WARNING } from '../wire.js';
-import type { AccountType, CredentialAccountView, CredentialRotation, RunCredential } from '../wire.js';
+import { createAccountUsageStore } from './account-usage.js';
+import type { AccountType, AccountUsage, CredentialAccountView, CredentialRotation, RunCredential } from '../wire.js';
 import type { CustomProviderEntry } from '../agents/custom.js';
 import { chainEntryFundable, isLoneEntryRefused, namesOf as chainKeyNames } from './run-funding.js';
 import { accountPool, type AccountPool } from './account-pool.js';
@@ -156,13 +157,14 @@ export interface StoredAccount {
 }
 
 /** Built by an explicit field allow-list, never by spreading a stored account. */
-export const toView = (a: StoredAccount, coolingUntil?: Date): CredentialAccountView => ({
+export const toView = (a: StoredAccount, coolingUntil?: Date, usage?: AccountUsage): CredentialAccountView => ({
   id: a.id,
   provider: a.provider,
   name: a.name,
   type: a.type,
   enabled: a.enabled,
   ...(coolingUntil !== undefined ? { coolingUntil: coolingUntil.toISOString() } : {}),
+  ...(usage !== undefined ? { usage } : {}),
 });
 
 /** The encrypted payload (v2). v1 was a bare `Record<Scope, Record<env, value>>` and is upgraded in memory on load. */
@@ -573,7 +575,8 @@ export function createCredentialService(configDir: string, adminLogins: readonly
   let instanceValues: Record<string, string> = {};
   // Credential cool-downs are hub-level (a credential serves every project): same file format as the model pool's.
   const cooldownFile = join(configDir, 'credential-cooldowns.json');
-  const poolFor = (scope: Scope, source: 'instance' | 'user'): AccountPool => accountPool(store, scope, source, cooldownFile);
+  const accountUsage = createAccountUsageStore(join(configDir, 'account-usage.json'));
+  const poolFor = (scope: Scope, source: 'instance' | 'user'): AccountPool => accountPool(store, scope, source, cooldownFile, accountUsage);
   const allCooling = (enabled: number, resets: Date | undefined): BadRequestError =>
     new BadRequestError(`all ${enabled} Claude credentials are cooling down after a provider limit${resets !== undefined ? `; the first resets at ${resets.toISOString()}` : ''}`);
   const service: CredentialService = {

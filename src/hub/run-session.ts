@@ -242,6 +242,7 @@ export function createRunSession(
         provider: rotation.provider,
         hasNext: () => rotation.hasNext(),
         cool: (id, until) => rotation.cool(id, until),
+        ...(rotation.recordUsage !== undefined ? { recordUsage: (id, window, obs) => rotation.recordUsage!(id, window, obs) } : {}),
         refresh: (c) => rotation.refresh(c),
         limited: async (id, until) => {
           const next = await rotation.limited(id, until);

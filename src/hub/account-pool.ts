@@ -1,5 +1,6 @@
 import { lstat, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import type { AccountUsageStore } from './account-usage.js';
 import { readCooldownFile, recordCooldownFile } from '../core/cooldowns.js';
 import type { CredentialAccountView, CredentialRotation, RunCredential } from '../wire.js';
 import { ACCOUNT_ENV, CredentialStoreError, toView, type Scope, type ScopedCredentialStore, type StoredAccount } from './credentials.js';
@@ -24,7 +25,7 @@ const chains = new Map<string, Promise<unknown>>();
 
 const coolKey = (scope: Scope, id: string): string => `credential:${scope}:${id}`;
 
-export function accountPool(store: ScopedCredentialStore, scope: Scope, source: 'instance' | 'user', cooldownFile: string): AccountPool {
+export function accountPool(store: ScopedCredentialStore, scope: Scope, source: 'instance' | 'user', cooldownFile: string, usage?: AccountUsageStore): AccountPool {
   const readCooling = (): Promise<Map<string, Date>> => readCooldownFile(cooldownFile);
   const cool = (accountId: string, until: Date): Promise<void> => {
     const next = (chains.get(cooldownFile) ?? Promise.resolve()).then(() => recordCooldownFile(cooldownFile, coolKey(scope, accountId), until, {
@@ -57,7 +58,7 @@ export function accountPool(store: ScopedCredentialStore, scope: Scope, source: 
     cool,
     async views() {
       const cooling = await readCooling();
-      return (await store.accounts(scope)).map((a) => toView(a, cooling.get(coolKey(scope, a.id))));
+      return Promise.all((await store.accounts(scope)).map(async (a) => toView(a, cooling.get(coolKey(scope, a.id)), await usage?.usage(a.id))));
     },
     rotation(first, chainEnv) {
       const exhausted = new Set<string>();
@@ -85,6 +86,7 @@ export function accountPool(store: ScopedCredentialStore, scope: Scope, source: 
           }
         },
         cool,
+        recordUsage: (accountId, window, observation) => usage?.record(accountId, window, observation),
         async refresh(cur) {
           if (cur.accountId === undefined || !(await readCooling()).has(coolKey(scope, cur.accountId))) return cur;
           const next = (await pick(exhausted)).credential;
