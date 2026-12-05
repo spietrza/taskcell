@@ -859,7 +859,7 @@ export function beginRun(
       await writeFile(file, `${JSON.stringify(redactVerificationOutput(result, secretValues()), null, 2)}\n`);
 
       // A base-red proof is the base commit's verdict, not a verification of this run's work.
-      const metric = { evt: opts.baseRed === true ? 'base_red' : 'verify', ts: timestamp, taskId, passed: result.passed, exitCode: result.exitCode, sha256: result.sha256 };
+      const metric = { evt: opts.baseRed === true ? 'base_red' : 'verify', ts: timestamp, taskId, passed: result.passed, exitCode: result.exitCode, sha256: result.sha256, ...(result.stepMs !== undefined ? { stepMs: result.stepMs } : {}) };
       await appendMetric(repoPath, metric);
       return file;
     },

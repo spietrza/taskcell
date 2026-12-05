@@ -732,7 +732,7 @@ describe('executeIssueRun: gate scope from the host diff', () => {
       await writeFile(log, '');
       // cwd has no git repo: without the host's list the script would have to fail safe to both apps.
       const r = await execa(tsx, [script], { reject: false, cwd, env: { ...process.env, ...o?.env, GATE_LOG: log, PATH: `${bin}:${process.env.PATH}`, GIT_CEILING_DIRECTORIES: tmpdir() } });
-      seen.push((await readFile(log, 'utf8')).split('\n').filter(Boolean));
+      seen.push((await readFile(log, 'utf8')).split('\n').filter((l) => l.startsWith('verify:')));
       return { exitCode: r.exitCode === 0 ? (f.state.execExits.shift() ?? 0) : (r.exitCode ?? 1), stdout: r.stdout, stderr: r.stderr };
     });
     try {
