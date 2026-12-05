@@ -259,6 +259,14 @@ describe('exit reason breakdown', () => {
     expect(out).toMatch(/implementer\s+timeout\s+1/);
   });
 
+  it('counts an idle stop that a resume finished', () => {
+    const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', stage: 'implementer', exitReason: 'completed', firstExitReason: 'idle', attempts: 2, costUsd: 0.1, costKind: 'estimated' })));
+    expect(report.byExitReason).toEqual([
+      { stage: 'implementer', exitReason: 'idle', runs: 1 },
+      { stage: 'implementer', exitReason: 'completed', runs: 1 },
+    ]);
+  });
+
   it('has no exit-reason table when no record carries one', () => {
     const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', costUsd: 1 })));
     expect(report.byExitReason).toBeUndefined();

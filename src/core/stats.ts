@@ -285,9 +285,12 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
       addTo(byRun, run, record);
       runTier.set(run, record.reviewTier);
     }
-    if (record.exitReason !== undefined) {
-      const key = `${stage}|${record.exitReason}`;
-      const exit = exitRuns.get(key) ?? { stage, exitReason: record.exitReason, runs: 0 };
+    // A resumed stage keeps its first stop in `firstExitReason` (an idle stop that a resume finished
+    // reads `completed`), so count every distinct reason the stage ended with.
+    for (const exitReason of new Set([record.firstExitReason, record.exitReason])) {
+      if (exitReason === undefined) continue;
+      const key = `${stage}|${exitReason}`;
+      const exit = exitRuns.get(key) ?? { stage, exitReason, runs: 0 };
       exit.runs += 1;
       exitRuns.set(key, exit);
     }
