@@ -305,6 +305,7 @@ describe('reviewPrCommand', () => {
       );
 
       expect(vi.mocked(runAgent).mock.calls.map(([, input]) => input.maxTurns)).toEqual(caps);
+      expect(vi.mocked(runAgent).mock.calls.every(([, input]) => input.toolPolicy === 'read-only')).toBe(true);
     } finally {
       vi.unstubAllEnvs();
     }

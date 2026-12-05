@@ -1,5 +1,6 @@
 import { AgentError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
+import { assertToolPolicy } from './provider.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import { shellQuote, assistantText } from './shell.js';
 
@@ -63,8 +64,10 @@ const AUTO_ROUTED = /^> Auto routed to ([^\n]+)\n*/;
  * admin can disable ("Run Everything"); without either, print mode rejects every command but `ls`. The
  * Taskcell container is the boundary, as for codex's danger-full-access.
  */
-const CURSOR_SETUP =
-  `node -e 'const fs=require("fs"),p=require("path"),f=p.join(process.env.HOME,".cursor","cli-config.json");let c={version:1};try{c=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}c.permissions={allow:["Shell(*)","Read(**)","Write(**)"],deny:[]};fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(c,null,2))'`;
+function cursorSetup(input: AgentRunInput): string {
+  const allow = input.toolPolicy === 'read-only' ? '["Read(**)"]' : '["Shell(*)","Read(**)","Write(**)"]';
+  return `node -e 'const fs=require("fs"),p=require("path"),f=p.join(process.env.HOME,".cursor","cli-config.json");let c={version:1};try{c=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}c.permissions={allow:${allow},deny:[]};fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(c,null,2))'`;
+}
 
 function toUsage(raw: StreamMessage['usage']): AgentUsage | undefined {
   if (raw === undefined) return undefined;
@@ -85,12 +88,13 @@ export class CursorProvider implements AgentProvider {
   readonly name = 'cursor';
 
   async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+    assertToolPolicy(this.name, input.toolPolicy, ['full', 'read-only']);
     // The prompt goes on stdin, never argv: `sh -lc` puts the whole command in one argv string, which
     // Linux caps at 128 KiB (see codex.ts). Cursor has no system-prompt flag, so it leads the prompt.
     const prompt = input.systemPrompt !== undefined ? `${input.systemPrompt}\n\n${input.prompt}` : input.prompt;
     const execOpts = { cwd: input.workdir, ...(input.signal !== undefined ? { signal: input.signal } : {}) };
     // Best-effort like codex's login: a failed setup surfaces as rejected commands, not a crash here.
-    await input.sandbox.exec(CURSOR_SETUP, execOpts);
+    await input.sandbox.exec(cursorSetup(input), execOpts);
     const command = `agent ${buildArgs(input).map(shellQuote).join(' ')}`;
     const res = await input.sandbox.exec(command, { ...execOpts, input: prompt });
 

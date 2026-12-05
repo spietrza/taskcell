@@ -12,9 +12,6 @@ import type { InstructionOverlay } from '../context/instruction-files.js';
 import type { RunResult } from '../core/types.js';
 import type { AgentSession, AgentSessionOptions } from '../runners/agent-session.js';
 
-/** The reviewer may read the repository for context but never execute anything (no Bash/Write/Edit). */
-export const PR_REVIEW_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob'];
-
 /** Opens an agent session; injectable so the CLI commands can be tested without a sandbox. */
 export type OpenAgentSession = (opts: AgentSessionOptions) => Promise<AgentSession>;
 
@@ -63,8 +60,9 @@ export async function runReviewAgent(session: AgentSession, input: ReviewAgentIn
       maxTurns: input.isRetry ? Math.min(Math.ceil(baseTurns * 1.5), Number.MAX_SAFE_INTEGER) : baseTurns,
       copyBack: false,
       // Read-only: the change under review is untrusted and never run. With Bash the reviewer installs
-      // node_modules and runs the project instead of reviewing the diff it was given.
-      allowedTools: [...PR_REVIEW_TOOLS],
+      // node_modules and runs the project instead of reviewing the diff it was given. Each adapter
+      // enforces this or refuses to run.
+      toolPolicy: 'read-only',
       ...(input.reviewModel !== undefined ? { model: input.reviewModel } : {}),
     });
   } finally {
