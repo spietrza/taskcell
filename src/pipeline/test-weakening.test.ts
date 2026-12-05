@@ -99,6 +99,13 @@ describe('checkTestWeakening', () => {
     const d = 'diff --git a/src/a.test.ts b/src/a.ts\nsimilarity index 50%\nrename from src/a.test.ts\nrename to src/a.ts\n--- a/src/a.test.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-expect(a).toBe(1);\n+x\n' + mod('src/b.test.ts', '+expect(a).toBe(1);');
     expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/a.test.ts', kind: 'deleted' }]);
   });
+  it('justifyingLines needs the whole path: a longer path does not name a shorter one', () => {
+    expect(justifyingLines('Removal justified: src/a.test.tsx — old', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts.bak', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts.', ['src/a.test.ts'])).toEqual(['Removal justified: src/a.test.ts.']);
+    expect(justifyingLines('Removal justified: `src/a.test.ts`, obsolete', ['src/a.test.ts'])).toHaveLength(1);
+  });
+
   it('justifyingLines picks lines naming the files', () => {
     expect(justifyingLines('x\nRemoval justified: src/a.test.ts — old\nnote justified', ['src/a.test.ts'])).toEqual(['Removal justified: src/a.test.ts — old']);
   });

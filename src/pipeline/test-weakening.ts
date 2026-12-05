@@ -29,7 +29,11 @@ const countAssertions = (lines: string[]): number =>
 const namesFile = (line: string, file: string): boolean => {
   const at = line.indexOf(file);
   if (at === -1) return false;
-  return at === 0 || !/[\w./-]/.test(line[at - 1]!) || namesFile(line.slice(at + 1), file);
+  const before = at === 0 || !/[\w./-]/.test(line[at - 1]!);
+  // A trailing sentence period is fine; `src/a.test.tsx` must not name `src/a.test.ts`.
+  const next = line.slice(at + file.length);
+  const after = next === '' || !/^(?:[\w/-]|\.[\w/-])/.test(next);
+  return (before && after) || namesFile(line.slice(at + 1), file);
 };
 
 /** Lines of `text` naming one of `files` and containing "justif" (e.g. `Test removal justified: path — reason`): from the PR body or the implementer's in-run report, carried into the PR body for the reviewers to judge. */
