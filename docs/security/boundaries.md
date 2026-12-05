@@ -63,6 +63,8 @@ The flag **implies `--egress`** and additionally **removes `api.anthropic.com` f
 
 See [smoke-tests/codex-openai-proxy.md](../smoke-tests/codex-openai-proxy.md) for the current verification status, a zero-cost negative preflight check, and a controlled live runbook that walks through the Codex/OpenAI proxy preflight and a read-only `review-pr` smoke run when active OpenAI billing is available.
 
+The reviewer is read-only, enforced per provider through `AgentRunInput.toolPolicy: 'read-only'` (default `full` for implement/revise): the Claude-CLI family (claude, zai, openrouter, meridian, custom providers) runs `--tools Read,Grep,Glob`; Codex runs `--sandbox read-only`; Cursor's permissions allow only `Read(**)` (no `Shell`, no `Write`). An adapter that cannot express the policy (`none` on Codex or Cursor; Pi) throws `AgentError` before `sandbox.exec` instead of running wide open.
+
 The `review-pr` and `review-mr` commands read code from the change's real base branch and repository instruction files and skills from the repository's default branch. Default-branch guidance applies even when a release branch carries different review rules; an unavailable default branch fails the review.
 
 ## Several credentials per run

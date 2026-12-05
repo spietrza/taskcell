@@ -20,7 +20,7 @@ import { exportWorkspace, isCiConfigPath } from '../sandbox/copy-back.js';
 import { overlaySandboxInstructions, snapshotSandboxInstructions, snapshotSkillBodies, type SkillBody } from './sandbox-instructions.js';
 import type { RunOptions, RunResult, ExitReason, ReasoningEffort } from './types.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
-import type { AgentProvider, AgentUsage } from '../agents/provider.js';
+import type { AgentProvider, AgentUsage, ToolPolicy } from '../agents/provider.js';
 import type { TaskcellLogger } from './logger.js';
 
 const WORKDIR = '/workspace';
@@ -107,6 +107,7 @@ export interface StageInput {
   systemPrompt?: string;
   mcpConfig?: string;
   allowedTools?: string[];
+  toolPolicy?: ToolPolicy;
   model?: string;
   signal?: AbortSignal;
   /**
@@ -433,6 +434,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
       ...(input.mcpConfig !== undefined ? { mcpConfig: input.mcpConfig } : {}),
       ...(input.allowedTools !== undefined ? { allowedTools: input.allowedTools } : {}),
+      ...(input.toolPolicy !== undefined ? { toolPolicy: input.toolPolicy } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
     });
 
@@ -594,6 +596,7 @@ export async function run(opts: RunOptions, deps: RunDeps = {}): Promise<RunResu
       ...(opts.systemPrompt !== undefined ? { systemPrompt: opts.systemPrompt } : {}),
       ...(opts.mcpConfig !== undefined ? { mcpConfig: opts.mcpConfig } : {}),
       ...(opts.allowedTools !== undefined ? { allowedTools: opts.allowedTools } : {}),
+      ...(opts.toolPolicy !== undefined ? { toolPolicy: opts.toolPolicy } : {}),
       ...(opts.model !== undefined ? { model: opts.model } : {}),
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     });

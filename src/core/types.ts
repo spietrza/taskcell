@@ -1,5 +1,5 @@
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
-import type { AgentProvider, AgentUsage } from '../agents/provider.js';
+import type { AgentProvider, AgentUsage, ToolPolicy } from '../agents/provider.js';
 import type { TaskcellLogger } from './logger.js';
 
 export type { ReasoningEffort } from '../wire.js';
@@ -25,6 +25,7 @@ export interface RunOptions {
   systemPrompt?: string;
   mcpConfig?: string;
   allowedTools?: string[];
+  toolPolicy?: ToolPolicy;
   model?: string;
   sandbox: IsolatedSandboxProvider;
   agent: AgentProvider;

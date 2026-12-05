@@ -91,7 +91,7 @@ describe('reviewMrCommand', () => {
     );
 
     expect(vi.mocked(runAgent).mock.calls.map(([, input]) => input.maxTurns)).toEqual([30, 45]);
-    expect(vi.mocked(runAgent).mock.calls.map(([, input]) => input.allowedTools)).toEqual([['Read', 'Grep', 'Glob'], ['Read', 'Grep', 'Glob']]);
+    expect(vi.mocked(runAgent).mock.calls.map(([, input]) => input.toolPolicy)).toEqual(['read-only', 'read-only']);
     expect(startSandboxContext).toHaveBeenCalledTimes(1);
     expect(destroy).toHaveBeenCalledTimes(1);
     // Each attempt opens its own session on the one shared sandbox context, and closes it.
