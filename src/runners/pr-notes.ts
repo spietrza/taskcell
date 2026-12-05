@@ -1,5 +1,5 @@
 import { CLOSING_KEYWORDS } from '../pipeline/conformance-gate.js';
-import { injectedSecretValues, redactInjectedSecrets, scanForSecrets } from '../core/secret-scan.js';
+import { ALLOWLIST_MARKER, injectedSecretValues, redactInjectedSecrets, scanForSecrets } from '../core/secret-scan.js';
 import { extractTag } from '../structured/extract.js';
 
 const NOTES_START = '<!-- vanguard:pr-notes:start -->';
@@ -12,7 +12,9 @@ const CLOSING_REF_RE = new RegExp(`\\b(?:${CLOSING_KEYWORDS})\\s+[^\\s,;#]*#\\d+
 
 /** Whether agent-written `text` bound for the PR body trips the outgoing secret scan or holds an injected credential. */
 export function tripsSecretScan(text: string): boolean {
-  const asDiff = ['+++ b/pr-notes.md', ...text.split('\n').map((l) => `+${l}`)].join('\n');
+  // Agent-written text gets no allowlist escape: a marker comment must not exempt a line from the scan.
+  const unmarked = text.replace(new RegExp(ALLOWLIST_MARKER.source, 'gi'), '');
+  const asDiff = ['+++ b/pr-notes.md', ...unmarked.split('\n').map((l) => `+${l}`)].join('\n');
   return scanForSecrets(asDiff).length > 0 || redactInjectedSecrets(text, injectedSecretValues()) !== text;
 }
 

@@ -33,6 +33,9 @@ describe('prNotesSection', () => {
   it('tripsSecretScan flags a token and passes plain text', () => {
     expect(tripsSecretScan(`justified: src/a.test.ts ghp_${'a'.repeat(36)}`)).toBe(true);
     expect(tripsSecretScan('justified: src/a.test.ts — obsolete')).toBe(false);
+    for (const marker of ['gitleaks:allow', 'pragma: allowlist secret', 'vanguard-allow-secret']) {
+      expect(tripsSecretScan(`justified: src/a.test.ts ghp_${'a'.repeat(36)} ${marker}`)).toBe(true);
+    }
   });
 
   it('withPrNotes replaces in place (or appends) and touches nothing else', () => {
