@@ -316,6 +316,8 @@ GitHub blocks `pull_request_target` unless an Actions policy allows it. On a pub
 
 ## Cost and limits
 
+**Idle watchdog.** A Claude-CLI session that emits no stream line (assistant text, tool results, progress) for `TASKCELL_IDLE_TIMEOUT_MIN` minutes (default `8`, `0` disables) is killed and the stage ends with `exitReason: idle` (log: `idle for <n> min, no stream output`): incomplete and resumable on the same session, like `timeout`, so a stalled stream no longer waits for the 30-minute stage timeout. The CLI is silent during a single tool call, so keep the value above your longest tool call (e.g. a test run). The stage timeout is unchanged; `idle` shows up in the run summary and as its own row in `taskcell stats`' **BY EXIT REASON** table (runs per stage × exit reason; `--json`: `byExitReason`).
+
 Two cost dimensions: **GitHub Actions minutes** (only when you run via Actions) and **model usage**.
 
 **GitHub Actions minutes.** A run builds Taskcell + the sandbox image, then runs the pipeline — about **15-20 minutes per run** on `ubuntu-latest`.

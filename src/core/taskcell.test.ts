@@ -189,6 +189,16 @@ describe('vanguard.run', () => {
     expect(under.exitReason).toBe('incomplete');
   });
 
+  it('an idle stop is incomplete (resumable) even if the text carried the termination signal', async () => {
+    const wm = new WorktreeManager(repo);
+    const { sandbox } = makeSandbox();
+    const agent = fakeAgent([{ text: 'x' }], { finalText: '<promise>COMPLETE</promise>', turns: 4, sessionId: 'sess-1', stopReason: 'idle_timeout' });
+    const res = await run({ taskId: 't-idle', localRepoPath: repo, promptTemplate: 'x', sandbox, agent }, { worktrees: wm });
+    expect(res.completed).toBe(false);
+    expect(res.exitReason).toBe('idle');
+    expect(res.sessionId).toBe('sess-1');
+  });
+
   it('removes a clean worktree and reports not-completed', async () => {
     const wm = new WorktreeManager(repo);
     const { sandbox, wasDestroyed } = makeSandbox();
