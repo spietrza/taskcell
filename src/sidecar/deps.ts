@@ -29,7 +29,7 @@ import { assertSkillsInstalled } from '../context/named-skills.js';
 import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
 import { readAppConfig, runAppSettings, type RunAppSettings } from '../hub/app-config.js';
 import { BadRequestError } from './sidecar.js';
-import { ACCOUNT_ENV, CREDENTIAL_NAMES } from '../hub/credentials.js';
+import { ACCOUNT_ENVS, CREDENTIAL_NAMES, isAccountProvider } from '../hub/credentials.js';
 import { recheckFunding } from '../hub/run-funding.js';
 import { ModelPoolError } from '../core/model-pool.js';
 import { codexAuthSecretValues, forgetInjectedSecretValue, registerInjectedSecretValue } from '../core/secret-scan.js';
@@ -66,8 +66,14 @@ export function credentialEnv(credential: RunCredential | undefined, choice: Pro
       }
     }
   }
-  // A stored account is the run's one Anthropic credential: a host one must not outrank it (authFromEnv prefers the OAuth token).
-  if (credential.accountId !== undefined) for (const name of Object.values(ACCOUNT_ENV)) delete env[name];
+  // A stored account is the run's one credential of its provider: a host one must not outrank it (authFromEnv prefers the OAuth token).
+  // A Codex account never strips the host's Anthropic keys (the review stage or fallback chain may need them).
+  if (credential.accountId !== undefined) {
+    const provider = credential.accountProvider;
+    for (const name of Object.values(provider !== undefined && isAccountProvider(provider) ? ACCOUNT_ENVS[provider] : ACCOUNT_ENVS.claude)) delete env[name];
+  }
+  // A Codex account riding along as a chain/review key replaces the host's one too.
+  if (credential.chainCodexAccountId !== undefined) delete env.CODEX_AUTH_JSON;
   return Object.assign(env, credential.env);
 }
 
@@ -430,6 +436,14 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
             ? {
                 credentialRotation: { provider: rotation.provider, hasNext: () => rotation.hasNext() },
                 onCredentialCooled: (until: Date) => rotation.cool(credential.accountId!, until),
+              }
+            : {}),
+          // A refreshed Codex auth.json goes back to the stored account that funded this attempt (never another);
+          // a Claude-account run with no stored Codex account still hands a refreshed host token back to the host.
+          ...(rotation !== undefined && (credential?.accountProvider === 'codex' || credential?.chainCodexAccountId !== undefined)
+            ? {
+                onCredentialRotated: (original: string, json: string) =>
+                  rotation.saveRotated((credential.accountProvider === 'codex' ? credential.accountId : credential.chainCodexAccountId)!, original, json),
               }
             : {}),
           sandboxContext: ctx,

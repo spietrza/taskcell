@@ -1,6 +1,6 @@
 # Auth and local secrets
 
-This page covers the Claude credential. Every other provider brings its own key (`CODEX_API_KEY`, `CODEX_AUTH_JSON`, `CURSOR_API_KEY`, `ZAI_API_KEY`, `OPENROUTER_API_KEY`); see [Providers](cli.md#providers).
+This page covers the Claude credential. Every other provider brings its own key (`CODEX_API_KEY`, `CODEX_AUTH_JSON`, `CURSOR_API_KEY`, `ZAI_API_KEY`, `OPENROUTER_API_KEY`); see [Providers](cli.md#providers). The hub can hold several Claude and Codex (ChatGPT plan) accounts and rotate runs across them on limits: [Hub](hub.md#several-anthropic-and-codex-accounts-rotated-on-limits).
 
 ## Claude: subscription or API key
 

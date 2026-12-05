@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { createRunSession, MAX_CONCURRENT_RUNS } from './run-session.js';
 import type { SidecarDeps, CreateRunParams, CreateRunResult } from '../sidecar/sidecar.js';
 import type { RunEvent } from '../pipeline/events.js';
+import type { CredentialRotation, RunCredential } from '../wire.js';
 
 function fakeDeps(createRun: SidecarDeps['createRun']): SidecarDeps {
   const unimplemented = (): never => {
@@ -435,6 +436,8 @@ describe('credential rotation through the run session', () => {
       hasNext: async () => true,
       limited: async () => undefined,
       cool: async () => {},
+      release: () => {},
+      saveRotated: async () => false,
       refresh: vi.fn(async () => second),
     };
     const seen: unknown[][] = [];
@@ -451,10 +454,32 @@ describe('credential rotation through the run session', () => {
     expect(JSON.stringify(published)).not.toContain('sk-B');
   });
 
+  test('rotation.release() runs exactly once after success, a run error and an assertStart refusal, and the tracked wrapper forwards release/saveRotated', async () => {
+    const cred = { source: 'instance' as const, env: { CODEX_AUTH_JSON: '{}' }, accountId: 'a', accountName: 'A', accountProvider: 'codex' };
+    const mk = (): { release: ReturnType<typeof vi.fn>; saveRotated: ReturnType<typeof vi.fn>; rotation: CredentialRotation } => {
+      const release = vi.fn();
+      const saveRotated = vi.fn(async () => true);
+      return { release, saveRotated, rotation: { provider: 'codex', hasNext: async () => false, limited: async () => undefined, cool: async () => {}, release, saveRotated, refresh: async (c: RunCredential) => c } };
+    };
+    const ok = mk();
+    await createRunSession(fakeDeps(async (_p, _e, _c, rot) => {
+      await rot!.saveRotated('a', 'old', 'new');
+      return {};
+    }), () => {}).createRun({ issueRef: '1', repoPath: '/repo' } as CreateRunParams, undefined, cred, ok.rotation);
+    expect(ok.saveRotated).toHaveBeenCalledWith('a', 'old', 'new');
+    expect(ok.release).toHaveBeenCalledTimes(1);
+    const failed = mk();
+    await expect(createRunSession(fakeDeps(async () => { throw new Error('boom'); }), () => {}).createRun({ issueRef: '1', repoPath: '/repo' } as CreateRunParams, undefined, cred, failed.rotation)).rejects.toThrow('boom');
+    expect(failed.release).toHaveBeenCalledTimes(1);
+    const refused = mk();
+    await expect(createRunSession(fakeDeps(async () => ({})), () => {}, async () => { throw new Error('refused'); }).createRun({ issueRef: '1', repoPath: '/repo' } as CreateRunParams, undefined, cred, refused.rotation)).rejects.toThrow('refused');
+    expect(refused.release).toHaveBeenCalledTimes(1);
+  });
+
   test('after a rotation, run-accepted (published and the backlog seed) names the account actually used', async () => {
     const first = { source: 'instance' as const, env: { ANTHROPIC_API_KEY: 'sk-A' }, accountId: 'a', accountName: 'Key A' };
     const second = { source: 'instance' as const, env: { ANTHROPIC_API_KEY: 'sk-B' }, accountId: 'b', accountName: 'Key B' };
-    const rotation = { provider: 'claude', hasNext: async () => true, limited: vi.fn(async () => second), cool: async () => {}, refresh: async (c: typeof first) => c };
+    const rotation = { provider: 'claude', hasNext: async () => true, limited: vi.fn(async () => second), cool: async () => {}, release: () => {}, saveRotated: async () => false, refresh: async (c: typeof first) => c };
     const published: { name: string; payload: unknown }[] = [];
     const deps = fakeDeps(async (_p, _e, _credential, rot) => {
       await rot!.limited('a', new Date(Date.now() + 3600_000));

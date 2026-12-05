@@ -564,15 +564,69 @@ describe('createRun registers a stored CODEX_AUTH_JSON\'s inner tokens for the s
   });
 });
 
+describe('createRun with stored Codex accounts', () => {
+  const codexA = { source: 'instance' as const, env: { CODEX_AUTH_JSON: '{"a":1}' }, accountId: 'a', accountName: 'Plan A', accountProvider: 'codex' };
+  const codexB = { source: 'instance' as const, env: { CODEX_AUTH_JSON: '{"b":1}' }, accountId: 'b', accountName: 'Plan B', accountProvider: 'codex' };
+  const mkRotation = (next: typeof codexB | undefined) => ({
+    provider: 'codex',
+    hasNext: async () => next !== undefined,
+    limited: vi.fn(async () => next),
+    cool: async () => {},
+    refresh: async (c: typeof codexA) => c,
+    release: () => {},
+    saveRotated: vi.fn(async () => true),
+  });
+
+  it('credentialEnv keeps the host Anthropic keys and overrides the host CODEX_AUTH_JSON; a claude account still strips the Claude ones', () => {
+    setEnv({ ANTHROPIC_API_KEY: 'host-anthropic-123456', CLAUDE_CODE_OAUTH_TOKEN: 'host-oauth-123456', CODEX_AUTH_JSON: 'host-codex' });
+    const env = credentialEnv(codexA, { provider: 'codex' });
+    expect(env.ANTHROPIC_API_KEY).toBe('host-anthropic-123456');
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('host-oauth-123456');
+    expect(env.CODEX_AUTH_JSON).toBe('{"a":1}');
+    const claude = credentialEnv({ source: 'instance', env: { ANTHROPIC_API_KEY: 'sk-ant-x-123456' }, accountId: 'c' }, { provider: 'claude' });
+    expect(claude.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(claude.CODEX_AUTH_JSON).toBe('host-codex');
+  });
+
+  it('a limit continues on the next Codex account with a warning; none left rethrows the limit (park); onCredentialRotated is bound to the attempt\'s account', async () => {
+    const repoPath = await plainRepo();
+    const limit = new ProviderLimitError('limit');
+    const until = new Date(Date.now() + 3600_000);
+    startSandboxContext.mockImplementation(async (opts: { llmProxy?: boolean }) => ({ proxyMode: false, destroy: async () => {}, ...opts }) as never);
+    const rotation = mkRotation(codexB);
+    runGithubIssue.mockImplementationOnce(async () => {
+      throw new CredentialLimited(limit, until);
+    });
+    runGithubIssue.mockImplementationOnce(async (_ref: unknown, opts: { onCredentialRotated?: (o: string, j: string) => Promise<boolean> }) => {
+      await opts.onCredentialRotated?.('old', '{"new":1}');
+      return { prUrl: 'https://example/pr/3' };
+    });
+    const events: RunEvent[] = [];
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'codex' }, (e) => events.push(e), codexA, rotation as never);
+    expect(rotation.limited).toHaveBeenCalledWith('a', until);
+    expect(rotation.saveRotated).toHaveBeenCalledWith('b', 'old', '{"new":1}'); // B funded the second attempt, never A
+    const warning = events.find((e) => e.type === 'warning' && e.message.includes('Plan A')) as { message: string } | undefined;
+    expect(warning?.message).toContain('Plan A');
+    expect(warning?.message).toContain('Plan B');
+    const none = mkRotation(undefined);
+    runGithubIssue.mockImplementationOnce(async () => {
+      throw new CredentialLimited(limit, until);
+    });
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'codex' }, () => {}, codexA, none as never)).rejects.toBe(limit);
+  });
+});
+
 describe('createRun credential rotation', () => {
   const credA = { source: 'instance' as const, env: { ANTHROPIC_API_KEY: 'sk-ant-AAAA-secret' }, accountId: 'a', accountName: 'Key A' };
   const credB = { source: 'instance' as const, env: { ANTHROPIC_API_KEY: 'sk-ant-BBBB-secret' }, accountId: 'b', accountName: 'Key B' };
-  const mkRotation = (next: typeof credB | undefined): { provider: string; hasNext: () => Promise<boolean>; limited: ReturnType<typeof vi.fn>; cool: () => Promise<void>; refresh: (c: typeof credA) => Promise<typeof credA> } => ({
+  const mkRotation = (next: typeof credB | undefined): { provider: string; hasNext: () => Promise<boolean>; limited: ReturnType<typeof vi.fn>; cool: () => Promise<void>; refresh: (c: typeof credA) => Promise<typeof credA>; release: () => void; saveRotated: () => Promise<boolean> } => ({
     provider: 'claude',
     hasNext: async () => next !== undefined,
     limited: vi.fn(async () => next),
     cool: async () => {},
     refresh: async (c) => c,
+    release: () => {},
+    saveRotated: async () => false,
   });
   const destroy = vi.fn(async () => {});
 

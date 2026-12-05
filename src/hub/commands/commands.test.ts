@@ -5,6 +5,7 @@ import { readCommandModules } from '../command-codegen.js';
 import { COMMAND_NAMES, HUB_AUDITED, HUB_COMMANDS, HUB_POLICY } from './index.js';
 import { dispatchRpc, makeCtx, tmpRepo } from '../test-kit.js';
 import { UnknownCommandError } from '../command-kit.js';
+import { parseAccountInput } from './credentials.js';
 import { ForbiddenError, createCredentialService } from '../credentials.js';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -75,6 +76,37 @@ describe('hub command modules', () => {
   test('dispatch is a lookup: an inherited property name is an unknown command', async () => {
     const { ctx } = await makeCtx(await tmpRepo());
     await expect(dispatchRpc(ctx, 'constructor', {})).rejects.toBeInstanceOf(UnknownCommandError);
+  });
+
+  describe('Codex account RPCs', () => {
+    const owner = { user: { id: 'u1', email: 'u@x.test', name: 'Owner' }, owner: true };
+    const setup = async () => {
+      const { ctx } = await makeCtx(await tmpRepo());
+      ctx.userCredentials = createCredentialService(await mkdtemp(join(tmpdir(), 'acct-cx-')));
+      ctx.user = owner.user;
+      return ctx;
+    };
+    const idToken = `e30.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } })).toString('base64url')}.sig`;
+    const authJson = (n: string): string => JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'a', refresh_token: n, account_id: 'x', id_token: idToken } });
+
+    test('parseAccountInput accepts codex, rejects an unknown provider and a codex api-key', () => {
+      expect(parseAccountInput({ provider: 'codex', name: 'A', type: 'subscription', value: 'v' }).provider).toBe('codex');
+      expect(() => parseAccountInput({ provider: 'nope', name: 'A', type: 'subscription', value: 'v' })).toThrow(/provider/);
+      expect(() => parseAccountInput({ provider: 'codex', name: 'A', type: 'api-key', value: 'v' })).toThrow(/subscription/);
+    });
+
+    test('save and provider-scoped reorder', async () => {
+      const ctx = await setup();
+      const save = async (name: string, extra = {}): Promise<string> =>
+        ((await dispatchRpc(ctx, 'save_instance_account', { provider: 'codex', name, type: 'subscription', value: authJson(name), ...extra }, owner)) as { id: string }).id;
+      const a = await save('A');
+      const b = await save('B', { acknowledgeTerms: true });
+      await dispatchRpc(ctx, 'reorder_instance_accounts', { ids: [b, a], provider: 'codex' }, owner);
+      const status = (await dispatchRpc(ctx, 'instance_credentials_status', undefined, owner)) as { accounts: { id: string; provider: string }[] };
+      expect(status.accounts.map((x) => x.id)).toEqual([b, a]);
+      await expect(dispatchRpc(ctx, 'reorder_instance_accounts', { ids: [a], provider: 'codex' }, owner)).rejects.toThrow();
+      await expect(dispatchRpc(ctx, 'reorder_instance_accounts', { ids: [a, b], provider: 'bogus' }, owner)).rejects.toThrow(/provider/);
+    });
   });
 
   describe('Claude account RPCs', () => {

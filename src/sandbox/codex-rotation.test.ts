@@ -163,3 +163,38 @@ describe('reportRotation', () => {
     expect(warn.mock.calls.flat().join('\n')).toContain('now stale');
   });
 });
+
+describe('reportRotation with persist (a stored hub account)', () => {
+  const held = JSON.stringify({ auth_mode: 'chatgpt', tokens: { id_token: 'real-id', access_token: 'old-access', refresh_token: 'old-refresh', account_id: 'x' }, last_refresh: 'old' });
+
+  it('hands the original refresh token and the merged json to persist, and writes no host file', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { file, env } = await setup(host); // a host file holding the same token must stay untouched
+    const persist = vi.fn(async () => true);
+    await reportRotation(rotated, 'old-refresh', { ...env, CODEX_AUTH_JSON: held }, { storedCredential: true, persist });
+    expect(persist).toHaveBeenCalledTimes(1);
+    const [orig, json] = persist.mock.calls[0] as unknown as [string, string];
+    expect(orig).toBe('old-refresh');
+    expect(JSON.parse(json)).toEqual({ auth_mode: 'chatgpt', tokens: { id_token: 'real-id', access_token: 'new-access', refresh_token: 'new-refresh', account_id: 'x' }, last_refresh: '2026-01-01T00:00:00Z' });
+    expect(await readFile(file, 'utf8')).toBe(host);
+    expect(warn.mock.calls.flat().join('\n')).toContain('saved to the hub credential');
+  });
+
+  it('names the stored copy as stale when persist saves nothing or throws', async () => {
+    for (const persist of [async () => false, async () => { throw new Error('x'); }]) {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await reportRotation(rotated, 'old-refresh', { CODEX_AUTH_JSON: held }, { storedCredential: true, persist });
+      expect(warn.mock.calls.flat().join('\n')).toContain('holds the old token');
+      warn.mockRestore();
+    }
+  });
+
+  it('does not call persist without a rotation or for a malformed sidecar json', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const persist = vi.fn(async () => true);
+    await reportRotation(rotated, 'new-refresh', { CODEX_AUTH_JSON: held }, { persist });
+    await reportRotation('not json', 'old-refresh', { CODEX_AUTH_JSON: held }, { persist });
+    await reportRotation(JSON.stringify({ tokens: { access_token: 'a\x1b', refresh_token: 'new-refresh' } }), 'old-refresh', { CODEX_AUTH_JSON: held }, { persist });
+    expect(persist).not.toHaveBeenCalled();
+  });
+});
