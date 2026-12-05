@@ -12,6 +12,9 @@ import { approverDoctorChecks } from '../approver/doctor.js';
 import { CliUsageError } from '../core/errors.js';
 import { appBotLogin, readEnv } from '../core/env.js';
 import { checkRunEnvironment } from '../runners/run-environment.js';
+import { defaultJiraRequest } from '../tasks/jira.js';
+import type { JiraRequest } from '../tasks/jira.js';
+import { jiraSetupChecks } from '../tasks/jira-doctor.js';
 import type { Command } from './args.js';
 
 type WatchCommand = Extract<Command, { kind: 'watch' }>;
@@ -31,6 +34,8 @@ export interface PreflightOptions {
   env?: NodeJS.ProcessEnv;
   nodeVersion?: string;
   run?: PreflightRunner;
+  /** Jira REST sender, injectable for tests; default: basic auth from the JIRA_* env. */
+  jiraRequest?: JiraRequest;
 }
 
 export interface PreflightCheck {
@@ -541,8 +546,25 @@ export async function runPreflight(cmd: PreflightCommand, opts: PreflightOptions
       checks.push(cmd.skillsDir !== undefined || hasEnv(env, 'SKILLS_DIR') ? check('linear skills', true) : check('linear skills', false, 'missing'));
     }
 
-    // The checks below guard publishing a Linear run's PR/MR; a spec-only watch never publishes.
-    if (cmd.kind !== 'doctor-prs' && cmd.source === 'linear' && cmd.specOnly !== true) {
+    if (cmd.kind !== 'doctor-prs' && cmd.source === 'jira') {
+      const config = {
+        siteUrl: (env['JIRA_SITE_URL'] ?? '').trim().replace(/\/+$/, ''),
+        email: (env['JIRA_EMAIL'] ?? '').trim(),
+        apiToken: (env['JIRA_API_TOKEN'] ?? '').trim(),
+      };
+      const project = (env['JIRA_PROJECT'] ?? '').trim();
+      const jira = await jiraSetupChecks(config, opts.jiraRequest ?? defaultJiraRequest(config), {
+        ...(project !== '' ? { project } : {}),
+        ...(cmd.specLabel !== undefined ? { label: cmd.specLabel } : cmd.label !== undefined ? { label: cmd.label } : {}),
+        ...(cmd.triggerStateName !== undefined ? { status: cmd.triggerStateName } : {}),
+        transitions: [cmd.claimedState ?? 'In Progress', cmd.reviewState ?? 'In Review', ...(cmd.needsInfoState !== undefined ? [cmd.needsInfoState] : [])],
+      });
+      if (project === '') jira.push({ name: 'jira project', ok: false, detail: 'JIRA_PROJECT is not set; the trigger, status and transition checks need it' });
+      for (const c of jira) checks.push(c.ok ? check(c.name, true) : check(c.name, false, c.detail));
+    }
+
+    // The checks below guard publishing a Linear or Jira run's PR/MR; a spec-only watch never publishes.
+    if (cmd.kind !== 'doctor-prs' && (cmd.source === 'linear' || cmd.source === 'jira') && cmd.specOnly !== true) {
       // Same rule as runLinearIssue: glab for gitlab.com or GITLAB_HOST, gh for any other host.
       const gitlabOrigin = remote.ok && isKnownGitlabRemote(remote.stdout, env);
       // A self-hosted GitLab that GITLAB_HOST does not name takes the gh path and would fail at publish, after

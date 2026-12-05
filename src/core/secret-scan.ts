@@ -242,7 +242,7 @@ function isPlausibleInjectedSecret(value: string): boolean {
  * Env var names Taskcell reads to build the credentials it injects into the sandbox, or uses to push on
  * an agent's behalf: agents/auth.ts (SUBSCRIPTION_ENV/API_ENV), the built-in providers' hostEnv in
  * agents/registry.ts, the tokens glab accepts (cli/preflight.ts GLAB_TOKEN_VARS), tasks/linear-cli.ts /
- * LINEAR_API_KEY, and TASKCELL_PUSH_TOKEN / TASKCELL_APP_PRIVATE_KEY via core/push-token.ts. Named here
+ * LINEAR_API_KEY, tasks/jira.ts JIRA_API_TOKEN, and TASKCELL_PUSH_TOKEN / TASKCELL_APP_PRIVATE_KEY via core/push-token.ts. Named here
  * directly rather than reading the sandbox secrets map, which is assembled per-run deep in the runner
  * call graph and unavailable where the outgoing diff is scanned. A custom provider's `keyEnv` is
  * repo-configured, so no static list can hold it: callers pass those names to injectedSecretValues.
@@ -258,6 +258,7 @@ export const INJECTED_SECRET_ENV_VARS = [
   'MERIDIAN_API_KEY',
   'CODEX_AUTH_JSON',
   'LINEAR_API_KEY',
+  'JIRA_API_TOKEN',
   'GH_TOKEN',
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',

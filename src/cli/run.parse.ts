@@ -8,15 +8,16 @@ import type { Command } from './args.js';
 /** Parse `run`'s flags into its command; the generic checks (parseCli) have already run. */
 export function parseRunCommand(ctx: ParseCtx): Command {
   const { values, repoPath, skills, fallbackProvider, proxyMode, runOptions } = ctx;
-  const sources: Array<['linear' | 'github' | 'project' | 'gitlab', string]> = [];
+  const sources: Array<['linear' | 'github' | 'project' | 'gitlab' | 'jira', string]> = [];
   if (typeof values.linear === 'string') sources.push(['linear', values.linear]);
   if (typeof values.github === 'string') sources.push(['github', values.github]);
   if (typeof values.project === 'string') sources.push(['project', values.project]);
   if (typeof values.gitlab === 'string') sources.push(['gitlab', values.gitlab]);
+  if (typeof values.jira === 'string') sources.push(['jira', values.jira]);
   // Exactly one source is required.
   const picked = sources[0];
   if (sources.length !== 1 || picked === undefined) {
-    return fail('run requires exactly one of --linear <id>, --github <ref>, --gitlab <ref>, or --project <number>.');
+    return fail('run requires exactly one of --linear <id>, --github <ref>, --gitlab <ref>, --jira <key>, or --project <number>.');
   }
   if (values.parent === true && picked[0] !== 'linear') {
     return fail('--parent is only supported with --linear.');

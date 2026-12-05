@@ -12,7 +12,7 @@ export const parseDoctorCommand = (ctx: ParseCtx): Command => {
   if (ctx.values.setup !== true) return parseWatchFlags(ctx, 'doctor');
   // --setup checks the machine, not a task source: no label or repo is needed. 'project' (Hub board) checks no tracker CLI.
   const s = ctx.values.source;
-  const source = s === 'github' || s === 'gitlab' || s === 'linear' ? s : 'project';
+  const source = s === 'github' || s === 'gitlab' || s === 'linear' || s === 'jira' ? s : 'project';
   const hubUrl = typeof ctx.values['hub-url'] === 'string' ? ctx.values['hub-url'] : undefined;
   const hubIp = typeof ctx.values['hub-ip'] === 'string' ? ctx.values['hub-ip'] : undefined;
   return { kind: 'doctor', setup: true, source, repoPath: ctx.repoPath, ...(hubUrl !== undefined ? { hubUrl } : {}), ...(hubIp !== undefined ? { hubIp } : {}) };
@@ -27,7 +27,9 @@ function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Comman
         ? 'project'
         : values.source === 'gitlab'
           ? 'gitlab'
-          : 'linear';
+          : values.source === 'jira'
+            ? 'jira'
+            : 'linear';
   // project number is required when source === 'project'
   const projectNumber = typeof values.project === 'string' ? Number(values.project) : undefined;
   if (source === 'project' && (projectNumber === undefined || !Number.isFinite(projectNumber))) {
@@ -64,7 +66,7 @@ function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Comman
   if (isLoopV1 && source === 'linear' && hasGithubLoopFlags) {
     return fail('GitHub loop-v1 flags (--spec-label etc.) are not compatible with --source linear.');
   }
-  if (isLoopV1 && (source === 'github' || source === 'gitlab')) {
+  if (isLoopV1 && (source === 'github' || source === 'gitlab' || source === 'jira')) {
     specLabel ??= DEFAULT_GITHUB_SPEC_LABEL;
     agentLabel ??= DEFAULT_GITHUB_AGENT_LABEL;
     needsInfoLabel ??= DEFAULT_GITHUB_NEEDS_INFO_LABEL;
@@ -77,7 +79,7 @@ function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Comman
 
   if (isLoopV1) {
     // Loop v1 validation per source.
-    if (source === 'github' || source === 'gitlab') {
+    if (source === 'github' || source === 'gitlab' || source === 'jira') {
       if (specLabel === undefined || agentLabel === undefined || needsInfoLabel === undefined) {
         return fail('github/gitlab loop-v1 requires --spec-label, --agent-label, and --needs-info-label.');
       }
@@ -118,8 +120,10 @@ function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Comman
       return fail(`${commandKind} --spec-only requires loop-v1, which any loop-v1 flag turns on (for example --loop-v1, --spec-state or --spec-label); single-pass watch has no spec pass.`);
     }
     // Existing single-pass validation: label is required for linear/github/gitlab; optional for project.
-    if (source !== 'project' && label === undefined) {
-      return fail(`${commandKind} --source ${source} requires --label <name>${commandKind === 'doctor' && source === 'linear' ? ' (or pick a source: --source github --github-repo <owner/repo>)' : ''}.`);
+    // Jira may trigger by status alone (--trigger-state-name).
+    const jiraByStatus = source === 'jira' && typeof values['trigger-state-name'] === 'string';
+    if (source !== 'project' && label === undefined && !jiraByStatus) {
+      return fail(`${commandKind} --source ${source} requires --label <name>${source === 'jira' ? ' or --trigger-state-name <status>' : ''}${commandKind === 'doctor' && source === 'linear' ? ' (or pick a source: --source github --github-repo <owner/repo>)' : ''}.`);
     }
   }
 

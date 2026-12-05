@@ -104,7 +104,7 @@ function command<N extends string>(name: N, summary: string, shared: readonly (k
 }
 
 const WATCH_OWN: Own = {
-  source: str('<linear|github|project|gitlab>', 'Task source (default: linear; github when --github-repo is given)'),
+  source: str('<linear|github|project|gitlab|jira>', 'Task source (default: linear; github when --github-repo is given)'),
   project: str('<number>', '(--source project) GitHub Projects v2 project number'),
   team: str('<KEY>', '(linear) limit to a team'),
   'max-tasks': str('<n>', 'Cap the ready tasks claimed per poll, for each phase (default: unlimited)'),
@@ -137,9 +137,10 @@ const SKILLS_OWN: Own = {
 const AUDIT_STREAMS = 'hub, run-events, metrics, decisions, lessons';
 
 export const COMMANDS = [
-  command('run', 'Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --project).', [...RUN_OPTS, 'repo', 'github-repo', 'label', 'github', 'gitlab-project', 'concurrency', 'egress', 'llm-proxy'], {
+  command('run', 'Run an agent on a task and open a draft PR for review (exactly one of --linear, --github, --gitlab, --jira, --project).', [...RUN_OPTS, 'repo', 'github-repo', 'label', 'github', 'gitlab-project', 'concurrency', 'egress', 'llm-proxy'], {
     linear: str('<id>', 'Linear issue id'),
     gitlab: str('<ref>', 'GitLab issue ref'),
+    jira: str('<KEY-123>', 'Jira Cloud issue key (JIRA_SITE_URL, JIRA_EMAIL, JIRA_API_TOKEN)'),
     project: str('<number>', 'GitHub Projects v2 board number: run every ready item'),
     parent: bool('(--linear) Run the sub-issues of a parent issue'),
     'gc-before': bool('Reap stale sandboxes before starting'),

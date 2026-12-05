@@ -1,6 +1,7 @@
 import { runLinearIssue, runLinearParent } from '../runners/linear.js';
 import { runGithubIssue, runGithubProject, githubDepsFromEnv } from '../runners/github.js';
 import { runGitlabIssue, gitlabDepsFromEnv } from '../runners/gitlab.js';
+import { runJiraIssue, jiraDepsFromEnv } from '../runners/jira.js';
 import type { RunIssueResult } from '../runners/source-adapter.js';
 import { reapContainers, dockerContainerLister, dockerContainerRemover, pruneWorktrees } from '../core/gc.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
@@ -40,6 +41,8 @@ export async function runCommand(cmd: RunCommand): Promise<void> {
       await runLinear(cmdWithCustoms, auth, ctx);
     } else if (cmd.source === 'project') {
       await runProject(cmdWithCustoms, ctx, { ...(auth !== undefined ? { auth } : {}) });
+    } else if (cmd.source === 'jira') {
+      await runJira(cmdWithCustoms, ctx, { ...(auth !== undefined ? { auth } : {}) });
     } else if (cmd.source === 'gitlab') {
       await runGitlab(cmdWithCustoms, ctx, { ...(auth !== undefined ? { auth } : {}) });
     } else {
@@ -104,6 +107,20 @@ export async function runGithub(
   Object.assign(deps, pickRunOptions(cmd));
   const result = await runGithubIssue(cmd.id, deps);
   report(result);
+}
+
+export async function runJira(
+  cmd: RunCommand,
+  sandboxContext: SandboxWiring,
+  resolved?: { auth?: AgentAuth },
+): Promise<void> {
+  if (cmd.parent) throw new Error('--parent is not supported with --jira.');
+  const deps = jiraDepsFromEnv(cmd.repoPath, cmd, process.env, resolved);
+  deps.sandboxContext = sandboxContext;
+  if (cmd.reuse === true) deps.reuse = true;
+  if (cmd.forkN !== undefined) deps.forkN = cmd.forkN;
+  Object.assign(deps, pickRunOptions(cmd));
+  report(await runJiraIssue(cmd.id, deps));
 }
 
 export async function runGitlab(

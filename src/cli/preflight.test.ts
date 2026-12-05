@@ -981,3 +981,23 @@ describe('runPreflight approver checks', () => {
     expect(watch.checks.some((c) => c.name.startsWith('approver'))).toBe(false);
   });
 });
+
+describe('jira doctor', () => {
+  const jiraDoctor = (): DoctorCommand => ({ kind: 'doctor', source: 'jira', repoPath: '/repo', label: 'ready for agent', triggerStateName: 'Ready', claimedState: 'In Progress', reviewState: 'In Review' });
+  const env = { GH_TOKEN: 'gh', CLAUDE_CODE_OAUTH_TOKEN: 'tok', JIRA_SITE_URL: 'https://acme.atlassian.net', JIRA_EMAIL: 'a@b.c', JIRA_API_TOKEN: 'secret-token', JIRA_PROJECT: 'ENG' };
+  const jiraRequest = (statuses: string[]) => async (_m: string, path: string): Promise<unknown> =>
+    path.endsWith('/statuses') ? [{ statuses: statuses.map((name) => ({ name })) }] : {};
+
+  it('checks site, credentials, project, trigger status and transitions from the CLI flags', async () => {
+    const report = await runPreflight(jiraDoctor(), { env, nodeVersion: '24.11.1', run: makeRunner(), jiraRequest: jiraRequest(['Ready', 'In Progress', 'In Review']) as never });
+    const names = report.checks.map((c) => c.name);
+    expect(names).toEqual(expect.arrayContaining(['jira site url', 'jira credentials', 'jira project access', 'jira trigger status', 'jira trigger label', 'jira transitions']));
+    expect(report.checks.filter((c) => c.name.startsWith('jira')).every((c) => c.ok)).toBe(true);
+  });
+
+  it('fails when a transition target is not in the workflow', async () => {
+    const report = await runPreflight(jiraDoctor(), { env, nodeVersion: '24.11.1', run: makeRunner(), jiraRequest: jiraRequest(['Ready', 'In Progress']) as never });
+    expect(report.checks.find((c) => c.name === 'jira transitions')).toMatchObject({ ok: false });
+    expect(report.ok).toBe(false);
+  });
+});
