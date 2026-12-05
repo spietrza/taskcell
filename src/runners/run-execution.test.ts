@@ -413,7 +413,8 @@ describe('executeIssueRun: repair loop', () => {
     const f = fakes(true);
     await dirtyTree(f);
     f.state.execExits = [1, 0];
-    const { agent, calls } = scriptedAgent();
+    // The repair changes the tree: an identical diff would reuse the red verify result.
+    const { agent, calls } = scriptedAgent((i) => { if (i.resumeSessionId !== undefined && !isReview(i)) f.state.diff += '+'; return {}; });
     const result = await run(f, verifyDeps, [], { stages: STAGES, agent });
     expect(result.prUrl).toBe(PR_URL);
     expect(calls).toHaveLength(3);
@@ -736,7 +737,7 @@ describe('executeIssueRun: gate scope from the host diff', () => {
     });
     try {
       for (const file of files) await touch(file);
-      const { agent } = scriptedAgent((input) => { if (input.resumeSessionId !== undefined) opts.onRepair?.(); return {}; });
+      const { agent } = scriptedAgent((input) => { if (input.resumeSessionId !== undefined && !isReview(input)) { opts.onRepair?.(); f.state.diff += '+'; } return {}; });
       await run(f, { verifyCmd: CMD }, [], { stages: STAGES, agent });
     } finally {
       for (const file of new Set(files.map((x) => x.split('/')[0]!))) await rm(join(worktree, file), { recursive: true, force: true });
@@ -825,8 +826,8 @@ describe('executeIssueRun: test-weakening gate', () => {
     const { agent, calls } = scriptedAgent();
     await run(f, { maxRepairIterations: 5, ...verifyDeps }, [], { stages: STAGES, agent });
     expect(calls.filter((c) => !isReview(c))).toHaveLength(2);
-    // One gate before the resume, one after: the unchanged diff ends the loop without a third.
-    expect(verifyRuns(f)).toBe(2);
+    // Both gates fail the cheap test-weakening check and skip verify; only the delivery-time verify runs.
+    expect(verifyRuns(f)).toBe(1);
     expect(f.targets[0]).toMatchObject({ draft: true });
     expect(bodyOf(f)).toContain('Tests weakened');
   });
