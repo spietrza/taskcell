@@ -696,7 +696,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
                 .filter((part): part is string => part !== undefined).join('\n\n'),
             };
           },
-          agent: agents.agent,
+          agents,
           outcomes: outs,
           pipeline,
           maxIterations: MAX_VERIFY_REPAIRS,
