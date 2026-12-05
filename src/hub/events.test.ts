@@ -116,6 +116,41 @@ describe('EventBus', () => {
   });
 });
 
+describe('EventBus revalidate', () => {
+  test('a client whose authorize now answers undefined is ended (sign-out, revoke)', async () => {
+    const bus = new EventBus();
+    const res = new FakeRes();
+    let allowed = true;
+    const authorize = async (): Promise<(() => boolean) | undefined> => (allowed ? () => true : undefined);
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse, () => true, authorize);
+    allowed = false;
+    await bus.revalidate();
+    expect(res.destroyed).toBe(true);
+    expect(bus.clientCount).toBe(0);
+  });
+
+  test('a narrowed filter applies to later events (member removed from a team)', async () => {
+    const bus = new EventBus();
+    const res = new FakeRes();
+    let filter = (): boolean => true;
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse, () => true, async () => filter);
+    filter = () => false;
+    await bus.revalidate();
+    bus.publish('api:event', { n: 1 });
+    expect(res.chunks.join('')).not.toContain('"n":1');
+    expect(bus.clientCount).toBe(1);
+  });
+
+  test('a client without authorize (token holder) is untouched', async () => {
+    const bus = new EventBus();
+    const res = new FakeRes();
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse);
+    await bus.revalidate();
+    bus.publish('api:event', { n: 1 });
+    expect(res.chunks.join('')).toContain('"n":1');
+  });
+});
+
 describe('EventBus restart', () => {
   test('an id newer than any issued (restarted hub) emits stream-reset', () => {
     const bus = new EventBus();

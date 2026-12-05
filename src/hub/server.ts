@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { contentSecurityPolicy, serveStatic } from './static.js';
-import { EventBus } from './events.js';
+import { EventBus, type Visible } from './events.js';
 import { writeJson, jsonError } from './json-response.js';
 import { createCallerResolver, repoVisibility, type CallerResolver } from './callers.js';
 import type { Caller } from './teams.js';
@@ -267,6 +267,11 @@ async function handleRequest(
   // The token (CLI, scripts) maps to the owner; otherwise the Better Auth session (server mode only).
   // A mobile member session (device flow) rides the same header: it is a session, never the owner.
   const resolveUser = (): Promise<HubUser | undefined> => callers.userOf(req, offeredToken, tokenValid);
+  // The one place a request becomes a caller (RPC and `/events` alike): re-resolved on every use.
+  const resolveCaller = async (): Promise<{ user: HubUser; caller: Caller } | undefined> => {
+    const user = await resolveUser();
+    return user === undefined ? undefined : { user, caller: callers.ofRequest(user, tokenValid) };
+  };
   // A wrong token is audited (throttled) and is "token dead"; a server-mode request that offered none
   // is a sign-in prompt, not a refusal.
   const unauthorized = async (): Promise<void> => {
@@ -283,12 +288,14 @@ async function handleRequest(
     // every load; "no session" (Better Auth's `null`) answers that without an error in the browser console.
     if (identity.handler === undefined) return pathname === '/api/auth/get-session' && req.method === 'GET' ? writeJson(res, 200, null) : notFound(res);
     await identity.handler(req, res);
+    if (/\/(sign-out|revoke-session|revoke-sessions|revoke-other-sessions)$/.test(pathname)) await eventBus.revalidate();
     return;
   }
 
   if (pathname.startsWith('/api/device/') || pathname === '/device') {
     if (identity.handler === undefined || identity.baseURL === undefined) return notFound(res);
     await handleDevice(ctx, auth, identity, req, res, pathname, identity.baseURL, offeredToken);
+    if (pathname === '/api/device/revoke') await eventBus.revalidate();
     return;
   }
 
@@ -345,32 +352,42 @@ async function handleRequest(
     const originOk = origin !== undefined && origin.replace(/^[a-z]+:\/\//i, '') === singleHeader(req.headers.host);
     const sameOrigin = origin === undefined ? site === 'same-origin' : originOk && (site === undefined || site === 'same-origin');
     const cookieOk = sameOrigin && eventsCookieOk(singleHeader(req.headers.cookie), auth);
-    const user = cookieOk ? undefined : await resolveUser();
-    if (!cookieOk && user === undefined) return unauthorized();
-    // A signed-in team member is streamed only events of a repository of their teams; token holders
-    // (and the events cookie they buy) see everything.
-    let visible: ((data: unknown) => boolean) | undefined;
-    if (user !== undefined && !tokenValid) {
-      const repos = await repoVisibility(ctx.configDir, callers.ofRequest(user, false));
-      visible = (data) => {
-        // A clone's progress names no repository yet: it goes to whoever started it.
-        if ((data as { cloneBy?: unknown } | null)?.cloneBy === user.id) return true;
-        const p = eventRepoPath(data, runRepos);
-        return p !== undefined && repos.has(p);
+    // A signed-in team member is streamed only events of a repository of their teams, re-asked on
+    // `eventBus.revalidate()` (sign-out, revoke, removal) and a TTL; token holders (and the events
+    // cookie they buy) see everything.
+    if (cookieOk || tokenValid) {
+      if (!cookieOk && (await resolveUser()) === undefined) return unauthorized();
+      eventBus.subscribe(req, res);
+    } else {
+      const authorize = async (): Promise<Visible | undefined> => {
+        const who = await resolveCaller();
+        if (who === undefined) return undefined;
+        const repos = await repoVisibility(ctx.configDir, who.caller);
+        return (data) => {
+          // A clone's progress names no repository yet: it goes to whoever started it.
+          if ((data as { cloneBy?: unknown } | null)?.cloneBy === who.user.id) return true;
+          const p = eventRepoPath(data, runRepos);
+          return p !== undefined && repos.has(p);
+        };
       };
+      const visible = await authorize();
+      if (visible === undefined) return unauthorized();
+      eventBus.subscribe(req, res, visible, authorize);
     }
-    eventBus.subscribe(req, res, visible);
     res.flushHeaders();
     return;
   }
 
   if (pathname.startsWith('/rpc/')) {
     if (req.method !== 'POST') return methodNotAllowed(res, 'POST');
-    const user = await resolveUser();
-    if (user === undefined) return unauthorized();
+    const who = await resolveCaller();
+    if (who === undefined) return unauthorized();
+    const { user, caller } = who;
     // The caller's identity rides on a per-request context: credential RPCs act on THIS user only. The
     // token holder is the owner (admin of every team); a session user is limited to their teams.
-    await handleRpcRequest({ ...ctx, user, actor: actorOf(user) }, req, res, pathname.slice('/rpc/'.length), callers.ofRequest(user, tokenValid));
+    await handleRpcRequest({ ...ctx, user, actor: actorOf(user) }, req, res, pathname.slice('/rpc/'.length), caller);
+    // Removing a member, repository or team narrows what open streams may see.
+    if (/^(remove|delete)_team/.test(pathname.slice('/rpc/'.length))) await eventBus.revalidate();
     return;
   }
 
