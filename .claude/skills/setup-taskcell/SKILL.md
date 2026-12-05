@@ -33,7 +33,7 @@ Then say back in two lines what you will set up, and start.
 
 ## 2. Requirements (Paths A and B: on the machine that runs Taskcell)
 
-Once Taskcell is installed (Path A), run `taskcell doctor --setup` (add `--source github|gitlab|linear` to check the tracker CLI is signed in; the Hub board needs none). It prints one `ok`/`FAIL` line per check (node, pnpm, git, Docker, sandbox image, tracker CLI) and exits non-zero on a failure. Only interpret the failures: install what is missing, after asking. A self-managed GitLab also needs `GITLAB_HOST=<its host>`; Linear can use `LINEAR_API_KEY` instead of `linear auth login`. Before Taskcell is installed, you need node 24+, pnpm, git and Docker running.
+Once Taskcell is installed (Path A), run `taskcell doctor --setup` (add `--source github|gitlab|linear|jira` to check the tracker CLI or, for Jira Cloud, `JIRA_SITE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` (see docs/onboarding-jira.md); the Hub board needs none). It prints one `ok`/`FAIL` line per check (node, pnpm, git, Docker, sandbox image, tracker CLI) and exits non-zero on a failure. Only interpret the failures: install what is missing, after asking. A self-managed GitLab also needs `GITLAB_HOST=<its host>`; Linear can use `LINEAR_API_KEY` instead of `linear auth login`. Before Taskcell is installed, you need node 24+, pnpm, git and Docker running.
 
 ## Path A: this computer
 
@@ -53,7 +53,7 @@ The person sets the model credential in their shell (see Rules). Then, with the 
 cd /path/to/their/clone && taskcell doctor --source github --github-repo owner/repo
 ```
 
-For GitLab issues use `--source gitlab`, for Linear `--source linear`; `taskcell doctor --help` lists the flags each one takes.
+For GitLab issues use `--source gitlab`, for Linear `--source linear`, for Jira Cloud `--source jira` (`run --jira KEY-123`); `taskcell doctor --help` lists the flags each one takes.
 
 **Check:** every line passes. Fix each failure, then run it again. `taskcell doctor --fix` installs the agent CLI version the repo pins into the image.
 
