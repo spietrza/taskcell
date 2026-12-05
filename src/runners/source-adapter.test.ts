@@ -1394,9 +1394,12 @@ describe('runSourcedIssue', () => {
       .mockResolvedValueOnce({ passed: false } as never)
       .mockResolvedValueOnce({ passed: false } as never)
       .mockResolvedValueOnce({ passed: true } as never);
+    // Each repair changes the tree: an identical diff would reuse the red verify result.
+    let repairs = 0;
+    wmDiff.mockImplementation(async () => '+'.repeat(repairs));
     runAgent
-      .mockResolvedValueOnce({ sessionId: 'sess-1', completed: true, exitReason: 'completed', turns: 2, model: 'claude-sonnet-5' } as never)
-      .mockResolvedValueOnce({ sessionId: 'sess-1', completed: true, exitReason: 'completed', turns: 2, model: 'claude-fable-5' } as never);
+      .mockImplementationOnce(async () => { repairs++; return { sessionId: 'sess-1', completed: true, exitReason: 'completed', turns: 2, model: 'claude-sonnet-5' } as never; })
+      .mockImplementationOnce(async () => { repairs++; return { sessionId: 'sess-1', completed: true, exitReason: 'completed', turns: 2, model: 'claude-fable-5' } as never; });
 
     const adapter = fakeAdapter([], STAGES);
     const result = await runSourcedIssue('group/project#1', { repoPath: '/repo', escalateModel: 'claude-fable-5' }, adapter);
