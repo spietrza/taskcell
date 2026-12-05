@@ -51,6 +51,7 @@ const OPT = {
   'max-repair-iterations': str('<n>', 'Override the conformance/verify repair loop-back cap (default: 2)'),
   skills: str('<dir>', 'Skills directory, merged with the repo\'s .github/vanguard-skills/'),
   'pnpm-store': bool('Mount a persistent pnpm store, one per repo (see docs/cli.md)'),
+  'allow-flow-refs': bool('Let a repo flow\'s `ref` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)'),
   'feedback-authors': str('<a,b>', 'Logins trusted beyond OWNER/MEMBER/COLLABORATOR'),
   'dependency-repos': str('<o/r,o/r>', 'Other repos a `Depends on` reference may be read from (default: only the watched repo)'),
   egress: bool('Run the sandbox with allow-listed network egress'),
@@ -87,7 +88,7 @@ const OPT = {
 const RUN_OPTS = [
   'provider', 'review-provider', 'fallback-provider', 'fallback-model', 'usage-cap', 'provider-model', 'review-model',
   'escalate-model', 'no-simplify', 'verify', 'visual-proof', 'conformance', 'conformance-model', 'commit-author', 'plan',
-  'flow', 'base', 'max-turns', 'max-repair-iterations', 'skills', 'pnpm-store', 'feedback-authors',
+  'flow', 'base', 'max-turns', 'max-repair-iterations', 'skills', 'pnpm-store', 'allow-flow-refs', 'feedback-authors',
 ] as const satisfies readonly (keyof typeof OPT)[];
 
 type Overrides = Record<string, Partial<OptionDecl> & { help: string }>;
@@ -216,6 +217,7 @@ export const COMMANDS = [
     'bench-models': str('<p/m,...>', 'With --reviewer-bench: reviewers to compare, e.g. codex/gpt-6-sol,claude/claude-opus-5-5'),
     'bench-sample': str('<n>', 'With --reviewer-bench: PRs to sample (default 25; the full set is 200)'),
     'bench-dataset': str('<file|url>', 'With --reviewer-bench: dataset file or URL (default: the pinned data/v2 file)'),
+    agentic: bool('Run the agentic cases through the Docker sandbox on fixture repos, scored by what the agent did'),
     suggest: bool('Draft eval-corpus candidates from retrospective memory instead of running the corpus'),
     markdown: bool('With --suggest: force markdown output'),
     baseline: str('<file|main>', 'Gate against a saved baseline: a local file, or "main" for the latest on the metrics branch'),

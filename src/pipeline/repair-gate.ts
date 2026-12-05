@@ -42,6 +42,8 @@ export interface GateResult {
   pass: boolean;
   /** What to tell the implementer when red; ignored when `pass`. */
   feedback: string;
+  /** Red and not worth another repair (e.g. a resume changed nothing): the loop ends here. */
+  stop?: boolean;
 }
 
 export interface RepairGateOptions<G extends GateResult> {
@@ -98,7 +100,7 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
   let iterations = 0;
   for (;;) {
     const last = await opts.gate();
-    if (last.pass || iterations >= opts.maxIterations || resumeSessionId === undefined) {
+    if (last.pass || last.stop === true || iterations >= opts.maxIterations || resumeSessionId === undefined) {
       return { passed: last.pass, iterations, last };
     }
     const remaining = remainingUsd();

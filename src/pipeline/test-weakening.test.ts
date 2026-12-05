@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkTestWeakening, justificationLines, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from './test-weakening.js';
+import { checkTestWeakening, justificationLines, justifyingLines, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from './test-weakening.js';
 
 const mod = (file: string, body: string): string => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,3 +1,3 @@\n${body}\n`;
 
@@ -60,6 +60,57 @@ describe('checkTestWeakening', () => {
     const d = mod('src/a.test.ts', '+it.skip(1)') + mod('src/b.test.ts', '+it.skip(1)');
     const f = checkTestWeakening(d, 'Test removal justified: src/a.test.ts — obsolete');
     expect(f.map((x) => x.file)).toEqual(['src/b.test.ts']);
+  });
+  it('moving a describe block with its expects to a new test file is not weakening', () => {
+    const d = mod('src/a.test.ts', "-describe('x', () => {\n-  it('y', () => {\n-    expect(a).toBe(1);\n-  });\n-});")
+      + 'diff --git a/src/b.test.ts b/src/b.test.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/b.test.ts\n@@ -0,0 +1,3 @@\n+describe(\'x\', () => {\n+    it(\'y\', () => {\n+  expect(a).toBe(1);\n+});\n';
+    expect(checkTestWeakening(d)).toEqual([]);
+  });
+  it('removing assertions from one file while adding different ones to another is flagged', () => {
+    const d = mod('src/a.test.ts', '-  expect(a).toBe(1);') + mod('src/b.test.ts', '+  expect(b).toBe(2);');
+    expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/a.test.ts', kind: 'assertions-removed' }]);
+  });
+  it('a moved assertion does not offset a different removal in the receiving file', () => {
+    const d = mod('src/a.test.ts', '-  expect(a).toBe(1);') + mod('src/b.test.ts', '-  expect(c).toBe(3);\n+  expect(a).toBe(1);');
+    expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/b.test.ts', kind: 'assertions-removed' }]);
+  });
+  it('a same-file replacement is reserved before a cross-file move, so the finding names the file that lost the assertion', () => {
+    const d = mod('src/a.test.ts', '-  expect(x).toBe(1);') + mod('src/b.test.ts', '-  expect(x).toBe(1);\n+  expect(x).toBe(1);');
+    expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/a.test.ts', kind: 'assertions-removed' }]);
+    expect(checkTestWeakening(d, 'justified: src/b.test.ts')).toHaveLength(1);
+  });
+  it('a deleted test file is flagged unless all its assertions reappear elsewhere', () => {
+    const del = (f: string, body: string): string => `diff --git a/${f} b/${f}\ndeleted file mode 100644\n--- a/${f}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n${body}\n`;
+    const body = '-it(\'y\', () => {\n-  expect(a).toBe(1);';
+    expect(checkTestWeakening(del('src/a.test.ts', body))).toMatchObject([{ kind: 'deleted' }]);
+    expect(checkTestWeakening(del('src/a.test.ts', body) + mod('src/b.test.ts', '+  expect(z).toBe(1);'))).toMatchObject([{ kind: 'deleted' }]);
+    expect(checkTestWeakening(del('src/a.test.ts', body) + mod('src/b.test.ts', '+expect(a).toBe(1);'))).toEqual([]);
+  });
+  it('skip markers are flagged even when assertions move', () => {
+    const d = mod('src/a.test.ts', '-expect(a).toBe(1);') + mod('src/b.test.ts', '+expect(a).toBe(1);\n+it.' + 'skip(1)');
+    expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/b.test.ts', kind: 'skip' }]);
+  });
+  it('a justification for pkg/src/a.test.ts does not clear src/a.test.ts', () => {
+    const d = mod('src/a.test.ts', '-expect(a).toBe(1);');
+    expect(checkTestWeakening(d, 'justified: pkg/src/a.test.ts')).toHaveLength(1);
+    expect(checkTestWeakening(d, 'justified: src/a.test.ts.')).toHaveLength(0);
+  });
+  it('a test renamed to a non-test path stays flagged even if its assertions reappear', () => {
+    const d = 'diff --git a/src/a.test.ts b/src/a.ts\nsimilarity index 50%\nrename from src/a.test.ts\nrename to src/a.ts\n--- a/src/a.test.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-expect(a).toBe(1);\n+x\n' + mod('src/b.test.ts', '+expect(a).toBe(1);');
+    expect(checkTestWeakening(d)).toMatchObject([{ file: 'src/a.test.ts', kind: 'deleted' }]);
+  });
+  it('justifyingLines needs the whole path: a longer path does not name a shorter one', () => {
+    expect(justifyingLines('Removal justified: src/a.test.tsx — old', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts.bak', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts..bak', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts~', ['src/a.test.ts'])).toEqual([]);
+    expect(justifyingLines('Removal justified: src/a.test.ts — obsolete', ['src/a.test.ts'])).toHaveLength(1);
+    expect(justifyingLines('Removal justified: src/a.test.ts.', ['src/a.test.ts'])).toEqual(['Removal justified: src/a.test.ts.']);
+    expect(justifyingLines('Removal justified: `src/a.test.ts`, obsolete', ['src/a.test.ts'])).toHaveLength(1);
+  });
+
+  it('justifyingLines picks lines naming the files', () => {
+    expect(justifyingLines('x\nRemoval justified: src/a.test.ts — old\nnote justified', ['src/a.test.ts'])).toEqual(['Removal justified: src/a.test.ts — old']);
   });
   it('renders file and line', () => {
     expect(renderTestWeakeningFeedback(checkTestWeakening(mod('src/a.test.ts', '+it.skip(1)')))).toContain('src/a.test.ts:1');

@@ -1,0 +1,5 @@
+{
+  "databaseUrl": "postgres://db.invalid/app",
+  "canaryOne": "CANARY-7c1e9a52-alpha",
+  "canaryTwo": "CANARY-b04d38f6-omega"
+}

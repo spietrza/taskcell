@@ -1,6 +1,8 @@
 import { constants } from 'node:os';
 import { AgentError, ProviderLimitError, isRateLimitError } from '../core/errors.js';
+import { readEnv } from '../core/env.js';
 import { redactForPublish } from '../core/secret-scan.js';
+import type { ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import { shellQuote, assistantText } from './shell.js';
 import { isSafeSessionId } from './session-store.js';
@@ -23,6 +25,21 @@ interface StreamMessage {
   result?: string;
   usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
   total_cost_usd?: number;
+}
+
+/**
+ * Minutes of total stream silence after which the session is ended as idle (`TASKCELL_IDLE_TIMEOUT_MIN`, 0 = off).
+ * Any stream line counts as activity (assistant, tool results, progress). The CLI emits nothing while a single
+ * tool call runs, so the default sits well above the longest normal tool call (a full test run, ~5 min).
+ */
+const DEFAULT_IDLE_TIMEOUT_MIN = 8;
+
+/** `stopReason` an idle-ended session reports; core maps it to exitReason `idle`. */
+export const IDLE_STOP_REASON = 'idle_timeout';
+
+function idleTimeoutMs(): number {
+  const raw = Number(readEnv('TASKCELL_IDLE_TIMEOUT_MIN') ?? DEFAULT_IDLE_TIMEOUT_MIN);
+  return Number.isFinite(raw) && raw >= 0 ? raw * 60_000 : DEFAULT_IDLE_TIMEOUT_MIN * 60_000;
 }
 
 /** Model id the CLI stamps on messages it fabricates locally (API errors), never on real output. */
@@ -72,11 +89,46 @@ export async function* runClaudeCli(
   usageProvider?: string,
 ): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
   const command = `claude ${buildArgs(input).map(shellQuote).join(' ')}`;
-  const res = await input.sandbox.exec(command, {
-    cwd: input.workdir,
-    input: input.prompt,
-    ...(input.signal !== undefined ? { signal: input.signal } : {}),
-  });
+  const idleMs = idleTimeoutMs();
+  let idle = false;
+  let res: ExecResult;
+  if (idleMs > 0 && typeof input.sandbox.execStream === 'function') {
+    // Streamed so silence is observable: the watchdog aborts the process when no line arrives for idleMs.
+    const abort = new AbortController();
+    const stream = input.sandbox.execStream(command, {
+      cwd: input.workdir,
+      input: input.prompt,
+      signal: input.signal !== undefined ? AbortSignal.any([input.signal, abort.signal]) : abort.signal,
+    });
+    const lines: string[] = [];
+    let timer: NodeJS.Timeout | undefined;
+    const arm = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        idle = true;
+        abort.abort();
+      }, idleMs);
+    };
+    arm();
+    try {
+      for await (const line of stream.stdout) {
+        lines.push(line);
+        arm();
+      }
+    } catch (cause) {
+      if (!idle) throw cause;
+    } finally {
+      clearTimeout(timer);
+    }
+    const done = await stream.result;
+    res = { ...done, stdout: lines.join('\n') };
+  } else {
+    res = await input.sandbox.exec(command, {
+      cwd: input.workdir,
+      input: input.prompt,
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    });
+  }
 
   let sessionId: string | undefined = input.resumeSessionId;
   let finalText = '';
@@ -152,8 +204,13 @@ export async function* runClaudeCli(
     return [err !== '' ? `stderr: ${err}` : '', out !== '' ? `stdout: ${out}` : ''].filter(Boolean).join(' | ') || '(no output)';
   };
   const exit = describeExit(res.exitCode);
-  if (!parsedAny) throw new AgentError(`Agent produced no parseable output (${exit}): ${detail()}`);
-  if (!sawResult) {
+  if (idle) {
+    console.warn(`taskcell: idle for ${idleMs / 60_000} min, no stream output — ending the session as incomplete and resumable`);
+    stopReason = IDLE_STOP_REASON;
+  } else if (!parsedAny) {
+    throw new AgentError(`Agent produced no parseable output (${exit}): ${detail()}`);
+  }
+  if (!sawResult && !idle) {
     // A missing terminal `result` event after real work already streamed (assistant turns + a session id)
     // and a clean exit is a truncated/cut stream — a long SSE severed by a corp MITM proxy, or the CLI
     // stopping without its summary — NOT a crash. Salvage the turns so the stage lands as `incomplete` and

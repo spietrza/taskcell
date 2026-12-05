@@ -34,6 +34,7 @@ import { recheckFunding } from '../hub/run-funding.js';
 import { ModelPoolError } from '../core/model-pool.js';
 import { codexAuthSecretValues, forgetInjectedSecretValue, registerInjectedSecretValue } from '../core/secret-scan.js';
 import { AgentError } from '../core/errors.js';
+import { withAccountUsage } from '../hub/account-usage.js';
 import type { ProviderChoice } from '../agents/registry.js';
 import type { SandboxContext } from '../sandbox/sandbox-context.js';
 import type { AgentAuth } from '../agents/auth.js';
@@ -293,7 +294,9 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
             registerInjectedSecretValue(v);
           }
           try {
-            return await createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv, paid);
+            const attempt = (): Promise<CreateRunResult> => createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv, paid);
+            // Plan-window use the CLI reports during the attempt is stored against the account the attempt runs on.
+            return await withAccountUsage(rotation, current?.accountId, attempt);
           } catch (error) {
             if (!(error instanceof CredentialLimited) || rotation === undefined || current?.accountId === undefined) throw error;
             const next = await rotation.limited(current.accountId, error.until);
@@ -430,6 +433,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           // resolves it via FLOWS[flow].build() (Subsystem 2). Any registered FLOWS entry works with
           // no per-flow wiring here; validation happened in sidecar.ts::validateCreateRun.
           ...(params.flow !== undefined ? { flow: params.flow } : {}),
+          ...(params.allowFlowRefs === true ? { allowFlowRefs: true } : {}),
           ...(credential !== undefined ? { credentialSource: credential.source, providerEnv: authEnv } : {}),
           ...(credential?.accountName !== undefined ? { credentialName: credential.accountName } : {}),
           ...(paid !== undefined ? { paidFallback: paid } : {}),

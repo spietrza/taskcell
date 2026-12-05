@@ -30,4 +30,5 @@ export const RUN_OPTIONS = {
   skillsDir: '/skills',
   feedbackAuthors: ['maintainer'] as string[],
   pnpmStore: true,
+  allowFlowRefs: true,
 } as const satisfies Exhaustive<SharedRunOptions>;

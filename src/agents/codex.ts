@@ -3,7 +3,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import type { ExecOptions, ExecResult } from '../sandbox/provider.js';
 import { shellQuote } from './shell.js';
-import { parseCodexUtilization, recordUtilization } from '../core/usage-cap.js';
+import { observeWindows, parseCodexUtilization, parseCodexWindows, recordUtilization } from '../core/usage-cap.js';
 
 interface CodexEvent {
   type?: string;
@@ -130,6 +130,7 @@ export class CodexProvider implements AgentProvider {
       parsedAny = true;
       const utilization = parseCodexUtilization(event);
       if (utilization !== undefined) recordUtilization(this.name, utilization);
+      observeWindows(this.name, parseCodexWindows(event));
 
       if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
         sessionId = event.thread_id;

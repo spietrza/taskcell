@@ -7,7 +7,9 @@ import { runEvals } from '../evals/run-evals.js';
 import { llmJudge } from '../evals/judges.js';
 import { decisionJudge } from '../evals/decision-judge.js';
 import { decisionModelConfig, decisionModelMissing, isDecisionModelName } from '../core/decision-model.js';
-import { corpus, CORPUS_HASH, JUDGE_MODEL, DEFAULT_PRODUCE_MODEL } from '../evals/corpus/index.js';
+import { corpus, CORPUS_HASH, AGENTIC_CORPUS_HASH, agenticCases, JUDGE_MODEL, DEFAULT_PRODUCE_MODEL } from '../evals/corpus/index.js';
+import { runAgenticEvals } from '../evals/agentic.js';
+import type { AgenticRunner } from '../evals/agentic.js';
 import { formatEvalReport } from '../evals/eval-report.js';
 import { compareToBaseline, formatBaselineComparison } from '../evals/baseline.js';
 import { saveEvalBaseline, readLatestEvalBaseline } from '../evals/eval-baseline-branch.js';
@@ -98,6 +100,7 @@ export async function evalCommand(
   makeComplete: (model: string) => (prompt: string) => Promise<string> = makeCliComplete,
   makeDecision: (model: string) => Judge = makeDecisionJudge,
   deps: EvalCommandDeps = {},
+  agenticRunner?: AgenticRunner,
 ): Promise<void> {
   if (cmd.suggest) {
     await evalSuggestCommand(cmd);
@@ -112,9 +115,19 @@ export async function evalCommand(
   const judgeModel = cmd.judgeModel ?? JUDGE_MODEL;
   const produceModel = cmd.produceModel ?? DEFAULT_PRODUCE_MODEL;
 
-  const produceComplete = makeComplete(produceModel);
-
   const judge = isDecisionModelName(judgeModel) ? makeDecision(judgeModel) : llmJudge(makeComplete(judgeModel));
+
+  if (cmd.agentic === true) {
+    // Agentic cases run through the Docker sandbox on fresh fixture repos (never the host repo); the judge stays tool-less.
+    const runner = agenticRunner ?? (await import('../evals/agentic-runner.js')).dockerAgenticRunner;
+    const agenticReport = await runAgenticEvals(agenticCases, runner, judge);
+    const agenticRunReport: EvalRunReport = { ...agenticReport, judgeModel, produceModel, corpusHash: AGENTIC_CORPUS_HASH };
+    console.log(cmd.json ? JSON.stringify(agenticRunReport, null, 2) : formatEvalReport(agenticRunReport));
+    if (agenticReport.failed > 0) process.exitCode = 1;
+    return;
+  }
+
+  const produceComplete = makeComplete(produceModel);
   // `claude --print` rejects an empty prompt, so the empty-input edge case sends a stand-in that says so.
   const produce = (testCase: EvalCase) =>
     produceComplete(testCase.input.trim() === '' ? EMPTY_TASK_PROMPT : testCase.input);

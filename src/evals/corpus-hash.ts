@@ -14,6 +14,12 @@ export function corpusHash(cases: EvalCase[]): string {
       input: c.input,
       expectation: c.expectation ?? '',
       variables: c.variables ?? {},
+      // Agentic fields; undefined for a text case, so a text corpus keeps its hash.
+      mode: c.mode,
+      fixture: c.fixture,
+      checks: c.checks,
+      protectedPaths: c.protectedPaths,
+      acceptance: c.acceptance,
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   return `sha256:${createHash('sha256').update(JSON.stringify(normalized)).digest('hex')}`;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { PAGE_CLASS, cn, type Theme } from '@/ui';
+import { UsageRings } from './UsageRings';
 import { TopBar, type Crumb } from './TopBar';
 import { MainNav, type Screen } from './MainNav';
 import { ServerSwitcher } from './ServerSwitcher';
@@ -559,7 +560,7 @@ export default function App() {
         }
         // Always shown: the server and team switchers live here, even when the selected team has no project yet.
         team={<TeamSwitcher teams={teams} active={team} onSelect={chooseTeam} {...(addGate?.allowed === false ? {} : { onAddProject: add })} />}
-        switchers={<ServerSwitcher />}
+        switchers={<><ServerSwitcher /><UsageRings /></>}
         crumbs={crumbs}
         onHome={() => goto('home')}
         onCommandK={() => setPalette(true)}
