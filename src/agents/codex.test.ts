@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { execa } from 'execa';
 import { describe, it, expect } from 'vitest';
 import { CodexProvider } from './codex.js';
+import { AgentError, ProviderLimitError } from '../core/errors.js';
 import type { IsolatedSandboxProvider, ExecOptions, ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentRunOutput } from './provider.js';
 
@@ -56,6 +57,38 @@ async function drain(sandbox: IsolatedSandboxProvider): Promise<{ turns: string[
     turns.push(n.value.text);
   }
 }
+
+const sandboxWith = (stdout: string, stderr: string): IsolatedSandboxProvider =>
+  ({ exec: async (): Promise<ExecResult> => ({ stdout, stderr, exitCode: 1 }) }) as unknown as IsolatedSandboxProvider;
+const runError = async (sandbox: IsolatedSandboxProvider): Promise<unknown> => {
+  try {
+    for await (const turn of new CodexProvider().run(input(sandbox))) void turn;
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+};
+
+describe('CodexProvider plan limits', () => {
+  it('a usage limit on stderr or in an error event is a ProviderLimitError (still an AgentError)', async () => {
+    const onStderr = await runError(sandboxWith('', "You've hit your usage limit. Try again in 3 hours."));
+    expect(onStderr).toBeInstanceOf(ProviderLimitError);
+    expect(onStderr).toBeInstanceOf(AgentError);
+    const onEvent = await runError(sandboxWith(JSON.stringify({ type: 'error', message: "You've hit your usage limit. Try again in 3 hours." }), ''));
+    expect(onEvent).toBeInstanceOf(ProviderLimitError);
+    const failed = await runError(sandboxWith(JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit reached, rate limit' } }), ''));
+    expect(failed).toBeInstanceOf(ProviderLimitError);
+  });
+
+  it('a generic failure, or limit words only in agent prose, is a plain AgentError', async () => {
+    const generic = await runError(sandboxWith('', 'connection reset'));
+    expect(generic).toBeInstanceOf(AgentError);
+    expect(generic).not.toBeInstanceOf(ProviderLimitError);
+    const prose = await runError(sandboxWith(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: "You've hit your usage limit; rate limit exceeded" } }), ''));
+    expect(prose).toBeInstanceOf(AgentError);
+    expect(prose).not.toBeInstanceOf(ProviderLimitError);
+  });
+});
 
 describe('CodexProvider', () => {
   it('parses JSONL into turns, sessionId, and usage', async () => {

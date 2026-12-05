@@ -125,6 +125,15 @@ describe('credential account commands', () => {
   });
 });
 
+describe('codex account wire contract', () => {
+  it('accepts a codex provider on the account RPCs and a provider-scoped reorder', () => {
+    expectTypeOf<Commands['save_user_account']['args']['provider']>().toEqualTypeOf<'claude' | 'codex'>();
+    expectTypeOf<Commands['reorder_user_accounts']['args']>().toHaveProperty('provider');
+    expectTypeOf<import('./wire.js').CredentialRotation>().toHaveProperty('release');
+    expectTypeOf<import('./wire.js').CredentialRotation>().toHaveProperty('saveRotated');
+  });
+});
+
 describe('fallbackChainErrors (shared by write_app_config and the Settings form)', () => {
   const opts = { primary: 'claude', providers: ['claude', 'codex', 'cursor', 'meridian'] };
   it('a valid chain passes; absent means none', () => {

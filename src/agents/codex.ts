@@ -1,4 +1,4 @@
-import { AgentError } from '../core/errors.js';
+import { AgentError, ProviderLimitError, isProviderLimitError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import type { ExecOptions, ExecResult } from '../sandbox/provider.js';
@@ -8,6 +8,10 @@ import { parseCodexUtilization, recordUtilization } from '../core/usage-cap.js';
 interface CodexEvent {
   type?: string;
   thread_id?: string;
+  /** `error` events. */
+  message?: string;
+  /** `turn.failed` events. */
+  error?: { message?: string };
   item?: {
     type?: string;
     text?: string;
@@ -118,6 +122,8 @@ export class CodexProvider implements AgentProvider {
     let sawTurnCompleted = false;
     let parsedAny = false;
 
+    // Codex's own error events: a plan limit is classified from these and stderr, never from agent prose.
+    const errorMessages: string[] = [];
     for (const line of res.stdout.split('\n')) {
       const trimmed = line.trim();
       if (trimmed === '') continue;
@@ -128,6 +134,8 @@ export class CodexProvider implements AgentProvider {
         continue;
       }
       parsedAny = true;
+      const failure = event.type === 'error' ? event.message : event.type === 'turn.failed' ? event.error?.message : undefined;
+      if (typeof failure === 'string') errorMessages.push(failure);
       const utilization = parseCodexUtilization(event);
       if (utilization !== undefined) recordUtilization(this.name, utilization);
 
@@ -158,7 +166,8 @@ export class CodexProvider implements AgentProvider {
     if (!parsedAny || !sawTurnCompleted) {
       const reason = parsedAny ? 'exited without a result' : 'produced no parseable output';
       console.error(`codex ${reason} (exit ${res.exitCode})\n--- codex stdout ---\n${redactForPublish(res.stdout)}\n--- codex stderr ---\n${redactForPublish(res.stderr)}`);
-      throw new AgentError(`Agent ${reason} (exit ${res.exitCode}): ${detail()}`);
+      const message = `Agent ${reason} (exit ${res.exitCode}): ${detail()}`;
+      throw isProviderLimitError(new AgentError([res.stderr, ...errorMessages].join('\n'))) ? new ProviderLimitError(message) : new AgentError(message);
     }
 
     const output: AgentRunOutput = { finalText, turns, transcript: res.stdout, cachedInInput: true };

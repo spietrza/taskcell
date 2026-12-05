@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, Input } from '@/ui';
 import { callerCapabilities } from '../../ipc';
 import { hub } from '../../transport';
-import { accountWriteErrors, MAX_ACCOUNTS_PER_PROVIDER, SUBSCRIPTION_TERMS_CAVEAT } from '../../wire';
+import { accountWriteErrors, CODEX_SUBSCRIPTION_TERMS_CAVEAT, CODEX_SUBSCRIPTION_TERMS_WARNING, MAX_ACCOUNTS_PER_PROVIDER, SUBSCRIPTION_TERMS_CAVEAT, SUBSCRIPTION_TERMS_WARNING } from '../../wire';
 import type { AccountType, CredentialAccountView, CredentialPolicy } from '../../wire';
 
 /** Mirrors `CREDENTIAL_NAMES` in src/hub/credentials.ts — the only variables the hub will store. */
@@ -19,8 +19,16 @@ export const NAMES = [
   'MERIDIAN_API_KEY',
 ];
 
-/** The per-variable editor leaves the Claude variables to the accounts section. */
-const EDITOR_NAMES = NAMES.filter((n) => !['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].includes(n));
+/** The per-variable editor leaves the Claude variables and the Codex plan credential to the accounts sections. */
+const EDITOR_NAMES = NAMES.filter((n) => !['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_AUTH_JSON'].includes(n));
+
+type AccountProvider = 'claude' | 'codex';
+/** Codex accounts are ChatGPT plans only: the type is fixed. */
+const TYPE_CHOICES: Record<AccountProvider, AccountType[]> = { claude: ['subscription', 'api-key', 'auth-token'], codex: ['subscription'] };
+const TERMS: Record<AccountProvider, { caveat: string; warning: string }> = {
+  claude: { caveat: SUBSCRIPTION_TERMS_CAVEAT, warning: SUBSCRIPTION_TERMS_WARNING },
+  codex: { caveat: CODEX_SUBSCRIPTION_TERMS_CAVEAT, warning: CODEX_SUBSCRIPTION_TERMS_WARNING },
+};
 
 const POLICY_LABELS: Record<CredentialPolicy, string> = {
   off: 'Off — every run uses the instance credential',
@@ -29,25 +37,33 @@ const POLICY_LABELS: Record<CredentialPolicy, string> = {
 };
 
 const TYPE_LABELS: Record<AccountType, string> = { subscription: 'Subscription token', 'api-key': 'API key', 'auth-token': 'Auth token (gateway)' };
+const CODEX_TYPE_LABEL = 'ChatGPT plan (auth.json)';
 
-/** Several Anthropic accounts, tried in list order; a limited one cools until its reset. Secrets are write-only. */
+/** Several accounts of one provider, tried in list order; a limited one cools until its reset. Secrets are write-only. */
 function AccountsSection({
   title,
-  accounts,
+  provider,
+  accounts: all,
   termsWarning,
   onSave,
   onDelete,
   onReorder,
 }: {
   title: string;
+  provider: AccountProvider;
   accounts: CredentialAccountView[];
   termsWarning?: string | undefined;
   onSave: (args: { id?: string; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onReorder: (ids: string[]) => Promise<void>;
 }) {
+  const accounts = all.filter((a) => a.provider === provider);
+  const terms = TERMS[provider];
+  // The status joins both providers' warnings; each section shows its own.
+  const codexWarned = termsWarning?.includes(CODEX_SUBSCRIPTION_TERMS_WARNING) === true;
+  const shownWarning = provider === 'codex' ? (codexWarned ? CODEX_SUBSCRIPTION_TERMS_WARNING : undefined) : termsWarning?.replace(CODEX_SUBSCRIPTION_TERMS_WARNING, '').trim() || undefined;
   const [name, setName] = useState('');
-  const [type, setType] = useState<AccountType>('api-key');
+  const [type, setType] = useState<AccountType>(provider === 'codex' ? 'subscription' : 'api-key');
   const [value, setValue] = useState('');
   const [ack, setAck] = useState(false);
   const [acks, setAcks] = useState<Record<string, boolean>>({});
@@ -61,7 +77,7 @@ function AccountsSection({
       setError(String(e));
     }
   };
-  const draft = accountWriteErrors(accounts, undefined, { provider: 'claude', name: name.trim(), type, enabled: true });
+  const draft = accountWriteErrors(accounts, undefined, { provider, name: name.trim(), type, enabled: true });
   const atCap = draft.cap !== undefined;
   const secondSubscription = draft.needsTermsAck;
   const nameError = name.trim() === '' ? undefined : draft.name;
@@ -75,7 +91,7 @@ function AccountsSection({
     <div className="space-y-2">
       <div className="caption">{title}</div>
       <p className="text-xs text-muted-foreground">A run uses the first switched-on account that has quota; one that hits a limit cools until its reset. {accounts.length} of {MAX_ACCOUNTS_PER_PROVIDER}.</p>
-      {termsWarning !== undefined && <p role="alert" className="text-xs text-warning-text">{termsWarning}</p>}
+      {shownWarning !== undefined && <p role="alert" className="text-xs text-warning-text">{shownWarning}</p>}
       {accounts.length === 0 && <p className="text-sm text-muted-foreground">None saved.</p>}
       {accounts.map((a, i) => {
         // Re-enabling a second subscription token needs the same acknowledgement as adding one (instance and user scope alike).
@@ -124,7 +140,7 @@ function AccountsSection({
             >
               Replace
             </Button>
-            <span className="text-muted-foreground">{TYPE_LABELS[a.type]}</span>
+            <span className="text-muted-foreground">{provider === 'codex' ? CODEX_TYPE_LABEL : TYPE_LABELS[a.type]}</span>
             {needsAck && (
               <label className="flex items-center gap-1 text-xs">
                 <input type="checkbox" aria-label={`Acknowledge terms for ${a.name}`} checked={rowAck} onChange={(e) => setAcks({ ...acks, [a.id]: e.target.checked })} />
@@ -141,12 +157,27 @@ function AccountsSection({
       })}
       <div className="flex flex-wrap items-center gap-2">
         <Input aria-label={`${title} name`} placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
-        <select aria-label={`${title} type`} value={type} onChange={(e) => setType(e.target.value as AccountType)}>
-          {(Object.keys(TYPE_LABELS) as AccountType[]).map((t) => (
-            <option key={t} value={t}>{TYPE_LABELS[t]}</option>
-          ))}
-        </select>
-        <Input type="password" autoComplete="off" aria-label={`${title} secret`} placeholder="write-only" value={value} onChange={(e) => setValue(e.target.value)} />
+        {provider === 'claude' ? (
+          <select aria-label={`${title} type`} value={type} onChange={(e) => setType(e.target.value as AccountType)}>
+            {TYPE_CHOICES.claude.map((t) => (
+              <option key={t} value={t}>{TYPE_LABELS[t]}</option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-sm text-muted-foreground">{CODEX_TYPE_LABEL}</span>
+        )}
+        {provider === 'codex' ? (
+          <textarea
+            aria-label={`${title} secret`}
+            autoComplete="off"
+            className="min-w-64"
+            placeholder="write-only: paste the output of cat ~/.codex/auth.json"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        ) : (
+          <Input type="password" autoComplete="off" aria-label={`${title} secret`} placeholder="write-only" value={value} onChange={(e) => setValue(e.target.value)} />
+        )}
         <Button
           disabled={atCap || nameError !== undefined || name.trim() === '' || value.trim() === '' || (secondSubscription && !ack)}
           onClick={() =>
@@ -161,11 +192,11 @@ function AccountsSection({
           {atCap ? `${MAX_ACCOUNTS_PER_PROVIDER} of ${MAX_ACCOUNTS_PER_PROVIDER}` : 'Add account'}
         </Button>
       </div>
-      {type === 'subscription' && <p className="text-xs text-muted-foreground">{SUBSCRIPTION_TERMS_CAVEAT}</p>}
+      {type === 'subscription' && <p className="text-xs text-muted-foreground">{terms.caveat}</p>}
       {secondSubscription && (
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-          <span>I understand the terms caveat for a second subscription token</span>
+          <span>I understand the terms caveat for a second {provider === 'codex' ? 'ChatGPT plan' : 'subscription token'}</span>
         </label>
       )}
       {nameError !== undefined && <div role="alert" className="text-xs text-destructive-text">{nameError}</div>}
@@ -305,23 +336,27 @@ export function CredentialsPanel() {
             </select>
             {policyError !== undefined && <span role="alert" className="block text-xs text-destructive-text">{policyError} — pick the option again to retry.</span>}
           </label>
-          <AccountsSection
-            title="Instance Anthropic accounts"
-            accounts={instanceAccounts}
-            termsWarning={termsWarning}
-            onSave={async (a) => {
-              await hub().call('save_instance_account', { provider: 'claude', ...a });
-              await refresh();
-            }}
-            onDelete={async (id) => {
-              await hub().call('delete_instance_account', { id });
-              await refresh();
-            }}
-            onReorder={async (ids) => {
-              await hub().call('reorder_instance_accounts', { ids });
-              await refresh();
-            }}
-          />
+          {(['claude', 'codex'] as const).map((provider) => (
+            <AccountsSection
+              key={provider}
+              title={provider === 'claude' ? 'Instance Anthropic accounts' : 'Instance Codex (ChatGPT plan) accounts'}
+              provider={provider}
+              accounts={instanceAccounts}
+              termsWarning={termsWarning}
+              onSave={async (a) => {
+                await hub().call('save_instance_account', { provider, ...a });
+                await refresh();
+              }}
+              onDelete={async (id) => {
+                await hub().call('delete_instance_account', { id });
+                await refresh();
+              }}
+              onReorder={async (ids) => {
+                await hub().call('reorder_instance_accounts', { ids, provider });
+                await refresh();
+              }}
+            />
+          ))}
           <CredentialEditor
             title="Instance credentials"
             names={instanceNames}
@@ -337,25 +372,28 @@ export function CredentialsPanel() {
           {instanceReason !== undefined && <p role="alert" className="text-xs text-destructive-text">{instanceReason}</p>}
         </>
       )}
-      {status.enabled && (
-        <AccountsSection
-          title="Your Anthropic accounts"
-          accounts={status.accounts ?? []}
-          termsWarning={status.termsWarning}
-          onSave={async (a) => {
-            await hub().call('save_user_account', { provider: 'claude', ...a });
-            await refresh();
-          }}
-          onDelete={async (id) => {
-            await hub().call('delete_user_account', { id });
-            await refresh();
-          }}
-          onReorder={async (ids) => {
-            await hub().call('reorder_user_accounts', { ids });
-            await refresh();
-          }}
-        />
-      )}
+      {status.enabled &&
+        (['claude', 'codex'] as const).map((provider) => (
+          <AccountsSection
+            key={provider}
+            title={provider === 'claude' ? 'Your Anthropic accounts' : 'Your Codex (ChatGPT plan) accounts'}
+            provider={provider}
+            accounts={status.accounts ?? []}
+            termsWarning={status.termsWarning}
+            onSave={async (a) => {
+              await hub().call('save_user_account', { provider, ...a });
+              await refresh();
+            }}
+            onDelete={async (id) => {
+              await hub().call('delete_user_account', { id });
+              await refresh();
+            }}
+            onReorder={async (ids) => {
+              await hub().call('reorder_user_accounts', { ids, provider });
+              await refresh();
+            }}
+          />
+        ))}
       {status.enabled ? (
         <CredentialEditor
           title="Your credentials"

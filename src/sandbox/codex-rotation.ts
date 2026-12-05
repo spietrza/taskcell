@@ -50,6 +50,8 @@ const merge = (current: AuthJson, rotated: AuthJson): AuthJson | undefined => {
  * anywhere else (another shell, the hub credential store) is not touched and is named as stale.
  * `storedCredential` (a hub run on a user's stored credential): no host file is written, even one that
  * happens to hold the same refresh token.
+ * `persist` (a hub run on a stored account): the merged auth.json is handed to it (it saves it to that account only,
+ * if the account still holds the original refresh token); no host file is written. When it saves nothing, the stored copy is named as stale.
  * CI: the stored secret is now stale; the log and the job summary say so.
  * Never throws.
  */
@@ -57,7 +59,7 @@ export async function reportRotation(
   rotatedJson: string,
   originalRefreshToken: string,
   env: NodeJS.ProcessEnv = process.env,
-  opts: { storedCredential?: boolean } = {},
+  opts: { storedCredential?: boolean; persist?: (originalRefreshToken: string, mergedJson: string) => Promise<boolean> } = {},
 ): Promise<void> {
   const rotated = parse(rotatedJson);
   const refresh = rotated?.tokens?.refresh_token;
@@ -66,7 +68,14 @@ export async function reportRotation(
   const held = parse(env.CODEX_AUTH_JSON ?? '');
   const inMemory = held?.tokens?.refresh_token === originalRefreshToken ? merge(held, rotated) : undefined;
   if (inMemory !== undefined) env.CODEX_AUTH_JSON = JSON.stringify(inMemory);
-  if (isCi(env)) {
+  let saved = false;
+  if (opts.persist !== undefined && inMemory !== undefined) {
+    saved = await opts.persist(originalRefreshToken, JSON.stringify(inMemory)).catch(() => false);
+    if (saved) lines.push('The new tokens were saved to the hub credential this run came from.');
+  }
+  if (saved) {
+    // Nothing else to report: the stored account holds the rotated token and no host file is touched.
+  } else if (isCi(env)) {
     const stale = 'The stored CODEX_AUTH_JSON secret is now stale: sign in again (codex login) and re-set the secret from ~/.codex/auth.json.';
     lines.push(stale);
     const summary = env.GITHUB_STEP_SUMMARY;

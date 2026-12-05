@@ -923,3 +923,152 @@ describe('resolveForRun with fallback-chain providers (extra)', () => {
     expect(next?.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'oat-B', CODEX_API_KEY: 'inst-codex' });
   });
 });
+
+describe('several Codex (ChatGPT plan) accounts', () => {
+  const user = { id: 'u1', email: 'u@x.y', name: 'U' } as never;
+  const idToken = `e30.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } })).toString('base64url')}.sig`;
+  const auth = (n: string, refresh = `r-${n}`): string =>
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: `a-${n}`, refresh_token: refresh, account_id: `acc-${n}`, id_token: idToken }, last_refresh: 'old' });
+  const cx = (name: string, over: Record<string, unknown> = {}) => ({ provider: 'codex', name, type: 'subscription' as const, value: auth(name), ...over });
+  const cooldown = new Date(Date.now() + 3600_000);
+
+  it('T1: CRUD validates the auth.json, counts the cap per provider, and needs terms only for a second plan (OpenAI wording)', async () => {
+    const store = new ScopedCredentialStore(await dir());
+    const a = await store.putAccount('instance', cx('A'));
+    await store.putAccount('instance', { name: 'ren', type: 'api-key', value: 'sk' });
+    await store.putAccount('instance', { id: a, name: 'A2', enabled: false });
+    expect((await store.accounts('instance')).find((x) => x.id === a)).toMatchObject({ name: 'A2', enabled: false, provider: 'codex' });
+    await expect(store.putAccount('instance', cx('X', { type: 'api-key' }))).rejects.toThrow(/subscription/);
+    await expect(store.putAccount('instance', cx('X', { value: 'not json' }))).rejects.toThrow(/auth\.json/);
+    await expect(store.putAccount('instance', { id: a, provider: 'claude', name: 'A2' })).rejects.toThrow(/provider/);
+    await expect(store.putAccount('instance', cx('a2'))).rejects.toThrow(/name/);
+    await store.putAccount('instance', cx('B'));
+    await expect(store.putAccount('instance', cx('C'))).rejects.toThrow(/acknowledgeTerms.*OpenAI/);
+    await store.putAccount('instance', cx('C', { acknowledgeTerms: true }));
+    expect(termsWarningFor(await store.accounts('instance'))).toMatch(/ChatGPT/);
+    const cap = new ScopedCredentialStore(await dir());
+    for (let i = 0; i < 20; i++) {
+      await cap.putAccount('instance', { name: `c${i}`, type: 'api-key', value: 'sk' });
+      await cap.putAccount('instance', cx(`x${i}`, { enabled: false }));
+    }
+    await expect(cap.putAccount('instance', cx('x21', { enabled: false }))).rejects.toThrow(/at most 20/);
+  });
+
+  it('T2: reorder within the Codex list leaves Claude positions; partial or mixed lists are refused', async () => {
+    const store = new ScopedCredentialStore(await dir());
+    const c1 = await store.putAccount('instance', { name: 'c1', type: 'api-key', value: 'sk' });
+    const x1 = await store.putAccount('instance', cx('x1'));
+    const c2 = await store.putAccount('instance', { name: 'c2', type: 'api-key', value: 'sk' });
+    const x2 = await store.putAccount('instance', cx('x2', { enabled: false }));
+    await store.reorderAccounts('instance', [x2, x1], 'codex');
+    expect((await store.accounts('instance')).map((a) => a.id)).toEqual([c1, x2, c2, x1]);
+    await expect(store.reorderAccounts('instance', [x1], 'codex')).rejects.toThrow();
+    await expect(store.reorderAccounts('instance', [x1, c1], 'codex')).rejects.toThrow();
+    await expect(store.reorderAccounts('instance', [x1, x2])).rejects.toThrow();
+  });
+
+  it('T3: a single-slot CODEX_AUTH_JSON (v1 and v2) is lifted into one account and put/remove map onto it', async () => {
+    const d = await dir();
+    const store = new ScopedCredentialStore(d);
+    await store.put('instance', 'CODEX_AUTH_JSON', auth('one'));
+    const list = await store.accounts('instance');
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ provider: 'codex', name: 'CODEX_AUTH_JSON', type: 'subscription', enabled: true });
+    expect(await store.names('instance')).toContain('CODEX_AUTH_JSON');
+    await store.put('instance', 'CODEX_AUTH_JSON', auth('two'));
+    expect(await store.accounts('instance')).toHaveLength(1);
+    expect((await store.values('instance')).CODEX_AUTH_JSON).toBe(auth('two'));
+    await store.remove('instance', 'CODEX_AUTH_JSON');
+    expect(await store.accounts('instance')).toEqual([]);
+    // a store written with the value in env (older hub) loads as one account with a stable id
+    const key = randomBytes(32);
+    const d2 = await dir();
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    const data = Buffer.concat([cipher.update(JSON.stringify({ instance: { CODEX_AUTH_JSON: auth('old'), ZAI_API_KEY: 'z' } }), 'utf8'), cipher.final()]);
+    await writeFile(join(d2, 'credentials.enc.json'), JSON.stringify({ iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') }));
+    const old = new ScopedCredentialStore(d2, key.toString('base64'));
+    const lifted = await old.accounts('instance');
+    expect(lifted).toMatchObject([{ id: 'env-codex-subscription', provider: 'codex', name: 'CODEX_AUTH_JSON' }]);
+    expect(await old.names('instance')).toEqual(['CODEX_AUTH_JSON', 'ZAI_API_KEY']);
+  });
+
+  it('T4/T5: resolves the first enabled account; limited() cools and rotates; all out parks; user-first refuses instead of using the instance', async () => {
+    const d = await dir();
+    const svc = createCredentialService(d);
+    await svc.store.putAccount('instance', cx('off', { enabled: false }));
+    const a = await svc.store.putAccount('instance', cx('A'));
+    const b = await svc.store.putAccount('instance', cx('B', { acknowledgeTerms: true }));
+    await svc.store.put('instance', 'CODEX_API_KEY', 'ck');
+    const first = await svc.resolveForRun(undefined, 'codex', ['codex']);
+    expect(first).toMatchObject({ accountId: a, accountProvider: 'codex', env: { CODEX_AUTH_JSON: auth('A') } });
+    const rotation = svc.rotationFor(undefined, 'codex', first)!;
+    expect(await rotation.hasNext()).toBe(true);
+    expect(await rotation.limited(a, cooldown)).toMatchObject({ accountId: b, env: { CODEX_AUTH_JSON: auth('B') } });
+    expect(JSON.stringify(JSON.parse(await readFile(join(d, 'credential-cooldowns.json'), 'utf8')))).not.toContain('r-A');
+    expect(await rotation.limited(b, cooldown)).toBeUndefined();
+    await expect(svc.resolveForRun(undefined, 'codex')).rejects.toThrow(/all 2 Codex credentials are cooling down/);
+    const s2 = createCredentialService(await dir());
+    await s2.setPolicy('user-first');
+    await s2.store.putAccount('instance', cx('inst'));
+    const own = await s2.store.putAccount('user:u1', cx('mine'));
+    const mine = await s2.resolveForRun(user, 'codex');
+    expect(mine).toMatchObject({ source: 'user', accountName: 'mine' });
+    await s2.rotationFor(user, 'codex', mine)!.cool(own, cooldown);
+    await expect(s2.resolveForRun(user, 'codex')).rejects.toThrow(/cooling down/);
+  });
+
+  it('T6: two runs never share an account; release frees it; limited moves the lease; claude ignores leases', async () => {
+    const svc = createCredentialService(await dir());
+    const a = await svc.store.putAccount('instance', cx('A'));
+    const b = await svc.store.putAccount('instance', cx('B', { acknowledgeTerms: true }));
+    const first = await svc.resolveForRun(undefined, 'codex');
+    const r1 = svc.rotationFor(undefined, 'codex', first)!;
+    const r2 = svc.rotationFor(undefined, 'codex', first)!;
+    expect((await r1.refresh(first)).accountId).toBe(a);
+    expect((await r2.refresh(first)).accountId).toBe(b);
+    expect(await r2.hasNext()).toBe(false);
+    // a queued run still resolves while everything is leased
+    expect((await svc.resolveForRun(undefined, 'codex')).accountId).toBeDefined();
+    const r3 = svc.rotationFor(undefined, 'codex', first)!;
+    await expect(r3.refresh(first)).rejects.toThrow(/in use/);
+    r1.release();
+    r1.release();
+    expect((await r3.refresh(first)).accountId).toBe(a);
+    // limited(): r3 leaves a (cooling) -> b is leased by r2, so none
+    expect(await r3.limited(a, cooldown)).toBeUndefined();
+    r2.release();
+    r3.release();
+    // refresh rebuilds from the store: a re-saved token is not lost
+    await svc.store.putAccount('instance', { id: b, value: auth('B', 'r-new') });
+    const r4 = svc.rotationFor(undefined, 'codex', { ...first, accountId: b })!;
+    expect((await r4.refresh({ ...first, accountId: b })).env.CODEX_AUTH_JSON).toContain('r-new');
+    // claude ignores leases
+    const cs = createCredentialService(await dir());
+    await cs.store.putAccount('instance', { name: 'k', type: 'api-key', value: 'sk-k' });
+    const cf = await cs.resolveForRun(undefined, 'claude');
+    expect((await cs.rotationFor(undefined, 'claude', cf)!.refresh(cf)).accountId).toBe(cf.accountId);
+    expect((await cs.rotationFor(undefined, 'claude', cf)!.refresh(cf)).accountId).toBe(cf.accountId);
+  });
+
+  it('T7: saveRotated writes that account only (compare-and-set), keeping name, switch and order', async () => {
+    const svc = createCredentialService(await dir());
+    const a = await svc.store.putAccount('instance', cx('A'));
+    const b = await svc.store.putAccount('instance', cx('B', { acknowledgeTerms: true, enabled: false, value: auth('A') }));
+    const u = await svc.store.putAccount('user:u1', cx('U', { value: auth('A') }));
+    const first = await svc.resolveForRun(undefined, 'codex');
+    const rotation = svc.rotationFor(undefined, 'codex', first)!;
+    expect(await rotation.saveRotated(a, 'r-A', auth('A', 'r-A2'))).toBe(true);
+    const list = await svc.store.accounts('instance');
+    expect(list.map((x) => [x.id, x.name, x.enabled])).toEqual([[a, 'A', true], [b, 'B', false]]);
+    expect(list[0]!.value).toContain('r-A2');
+    expect(list[1]!.value).toBe(auth('A'));
+    expect((await svc.store.accounts('user:u1')).find((x) => x.id === u)!.value).toBe(auth('A'));
+    expect(await rotation.saveRotated(a, 'r-A', auth('A', 'r-A3'))).toBe(false); // re-saved since
+    expect((await svc.store.accounts('instance'))[0]!.value).toContain('r-A2');
+    await svc.store.removeAccount('instance', a);
+    expect(await rotation.saveRotated(a, 'r-A2', auth('A', 'r-A4'))).toBe(false);
+    const claude = await svc.store.putAccount('instance', { name: 'k', type: 'api-key', value: 'sk' });
+    expect(await rotation.saveRotated(claude, 'sk', auth('A'))).toBe(false);
+  });
+});
