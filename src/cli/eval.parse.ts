@@ -14,6 +14,7 @@ export function parseEvalCommand(ctx: ParseCtx): Command {
     ...(typeof values['judge-model'] === 'string' ? { judgeModel: values['judge-model'] } : {}),
     ...(typeof values['produce-model'] === 'string' ? { produceModel: values['produce-model'] } : {}),
     suggest: values.suggest === true,
+    ...(values.agentic === true ? { agentic: true } : {}),
     ...(values['reviewer-bench'] === true ? { reviewerBench: true } : {}),
     ...(benchSample !== undefined ? { benchSample } : {}),
     ...(typeof values['bench-models'] === 'string' ? { benchModels: values['bench-models'] } : {}),
