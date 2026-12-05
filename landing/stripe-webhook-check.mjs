@@ -93,7 +93,7 @@ rows.set('cs_old_pass', { pass_credited: 1, livemode: 0, customer: 'cus_old', em
 balances.cus_old = -800;
 credits.length = 0;
 await post(subscribe('cs_sub_dan', 8, 'eur', 'dan@example.com'));
-assert.deepEqual(credits, [['cus_8', '-800', 'pass-credit-cs_old_pass'], ['cus_old', '800', 'pass-move-cs_old_pass']], 'an earlier pass credit is moved to the subscriber');
+assert.deepEqual(credits, [['cus_8', '-800', 'pass-transfer-cs_old_pass'], ['cus_old', '800', 'pass-move-cs_old_pass']], 'an earlier pass credit is moved to the subscriber');
 assert.equal(rows.get('cs_old_pass').pass_credited, 2);
 // One whose credit its own customer already used is marked used and credits nothing.
 rows.set('cs_used_pass', { pass_credited: 1, livemode: 0, customer: 'cus_used', email: 'eve@example.com', price: 'solo_pass', amount_total: 800, currency: 'eur' });

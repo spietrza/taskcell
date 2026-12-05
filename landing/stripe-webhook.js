@@ -79,7 +79,8 @@ async function creditPass(env, key, pass, sub, currency) {
   if (amount > 0) {
     await stripe(key, `customers/${sub.customer}/balance_transactions`, {
       form: { amount: String(-amount), currency, description: 'Taskcell 7-day pass credited to the subscription' },
-      idempotencyKey: `pass-credit-${pass.session_id}`,
+      // Moving reuses no main-era key: Stripe rejects a reused key with different parameters.
+      idempotencyKey: moving ? `pass-transfer-${pass.session_id}` : `pass-credit-${pass.session_id}`,
     });
     if (moving) {
       await stripe(key, `customers/${pass.customer}/balance_transactions`, {
