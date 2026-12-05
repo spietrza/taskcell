@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { runClaudeCli } from './claude-stream.js';
+import { describe, it, expect, vi } from 'vitest';
+import { runClaudeCli, IDLE_STOP_REASON } from './claude-stream.js';
 import type { IsolatedSandboxProvider, ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentRunOutput } from './provider.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
@@ -293,5 +293,65 @@ describe('runClaudeCli', () => {
 
     const onlyForged = JSON.stringify({ type: 'result', subtype: 'success', session_id: '/etc/passwd', result: 'done' });
     expect((await drain(fakeSandbox(onlyForged))).out.sessionId).toBeUndefined();
+  });
+});
+
+describe('runClaudeCli idle watchdog', () => {
+  const streamSandbox = (gen: (signal: AbortSignal) => AsyncIterable<string>): IsolatedSandboxProvider =>
+    ({
+      execStream: (_c: string, o: { signal: AbortSignal }) => {
+        const stdout = gen(o.signal);
+        return { stdout, result: Promise.resolve({ stdout: '', stderr: '', exitCode: o.signal.aborted ? 143 : 0 }) };
+      },
+    }) as unknown as IsolatedSandboxProvider;
+  const drain = async (g: AsyncGenerator<unknown, AgentRunOutput, void>): Promise<AgentRunOutput> => {
+    for (;;) {
+      const n = await g.next();
+      if (n.done) return n.value;
+    }
+  };
+  const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+    new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); });
+    });
+  const lines = streamJson.split('\n');
+
+  it('ends a silent session as idle, resumable', async () => {
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.02 / 60); // 20 ms
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const sandbox = streamSandbox(async function* (signal) {
+        yield lines[0]!;
+        yield lines[1]!;
+        await sleep(5000, signal);
+      });
+      const out = await drain(runClaudeCli(input(sandbox), noArgs));
+      expect(out.stopReason).toBe(IDLE_STOP_REASON);
+      expect(out.sessionId).toBe('sess-1');
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('idle for'))).toBe(true);
+    } finally {
+      warn.mockRestore();
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
+  it('continuous output never trips it', async () => {
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.1 / 60); // 100 ms
+    try {
+      const sandbox = streamSandbox(async function* () {
+        yield lines[0]!;
+        for (let i = 0; i < 6; i++) {
+          await sleep(40);
+          yield JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result' }] } });
+        }
+        yield lines[2]!;
+      });
+      const out = await drain(runClaudeCli(input(sandbox), noArgs));
+      expect(out.stopReason).toBe('success');
+      expect(out.finalText).toBe('done');
+    } finally {
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
   });
 });

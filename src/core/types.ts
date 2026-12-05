@@ -5,7 +5,7 @@ import type { TaskcellLogger } from './logger.js';
 export type { ReasoningEffort } from '../wire.js';
 import type { ReasoningEffort } from '../wire.js';
 
-export type ExitReason = 'completed' | 'incomplete' | 'maxTurns' | 'timeout' | 'error' | 'needs_human' | 'budget_exceeded';
+export type ExitReason = 'completed' | 'incomplete' | 'maxTurns' | 'timeout' | 'idle' | 'error' | 'needs_human' | 'budget_exceeded';
 
 export interface RunOptions {
   taskId: string;
