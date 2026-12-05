@@ -51,6 +51,7 @@ const OPT = {
   'max-repair-iterations': str('<n>', 'Override the conformance/verify repair loop-back cap (default: 2)'),
   skills: str('<dir>', 'Skills directory, merged with the repo\'s .github/vanguard-skills/'),
   'pnpm-store': bool('Mount a persistent pnpm store, one per repo (see docs/cli.md)'),
+  'allow-flow-refs': bool('Let a repo flow\'s `ref` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)'),
   'feedback-authors': str('<a,b>', 'Logins trusted beyond OWNER/MEMBER/COLLABORATOR'),
   'dependency-repos': str('<o/r,o/r>', 'Other repos a `Depends on` reference may be read from (default: only the watched repo)'),
   egress: bool('Run the sandbox with allow-listed network egress'),
@@ -87,7 +88,7 @@ const OPT = {
 const RUN_OPTS = [
   'provider', 'review-provider', 'fallback-provider', 'fallback-model', 'usage-cap', 'provider-model', 'review-model',
   'escalate-model', 'no-simplify', 'verify', 'visual-proof', 'conformance', 'conformance-model', 'commit-author', 'plan',
-  'flow', 'base', 'max-turns', 'max-repair-iterations', 'skills', 'pnpm-store', 'feedback-authors',
+  'flow', 'base', 'max-turns', 'max-repair-iterations', 'skills', 'pnpm-store', 'allow-flow-refs', 'feedback-authors',
 ] as const satisfies readonly (keyof typeof OPT)[];
 
 type Overrides = Record<string, Partial<OptionDecl> & { help: string }>;

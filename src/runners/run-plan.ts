@@ -76,10 +76,11 @@ export async function resolveBaseStages(
   repoPath: string,
   tracker: Pick<Tracker, 'stages'>,
   customProviders?: readonly CustomProviderEntry[],
+  allowFlowRefs?: boolean,
 ): Promise<PipelineStage[]> {
   if (flow === undefined || flow === 'default') return tracker.stages();
   if (Object.hasOwn(FLOWS, flow)) return FLOWS[flow]!.build();
-  const stages = await resolveRepoFlow(flow, repoPath, customProviders);
+  const stages = await resolveRepoFlow(flow, repoPath, customProviders, allowFlowRefs);
   if (stages === undefined) throw await unknownFlowError(flow, repoPath);
   return stages;
 }

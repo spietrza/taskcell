@@ -424,6 +424,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           // resolves it via FLOWS[flow].build() (Subsystem 2). Any registered FLOWS entry works with
           // no per-flow wiring here; validation happened in sidecar.ts::validateCreateRun.
           ...(params.flow !== undefined ? { flow: params.flow } : {}),
+          ...(params.allowFlowRefs === true ? { allowFlowRefs: true } : {}),
           ...(credential !== undefined ? { credentialSource: credential.source, providerEnv: authEnv } : {}),
           ...(credential?.accountName !== undefined ? { credentialName: credential.accountName } : {}),
           ...(rotation !== undefined && credential?.accountId !== undefined
