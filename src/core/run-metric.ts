@@ -28,6 +28,8 @@ export interface StageMetric {
   attempts?: number;
   /** Exit reason of the first attempt; present only when attempts > 1. */
   firstExitReason?: ExitReason;
+  /** Exit reason of every attempt, in order (an idle stop in a middle resume stays visible); present only when attempts > 1. */
+  exitReasons?: ExitReason[];
   /** Effective per-stage budget cap in USD; present only when a finite cap is in effect. */
   stageCapUsd?: number;
   /** Remaining global budget before this stage started; present only when the global budget is finite. */
@@ -69,7 +71,11 @@ export function stageMetric(result: RunResult, stageName?: string, extras?: Stag
     ...(result.model !== undefined ? { model: result.model } : {}),
     ...(extras?.requestedModel !== undefined ? { requestedModel: extras.requestedModel } : {}),
     ...(result.attempts !== undefined && result.attempts > 1
-      ? { attempts: result.attempts, ...(result.firstExitReason !== undefined ? { firstExitReason: result.firstExitReason } : {}) }
+      ? {
+          attempts: result.attempts,
+          ...(result.firstExitReason !== undefined ? { firstExitReason: result.firstExitReason } : {}),
+          ...(result.exitReasons !== undefined ? { exitReasons: result.exitReasons } : {}),
+        }
       : {}),
     ...(extras?.stageCapUsd !== undefined ? { stageCapUsd: extras.stageCapUsd } : {}),
     ...(extras?.remainingBudgetUsd !== undefined ? { remainingBudgetUsd: extras.remainingBudgetUsd } : {}),
@@ -117,6 +123,7 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
     turns: prior.turns + next.turns,
     attempts: (prior.attempts ?? 1) + (next.attempts ?? 1),
     firstExitReason: prior.firstExitReason ?? prior.exitReason,
+    exitReasons: [...(prior.exitReasons ?? [prior.exitReason]), ...(next.exitReasons ?? [next.exitReason])].filter((r): r is ExitReason => r !== undefined),
     ...(usage !== undefined ? { usage, cacheEfficiency: cacheEfficiency(usage) } : {}),
     ...(costUsd !== undefined ? { costUsd: roundUsd(costUsd) } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),

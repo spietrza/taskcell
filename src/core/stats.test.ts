@@ -267,6 +267,11 @@ describe('exit reason breakdown', () => {
     ]);
   });
 
+  it('counts an idle stop in a middle attempt of a stage resumed more than once', () => {
+    const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', stage: 'implementer', exitReason: 'completed', firstExitReason: 'maxTurns', exitReasons: ['maxTurns', 'idle', 'completed'], attempts: 3, costUsd: 0.1, costKind: 'estimated' })));
+    expect(report.byExitReason?.find((e) => e.exitReason === 'idle')).toEqual({ stage: 'implementer', exitReason: 'idle', runs: 1 });
+  });
+
   it('has no exit-reason table when no record carries one', () => {
     const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', costUsd: 1 })));
     expect(report.byExitReason).toBeUndefined();

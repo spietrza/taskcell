@@ -15,6 +15,7 @@ export interface MetricRecord {
   /** Agent calls folded into the stage (resumes/repairs); absent = 1. */
   attempts?: number;
   firstExitReason?: string;
+  exitReasons?: string[];
   stoppedBy?: 'provider-limit';
   costUsd: number;
   /** API-price estimate for a run without a reported cost; kept apart from `costUsd`. */
@@ -147,6 +148,7 @@ export function parseMetrics(text: string): MetricRecord[] {
       ...(typeof parsed.exitReason === 'string' ? { exitReason: parsed.exitReason } : {}),
       ...(typeof parsed.attempts === 'number' ? { attempts: parsed.attempts } : {}),
       ...(typeof parsed.firstExitReason === 'string' ? { firstExitReason: parsed.firstExitReason } : {}),
+      ...(Array.isArray(parsed.exitReasons) ? { exitReasons: parsed.exitReasons.filter((r: unknown): r is string => typeof r === 'string') } : {}),
       ...(parsed.stoppedBy === 'provider-limit' ? { stoppedBy: parsed.stoppedBy } : {}),
       ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
       ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
@@ -285,9 +287,9 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
       addTo(byRun, run, record);
       runTier.set(run, record.reviewTier);
     }
-    // A resumed stage keeps its first stop in `firstExitReason` (an idle stop that a resume finished
-    // reads `completed`), so count every distinct reason the stage ended with.
-    for (const exitReason of new Set([record.firstExitReason, record.exitReason])) {
+    // A resumed stage reads as its final state (an idle stop that a resume finished reads `completed`),
+    // so count every distinct reason any of its attempts ended with.
+    for (const exitReason of new Set([...(record.exitReasons ?? []), record.firstExitReason, record.exitReason])) {
       if (exitReason === undefined) continue;
       const key = `${stage}|${exitReason}`;
       const exit = exitRuns.get(key) ?? { stage, exitReason, runs: 0 };
