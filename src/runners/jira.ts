@@ -127,7 +127,7 @@ export async function completeMergedJiraIssues(
   fetcher: JiraTaskFetcher,
   opts: { reviewState: string; doneState: string; ownerLabel?: string; reviewMerged: (url: string) => Promise<boolean> },
 ): Promise<string[]> {
-  const inReview = await fetcher.list({ state: opts.reviewState, labels: opts.ownerLabel !== undefined ? [jiraLabel(opts.ownerLabel)] : [], limit: 50 });
+  const inReview = await fetcher.list({ state: opts.reviewState, labels: opts.ownerLabel !== undefined ? [jiraLabel(opts.ownerLabel)] : [] });
   const done: string[] = [];
   for (const { id } of inReview) {
     try {

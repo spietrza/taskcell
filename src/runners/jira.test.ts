@@ -95,6 +95,27 @@ describe('jira completion (Done transition)', () => {
     expect(reviewMerged).not.toHaveBeenCalledWith('https://github.com/o/r/pull/7');
   });
 
+  it('reaches merged issues past the first page of In Review results', async () => {
+    const stale = Array.from({ length: 50 }, (_, i) => issue(`ENG-${100 + i}`));
+    const { request, calls } = recorder({
+      'POST /rest/api/3/search/jql': (body) => {
+        const b = body as { jql: string; nextPageToken?: string };
+        if (!b.jql.includes('status = "In Review"')) return { issues: [] };
+        return b.nextPageToken === undefined ? { issues: stale, nextPageToken: 'p2' } : { issues: [issue('ENG-200')] };
+      },
+      'GET /rest/api/3/myself': () => ({ accountId: 'bot' }),
+      ...Object.fromEntries([...stale.map((_, i) => `ENG-${100 + i}`), 'ENG-200'].flatMap((k) => [
+        [`GET /rest/api/3/issue/${k}`, () => issue(k)],
+        [`GET /rest/api/3/issue/${k}/comment`, () => ({ comments: [linkBack(`https://github.com/o/r/pull/${k.slice(4)}`)], total: 1 })],
+        [`GET /rest/api/3/issue/${k}/transitions`, () => ({ transitions: [{ id: '41', name: 'Close', to: { name: 'Done' } }] })],
+      ])),
+    });
+    const p = jiraWatchPrimitives({ ...base, deps: { ...base.deps, request }, label: 'ready for agent', reviewMerged: async (url) => url.endsWith('/pull/200') });
+    await p.listReady();
+    const moved = calls.filter((c) => c.method === 'POST' && c.path.endsWith('/transitions')).map((c) => c.path);
+    expect(moved).toEqual(['/rest/api/3/issue/ENG-200/transitions']);
+  });
+
   it('a failing sweep never breaks the poll', async () => {
     const { request } = recorder({
       'POST /rest/api/3/search/jql': (body) => {
