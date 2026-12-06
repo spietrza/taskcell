@@ -6,6 +6,13 @@ import { execa } from 'execa';
 import { deliveredChangeFacts, diffFilesWithPatches, extractGateConfigBlock, gateConfigChangedBlock, gateConfigPaths, loadGateConfig, loadGateConfigExtraGlobs, loadRuleFilesMode } from './gate-config.js';
 
 describe('gate config detection', () => {
+  it("this repo's own gate-config flags edits to the factory gate script and gate scope", async () => {
+    const { readFile } = await import('node:fs/promises');
+    const cfg = JSON.parse(await readFile(new URL('../../.taskcell/gate-config.json', import.meta.url), 'utf8')) as { extraGlobs: string[] };
+    const files = [{ path: 'scripts/verify-gate.ts' }, { path: 'src/core/gate-scope.ts' }, { path: 'src/core/other.ts' }];
+    expect(gateConfigPaths(files, cfg.extraGlobs)).toEqual(['scripts/verify-gate.ts', 'src/core/gate-scope.ts']);
+  });
+
   it.each([
     'vitest.config.ts',
     'packages/app/vitest.config.mjs',
