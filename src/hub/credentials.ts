@@ -768,11 +768,11 @@ export function createCredentialService(configDir: string, adminLogins: readonly
   // Direct-mode Codex refreshes its own auth.json in the sandbox (single-use refresh tokens); the controller hands
   // the refreshed file back after the run. Writes run in the store's serial chain and skip an older (or tied) refresh, so
   // two runs from one account cannot write back out of order: the later refresh wins. The file is sandbox-written, so its
-  // account id is taken only from a signature-verified id_token; no verification, no write.
+  // account id is taken only from a signature-verified id_token, with an access token verified for the same account; no verification, no write.
   const codexWriteBack = (scope: Scope): NonNullable<RunCredential['codexWriteBack']> => async (file) => {
     const accountId = await verifiedCodexAccountId(file);
     if (accountId === undefined) {
-      console.warn("vanguard-hub: Codex login not written back: the run's id_token could not be verified.");
+      console.warn("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
       return;
     }
     let reason: string | undefined;

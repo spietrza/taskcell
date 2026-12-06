@@ -928,13 +928,16 @@ describe('Codex direct-mode write-back', () => {
   // A local RS256 key served as OpenAI's JWKS through a stubbed fetch: no network.
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const enc = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
-  const idToken = (accountId: string): string => {
-    const body = `${enc({ alg: 'RS256', kid: 'k1' })}.${enc({ iss: 'https://auth.openai.com', aud: ['app_EMoamEEZ73f0CkXaXp7hrann'], 'https://api.openai.com/auth': { chatgpt_account_id: accountId } })}`;
+  const jwt = (claims: Record<string, unknown>): string => {
+    const body = `${enc({ alg: 'RS256', kid: 'k1' })}.${enc({ iss: 'https://auth.openai.com', ...claims })}`;
     return `${body}.${sign('RSA-SHA256', Buffer.from(body), privateKey).toString('base64url')}`;
   };
-  // `signedFor` is the account the id_token's verified claim names; tokens.account_id (sandbox-written) always says 'acct'.
-  const auth = (refresh: string, lastRefresh: string, signedFor = 'acct'): string =>
-    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: idToken(signedFor), access_token: `a-${refresh}`, refresh_token: refresh }, last_refresh: lastRefresh });
+  const idToken = (accountId: string): string => jwt({ aud: ['app_EMoamEEZ73f0CkXaXp7hrann'], 'https://api.openai.com/auth': { chatgpt_account_id: accountId } });
+  const accessToken = (accountId: string, refresh: string): string =>
+    jwt({ aud: ['https://api.openai.com/v1'], exp: 4102444800, jti: refresh, 'https://api.openai.com/auth': { chatgpt_account_id: accountId } });
+  // `signedFor` is the account the tokens' verified claims name; tokens.account_id (sandbox-written) always says 'acct'.
+  const auth = (refresh: string, lastRefresh: string, signedFor = 'acct', access = accessToken(signedFor, refresh)): string =>
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: idToken(signedFor), access_token: access, refresh_token: refresh }, last_refresh: lastRefresh });
   let warn: ReturnType<typeof vi.spyOn>;
   afterEach(() => vi.restoreAllMocks());
   const setup = async (): Promise<{ run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined> }> => {
@@ -969,6 +972,20 @@ describe('Codex direct-mode write-back', () => {
     vi.mocked(globalThis.fetch).mockRejectedValue(new Error('offline'));
     await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
     expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
-    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token could not be verified.");
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
+  });
+  it('keeps the stored credential when the genuine id_token comes with a forged or foreign access token, or a future last_refresh', async () => {
+    const { run, stored } = await setup();
+    const credential = await run();
+    const [h, p] = accessToken('acct', 'r2').split('.');
+    const unsigned = `${enc({ alg: 'none', kid: 'k1' })}.${p}.`;
+    const forged = `${h}.${p}.${Buffer.from('forged').toString('base64url')}`;
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    for (const file of [auth('r2', '2026-01-02T00:00:00Z', 'acct', unsigned), auth('r2', '2026-01-02T00:00:00Z', 'acct', forged), auth('r2', '2026-01-02T00:00:00Z', 'acct', accessToken('other', 'r2')), auth('r2', future)]) {
+      await credential.codexWriteBack!(file);
+    }
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's auth.json has a last_refresh in the future.");
   });
 });

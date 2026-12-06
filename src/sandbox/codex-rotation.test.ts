@@ -175,15 +175,29 @@ const idToken = (accountId = 'acct', claims: Record<string, unknown> = {}, kid =
   return `${body}.${sign('RSA-SHA256', Buffer.from(body), key).toString('base64url')}`;
 };
 
+// The access token: same issuer and keys, the API as audience, an expiry.
+const accessToken = (accountId = 'acct', claims: Record<string, unknown> = {}, kid = 'k1', key = privateKey): string =>
+  idToken(accountId, { aud: ['https://api.openai.com/v1'], exp: Math.floor(Date.now() / 1000) + 3600, ...claims }, kid, key);
+
 describe('verifiedCodexAccountId', () => {
-  const file = (token: string, accountId = 'acct'): string => JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: accountId, id_token: token, access_token: 'a', refresh_token: 'r' } });
+  const file = (token: string, accountId = 'acct', access = accessToken()): string =>
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: accountId, id_token: token, access_token: access, refresh_token: 'r' } });
   const fetchJwks = async (): Promise<unknown> => jwks;
 
   it('returns the account id of a genuinely signed id_token', async () => {
-    expect(await verifiedCodexAccountId(file(idToken('acct-9')), fetchJwks)).toBe('acct-9');
+    expect(await verifiedCodexAccountId(file(idToken('acct-9'), 'acct', accessToken('acct-9')), fetchJwks)).toBe('acct-9');
   });
   it('ignores the sandbox-written tokens.account_id: only the signed claim counts', async () => {
-    expect(await verifiedCodexAccountId(file(idToken('attacker'), 'victim'), fetchJwks)).toBe('attacker');
+    expect(await verifiedCodexAccountId(file(idToken('attacker'), 'victim', accessToken('attacker')), fetchJwks)).toBe('attacker');
+  });
+  it('rejects the genuine id_token paired with a forged, unsigned, foreign-account, expired or unverifiable access token', async () => {
+    const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+    const [h, p] = accessToken().split('.');
+    const unsigned = `${Buffer.from(JSON.stringify({ alg: 'none', kid: 'k1' })).toString('base64url')}.${p}.`;
+    const noExp = accessToken('acct', { exp: undefined });
+    for (const access of [accessToken('acct', {}, 'k1', other), unsigned, `${h}.${p}`, accessToken('other'), accessToken('acct', { exp: 1 }), accessToken('acct', { iss: 'https://evil.example' }), noExp, 'opaque']) {
+      expect(await verifiedCodexAccountId(file(idToken(), 'acct', access), fetchJwks)).toBeUndefined();
+    }
   });
   it('rejects a bad signature, an unknown kid, another issuer or audience, and an unsigned token', async () => {
     const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
@@ -253,6 +267,13 @@ describe('codexWriteBackDecision', () => {
     const b = auth({ last_refresh: '2026-01-02T00:00:00.123400Z' }, { access_token: 'a3', refresh_token: 'r3' });
     expect(codexWriteBackDecision(a, b, 'acct')).toHaveProperty('skip');
     expect(codexWriteBackDecision(b, a, 'acct')).toHaveProperty('skip');
+  });
+  it('skips a last_refresh more than 5 minutes in the future, so it cannot block later refreshes', () => {
+    const now = Date.parse('2026-01-02T00:00:00Z');
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:06:00Z' }, { refresh_token: 'r2' }), 'acct', now)).toEqual({
+      skip: "the run's auth.json has a last_refresh in the future",
+    });
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:04:00Z' }, { refresh_token: 'r2' }), 'acct', now)).toHaveProperty('write');
   });
   it('takes a same-timestamp file with the same refresh token (a changed access token)', () => {
     expect(codexWriteBackDecision(stored, auth({}, { access_token: 'a2' }), 'acct')).toHaveProperty('write');

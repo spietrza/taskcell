@@ -142,29 +142,46 @@ const jwtSegment = (segment: string): Record<string, unknown> | undefined => {
   }
 };
 
+/** The claims of `token` once its RS256 signature checks out against `keys` (a JWKS `keys` value) and it was issued by `auth.openai.com`; undefined otherwise. */
+const verifiedClaims = (token: string, keys: unknown): Record<string, unknown> | undefined => {
+  const [h, p, sig, ...rest] = token.split('.');
+  if (h === undefined || p === undefined || sig === undefined || rest.length > 0) return undefined;
+  const header = jwtSegment(h);
+  if (header?.alg !== 'RS256' || typeof header.kid !== 'string') return undefined;
+  const jwk = Array.isArray(keys) ? (keys as (JsonWebKey & { kid?: unknown })[]).find((k) => k?.kid === header.kid && k.kty === 'RSA') : undefined;
+  if (jwk === undefined) return undefined;
+  if (!verify('RSA-SHA256', Buffer.from(`${h}.${p}`), createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(sig, 'base64url'))) return undefined;
+  const claims = jwtSegment(p);
+  return claims?.iss === OPENAI_ISSUER ? claims : undefined;
+};
+const accountClaim = (claims: Record<string, unknown>): string | undefined => {
+  const id = (claims['https://api.openai.com/auth'] as { chatgpt_account_id?: unknown } | undefined)?.chatgpt_account_id;
+  return typeof id === 'string' && id !== '' ? id : undefined;
+};
+
 /**
  * The ChatGPT account id of a run's auth.json, read from its `tokens.id_token` only once that JWT's RS256
  * signature checks out against OpenAI's JWKS and it was issued by `auth.openai.com` to the Codex client.
- * Undefined when it cannot be verified for any reason (no id_token, fetch failed, unknown kid, bad signature,
- * wrong issuer or audience, no account claim). Expiry is not checked: an old but genuine token still names its account.
+ * Its `tokens.access_token` must verify too (same keys and issuer, the same account, not expired), so a kept
+ * genuine id_token cannot carry a forged or foreign access token into storage; its audience is the API, not the
+ * Codex client, so that is not checked. Undefined when either cannot be verified for any reason (no token, fetch
+ * failed, unknown kid, bad signature, wrong issuer or audience, no account claim, expired access token). The
+ * id_token's expiry is not checked: an old but genuine token still names its account.
  */
-export async function verifiedCodexAccountId(file: string, fetchJwks: JwksFetcher = fetchOpenAiJwks): Promise<string | undefined> {
+export async function verifiedCodexAccountId(file: string, fetchJwks: JwksFetcher = fetchOpenAiJwks, now: number = Date.now()): Promise<string | undefined> {
   try {
-    const token = parse(file)?.tokens?.id_token;
-    if (!clean(token)) return undefined;
-    const [h, p, sig, ...rest] = token.split('.');
-    if (h === undefined || p === undefined || sig === undefined || rest.length > 0) return undefined;
-    const header = jwtSegment(h);
-    if (header?.alg !== 'RS256' || typeof header.kid !== 'string') return undefined;
+    const tokens = parse(file)?.tokens;
+    const idToken = tokens?.id_token;
+    const accessToken = tokens?.access_token;
+    if (!clean(idToken) || !clean(accessToken)) return undefined;
     const keys = ((await fetchJwks()) as { keys?: unknown } | null)?.keys;
-    const jwk = Array.isArray(keys) ? (keys as (JsonWebKey & { kid?: unknown })[]).find((k) => k?.kid === header.kid && k.kty === 'RSA') : undefined;
-    if (jwk === undefined) return undefined;
-    if (!verify('RSA-SHA256', Buffer.from(`${h}.${p}`), createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(sig, 'base64url'))) return undefined;
-    const claims = jwtSegment(p);
-    if (claims?.iss !== OPENAI_ISSUER) return undefined;
-    if (!(Array.isArray(claims.aud) ? claims.aud : [claims.aud]).includes(CODEX_CLIENT_ID)) return undefined;
-    const id = (claims['https://api.openai.com/auth'] as { chatgpt_account_id?: unknown } | undefined)?.chatgpt_account_id;
-    return typeof id === 'string' && id !== '' ? id : undefined;
+    const id = verifiedClaims(idToken, keys);
+    if (id === undefined || !(Array.isArray(id.aud) ? id.aud : [id.aud]).includes(CODEX_CLIENT_ID)) return undefined;
+    const account = accountClaim(id);
+    const access = verifiedClaims(accessToken, keys);
+    if (account === undefined || access === undefined || accountClaim(access) !== account) return undefined;
+    // The refresh_token is opaque and cannot be verified: accepted, since the sandbox already holds and can use or burn this credential in direct mode.
+    return typeof access.exp === 'number' && access.exp * 1000 > now ? account : undefined;
   } catch {
     return undefined;
   }
@@ -177,6 +194,7 @@ const refreshStamp = (v: unknown): [number, string] | undefined => {
   const seconds = Date.parse(`${m[1]}${m[3]}`);
   return Number.isNaN(seconds) ? undefined : [seconds, (m[2] ?? '').padEnd(12, '0')];
 };
+const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 const compareStamps = (a: [number, string], b: [number, string]): number => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
 
 /**
@@ -184,10 +202,10 @@ const compareStamps = (a: [number, string], b: [number, string]): number => a[0]
  * The file is untrusted (the agent can write it): `verifiedAccountId` must come from verifiedCodexAccountId on the
  * same file and equal the stored credential's account id. Only its tokens (id/access/refresh) and `last_refresh` are
  * merged in; every other stored field is kept. It must be `auth_mode: chatgpt`, change the stored credential, and not
- * be older (`last_refresh`, full precision) than the stored one, nor tied with it under a different refresh token — a
+ * be older (`last_refresh`, full precision) than the stored one, more than 5 minutes in the future, nor tied with it under a different refresh token — a
  * slower earlier run never overwrites a later refresh. Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
  */
-export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string): { write: string } | { skip: string } {
+export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string, now: number = Date.now()): { write: string } | { skip: string } {
   const next = parse(file);
   const prior = parse(stored);
   if (next === undefined) return { skip: "the run's auth.json does not parse" };
@@ -200,6 +218,8 @@ export function codexWriteBackDecision(stored: string, file: string, verifiedAcc
   const nextAt = refreshStamp(next.last_refresh);
   // A refresh without a valid timestamp cannot be ordered against the stored one: never take it.
   if (nextAt === undefined) return { skip: "the run's auth.json has no valid last_refresh" };
+  // A far-future stamp would outrank, and so block, every later genuine refresh.
+  if (nextAt[0] > now + MAX_CLOCK_SKEW_MS) return { skip: "the run's auth.json has a last_refresh in the future" };
   const merged: AuthJson = { ...prior, tokens: { ...prior.tokens, id_token: idToken, access_token: access, refresh_token: refresh }, last_refresh: next.last_refresh };
   if (JSON.stringify(merged) === JSON.stringify(prior)) return { skip: "the run's auth.json is unchanged" };
   const priorAt = refreshStamp(prior.last_refresh);
