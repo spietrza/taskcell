@@ -162,11 +162,11 @@ test('a project whose folder is gone gets a short notice with no path', async ()
     return { status: 200, json: async () => ({ result: input.includes('list_tasks_all') ? { tasks: [], capped: false, failures } : { runs: [], failures: [] } }) };
   }) as unknown as typeof fetch;
   await renderBoard(f);
-  expect(await screen.findByText("smoke's folder is missing. Remove the project in the hub's Settings on the computer.")).toBeTruthy();
+  expect(await screen.findByText("smoke's folder is missing. Remove the project under Projects on the hub's Home on the computer.")).toBeTruthy();
   expect(screen.queryByText(/repoPath|\/tmp/)).toBeNull();
 });
 
 test('a read failure other than a missing folder keeps the path when the repo has no name', () => {
   expect(failureText({ repoName: '', repoPath: '/r', error: 'tracker down' })).toBe('Could not read /r: tracker down');
-  expect(failureText({ repoName: '', repoPath: '/r', error: 'gone', kind: 'missing-repo' })).toBe("A project's folder is missing. Remove the project in the hub's Settings on the computer.");
+  expect(failureText({ repoName: '', repoPath: '/r', error: 'gone', kind: 'missing-repo' })).toBe("A project's folder is missing. Remove the project under Projects on the hub's Home on the computer.");
 });

@@ -8,7 +8,7 @@ export function RepoFailures({ failures, total }: { failures: RepoReadFailure[];
   if (failures.length === 0) return null;
   return (
     <div role="alert" className="mb-2 shrink-0 rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-      Could not read {failures.map((f) => `${f.repoName} (${f.kind === 'missing-repo' ? 'its folder is missing; remove it in Settings' : errorClause(f.error)})`).join(', ')}.
+      Could not read {failures.map((f) => `${f.repoName} (${f.kind === 'missing-repo' ? 'its folder is missing; remove it under Projects on Home' : errorClause(f.error)})`).join(', ')}.
       {(total === undefined || total > failures.length) && ' The other repositories are listed.'}
     </div>
   );
