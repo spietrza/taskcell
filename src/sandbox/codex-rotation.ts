@@ -202,7 +202,7 @@ const compareStamps = (a: [number, string], b: [number, string]): number => a[0]
  * The file is untrusted (the agent can write it): `verifiedAccountId` must come from verifiedCodexAccountId on the
  * same file and equal the stored credential's account id. Only its tokens (id/access/refresh) and `last_refresh` are
  * merged in; every other stored field is kept. It must be `auth_mode: chatgpt`, change the stored credential, and not
- * be older (`last_refresh`, full precision) than the stored one, more than 5 minutes in the future, nor tied with it under a different refresh token — a
+ * be older (`last_refresh`, full precision) than the stored one, more than 5 minutes in the future, nor tied with it — a
  * slower earlier run never overwrites a later refresh. Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
  */
 export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string, now: number = Date.now()): { write: string } | { skip: string } {
@@ -225,10 +225,8 @@ export function codexWriteBackDecision(stored: string, file: string, verifiedAcc
   const priorAt = refreshStamp(prior.last_refresh);
   const order = priorAt === undefined ? 1 : compareStamps(nextAt, priorAt);
   if (order < 0) return { skip: "the stored credential was refreshed more recently than the run's auth.json" };
-  // Same timestamp, different refresh token: two refreshes that cannot be ordered — keep the stored one rather than
-  // let write order decide, so an older refresh never replaces a newer one.
-  if (order === 0 && refresh !== prior.tokens?.refresh_token) {
-    return { skip: "the run's auth.json and the stored credential were refreshed at the same last_refresh with different tokens" };
-  }
+  // Same timestamp: not a newer refresh (or two that cannot be ordered) — keep the stored one rather than let write
+  // order decide, so an older refresh never replaces a newer one.
+  if (order === 0) return { skip: "the run's auth.json was not refreshed after the stored credential" };
   return { write: JSON.stringify(merged) };
 }

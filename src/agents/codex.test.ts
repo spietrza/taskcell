@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -188,6 +188,38 @@ describe('CodexProvider', () => {
     expect(setup).toContain('chmod 600 "${CODEX_HOME:-$HOME/.codex}/auth.json"; fi; if [ -n "${TASKCELL_OPENAI_BASE_URL:-}" ]; then');
     // login is the fallback only when there is no auth.json at all.
     expect(setup).toContain('elif [ -z "${CODEX_AUTH_JSON:-}" ]; then printf %s "$OPENAI_API_KEY" | codex login --with-api-key');
+  });
+
+  it('a later Codex stage keeps an existing auth.json in direct mode, still seeds a missing one, and always reseeds in sidecar mode', async () => {
+    const commands: string[] = [];
+    const sandbox = {
+      exec: async (command: string): Promise<ExecResult> => {
+        commands.push(command);
+        return { stdout: cannedJsonl, stderr: '', exitCode: 0 };
+      },
+    } as unknown as IsolatedSandboxProvider;
+    for (let i = 0; i < 2; i++) for await (const turn of new CodexProvider().run(input(sandbox))) void turn;
+    const [first, later] = commands.filter((c) => c.includes('CODEX_AUTH_JSON'));
+    const home = await mkdtemp(join(tmpdir(), 'codex-setup-'));
+    const file = join(home, 'auth.json');
+    const setup = async (cmd: string, env: Record<string, string> = {}): Promise<void> => {
+      await execa('sh', ['-c', cmd], { env: { PATH: process.env.PATH ?? '', CODEX_HOME: home, CODEX_AUTH_JSON: '{"orig":1}', OPENAI_API_KEY: 'nonce', ...env }, extendEnv: false });
+    };
+    try {
+      await writeFile(file, '{"refreshed":1}');
+      await setup(later!);
+      expect(await readFile(file, 'utf8')).toBe('{"refreshed":1}');
+      await setup(first!);
+      expect(await readFile(file, 'utf8')).toBe('{"orig":1}');
+      await writeFile(file, '{"refreshed":1}');
+      await setup(later!, { TASKCELL_OPENAI_BASE_URL: 'http://sidecar' });
+      expect(await readFile(file, 'utf8')).toBe('{"orig":1}');
+      await rm(file);
+      await setup(later!);
+      expect(await readFile(file, 'utf8')).toBe('{"orig":1}');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it('feeds the prompt on stdin (`-` arg), never on argv', async () => {

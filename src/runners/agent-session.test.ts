@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as taskcell from '../core/taskcell.js';
@@ -182,6 +182,41 @@ describe('direct-mode Codex write-back', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(await run({ sandbox: sandboxWith('') })).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith('taskcell: Codex login not written back: the run left no readable auth.json.');
+  });
+  it('a second Codex stage keeps the auth.json the first one refreshed, and close hands that file back', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'codex-2stage-'));
+    const file = join(home, '.codex', 'auth.json');
+    const setups: string[] = [];
+    // Login-shell commands (CODEX_SETUP) run in a real `sh` with the run's original credential in the env; the
+    // first `codex exec` refreshes the file the way Codex does, the second leaves it alone.
+    let launches = 0;
+    const sandbox = {
+      exec: vi.fn(async (cmd: string, opts?: { loginShell?: boolean }) => {
+        if (cmd.startsWith('codex ')) {
+          if (launches++ === 0) writeFileSync(file, '{"refreshed":1}');
+          return { exitCode: 1, stdout: '', stderr: 'boom' };
+        }
+        if (opts?.loginShell !== false && !cmd.includes('CODEX_AUTH_JSON')) return { exitCode: 0, stdout: '', stderr: '' };
+        if (opts?.loginShell !== false) setups.push(cmd);
+        const env = { PATH: process.env.PATH, HOME: home, ...(opts?.loginShell !== false ? { CODEX_AUTH_JSON: '{"orig":1}' } : {}) };
+        const res = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', env });
+        return { exitCode: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+      }),
+    } as unknown as IsolatedSandboxProvider;
+    homes.set(sandbox, home);
+    vi.spyOn(taskcell, 'prepareContext').mockResolvedValue({ home } as never);
+    vi.spyOn(taskcell, 'disposeContext').mockResolvedValue(undefined as never);
+    const writeBack = vi.fn(async () => {});
+    const s = await openAgentSession({ choice: { codexWriteBack: writeBack }, repoPath: '/x', agents: codexAgents, sandbox, usageCap: 'stages' });
+    await s.prepare({} as never);
+    await launchCodex(sandbox);
+    expect(readFileSync(file, 'utf8')).toBe('{"refreshed":1}');
+    await launchCodex(sandbox);
+    await s.close();
+    expect(setups).toHaveLength(2);
+    expect(setups[1]).not.toBe(setups[0]);
+    expect(readFileSync(file, 'utf8')).toBe('{"refreshed":1}');
+    expect(writeBack).toHaveBeenCalledWith('{"refreshed":1}');
   });
   it('does nothing in sidecar mode (no real CODEX_AUTH_JSON in the sandbox)', async () => {
     expect(await run({ sandbox: sandboxWith('{"a":1}'), agents: injected })).not.toHaveBeenCalled();

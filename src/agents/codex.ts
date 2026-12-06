@@ -48,6 +48,15 @@ interface CodexEvent {
  */
 const CODEX_SETUP =
   'if [ -n "${CODEX_AUTH_JSON:-}" ]; then mkdir -p "${CODEX_HOME:-$HOME/.codex}"; printf %s "$CODEX_AUTH_JSON" > "${CODEX_HOME:-$HOME/.codex}/auth.json"; chmod 600 "${CODEX_HOME:-$HOME/.codex}/auth.json"; fi; if [ -n "${TASKCELL_OPENAI_BASE_URL:-}" ]; then if [ -z "${OPENAI_API_KEY:-}" ]; then echo \'taskcell: codex proxy mode requires the OPENAI_API_KEY nonce\' >&2; exit 1; fi; mkdir -p "${CODEX_HOME:-$HOME/.codex}"; printf \'model_provider = "vanguardproxy"\\n[model_providers.vanguardproxy]\\nname = "vanguard-proxy"\\nbase_url = "%s"\\nwire_api = "responses"\\nenv_key = "OPENAI_API_KEY"\\n\' "$TASKCELL_OPENAI_BASE_URL" > "${CODEX_HOME:-$HOME/.codex}/config.toml"; elif [ -z "${CODEX_AUTH_JSON:-}" ]; then printf %s "$OPENAI_API_KEY" | codex login --with-api-key; fi';
+/**
+ * CODEX_SETUP for a later Codex stage in a sandbox Codex already ran in: direct mode keeps an auth.json that is
+ * already there, since an earlier stage may have refreshed it and the env still holds the consumed token. Sidecar
+ * mode (base URL set: the env value is the run's placeholder) and a missing file are seeded as before.
+ */
+const CODEX_SETUP_KEEP_AUTH = CODEX_SETUP.replace(
+  'if [ -n "${CODEX_AUTH_JSON:-}" ]; then',
+  'if [ -n "${CODEX_AUTH_JSON:-}" ] && { [ -n "${TASKCELL_OPENAI_BASE_URL:-}" ] || [ ! -e "${CODEX_HOME:-$HOME/.codex}/auth.json" ]; }; then',
+);
 
 function buildArgs(input: AgentRunInput): string[] {
   // Always danger-full-access: `--sandbox read-only` needs bwrap namespaces the Taskcell container cannot create, so
@@ -109,7 +118,8 @@ export class CodexProvider implements AgentProvider {
     // See CODEX_SETUP. Best-effort: a missing/invalid key surfaces as an auth failure on the exec below,
     // caught by the graceful-exit guard.
     // CODEX_SETUP writes the auth.json Codex then refreshes: from here on the file may be Codex's.
-    await sh(CODEX_SETUP, execOpts);
+    // The first Codex stage in this sandbox always seeds (overwriting anything planted before it); later ones keep a refreshed file.
+    await sh(codexLaunched.has(input.sandbox) ? CODEX_SETUP_KEEP_AUTH : CODEX_SETUP, execOpts);
 
     // Feed the prompt on stdin (`-` as the PROMPT arg), never on argv: the command runs through
     // `sh -lc "<command>"`, so the whole prompt lands in ONE argv string, which Linux caps at

@@ -275,8 +275,8 @@ describe('codexWriteBackDecision', () => {
     });
     expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:04:00Z' }, { refresh_token: 'r2' }), 'acct', now)).toHaveProperty('write');
   });
-  it('takes a same-timestamp file with the same refresh token (a changed access token)', () => {
-    expect(codexWriteBackDecision(stored, auth({}, { access_token: 'a2' }), 'acct')).toHaveProperty('write');
+  it('keeps the stored credential for a same-timestamp file, even with the same refresh token (a changed access token)', () => {
+    expect(codexWriteBackDecision(stored, auth({}, { access_token: 'a2' }), 'acct')).toEqual({ skip: "the run's auth.json was not refreshed after the stored credential" });
   });
 });
 
