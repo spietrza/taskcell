@@ -103,8 +103,24 @@ export function agentFamilyIsExplicit(adapterName: string): boolean {
   return Object.hasOwn(AGENT_FAMILIES, adapterName);
 }
 
+/**
+ * What an adapter honours of `AgentRunInput`; runAgent applies the fallbacks once, so no adapter silently drops a field.
+ * `systemPrompt`: `native` = the CLI has a channel for it; `prepend` = runAgent leads the prompt with it.
+ * `resume`: false = `resumeSessionId` is ignored, so callers re-send the full stage prompt instead of a bare nudge.
+ */
+export interface AgentCapabilities {
+  systemPrompt: 'native' | 'prepend';
+  resume: boolean;
+}
+
+/** Providers that predate the declaration (test doubles) are taken to honour both. */
+export function agentCapabilities(agent: { capabilities?: AgentCapabilities }): AgentCapabilities {
+  return agent.capabilities ?? { systemPrompt: 'native', resume: true };
+}
+
 export interface AgentProvider {
   readonly name: string;
+  readonly capabilities?: AgentCapabilities;
   /** Run one agent invocation inside the sandbox; yields assistant turns, returns a summary. */
   run: (input: AgentRunInput) => AsyncGenerator<AgentTurn, AgentRunOutput, void>;
 }

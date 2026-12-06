@@ -7,7 +7,7 @@ import { renderPrompt } from '../context/prompt-engine.js';
 import { hasTerminationSignal } from '../structured/extract.js';
 import { captureSession, hostSessionFile, isSafeSessionId, restoreSession, sessionPath } from '../agents/session-store.js';
 import { IDLE_STOP_REASON } from '../agents/claude-stream.js';
-import { agentFamily, cacheEfficiency } from '../agents/provider.js';
+import { agentCapabilities, agentFamily, cacheEfficiency } from '../agents/provider.js';
 import { stageMetric } from './run-metric.js';
 import { assertStatePath, ensureStateDir, stateDir } from './state-path.js';
 import { createLogger } from './logger.js';
@@ -399,7 +399,9 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     ctx.log.warn({ taskId: ctx.taskId, sessionId: JSON.stringify(id).slice(0, 80) }, 'ignoring malformed session id');
     return undefined;
   };
-  const resumeSessionId = safeSession(input.resumeSessionId);
+  // A provider that cannot resume ignores the id; callers re-send the full prompt (see agentCapabilities).
+  const caps = agentCapabilities(input.agent);
+  const resumeSessionId = caps.resume ? safeSession(input.resumeSessionId) : undefined;
 
   try {
     // Only the claude-CLI providers have a captured jsonl to restore (see captureSession below); codex/cursor
@@ -421,7 +423,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     const instructionRef = input.instructionRef ?? ctx.instructionRef;
     const restoreInstructions = instructionRef !== undefined ? await overlaySandboxInstructions(ctx, instructionRef) : undefined;
     const gen = input.agent.run({
-      prompt,
+      prompt: caps.systemPrompt === 'prepend' && input.systemPrompt !== undefined ? `${input.systemPrompt}\n\n${prompt}` : prompt,
       sandbox: ctx.sandbox,
       workdir: WORKDIR,
       home: ctx.home,
@@ -532,6 +534,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       worktreePath: ctx.worktreePath,
       worktreePreserved: preserved,
       finalText,
+      prompt,
       durationMs,
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(diff !== '' ? { diff } : {}),

@@ -1,7 +1,7 @@
 import { AgentError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { assertToolPolicy } from './provider.js';
-import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
+import type { AgentCapabilities, AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import type { ExecOptions, ExecResult } from '../sandbox/provider.js';
 import { shellQuote } from './shell.js';
 import { observeWindows, parseCodexUtilization, parseCodexWindows, recordUtilization } from '../core/usage-cap.js';
@@ -90,6 +90,7 @@ async function sessionModel(
 
 export class CodexProvider implements AgentProvider {
   readonly name = 'codex';
+  readonly capabilities: AgentCapabilities = { systemPrompt: 'prepend', resume: false };
 
   async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
     assertToolPolicy(this.name, input.toolPolicy, ['full', 'read-only']);

@@ -224,8 +224,8 @@ describe('CursorProvider', () => {
     expect(command).toContain(`'--resume' '${SESSION}'`);
   });
 
-  it('leads the stdin prompt with the system prompt (no system-prompt flag)', async () => {
+  it('leaves the system prompt to the shared run step (no double prepend)', async () => {
     const { input: stdin } = await capture({ systemPrompt: 'Read-only: do not edit files.' });
-    expect(stdin).toBe('Read-only: do not edit files.\n\ndo it');
+    expect(stdin).toBe('do it');
   });
 });
