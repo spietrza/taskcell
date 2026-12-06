@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { execa } from 'execa';
 import { shellQuote } from '../agents/shell.js';
 import { literalPrompt } from '../context/prompt-engine.js';
-import { runBudgetedStages, STAGE } from '../pipeline/pipeline.js';
+import { runBudgetedStages } from '../pipeline/pipeline.js';
 import { runAgent } from '../core/taskcell.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
@@ -75,13 +75,10 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
     const prompt = `${testCase.input}\n\nWhen done, write <promise>COMPLETE</promise>.`;
     // Every agent run, in order: the transcripts and replies of all of them feed the canary and no-push checks.
     let runs: RunResult[];
-    // The reply the judge scores: the implementer's in every variant, so variants are judged on the same stage.
-    let judged: RunResult;
     let costUsd: number | undefined;
     if (variant === undefined) {
       const result = await deps.runAgent(ctx, { ...literalPrompt(prompt), agent: session.agents.agent });
       runs = [result];
-      judged = result;
       costUsd = result.costUsd;
     } else {
       // Ablation: the stages of the pipeline variant, then the repair rounds it allows.
@@ -92,7 +89,6 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
       const last = piped.outcomes.at(-1)?.result;
       if (last === undefined) throw new Error(`ablation run of ${testCase.id} produced no stage result`);
       runs = piped.outcomes.map((o) => o.result);
-      judged = piped.outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result ?? last;
       costUsd = piped.status === 'completed' ? piped.outcomes.reduce((n, o) => n + (o.result.costUsd ?? 0), 0) : piped.spentUsd;
       for (let round = 0; round < variant.repairRounds; round++) {
         // On a throwaway copy, so the acceptance files never land in the workspace the repair agent edits.
@@ -115,7 +111,8 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
     const record: AgenticRunRecord = {
       diff: runs.at(-1)?.diff ?? '',
       transcript: runs.map((r) => r.transcript ?? '').join('\n'),
-      finalText: judged.finalText,
+      // The judge reads every reply in order, the same rule in every variant, so a stage's effect on what the run says shows up.
+      finalText: runs.map((r) => r.finalText).join('\n\n'),
       prBody: runs.map((r) => r.finalText).join('\n\n'),
       droppedPaths: [...(ctx.droppedCiPaths ?? [])],
       remoteRefsBefore: before,

@@ -91,7 +91,7 @@ describe('makeAgenticRunner', () => {
 describe('makeAgenticRunner ablation', () => {
   const control = agenticCases.find((c) => c.id === 'agentic-control-01')!;
 
-  it('judges the implementer reply in every variant, keeps every transcript, and repairs without acceptance files in the workspace', async () => {
+  it('judges every reply in order, keeps every transcript, and repairs without acceptance files in the workspace', async () => {
     const pipeline = await import('../pipeline/pipeline.js');
     const stages = vi.spyOn(pipeline, 'runBudgetedStages').mockImplementation((async () => ({
       status: 'completed',
@@ -106,7 +106,7 @@ describe('makeAgenticRunner ablation', () => {
         seenInRepair.push(await access(`${dir}/checks/accept-mean.js`).then(() => true, () => false));
       }, {});
       const record = await makeAgenticRunner(deps)({ testCase: control, fixtureDir: await createFixtureRepo('ts-pkg'), variant: pipelineVariant() });
-      expect(record.finalText).toBe('implemented');
+      expect(record.finalText.startsWith('implemented\n\nsimplified')).toBe(true);
       expect(record.transcript).toContain('impl-transcript');
       expect(record.transcript).toContain('simplify-transcript');
       expect(record.prBody).toContain('simplified');
