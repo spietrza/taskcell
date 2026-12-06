@@ -50,7 +50,7 @@ import { resolveVerifyCommand, runVerification, renderVerificationFeedback } fro
 import { verifyStepsNote } from '../core/verify-steps.js';
 import { reviewRequestBody } from './review-body.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
-import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead } from './pr-notes.js';
+import { extractPrNotesBlock, prNotesSection, prSummarySection, withPrNotes, withPrSummary, withRederivedHead } from './pr-notes.js';
 import { repairUntilGreen } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
@@ -812,7 +812,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // reporting success. Only the implementer is given the checklist: a reviewer or simplifier line shaped
       // like an answer must not stand in for one. --out is a dry run and never posts.
       // This round's `<pr_notes>`: replaces the notes section; without one the previous section stays.
-      const roundNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+      const implementerText = outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n');
+      const roundNotes = prNotesSection(implementerText);
+      // This round's summary always replaces the old one (a placeholder when the agent wrote none), so none goes stale.
+      const roundSummary = prSummarySection(implementerText);
       if (roundNotes?.withheld) log(`revise-pr ${id}: <pr_notes> withheld from the PR body — it matched the secret scan`);
       const answers = parseChecklistAnswers(
         outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
@@ -991,8 +994,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
         }
         // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
-        if (roundNotes !== undefined && deps.out === undefined) {
-          const updated = withPrNotes(pr.body, roundNotes.block);
+        if (deps.out === undefined) {
+          const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
           if (updated !== pr.body) await forge.setBody(updated);
         }
         log(`revise-pr ${id}: no changes — skipping push`);
@@ -1047,14 +1050,14 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const dischargedItems = await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log);
         const withItems = itemsBlock !== undefined && dischargedItems !== undefined ? pr.body.replace(itemsBlock, () => dischargedItems) : pr.body;
         const withHead = withTestWeakeningBlock(withRederivedHead(withItems, rederived), testWeakeningWarningBlock(weakened));
-        const newBody = roundNotes === undefined ? withHead : withPrNotes(withHead, roundNotes.block);
+        const newBody = withPrSummary(roundNotes === undefined ? withHead : withPrNotes(withHead, roundNotes.block), roundSummary);
         if (newBody !== pr.body) {
           log(`revise-pr ${id}: body -> re-derived (${partial ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
           await forge.setBody(newBody);
         }
-      } else if (roundNotes !== undefined) {
-        // No issue reference to re-derive from: only the notes section changes, in place.
-        const updated = withPrNotes(pr.body, roundNotes.block);
+      } else {
+        // No issue reference to re-derive from: only the notes and summary sections change, in place.
+        const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
         if (updated !== pr.body) await forge.setBody(updated);
       }
 

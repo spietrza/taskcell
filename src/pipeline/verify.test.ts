@@ -600,6 +600,13 @@ describe('proofBlock', () => {
     outputTail: 'Tests passed: 42',
   };
 
+  it('strips ANSI escapes from the output tail and keeps it collapsed', () => {
+    const block = proofBlock({ ...baseResult, outputTail: '\u001b[32mok\u001b[0m done' });
+    expect(block).not.toContain('\u001b');
+    expect(block).toContain('ok done');
+    expect(block).toContain('<details><summary>output tail</summary>');
+  });
+
   it('contains PASS when passed=true', () => {
     const block = proofBlock(baseResult);
     expect(block).toContain('PASS');

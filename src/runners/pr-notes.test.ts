@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractPrNotesBlock, prNotesSection, tripsSecretScan, withPrNotes, withRederivedHead, PR_NOTES_MAX_CHARS } from './pr-notes.js';
+import { extractPrNotesBlock, prNotesSection, prSummarySection, tripsSecretScan, withPrNotes, withPrSummary, withRederivedHead, PR_NOTES_MAX_CHARS } from './pr-notes.js';
 
 describe('prNotesSection', () => {
   it('wraps the <pr_notes> block in markers under the heading', () => {
@@ -52,5 +52,36 @@ describe('prNotesSection', () => {
     const next = 'Part of o/r#1\n\nAutomated implementation of o/r#1 by Taskcell.';
     expect(withRederivedHead(`## Gate config changed\n\n${head}\n\n${tail}`, next)).toBe(`## Gate config changed\n\n${next}\n\n${tail}`);
     expect(withRederivedHead(tail, next)).toBe(`${next}\n\n${tail}`);
+  });
+});
+
+describe('prSummarySection / withPrSummary', () => {
+  const head = 'Closes o/r#1\n\nAutomated implementation of o/r#1 by Taskcell.';
+
+  it('inserts the summary directly under the head, capped at 5 bullets', () => {
+    const s = prSummarySection(`<pr_summary>\n${[1, 2, 3, 4, 5, 6, 7].map((i) => `- b${i}`).join('\n')}\n</pr_summary>`);
+    const body = withPrSummary(`${head}\n\n## Proof of work: PASS`, s);
+    expect(body.indexOf('## Summary')).toBeGreaterThan(body.indexOf('Automated implementation'));
+    expect(body.indexOf('## Summary')).toBeLessThan(body.indexOf('## Proof of work'));
+    expect(s.match(/^- b/gm)).toHaveLength(5);
+  });
+
+  it('uses a placeholder when missing or empty', () => {
+    expect(prSummarySection('done')).toContain('No summary was provided');
+    expect(prSummarySection('<pr_summary> </pr_summary>')).toContain('No summary was provided');
+  });
+
+  it('replaces a stale summary on a revision round', () => {
+    const first = withPrSummary(`${head}\n\n## Proof of work: PASS`, prSummarySection('<pr_summary>- old</pr_summary>'));
+    const second = withPrSummary(first, prSummarySection('<pr_summary>- new</pr_summary>'));
+    expect(second).toContain('- new');
+    expect(second).not.toContain('- old');
+    expect(second.match(/## Summary/g)).toHaveLength(1);
+  });
+
+  it('withholds a secret and defuses closing keywords', () => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    expect(prSummarySection(`<pr_summary>- ${token}</pr_summary>`)).not.toContain(token);
+    expect(prSummarySection('<pr_summary>- Closes o/r#3</pr_summary>')).toContain('`Closes o/r#3`');
   });
 });
