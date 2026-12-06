@@ -295,6 +295,6 @@ test('a skipped oversized frame that is not vanguard:changed triggers no reload'
 test('a project whose folder is gone gets a short notice with no path', async () => {
   const failures = [{ repoPath: '/tmp/x/smoke', repoName: 'smoke', error: 'repoPath does not exist: /tmp/x/smoke', kind: 'missing-repo' }];
   await renderHome(<HomeScreen credentials={creds} fetchImpl={fakeHub([], failures)} />);
-  expect(await screen.findByText("smoke's folder is missing. Remove the project in the hub's Settings on the computer.")).toBeTruthy();
+  expect(await screen.findByText("smoke's folder is missing. Remove the project under Projects on the hub's Home on the computer.")).toBeTruthy();
   expect(screen.queryByText(/repoPath|\/tmp/)).toBeNull();
 });
