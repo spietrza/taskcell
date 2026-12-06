@@ -12,6 +12,8 @@ import type { AgentAuth } from '../agents/auth.js';
 import type { ProviderChoice, SelectedAgents } from '../agents/registry.js';
 import type { RunContext, PrepareOptions, RunDeps } from '../core/taskcell.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
+import { codexHomeIn, codexStartedIn } from '../agents/codex.js';
+import { shellQuote } from '../agents/shell.js';
 import type { ProviderProxyDeps } from '../sandbox/llm-proxy.js';
 import type { SandboxWiring } from '../sandbox/sandbox-context.js';
 
@@ -41,6 +43,8 @@ export type CredentialDeps = ProviderChoice & {
   credentialRotation?: { provider: string; hasNext(): Promise<boolean> };
   /** Hub: this run's account hit a limit that a stage fallback rescued — cool it until `until`. */
   onCredentialCooled?: (until: Date) => Promise<void>;
+  /** Hub: hands the auth.json a direct-mode Codex run refreshed in its sandbox back to the stored credential (controller side, after the run). */
+  codexWriteBack?: (authJson: string) => Promise<void>;
   /** Env the provider keys are read from (default process.env): a hub run's resolved credential env. */
   providerEnv?: NodeJS.ProcessEnv;
 };
@@ -173,6 +177,7 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
         if (closed) return;
         closed = true;
         try {
+          await writeBackCodexAuth(opts.choice.codexWriteBack, agents, sandbox, ctx?.home);
           if (ctx !== undefined) await disposeContext(ctx);
         } finally {
           releaseAuth();
@@ -184,6 +189,35 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
     releaseAuth();
     await providerProxies.destroy();
     throw error;
+  }
+}
+
+const CODEX_AUTH_READ_TIMEOUT_MS = 10_000;
+
+/**
+ * Direct mode only (the sandbox holds the real CODEX_AUTH_JSON, so Codex may have refreshed it there): read the run's
+ * auth.json from the Codex home and hand it to the controller-side write-back, which treats it as untrusted. Runs
+ * on success and failure alike; Codex never launched by the controller, or no file or any error is a log line, never a failed run.
+ * `home` is the run's login-shell $HOME (RunContext.home, the one Codex ran with): the `loginShell: false` exec swaps
+ * $HOME for a fresh gate directory, so the default Codex home is spelled out from `home`, never read from $HOME.
+ */
+async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, home: string | undefined): Promise<void> {
+  const codexHome = codexHomeIn(sandbox);
+  if (writeBack === undefined || (home === undefined && codexHome === undefined) || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
+  // The Codex home pinned at the first stage (seed and launch used it too); else the fallback below.
+  const file = codexHome !== undefined ? `f=${shellQuote(`${codexHome}/auth.json`)}` : `h=${shellQuote(home ?? '')}; f="\${CODEX_HOME:-$h/.codex}/auth.json"`;
+  // Bounded: the agent controls the file (a FIFO or a stalled mount must not hold close, and so dispose, open).
+  // `head` opens the file inside `timeout` when the image has it; the exec deadline covers the rest.
+  const read = `${file}; [ -f "$f" ] && [ ! -p "$f" ] && if command -v timeout >/dev/null 2>&1; then timeout 5 head -c 65536 "$f"; else head -c 65536 "$f"; fi`;
+  const res = await sandbox.exec(read, { loginShell: false, timeoutMs: CODEX_AUTH_READ_TIMEOUT_MS }).catch(() => undefined);
+  if (res === undefined || res.exitCode !== 0 || res.stdout === '') {
+    console.warn('taskcell: Codex login not written back: the run left no readable auth.json.');
+    return;
+  }
+  try {
+    await writeBack(res.stdout);
+  } catch (error) {
+    console.warn(`taskcell: could not write the Codex login back: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
