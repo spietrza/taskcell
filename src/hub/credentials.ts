@@ -14,6 +14,7 @@ import type { AccountType, AccountUsage, CredentialAccountView, CredentialRotati
 import type { CustomProviderEntry } from '../agents/custom.js';
 import { chainEntryFundable, isLoneEntryRefused, namesOf as chainKeyNames } from './run-funding.js';
 import { accountPool, type AccountPool } from './account-pool.js';
+import { codexWriteBackDecision } from '../sandbox/codex-rotation.js';
 import { parseSignupAllowlist, type HubUser } from './auth.js';
 
 const LEGACY_MAGIC = 'VHC1';
@@ -491,6 +492,19 @@ export class ScopedCredentialStore {
     });
   }
 
+  /** Atomically (inside the serial chain) replace the plain variable `name` with `fn(current)`; undefined from `fn`, or no current value, leaves it alone. Returns whether it wrote. */
+  updateEnv(scope: Scope, name: string, fn: (current: string) => string | undefined): Promise<boolean> {
+    return this.serial(async () => {
+      const all = await this.load();
+      const current = all.env[scope]?.[name];
+      const next = current === undefined ? undefined : fn(current);
+      if (next === undefined) return false;
+      all.env[scope] = { ...(all.env[scope] ?? {}), [name]: next };
+      await this.save(all);
+      return true;
+    });
+  }
+
   put(scope: Scope, name: string, value: string): Promise<void> {
     const type = ACCOUNT_TYPE_OF_ENV[name];
     // A Claude variable is the account named after it (created if none); the single-slot RPCs stay a subset of the account model.
@@ -750,6 +764,24 @@ export function createCredentialService(configDir: string, adminLogins: readonly
       }
       return instance();
     },
+  };
+  // Direct-mode Codex refreshes its own auth.json in the sandbox (single-use refresh tokens); the controller hands
+  // the refreshed file back after the run. Writes run in the store's serial chain and skip an older refresh, so two
+  // runs from one account cannot write back out of order: the later refresh wins.
+  const codexWriteBack = (scope: Scope): NonNullable<RunCredential['codexWriteBack']> => async (file) => {
+    let reason: string | undefined;
+    const wrote = await store.updateEnv(scope, 'CODEX_AUTH_JSON', (stored) => {
+      const decision = codexWriteBackDecision(stored, file);
+      if ('skip' in decision) reason = decision.skip;
+      return 'write' in decision ? decision.write : undefined;
+    });
+    console.warn(wrote ? 'vanguard-hub: wrote the refreshed Codex login back to the stored credential.' : `vanguard-hub: Codex login not written back: ${reason ?? 'no stored credential'}.`);
+  };
+  const resolveForRun = service.resolveForRun;
+  service.resolveForRun = async (user, provider, extra, customs) => {
+    const credential = await resolveForRun(user, provider, extra, customs);
+    if (credential.env.CODEX_AUTH_JSON === undefined) return credential;
+    return { ...credential, codexWriteBack: codexWriteBack(credential.source === 'user' && user !== undefined ? USER_SCOPE(user) : 'instance') };
   };
   return service;
 }

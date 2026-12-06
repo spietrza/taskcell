@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtemp, readFile, writeFile, stat, lstat, chmod, symlink, readdir, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reportRotation } from './codex-rotation.js';
+import { codexWriteBackDecision, reportRotation } from './codex-rotation.js';
 
 const rotated = JSON.stringify({ tokens: { access_token: 'new-access', refresh_token: 'new-refresh', id_token: 'synthetic' }, last_refresh: '2026-01-01T00:00:00Z' });
 const host = JSON.stringify({ OPENAI_API_KEY: 'sk-keep', tokens: { id_token: 'real-id', access_token: 'old-access', refresh_token: 'old-refresh' }, last_refresh: 'old' });
@@ -161,5 +161,38 @@ describe('reportRotation', () => {
     expect(await readFile(file, 'utf8')).toBe(host);
     expect(await readFile(summary, 'utf8')).toContain('CODEX_AUTH_JSON secret is now stale');
     expect(warn.mock.calls.flat().join('\n')).toContain('now stale');
+  });
+});
+
+describe('codexWriteBackDecision', () => {
+  const auth = (over: Record<string, unknown> = {}, tokens: Record<string, unknown> = {}): string =>
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', access_token: 'a1', refresh_token: 'r1', ...tokens }, last_refresh: '2026-01-01T00:00:00Z', ...over });
+  const stored = auth();
+
+  it('takes a refreshed token', () => {
+    const file = auth({ last_refresh: '2026-01-02T00:00:00Z' }, { access_token: 'a2', refresh_token: 'r2' });
+    expect(codexWriteBackDecision(stored, file)).toEqual({ write: JSON.stringify(JSON.parse(file)) });
+  });
+  it('skips another account id', () => {
+    expect(codexWriteBackDecision(stored, auth({}, { account_id: 'other', refresh_token: 'r2' }))).toHaveProperty('skip');
+  });
+  it('skips a malformed file', () => {
+    expect(codexWriteBackDecision(stored, '{nope')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, '[]')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({ auth_mode: 'apikey' }, { refresh_token: 'r2' }))).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({}, { refresh_token: 'bad token\n' }))).toHaveProperty('skip');
+  });
+  it('skips an unchanged file', () => {
+    expect(codexWriteBackDecision(stored, JSON.stringify(JSON.parse(stored), null, 2))).toEqual({ skip: "the run's auth.json is unchanged" });
+  });
+  it('skips a refresh with a missing or invalid last_refresh', () => {
+    const noStamp = JSON.parse(auth({}, { refresh_token: 'r2' })) as Record<string, unknown>;
+    delete noStamp.last_refresh;
+    expect(codexWriteBackDecision(stored, JSON.stringify(noStamp))).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: 'garbage' }, { refresh_token: 'r2' }))).toHaveProperty('skip');
+  });
+  it('skips a refresh older than the stored one', () => {
+    const newer = auth({ last_refresh: '2026-02-01T00:00:00Z' }, { refresh_token: 'r3' });
+    expect(codexWriteBackDecision(newer, auth({ last_refresh: '2026-01-02T00:00:00Z' }, { refresh_token: 'r2' }))).toHaveProperty('skip');
   });
 });

@@ -122,3 +122,28 @@ async function handBack(file: string, original: string, rotated: AuthJson): Prom
     return `Could not write the rotated credential back to ${file}; the old token is dead — sign in again (codex login).`;
   }
 }
+
+/**
+ * Direct-mode write-back: may the auth.json a run left in its Codex home replace the `stored` credential?
+ * The file is untrusted (the agent can write it), so it is taken only when it parses, is `auth_mode: chatgpt`,
+ * carries the stored credential's account id and differs from it, and is not older (`last_refresh`) than the
+ * stored one — a slower earlier run never overwrites a later refresh. Returns the JSON to store, or `{ skip }`
+ * with the reason to log (never a value).
+ */
+export function codexWriteBackDecision(stored: string, file: string): { write: string } | { skip: string } {
+  const next = parse(file);
+  const prior = parse(stored);
+  if (next === undefined) return { skip: "the run's auth.json does not parse" };
+  if (prior === undefined) return { skip: 'the stored credential does not parse' };
+  if (next.auth_mode !== 'chatgpt') return { skip: "the run's auth.json is not auth_mode chatgpt" };
+  const accountId = (a: AuthJson): unknown => (typeof a.tokens === 'object' && a.tokens !== null ? (a.tokens as { account_id?: unknown }).account_id : undefined);
+  const id = accountId(prior);
+  if (typeof id !== 'string' || id === '' || accountId(next) !== id) return { skip: "the run's auth.json is for another account" };
+  if (!clean(next.tokens?.access_token) || !clean(next.tokens?.refresh_token)) return { skip: "the run's auth.json has no usable tokens" };
+  if (JSON.stringify(next) === JSON.stringify(prior)) return { skip: "the run's auth.json is unchanged" };
+  const at = (a: AuthJson): number => (typeof a.last_refresh === 'string' ? Date.parse(a.last_refresh) : NaN);
+  // A refresh without a valid timestamp cannot be ordered against the stored one: never take it.
+  if (Number.isNaN(at(next))) return { skip: "the run's auth.json has no valid last_refresh" };
+  if (at(next) < at(prior)) return { skip: "the stored credential was refreshed more recently than the run's auth.json" };
+  return { write: JSON.stringify(next) };
+}

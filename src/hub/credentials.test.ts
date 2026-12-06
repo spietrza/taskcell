@@ -923,3 +923,34 @@ describe('resolveForRun with fallback-chain providers (extra)', () => {
     expect(next?.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'oat-B', CODEX_API_KEY: 'inst-codex' });
   });
 });
+
+describe('Codex direct-mode write-back', () => {
+  const auth = (refresh: string, lastRefresh: string, accountId = 'acct'): string =>
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: accountId, access_token: `a-${refresh}`, refresh_token: refresh }, last_refresh: lastRefresh });
+  const setup = async (): Promise<{ run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined> }> => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const service = createCredentialService(await dir(), [], 'a'.repeat(43) + '=');
+    await service.putInstance('CODEX_AUTH_JSON', auth('r1', '2026-01-01T00:00:00Z'));
+    return { run: () => service.resolveForRun(undefined, 'codex'), stored: async () => (await service.store.values('instance')).CODEX_AUTH_JSON };
+  };
+
+  it('writes a refreshed token back, so the next run starts from it', async () => {
+    const { run, stored } = await setup();
+    await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(auth('r2', '2026-01-02T00:00:00Z'));
+    expect((await run()).env.CODEX_AUTH_JSON).toBe(auth('r2', '2026-01-02T00:00:00Z'));
+  });
+  it('leaves the stored credential for a wrong account, a malformed file or an unchanged file', async () => {
+    const { run, stored } = await setup();
+    const credential = await run();
+    for (const file of [auth('r2', '2026-01-02T00:00:00Z', 'other'), '{broken', auth('r1', '2026-01-01T00:00:00Z')]) await credential.codexWriteBack!(file);
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+  });
+  it('the later refresh wins whatever order two runs write back in', async () => {
+    const { run, stored } = await setup();
+    const [a, b] = [await run(), await run()];
+    await b.codexWriteBack!(auth('r3', '2026-01-03T00:00:00Z'));
+    await a.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(auth('r3', '2026-01-03T00:00:00Z'));
+  });
+});

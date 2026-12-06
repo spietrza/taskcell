@@ -12,6 +12,7 @@ import type { AgentAuth } from '../agents/auth.js';
 import type { ProviderChoice, SelectedAgents } from '../agents/registry.js';
 import type { RunContext, PrepareOptions, RunDeps } from '../core/taskcell.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
+import { codexStartedIn } from '../agents/codex.js';
 import type { ProviderProxyDeps } from '../sandbox/llm-proxy.js';
 import type { SandboxWiring } from '../sandbox/sandbox-context.js';
 
@@ -41,6 +42,8 @@ export type CredentialDeps = ProviderChoice & {
   credentialRotation?: { provider: string; hasNext(): Promise<boolean> };
   /** Hub: this run's account hit a limit that a stage fallback rescued — cool it until `until`. */
   onCredentialCooled?: (until: Date) => Promise<void>;
+  /** Hub: hands the auth.json a direct-mode Codex run refreshed in its sandbox back to the stored credential (controller side, after the run). */
+  codexWriteBack?: (authJson: string) => Promise<void>;
   /** Env the provider keys are read from (default process.env): a hub run's resolved credential env. */
   providerEnv?: NodeJS.ProcessEnv;
 };
@@ -163,6 +166,7 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
         if (closed) return;
         closed = true;
         try {
+          await writeBackCodexAuth(opts.choice.codexWriteBack, agents, sandbox, ctx !== undefined);
           if (ctx !== undefined) await disposeContext(ctx);
         } finally {
           await providerProxies.destroy();
@@ -172,6 +176,21 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
   } catch (error) {
     await providerProxies.destroy();
     throw error;
+  }
+}
+
+/**
+ * Direct mode only (the sandbox holds the real CODEX_AUTH_JSON, so Codex may have refreshed it there): read the run's
+ * auth.json from the Codex home and hand it to the controller-side write-back, which treats it as untrusted. Runs
+ * on success and failure alike; Codex never launched by the controller, or no file or any error is a log line, never a failed run.
+ */
+async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, prepared: boolean): Promise<void> {
+  if (writeBack === undefined || !prepared || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
+  try {
+    const res = await sandbox.exec('f="${CODEX_HOME:-$HOME/.codex}/auth.json"; [ -f "$f" ] && head -c 65536 "$f"', { loginShell: false });
+    if (res.exitCode === 0 && res.stdout !== '') await writeBack(res.stdout);
+  } catch (error) {
+    console.warn(`taskcell: could not write the Codex login back: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 

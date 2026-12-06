@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as taskcell from '../core/taskcell.js';
+import { CodexProvider } from '../agents/codex.js';
 import { openAgentSession, buildSessionSandbox, runCredentialContext } from './agent-session.js';
 import { UsageCapError, recordUtilization, resetUtilization } from '../core/usage-cap.js';
 import * as registry from '../agents/registry.js';
@@ -111,5 +113,51 @@ describe('sandbox', () => {
   it('mounts the pnpm store only when asked', () => {
     expect(runArgs({}).join(' ')).not.toMatch(/pnpm/i);
     expect(runArgs({ pnpmStore: true }).join(' ')).toMatch(/pnpm/i);
+  });
+});
+
+describe('direct-mode Codex write-back', () => {
+  const codexAgents = { ...injected, secrets: { CODEX_AUTH_JSON: '{}' } };
+  // The fake sandbox serves the auth file; a Codex launch (the `codex exec` command) exits `codexExit` with no parseable output.
+  const sandboxWith = (file: string, codexExit = 0): IsolatedSandboxProvider =>
+    ({
+      exec: vi.fn(async (cmd: string) =>
+        cmd.startsWith('codex ') ? { exitCode: codexExit, stdout: '', stderr: 'boom' } : cmd.includes('auth.json"; [ -f') ? { exitCode: file === '' ? 1 : 0, stdout: file, stderr: '' } : { exitCode: 0, stdout: '', stderr: '' },
+      ),
+    }) as unknown as IsolatedSandboxProvider;
+  const launchCodex = async (sandbox: IsolatedSandboxProvider): Promise<void> => {
+    await new CodexProvider().run({ prompt: 'p', sandbox, workdir: '/w', home: '/h' }).next().catch(() => undefined);
+  };
+  const run = async (opts: { sandbox: IsolatedSandboxProvider; agents?: typeof injected; prepare?: boolean; launch?: boolean }): Promise<ReturnType<typeof vi.fn>> => {
+    vi.spyOn(taskcell, 'prepareContext').mockResolvedValue({} as never);
+    vi.spyOn(taskcell, 'disposeContext').mockResolvedValue(undefined as never);
+    const writeBack = vi.fn(async () => {});
+    const s = await openAgentSession({ choice: { codexWriteBack: writeBack }, repoPath: '/x', agents: opts.agents ?? codexAgents, sandbox: opts.sandbox, usageCap: 'stages' });
+    if (opts.prepare !== false) await s.prepare({} as never);
+    if (opts.launch !== false) await launchCodex(opts.sandbox);
+    await s.close();
+    return writeBack;
+  };
+
+  it('hands the run auth.json to the write-back on close', async () => {
+    expect(await run({ sandbox: sandboxWith('{"a":1}') })).toHaveBeenCalledWith('{"a":1}');
+  });
+  it('still hands it back when the Codex run itself failed', async () => {
+    const sandbox = sandboxWith('{"a":1}', 1);
+    await expect(new CodexProvider().run({ prompt: 'p', sandbox, workdir: '/w', home: '/h' }).next()).rejects.toThrow(/Agent/);
+    expect(await run({ sandbox: sandboxWith('{"a":1}', 1) })).toHaveBeenCalledWith('{"a":1}');
+  });
+  it('does nothing when Codex was never launched, even if an auth file exists', async () => {
+    const sandbox = sandboxWith('{"a":1}');
+    expect(await run({ sandbox, launch: false })).not.toHaveBeenCalled();
+  });
+  it('does nothing when the session never prepared', async () => {
+    expect(await run({ sandbox: sandboxWith('{"a":1}'), prepare: false })).not.toHaveBeenCalled();
+  });
+  it('does nothing without an auth file', async () => {
+    expect(await run({ sandbox: sandboxWith('') })).not.toHaveBeenCalled();
+  });
+  it('does nothing in sidecar mode (no real CODEX_AUTH_JSON in the sandbox)', async () => {
+    expect(await run({ sandbox: sandboxWith('{"a":1}'), agents: injected })).not.toHaveBeenCalled();
   });
 });

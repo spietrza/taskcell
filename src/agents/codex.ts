@@ -88,6 +88,10 @@ async function sessionModel(
   }
 }
 
+/** Sandboxes a Codex invocation was launched in, recorded by the controller (the agent cannot forge it). */
+const codexLaunched = new WeakSet<object>();
+export const codexStartedIn = (sandbox: object): boolean => codexLaunched.has(sandbox);
+
 export class CodexProvider implements AgentProvider {
   readonly name = 'codex';
   readonly capabilities: AgentCapabilities = { systemPrompt: 'prepend', resume: false };
@@ -104,6 +108,7 @@ export class CodexProvider implements AgentProvider {
     // secret never reaches argv); proxy mode instead points codex at a trusted sidecar via config.toml.
     // See CODEX_SETUP. Best-effort: a missing/invalid key surfaces as an auth failure on the exec below,
     // caught by the graceful-exit guard.
+    // CODEX_SETUP writes the auth.json Codex then refreshes: from here on the file may be Codex's.
     await sh(CODEX_SETUP, execOpts);
 
     // Feed the prompt on stdin (`-` as the PROMPT arg), never on argv: the command runs through
@@ -114,6 +119,7 @@ export class CodexProvider implements AgentProvider {
     args.push('-');
     const command = `codex ${args.map(shellQuote).join(' ')}`;
 
+    codexLaunched.add(input.sandbox);
     const res = await sh(command, { ...execOpts, input: input.prompt });
 
     let sessionId: string | undefined;
