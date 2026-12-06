@@ -21,7 +21,7 @@ describe('buildTrace', () => {
     )!;
     expect(r.timing).toMatchObject({ modelMs: 3500, toolMs: 5500, toolCalls: 2, toolErrors: 1 });
     expect(r.timing.slowest).toEqual([
-      { tool: 'Bash', label: 'pnpm test', ms: 5000 },
+      { tool: 'Bash', label: 'pnpm', ms: 5000 },
       { tool: 'Bash', label: 'ls', ms: 500 },
     ]);
     expect(r.trace.totalMs).toBe(9000);
@@ -61,8 +61,9 @@ describe('buildTrace', () => {
     const call = (id: string, name: string, input: Record<string, unknown>): string =>
       JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
     const inputs: Array<[string, Record<string, unknown>, string]> = [
-      ['Bash', { command: 'pnpm test --watch' }, 'pnpm test'],
-      ['Bash', { command: 'cd /repo && NODE_ENV=test TOKEN=abc git status -s' }, 'git status'],
+      ['Bash', { command: 'pnpm test --watch' }, 'pnpm'],
+      ['Bash', { command: 'echo Ab7xQ9mT4qF2 | credential-helper' }, 'echo'],
+      ['Bash', { command: 'cd /repo && NODE_ENV=test TOKEN=abc git status -s' }, 'git'],
       ['Bash', { command: 'curl -u service:Ab7xQ9mT4qF2 https://api.example.test/' }, 'curl'],
       ['Bash', { command: './scripts/run.sh secret' }, ''],
       ['WebFetch', { url: 'https://u:pw-123@api.example.test/a?token=t0k3n' }, 'api.example.test'],

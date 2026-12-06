@@ -60,18 +60,14 @@ interface Block {
 const COMMAND_WORD = /^[A-Za-z][A-Za-z0-9._-]*$/;
 
 /**
- * At most the command's first two words, each a plain name (`pnpm test`, `git status`, `curl`): arguments are never
- * published, so no secret pattern has to recognise them. Leading `KEY=value` assignments and a `cd … &&` are skipped.
+ * The command's executable name only (`pnpm`, `git`, `curl`): no argument is ever published, since any positional
+ * word may be a credential no secret pattern recognises. Leading `KEY=value` assignments and a `cd … &&` are skipped.
  */
 function commandLabel(command: string): string {
   const words = command.replace(/^\s*cd\s+[^;&|]*&&/, '').trim().split(/\s+/);
   while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) words.shift();
-  const kept: string[] = [];
-  for (const w of words.slice(0, 2)) {
-    if (!COMMAND_WORD.test(w)) break;
-    kept.push(w);
-  }
-  return kept.join(' ');
+  const first = words[0] ?? '';
+  return COMMAND_WORD.test(first) ? first : '';
 }
 
 /** A URL's host only: its userinfo, path and query may carry credentials. */
