@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { openAgentSession, buildSessionSandbox, runCredentialContext } from './agent-session.js';
 import { UsageCapError, recordUtilization, resetUtilization } from '../core/usage-cap.js';
 import * as registry from '../agents/registry.js';
-import { injectedSecretValues } from '../core/secret-scan.js';
+import { forgetInjectedSecretValue, injectedSecretValues, registerInjectedSecretValue } from '../core/secret-scan.js';
 import { buildTrace } from '../core/run-trace.js';
 import type { DockerSandboxProvider } from '../sandbox/docker.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
@@ -58,6 +58,21 @@ describe('explicit auth masking', () => {
     await a.close();
     expect(injectedSecretValues()).toContain(token); // b still holds it
     await b.close();
+    expect(injectedSecretValues()).not.toContain(token);
+  });
+});
+
+describe('explicit auth beside an outer registration', () => {
+  it('a session closing does not unmask a value another owner registered, nor the reverse', async () => {
+    const token = 'sk-Pw8Lq2Zt6Rk4Nm9Xv3Bc7Hd5:outerOwnerValue';
+    registerInjectedSecretValue(token); // e.g. the sidecar's run-long registration
+    const s = await openAgentSession({ choice: {}, repoPath: '/x', agents: injected, sandbox: fakeSandbox, auth: { mode: 'api', apiKey: token } });
+    await s.close();
+    expect(injectedSecretValues()).toContain(token);
+    const s2 = await openAgentSession({ choice: {}, repoPath: '/x', agents: injected, sandbox: fakeSandbox, auth: { mode: 'api', apiKey: token } });
+    forgetInjectedSecretValue(token); // the outer owner releases first
+    expect(injectedSecretValues()).toContain(token);
+    await s2.close();
     expect(injectedSecretValues()).not.toContain(token);
   });
 });

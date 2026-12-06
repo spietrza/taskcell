@@ -67,8 +67,9 @@ const COMMAND_WORD = /^[A-Za-z][A-Za-z0-9._-]*$/;
  */
 function commandLabel(command: string): string {
   const words = command.replace(/^\s*cd\s+[^;&|]*&&/, '').trim().split(/\s+/);
-  while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) words.shift();
-  const first = words[0] ?? '';
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
+  const first = words[i] ?? '';
   return COMMAND_WORD.test(first) ? first : '';
 }
 
