@@ -81,15 +81,20 @@ export async function readCiRecords(
   return entry.read;
 }
 
-/** One summary per task on the branch; its cost is unknown when no record of it carries one. */
+/**
+ * One summary per run on the branch; its cost is unknown when no record of it carries one. A run is a task, except
+ * that every `review-pr` of a PR reuses one task id: its records (one run's share a timestamp) split by timestamp too.
+ */
 export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
-  const byTask = new Map<string, CiRecord[]>();
+  const byRun = new Map<string, { taskId: string; rs: CiRecord[] }>();
   for (const r of records) {
-    const group = byTask.get(r.record.taskId);
-    if (group === undefined) byTask.set(r.record.taskId, [r]);
-    else group.push(r);
+    const { taskId, stage, ts } = r.record;
+    const key = stage === 'pr-review' || stage === 'pr-review-retry' ? `${taskId}\0${ts ?? ''}` : taskId;
+    const group = byRun.get(key);
+    if (group === undefined) byRun.set(key, { taskId, rs: [r] });
+    else group.rs.push(r);
   }
-  return [...byTask.entries()].map(([taskId, rs]) => {
+  return [...byRun.values()].map(({ taskId, rs }) => {
     const stamps = rs.flatMap((r) => (r.record.ts !== undefined ? [r.record.ts] : [])).sort();
     // Branch data is never trusted to be a link: only an https URL reaches the UI, as for local records.
     const prUrl = httpsUrl(rs.find((r) => r.record.prUrl !== undefined)?.record.prUrl);

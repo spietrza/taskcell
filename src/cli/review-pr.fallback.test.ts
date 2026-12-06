@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reviewPrCommand } from './review-pr.js';
-import { reviewPullRequest } from '../runners/pr-review.js';
+import { PullRequestReviewIncompleteError, reviewPullRequest } from '../runners/pr-review.js';
 import { AgentError } from '../core/errors.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { PullRequestReviewer } from '../runners/pr-review.js';
@@ -74,6 +74,20 @@ describe('reviewPrCommand: primary fails, fallback reviews', () => {
     expect(second.posted).toContain('primary reviewer (codex) failed');
     expect(second.posted).not.toContain('codex login');
     expect(second.logs.some((l) => l.startsWith('::warning::'))).toBe(true);
+  });
+
+  it('after a primary that ends without a verdict (incomplete), the fallback still carries the note', async () => {
+    await setup();
+    const unusable: PullRequestReviewer = async () => ({ text: 'I looked around.', completed: false });
+    const first = await review(dir, 'codex', unusable);
+    expect(first.error).toBeInstanceOf(PullRequestReviewIncompleteError);
+    const second = await review(dir, 'claude', ok);
+    const warning = second.logs.find((l) => l.startsWith('::warning::'));
+    expect(warning).toBeDefined();
+    const note = warning!.slice('::warning::'.length);
+    expect(note).toContain('primary reviewer (codex) failed');
+    expect(second.posted).toContain(`> ${note}`);
+    expect(second.summary).toContain(note);
   });
 
   it('a primary success carries no note and no warning', async () => {

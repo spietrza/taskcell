@@ -28,4 +28,30 @@ describe('a review-pr run the fallback reviewed', () => {
       await rm(repo, { recursive: true, force: true });
     }
   });
+
+  it('counts CI reviews of the same PR as separate runs, so repeated refusals show and a recovery clears them', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-rf-same-'));
+    try {
+      const taskId = 'pr-review-o-r-12';
+      const write = (ts: string, failed: boolean) =>
+        beginRun(repo, taskId, ts).writeStages([{ name: 'pr-review', result: result(taskId), ...(failed ? { primaryFailed: 'codex', primaryAuthRefused: 'codex' } : {}) }]);
+      await write('2026-12-05T13:00:00.000Z', true);
+      await write('2026-12-05T14:00:00.000Z', true);
+      const ci = async (): Promise<ReturnType<typeof ciRunSummaries>> => {
+        const text = await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8');
+        return ciRunSummaries(parseMetrics(text).map((record) => ({ record, costKnown: true }))).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      };
+      const failing = await ci();
+      expect(failing).toHaveLength(2);
+      expect(credentialItems(failing)).toHaveLength(1);
+      // The primary reviews again: the newest run carries no fallback flag, and enough of them clear the item.
+      for (const h of [15, 16, 17, 18, 19]) await write(`2026-12-05T${h}:00:00.000Z`, false);
+      const recovered = await ci();
+      expect(recovered).toHaveLength(7);
+      expect(recovered[0]!.reviewFallback).toBeUndefined();
+      expect(credentialItems(recovered)).toEqual([]);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
 });

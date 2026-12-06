@@ -94,13 +94,13 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       ...(result.verdict !== undefined ? { verdict: result.verdict } : {}),
       ...(result.risk !== undefined ? { risk: result.risk } : {}),
     });
-    await recordReview(result);
     if (cmd.out !== undefined) {
       await mkdir(dirname(cmd.out), { recursive: true });
       await writeFile(cmd.out, result.commentBody, 'utf8');
       log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: written to ${resolve(cmd.out)} (no PR comment)`);
-      return;
+      return; // --out leaves no trace, a run record included
     }
+    await recordReview(result);
     log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: done`);
   };
 
@@ -130,6 +130,8 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       );
     } catch (error) {
       const pr = error instanceof PullRequestReviewIncompleteError ? error.pr : undefined;
+      // Two unusable answers end the review without a reviewer exception: the fallback still needs to know.
+      if (pr !== undefined) recordPrimaryFailure(pr.repoSlug, String(pr.number), provider, error);
       await stepSummary(pr !== undefined ? `${pr.repoSlug}#${pr.number}` : cmd.prRef, 'error', { error: String(error) });
       // --out callers still get the incomplete notice on disk; the rethrow keeps the exit code truthful.
       if (cmd.out !== undefined && error instanceof PullRequestReviewIncompleteError) {
