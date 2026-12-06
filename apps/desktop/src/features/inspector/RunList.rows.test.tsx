@@ -75,3 +75,16 @@ test('a run that fell back and also moved onto a paid account shows both chips',
   expect(screen.getByText('fallback: cursor')).toBeInTheDocument();
   expect(screen.getByText('paid usage').closest('[title]')).toHaveAttribute('title', 'moved to paid usage: work-api-key, subscription accounts were cooling');
 });
+
+test('a CI run shows each stage timing from its metric line, beside a review-fallback badge too', () => {
+  const stageTiming = [{ stage: 'implementer', modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'pnpm test', ms: 2000 }] }];
+  const base = { timestamp: '2026-07-06T19:12:02.123Z', stages: ['implementer'], totalCostUsd: 0, anyFailed: false, source: 'ci' as const, stageTiming };
+  const runs = [{ ...base, taskId: 'ci-1' }, { ...base, taskId: 'ci-2', reviewFallback: { provider: 'codex', auth: false } }];
+  render(<RunList runs={runs.map(withOutcome)} active={[]} onSelect={noop} onOpenActive={noop} />);
+  const rows = screen.getAllByTestId('run-row');
+  expect(rows).toHaveLength(2);
+  for (const row of rows) expect(row).toHaveTextContent('implementer: model 1.0s · tool 2.0s (1 call) · slowest: Bash 2.0s pnpm test');
+  const fellBack = rows.find((row) => row.textContent?.includes('review: fallback'));
+  expect(fellBack).toBeDefined();
+  expect(fellBack).toHaveTextContent('implementer: model 1.0s');
+});

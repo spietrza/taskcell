@@ -9,6 +9,7 @@ import { captureSession, hostSessionFile, isSafeSessionId, restoreSession, sessi
 import { IDLE_STOP_REASON } from '../agents/claude-stream.js';
 import { agentCapabilities, agentFamily, cacheEfficiency } from '../agents/provider.js';
 import { stageMetric } from './run-metric.js';
+import { redactTiming, type TraceResult } from './run-trace.js';
 import { assertStatePath, ensureStateDir, stateDir } from './state-path.js';
 import { createLogger } from './logger.js';
 import { installSignalCleanup, trackSandbox, untrackSandbox } from './cleanup.js';
@@ -446,6 +447,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     let usage: AgentUsage | undefined;
     let costUsd: number | undefined;
     let transcript: string | undefined;
+    let traced: TraceResult | undefined;
     let modelUsed = input.model;
     let cachedInInput: true | undefined;
     let stopReason: string | undefined;
@@ -461,6 +463,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
           usage = next.value.usage;
           costUsd = next.value.costUsd;
           transcript = next.value.transcript;
+          traced = next.value.trace;
           if (next.value.model !== undefined) modelUsed = next.value.model;
           cachedInInput = next.value.cachedInInput;
           stopReason = next.value.stopReason;
@@ -541,13 +544,15 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       ...(usage !== undefined ? { usage, cacheEfficiency: cacheEfficiency(usage) } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),
       ...(transcript !== undefined ? { transcript } : {}),
+      ...(traced !== undefined ? { trace: traced.trace, ...traced.timing } : {}),
       ...(modelUsed !== undefined ? { model: modelUsed } : {}),
       ...(cachedInInput !== undefined ? { cachedInInput } : {}),
       ...(stopReason !== undefined ? { stopReason } : {}),
       ...(lastBlock !== undefined ? { lastBlock } : {}),
     };
-    // Stage-complete logs ONLY the flat stageMetric (no finalText/diff/transcript/prompt/secrets).
-    ctx.log.info(stageMetric(result, input.stageName, input), 'stage complete');
+    // Stage-complete logs ONLY the flat stageMetric (no finalText/diff/transcript/prompt/secrets). It runs before the
+    // secret gate can withhold the stage, so its timing carries numbers only: no tool names or labels.
+    ctx.log.info(redactTiming(stageMetric(result, input.stageName, input), undefined, true), 'stage complete');
     return result;
   } finally {
     clearTimeout(timer);

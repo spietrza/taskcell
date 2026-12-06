@@ -115,6 +115,16 @@ describe('costBreakdown', () => {
     expect(run?.costUnknown).toBeUndefined();
   });
 
+  it('carries each stage timing from the metric line to the CI run, dropping malformed fields', async () => {
+    clearCiMetricsCache();
+    await push([
+      line({ ts: '2026-11-12T10:00:00.000Z', taskId: 'TM', stage: 'planner', costUsd: 1 }),
+      line({ ts: '2026-11-12T10:01:00.000Z', taskId: 'TM', stage: 'implementer', costUsd: 1, modelMs: 1000, toolMs: 2000, toolCalls: 2, toolErrors: 'x', slowest: [{ tool: 'Bash', label: 'pnpm test', ms: 1500 }, { tool: 1, label: 'bad', ms: 1 }] }),
+    ]);
+    const run = (await withCiRuns(repo, [])).find((r) => r.taskId === 'TM');
+    expect(run?.stageTiming).toEqual([{ stage: 'implementer', modelMs: 1000, toolMs: 2000, toolCalls: 2, slowest: [{ tool: 'Bash', label: 'pnpm test', ms: 1500 }] }]);
+  });
+
   it('flags a run with a reported-cost line and an unpriced line as partial', async () => {
     clearCiMetricsCache();
     await push([

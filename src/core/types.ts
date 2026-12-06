@@ -1,6 +1,7 @@
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import type { AgentProvider, AgentUsage, ToolPolicy } from '../agents/provider.js';
 import type { TaskcellLogger } from './logger.js';
+import type { RunTrace, StageTiming } from './run-trace.js';
 
 export type { ReasoningEffort } from '../wire.js';
 import type { ReasoningEffort } from '../wire.js';
@@ -33,7 +34,7 @@ export interface RunOptions {
   signal?: AbortSignal;
 }
 
-export interface RunResult {
+export interface RunResult extends StageTiming {
   taskId: string;
   completed: boolean;
   exitReason: ExitReason;
@@ -52,6 +53,8 @@ export interface RunResult {
   durationMs?: number;
   /** Raw agent output (stream-json), persisted as the run transcript; omitted from run.json. */
   transcript?: string;
+  /** Per-event timing of a streamed Claude run, written to `<ts>.trace.json`; omitted from run.json. */
+  trace?: RunTrace;
   /** Host-parsed skill ids carried across folded attempts; persisted only to the stage metric. */
   skillsUsed?: string[];
   /** In-memory only: the provider counts cached tokens inside `usage.inputTokens` (Codex); drives the estimate's cache split. */

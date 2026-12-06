@@ -490,6 +490,12 @@ export interface RunRecord {
   estCostUsd?: number;
   cacheEfficiency?: number;
   durationMs?: number;
+  /** Host-timed split of a streamed Claude stage: model vs tool time, tool calls/failures, the slowest steps (labels are agent text: render as text). */
+  modelMs?: number;
+  toolMs?: number;
+  toolCalls?: number;
+  toolErrors?: number;
+  slowest?: Array<{ tool: string; label: string; ms: number }>;
   model?: string;
   /** The model the stage asked for (alias or pin), when the writer was given one; `model` is what
    *  the provider served. Absent when the stage pinned nothing. */
@@ -663,6 +669,8 @@ export interface RunSummary {
   failedStage?: string;
   /** The reviewer's own provider failed and the fallback posted the review: which provider, and whether its credential was refused (`auth`). Absent when the primary reviewed. */
   reviewFallback?: { provider: string; auth: boolean };
+  /** CI runs: each stage's model/tool split and slowest steps, read from its metric line (labels are agent text: render as text). */
+  stageTiming?: Array<{ stage: string; modelMs?: number; toolMs?: number; toolCalls?: number; toolErrors?: number; slowest?: Array<{ tool: string; label: string; ms: number }> }>;
   /** The run's own proof says its verify command failed. */
   verifyFailed?: true;
   /** The run's own proof says its verify command passed. */

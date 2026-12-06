@@ -217,6 +217,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       outcomes,
       exit,
       ...(notes.length > 0 ? { notes } : {}),
+      secretValues: credentials.secretValues(),
       ...extra,
     });
   };

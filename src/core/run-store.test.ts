@@ -7,6 +7,8 @@ import { execa } from 'execa';
 import { VERDICT_STAGES, beginRun, diffPaths, listRuns, readRun, runsRoot, setRunTrigger, persistBaseMerge, persistDecisionProbe, persistRunRecord, persistStageOutcomes, replaceRunSummary } from './run-store.js';
 import { STAGE } from '../pipeline/pipeline.js';
 import { parseMetrics } from './stats.js';
+import { buildTrace } from './run-trace.js';
+import { renderStepSummary } from './step-summary.js';
 import type { RunResult } from './types.js';
 
 const TS = '2026-06-06T10:00:00.000Z';
@@ -184,6 +186,29 @@ describe('beginRun — estimate', () => {
 });
 
 describe('beginRun — writing', () => {
+  it('writes trace.json beside the transcript, masked, and the timing aggregate on record and metric line', async () => {
+    const secret = 'acme-opaque-key-5532719';
+    vi.stubEnv('ACME_KEY', secret);
+    try {
+      const label = `curl -u ${secret} host`;
+      const timing = { modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label, ms: 20 }] };
+      const trace = { events: [{ kind: 'tool' as const, at: 0, ms: 20, tool: 'Bash', label }], totalMs: 30, truncated: false };
+      await beginRun(repo, 'TES-TR', TS, { secretEnvVars: ['ACME_KEY'] }).writeStages([{ name: 'implementer', result: { ...result, ...timing, trace } }]);
+      const dir = join(runsRoot(repo), 'TES-TR');
+      const traceText = await readFile(join(dir, `${PREFIX}-implementer.trace.json`), 'utf8');
+      expect(traceText).not.toContain(secret);
+      expect(JSON.parse(traceText).events).toHaveLength(1);
+      const record = JSON.parse(await readFile(join(dir, `${PREFIX}-implementer.json`), 'utf8'));
+      expect(record).not.toHaveProperty('trace');
+      expect(record).toMatchObject({ modelMs: 10, toolMs: 20, toolCalls: 1 });
+      const metrics = await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8');
+      expect(metrics).not.toContain(secret);
+      expect(metrics).toContain('"toolMs":20');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('records the injected lesson ids on the stage record', async () => {
     await beginRun(repo, 'TES-L', TS).writeStages([{ name: 'implementer', result }], { lessonIds: ['abc123def456'] });
     const record = JSON.parse(await readFile(join(runsRoot(repo), 'TES-L', `${PREFIX}-implementer.json`), 'utf8'));
@@ -529,6 +554,45 @@ describe('beginRun — writing', () => {
       expect(metrics.every((metric) => !Object.hasOwn(metric, 'skillsUsed'))).toBe(true);
     }),
   );
+
+  it.each([
+    ['a basic-auth password', 'curl -u service:Ab7xQ9mT4qF2 https://api.example.test/', 'Ab7xQ9mT4qF2'],
+    ['a URL password longer than the mask scan', `curl https://user:Zq9${'kQ'.repeat(2100)}@host/x`, 'Zq9'],
+  ])('publishes only the command name for a Bash call with %s, nowhere the password', async (_what, command, password) => {
+    const line = (o: unknown): string => JSON.stringify(o);
+    const traced = buildTrace([
+      { ts: 10, line: line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command } }] } }) },
+      { ts: 20, line: line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a' }] } }) },
+    ], 0)!;
+    expect(traced.timing.slowest).toEqual([{ tool: 'Bash', label: 'curl', ms: 10 }]);
+    const staged = { ...result, ...traced.timing, trace: traced.trace };
+    await beginRun(repo, 'TES-LONG', TS).writeStages([{ name: 'implementer', result: staged }]);
+    const dir = join(runsRoot(repo), 'TES-LONG');
+    const published = [
+      await readFile(join(dir, `${PREFIX}-implementer.trace.json`), 'utf8'),
+      await readFile(join(dir, `${PREFIX}-implementer.json`), 'utf8'),
+      await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8'),
+      renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result: staged }], exit: 'completed' }),
+    ];
+    for (const text of published) {
+      expect(text).not.toContain(password);
+      expect(text).not.toContain('service:');
+      expect(text).toContain('curl');
+    }
+  });
+
+  it('omitDiff keeps only the numeric timing on the record and metric line (no tool names or labels)', async () => {
+    const timing = { modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'echo plain-s3cr3t', ms: 20 }] };
+    await beginRun(repo, 'TES-TB', TS).writeStages([{ name: 'implementer', result: { ...result, ...timing } }], { omitDiff: true });
+    const recordText = await readFile(join(runsRoot(repo), 'TES-TB', `${PREFIX}-implementer.json`), 'utf8');
+    const metrics = await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8');
+    for (const text of [recordText, metrics]) {
+      expect(text).not.toContain('plain-s3cr3t');
+      expect(text).not.toContain('Bash');
+    }
+    expect(JSON.parse(recordText)).toMatchObject({ modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: '', label: '', ms: 20 }] });
+    expect(metrics).toContain('"slowest":[{"tool":"","label":"","ms":20}]');
+  });
 
   it("omitDiff 'not-scanned' withholds the same payloads but does not claim a secret block", () =>
     withWorktree(async (wt) => {

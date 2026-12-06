@@ -3,9 +3,10 @@ import { alignTable } from './table.js';
 import { DIFFICULTY_LEVELS } from './decision-probe.js';
 import { sanitizeSkillIds } from './skills-used.js';
 import { medianVerifySteps, sanitizeVerifySteps, type VerifyStepMs } from './verify-steps.js';
+import { parseTiming, type StageTiming } from './run-trace.js';
 
 /** One parsed `run_complete` line from .taskcell/runs/metrics.jsonl. */
-export interface MetricRecord {
+export interface MetricRecord extends StageTiming {
   taskId: string;
   /** ISO timestamp of the line; used to join probes to the run they preceded. */
   ts?: string;
@@ -175,6 +176,7 @@ export function parseMetrics(text: string): MetricRecord[] {
       outputTokens: num(parsed.outputTokens),
       cacheReadInputTokens: num(parsed.cacheReadInputTokens),
       durationMs: num(parsed.durationMs),
+      ...parseTiming(parsed),
     });
   }
   return records;

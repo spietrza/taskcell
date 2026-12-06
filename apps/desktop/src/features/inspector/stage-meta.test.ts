@@ -40,3 +40,15 @@ test('shows an estimate marked ≈ when there is no reported cost, but not a zer
   // An imported record is not trusted to hold a number there.
   expect(buildStageMeta({ ...base, estCostUsd: '5' as unknown as number }).some((m) => m.startsWith('≈'))).toBe(false)
 })
+
+import { timingLine } from './stage-meta'
+
+test('timingLine', () => {
+  expect(timingLine({} as never)).toBeUndefined()
+  expect(timingLine({ modelMs: 12000, toolMs: 20000, toolCalls: 5, toolErrors: 1, slowest: [{ tool: 'Bash', label: 'pnpm test', ms: 9000 }] } as never)).toBe(
+    'model 12.0s · tool 20.0s (5 calls, 1 failed) · slowest: Bash 9.0s pnpm test',
+  )
+  expect(timingLine({ modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: '', label: '', ms: 2000 }] })).toBe(
+    'model 1.0s · tool 2.0s (1 call) · slowest: 2.0s',
+  )
+})

@@ -557,6 +557,21 @@ describe('vanguard.run', () => {
     expect(JSON.stringify(complete?.obj)).not.toContain('secret model output');
   });
 
+  it('logs stage timing as numbers only: no tool names or labels before the secret gate has run', async () => {
+    const wm = new WorktreeManager(repo);
+    const { sandbox } = makeSandbox();
+    const { logger, entries } = captureLogger();
+    const timing = { modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'echo opaque-label-77', ms: 20 }] };
+    const agent = fakeAgent([{ text: 'ok' }], { finalText: 'ok', turns: 1, trace: { trace: { events: [], totalMs: 30, truncated: false }, timing } });
+    const ctx = await prepareContext({ taskId: 'log-2', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox, logger }, { worktrees: wm });
+    await runAgent(ctx, { promptTemplate: 'p', agent, stageName: 'implementer' });
+    await disposeContext(ctx);
+    const complete = entries.find((e) => e.msg === 'stage complete');
+    expect(complete?.obj).toMatchObject({ modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: '', label: '', ms: 20 }] });
+    expect(JSON.stringify(complete?.obj)).not.toContain('opaque-label-77');
+    expect(JSON.stringify(complete?.obj)).not.toContain('Bash');
+  });
+
   it('does not copy a sandbox-authored .github/workflows file back to the worktree', async () => {
     const wm = new WorktreeManager(repo);
     const { sandbox } = makeSandbox(async (hostPath) => {

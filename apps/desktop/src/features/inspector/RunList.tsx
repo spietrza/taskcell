@@ -12,6 +12,7 @@ import { stationOf } from '../../stations';
 import { readRunEvents } from '../../ipc';
 import { liveStage } from '../board/stageLine';
 import { foldRunEvents, withPendingGateSteps } from './runStages';
+import { timingLine } from './stage-meta';
 import { cardIdOf, repoInitials, runStateTone, outcomeOf, titleKey } from '../../runLabels';
 import type { ActiveRun, RunSummary } from '../../taskcell-output';
 import type { RepoStamp } from '../../wire';
@@ -229,23 +230,8 @@ export function RunList({
     );
   const runRow = (r: Run): ReactElement => {
     const ci = r.source === 'ci';
-    return row(
-      runKey(r.repoPath, r.taskId, r.timestamp),
-      r.repoName,
-      r.taskId,
-      r.repoPath,
-      outcomeOf(r).place,
-      <Chip color={runStateTone(outcomeOf(r).state)} variant="outlined">
-        {outcomeOf(r).state}
-      </Chip>,
-      <>
-        {!ci && <span {...estTitle(costLabel(r))}>{costLabel(r)}</span>}
-        {!ci && ' · '}
-        <Timestamp ms={Date.parse(r.timestamp)} />
-      </>,
-      // A CI run has no local record to open: its PR/MR link is the way in.
-      ci ? undefined : () => onSelect(r),
-      // A run can both fall back to another entry and move onto a paid account: show both marks.
+    // A run can both fall back to another entry and move onto a paid account: show both marks.
+    const marks =
       r.ranOn !== undefined || r.paidFallback !== undefined || r.reviewFallback !== undefined ? (
         <span className="flex items-center gap-2">
           {r.ranOn !== undefined && (
@@ -270,7 +256,34 @@ export function RunList({
           <span className="tabular-nums text-muted-foreground" {...estTitle(costLabel(r))}>{costLabel(r)}</span>
           {r.prUrl !== undefined && <ExternalLink href={r.prUrl}>{`Open in ${hostName(r.prUrl)}`}</ExternalLink>}
         </span>
-      ) : undefined,
+      ) : undefined;
+    // The CI run's only detail: each stage's timing from its metric line (labels are agent text, rendered as text), shown
+    // whatever marks the row carries.
+    const timing = ci && (r.stageTiming ?? []).length > 0
+      ? (r.stageTiming ?? []).map((t, i) => <span key={`${t.stage}-${i}`} className="text-muted-foreground">{t.stage}: {timingLine(t)}</span>)
+      : undefined;
+    return row(
+      runKey(r.repoPath, r.taskId, r.timestamp),
+      r.repoName,
+      r.taskId,
+      r.repoPath,
+      outcomeOf(r).place,
+      <Chip color={runStateTone(outcomeOf(r).state)} variant="outlined">
+        {outcomeOf(r).state}
+      </Chip>,
+      <>
+        {!ci && <span {...estTitle(costLabel(r))}>{costLabel(r)}</span>}
+        {!ci && ' · '}
+        <Timestamp ms={Date.parse(r.timestamp)} />
+      </>,
+      // A CI run has no local record to open: its PR/MR link is the way in.
+      ci ? undefined : () => onSelect(r),
+      timing === undefined ? marks : (
+        <span className="flex flex-col gap-1 text-xs">
+          {marks}
+          {timing}
+        </span>
+      ),
     );
   };
 

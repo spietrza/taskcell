@@ -89,7 +89,7 @@ async function newestRecordMtime(runsTaskDir: string): Promise<number | undefine
   let newest: number | undefined;
   for (const e of entries) {
     const n = e.name;
-    if (!n.endsWith('.json') || n.endsWith('.proof.json') || n.endsWith('.visual-proof.json')) continue;
+    if (!n.endsWith('.json') || n.endsWith('.proof.json') || n.endsWith('.visual-proof.json') || n.endsWith('.trace.json')) continue;
     try {
       const info = await stat(join(runsTaskDir, n));
       newest = newest === undefined ? info.mtimeMs : Math.max(newest, info.mtimeMs);

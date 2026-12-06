@@ -1,5 +1,7 @@
 import { appendFile } from 'node:fs/promises';
 import { stageMetric } from './run-metric.js';
+import { describeTiming, redactTiming } from './run-trace.js';
+import { diffOmittedReason, type OmitDiff } from './run-store.js';
 import { redactForPublish } from './secret-scan.js';
 import { fallbackReviewNote, isReviewStage, outcomeFailureKind } from './primary-failure.js';
 import type { SummaryOutcome } from './run-summary.js';
@@ -25,6 +27,10 @@ export interface StepSummary {
   error?: string;
   /** Freeform lines rendered as `- Note: <line>` entries, e.g. ignored-feedback-author lines. */
   notes?: string[];
+  /** What the run's records were written with (`writeStages`' omitDiff): withheld stages show only their timing numbers. */
+  omitDiff?: OmitDiff;
+  /** The run's injected secret values, masked in tool labels as in the records. */
+  secretValues?: readonly string[];
 }
 
 /** Run-summary / PR-body notice for a stage that fell back because its credential was refused. Fixed wording. */
@@ -39,15 +45,31 @@ const cell = (text: string): string => text.replace(/\|/g, '\\|');
 /** Render one run as a self-contained markdown block: heading, header line, stage table, trailer. */
 export function renderStepSummary(summary: StepSummary): string {
   let totalCost = 0;
+  const timing: string[] = [];
   const rows = summary.outcomes.map(({ name, result }) => {
     const m = stageMetric(result, name);
+    const line = describeTiming(m);
+    if (line !== undefined) {
+      // Agent-controlled text, redacted then folded onto one line (a blank line would end the span's paragraph):
+      // inside a code span nothing renders as a link, and a backtick cannot end the span.
+      const code = (text: string): string => `\`${redactForPublish(text, summary.secretValues).replace(/\s+/g, ' ').trim().replace(/`/g, "'")}\``;
+      // The record's rule (diffOmittedReason): a withheld stage publishes only the numbers, as the call that
+      // wrote a secret may hold it verbatim.
+      const omit = summary.exit === 'secret-blocked' ? true : summary.omitDiff;
+      const withheld = diffOmittedReason(result.diff, omit, summary.secretValues) !== undefined;
+      // Masked and clipped as on the metric line (names 40 chars, labels 200, 1 KB in all): one huge label cannot blow the summary's size limit.
+      const slow = (redactTiming(m, summary.secretValues).slowest ?? []).map((x) => withheld
+        ? seconds(x.ms)
+        : `${code(x.tool)} ${seconds(x.ms)}${x.label !== '' ? ` ${code(x.label)}` : ''}`);
+      timing.push(`- ${cell(name)}: ${line}${slow.length > 0 ? `; slowest: ${slow.join(', ')}` : ''}`);
+    }
     totalCost += m.costUsd;
     return `| ${cell(name)} | ${m.exitReason} | ${m.turns} | ${seconds(m.durationMs)} | ${m.costUsd.toFixed(4)} |`;
   });
   const table =
     rows.length === 0
       ? ['_no stage ran_']
-      : ['| stage | exit | turns | time | $cost |', '| --- | --- | ---: | ---: | ---: |', ...rows, `| **total** | | | | **${totalCost.toFixed(4)}** |`];
+      : ['| stage | exit | turns | time | $cost |', '| --- | --- | ---: | ---: | ---: |', ...rows, `| **total** | | | | **${totalCost.toFixed(4)}** |`, ...(timing.length > 0 ? ['', ...timing] : [])];
   const trailer = [
     summary.prUrl !== undefined ? `- PR: ${summary.prUrl}` : undefined,
     summary.verdict !== undefined ? `- Verdict: ${summary.verdict}` : undefined,

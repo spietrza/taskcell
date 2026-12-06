@@ -9,6 +9,7 @@ import { hostGitArgs } from '../worktree/host-git.js';
 import { BadRequestError } from '../sidecar/sidecar.js';
 import type { RunResult } from './types.js';
 import { estimatedCostUsd, stageMetric } from './run-metric.js';
+import { clipLabel, redactTiming } from './run-trace.js';
 import { exportRunTrace } from './otlp-sink.js';
 import { appendAudit, defaultActor, localAdapter, STREAMS } from './audit.js';
 import { assertStatePath, ensureStateDir, isSafeTaskId, readTextNoSymlink, stateDir } from './state-path.js';
@@ -59,7 +60,7 @@ export function sanitizeTimestamp(ts: string): string {
 }
 
 export function isRunRecordFile(name: string): boolean {
-  return name.endsWith('.json') && !name.endsWith('.proof.json') && !name.endsWith('.visual-proof.json');
+  return name.endsWith('.json') && !name.endsWith('.proof.json') && !name.endsWith('.visual-proof.json') && !name.endsWith('.trace.json');
 }
 
 /** 32-bit FNV-1a over a string; used only to fold file name+mtime into a stable fingerprint. */
@@ -669,11 +670,23 @@ interface WriteRecordOptions {
  * `omitDiff`. Every path is checked with assertStatePath first: a repo-committed symlink under
  * `.taskcell` must not redirect these writes out of the checkout. Returns the written JSON path.
  */
+/**
+ * Why a stage's diff is withheld (and with it the transcript, the closing text and the timing's tool names and
+ * labels); undefined = published. The one rule the record, the metric line and the step summary share.
+ */
+export function diffOmittedReason(diff: string | undefined, omitDiff: OmitDiff | undefined, secretValues?: readonly string[]): RunRecord['diffOmitted'] {
+  if (omitDiff === 'not-scanned') return 'not-scanned';
+  if (omitDiff === true) return 'secret-blocked';
+  return diff !== undefined && diff !== '' && (scanForSecrets(diff).length > 0 || scanForInjectedSecrets(diff, secretValues ?? []).length > 0)
+    ? 'secret-scan'
+    : undefined;
+}
+
 async function writeRecord(repoPath: string, taskId: string, timestamp: string, result: RunResult, opts: WriteRecordOptions): Promise<string> {
   const root = runsRoot(repoPath);
   const taskDir = await ensureStateDir(repoPath, join(root, taskId));
 
-  const { diff, transcript, mergedEstCostUsd: _merged, cachedInInput: _cached, prompt: _prompt, skillsUsed: priorSkillsUsed, ...meta } = result;
+  const { diff, transcript, trace, mergedEstCostUsd: _merged, cachedInInput: _cached, prompt: _prompt, skillsUsed: priorSkillsUsed, ...meta } = result;
   // The skills installed for the run; a transcript's claim of any other id is discarded, so a caller
   // that passes no registry records none.
   const installedSkillIds = opts.skillIds ?? (opts.skills !== undefined ? [...opts.skills.named, ...opts.skills.available] : []);
@@ -685,13 +698,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   //    final diff only — a secret the implementer wrote and the simplifier removed passes the gate yet
   //    sits in the implementer's record, so every stage diff meets the same scans first: the patterns
   //    (which exempt test paths, isTestPath) and the exact-value check on injected credentials.
-  const diffOmitted: RunRecord['diffOmitted'] = opts.omitDiff === 'not-scanned'
-    ? 'not-scanned'
-    : opts.omitDiff === true
-      ? 'secret-blocked'
-      : diff !== undefined && diff !== '' && (scanForSecrets(diff).length > 0 || scanForInjectedSecrets(diff, opts.secretValues).length > 0)
-        ? 'secret-scan'
-        : undefined;
+  const diffOmitted = diffOmittedReason(diff, opts.omitDiff, opts.secretValues);
   // Free text is masked before it reaches disk (the record may leave the job as a CI artifact): injected
   // credentials by exact value, then token shapes. When the diff is withheld, so is the text: the
   // closing message tends to quote the change and the pattern pass is lossy (a fragment past a token's
@@ -712,7 +719,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   const estCostUsd = estimatedCostUsd(result);
   const ciUrl = ciRunUrl();
   const record = {
-    ...meta,
+    ...redactTiming(meta, opts.secretValues, diffOmitted !== undefined),
     ...(review !== undefined ? { verdict: review.verdict } : {}),
     ...(findings.length > 0 ? { findings } : {}),
     ...requested,
@@ -759,6 +766,12 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
       await assertStatePath(repoPath, `${base}.transcript.log`);
       await writeFile(`${base}.transcript.log`, redactForPublish(transcript, opts.secretValues));
     }
+    // Timing events carry agent-controlled tool labels: masked with the run's secret values, then clipped.
+    if (trace !== undefined) {
+      await assertStatePath(repoPath, `${base}.trace.json`);
+      const events = trace.events.map((e) => (e.label !== undefined ? { ...e, ...(e.tool !== undefined ? { tool: clipLabel(e.tool, opts.secretValues, 40) } : {}), label: clipLabel(e.label, opts.secretValues) } : e));
+      await writeFile(`${base}.trace.json`, `${JSON.stringify({ ...trace, events })}\n`);
+    }
     // Written faithful, not masked: this is what the hub's diff viewer and a human reconstructing the
     // run read, and redactTokens would mangle ordinary code (`password: process.env.X` → `[REDACTED]`).
     if (diff) {
@@ -778,7 +791,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   const metric = {
     evt: 'run_complete',
     ts: timestamp,
-    ...stageMetric(result, opts.label, requested),
+    ...redactTiming(stageMetric(result, opts.label, requested), opts.secretValues, diffOmitted !== undefined),
     // `costUsd` reads 0 when the agent reported no cost: say so, so a reader shows "unknown", not $0.
     // A reported cost is the agent CLI's own figure at list prices, never a provider's invoice.
     ...(result.costUsd === undefined ? { costUnknown: true } : { costKind: 'estimated' }),

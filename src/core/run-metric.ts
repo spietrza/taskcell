@@ -2,10 +2,11 @@ import { cacheEfficiency } from '../agents/provider.js';
 import { roundUsd } from './usd.js';
 import { estimateOpenRouterCost } from './openrouter-pricing.js';
 import { parseSkillsUsed, sanitizeSkillIds } from './skills-used.js';
+import { mergeTiming, TRACE_EVENT_CAP, type RunTrace, type StageTiming } from './run-trace.js';
 import type { ExitReason, RunResult } from './types.js';
 
 /** Flat, single-source metric shape consumed by metrics.jsonl, the run summary, and logs. */
-export interface StageMetric {
+export interface StageMetric extends StageTiming {
   taskId: string;
   /** Stage name, present only when building a stage-scoped metric. */
   stage?: string;
@@ -80,6 +81,18 @@ export function stageMetric(result: RunResult, stageName?: string, extras?: Stag
     ...(extras?.stageCapUsd !== undefined ? { stageCapUsd: extras.stageCapUsd } : {}),
     ...(extras?.remainingBudgetUsd !== undefined ? { remainingBudgetUsd: extras.remainingBudgetUsd } : {}),
     ...(result.stoppedBy !== undefined ? { stoppedBy: result.stoppedBy } : {}),
+    ...timingOf(result),
+  };
+}
+
+/** The timing aggregate of a result, only the fields it has. */
+function timingOf(r: StageTiming): StageTiming {
+  return {
+    ...(r.modelMs !== undefined ? { modelMs: r.modelMs } : {}),
+    ...(r.toolMs !== undefined ? { toolMs: r.toolMs } : {}),
+    ...(r.toolCalls !== undefined ? { toolCalls: r.toolCalls } : {}),
+    ...(r.toolErrors !== undefined ? { toolErrors: r.toolErrors } : {}),
+    ...(r.slowest !== undefined ? { slowest: r.slowest } : {}),
   };
 }
 
@@ -129,5 +142,15 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
     ...(costUsd !== undefined ? { costUsd: roundUsd(costUsd) } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
     skillsUsed,
+    ...(prior.modelMs !== undefined || next.modelMs !== undefined ? mergeTiming(timingOf(prior), timingOf(next)) : {}),
+    ...(prior.trace !== undefined || next.trace !== undefined ? { trace: mergeTraces(prior.trace, next.trace) } : {}),
   };
+}
+
+function mergeTraces(a: RunTrace | undefined, b: RunTrace | undefined): RunTrace {
+  if (a === undefined) return b!;
+  if (b === undefined) return a;
+  const shifted = b.events.map((e) => ({ ...e, at: e.at + a.totalMs }));
+  const events = [...a.events, ...shifted];
+  return { events: events.slice(0, TRACE_EVENT_CAP), totalMs: a.totalMs + b.totalMs, truncated: a.truncated || b.truncated || events.length > TRACE_EVENT_CAP };
 }
