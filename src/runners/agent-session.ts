@@ -2,11 +2,11 @@ import { DockerSandboxProvider, sandboxImage } from '../sandbox/docker.js';
 import { pnpmStoreConfig, sandboxNetworkConfig } from '../sandbox/limits.js';
 import { llmProxySandboxEnv } from '../sandbox/egress-proxy.js';
 import { startProviderProxies } from '../sandbox/llm-proxy.js';
-import { authSecrets } from '../agents/auth.js';
+import { authSecrets, subscriptionTokens } from '../agents/auth.js';
 import { providerKeyEnvNames, selectAgents } from '../agents/registry.js';
 import { prepareContext, disposeContext } from '../core/taskcell.js';
 import { enforceUsageCap } from '../core/usage-cap.js';
-import { injectedSecretValues } from '../core/secret-scan.js';
+import { forgetInjectedSecretValue, injectedSecretValues, registerInjectedSecretValue } from '../core/secret-scan.js';
 import { cooldownUntil, entryKey, recordCooldown } from '../core/model-pool.js';
 import type { AgentAuth } from '../agents/auth.js';
 import type { ProviderChoice, SelectedAgents } from '../agents/registry.js';
@@ -118,6 +118,28 @@ export function buildSessionSandbox(
   });
 }
 
+/** Explicit-auth values registered for masking, counted per open session so one close doesn't unmask another's. */
+const explicitAuthRefs = new Map<string, number>();
+
+/** Register an explicit `AgentAuth`'s values (never in process.env) so every mask, trace labels included, covers them. */
+function holdExplicitAuth(auth: AgentAuth | undefined): () => void {
+  const values = auth === undefined ? [] : Object.values(authSecrets(auth)).flatMap((v) => subscriptionTokens(v));
+  for (const v of values) {
+    explicitAuthRefs.set(v, (explicitAuthRefs.get(v) ?? 0) + 1);
+    registerInjectedSecretValue(v);
+  }
+  return () => {
+    for (const v of values) {
+      const n = (explicitAuthRefs.get(v) ?? 1) - 1;
+      if (n > 0) explicitAuthRefs.set(v, n);
+      else {
+        explicitAuthRefs.delete(v);
+        forgetInjectedSecretValue(v);
+      }
+    }
+  };
+}
+
 /**
  * Open an agent session: select the agents from one credential context, refuse when the provider is at
  * the usage cap (a new agent run is not started then), start the provider sidecars and build the sandbox.
@@ -140,6 +162,7 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
   });
   let ctx: RunContext | undefined;
   let closed = false;
+  const releaseAuth = holdExplicitAuth(opts.auth);
   try {
     const secrets = { ...(opts.secrets ?? {}), ...agents.secrets };
     const sandbox =
@@ -165,11 +188,13 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
         try {
           if (ctx !== undefined) await disposeContext(ctx);
         } finally {
+          releaseAuth();
           await providerProxies.destroy();
         }
       },
     };
   } catch (error) {
+    releaseAuth();
     await providerProxies.destroy();
     throw error;
   }

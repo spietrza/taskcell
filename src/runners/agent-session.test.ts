@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { openAgentSession, buildSessionSandbox, runCredentialContext } from './agent-session.js';
 import { UsageCapError, recordUtilization, resetUtilization } from '../core/usage-cap.js';
 import * as registry from '../agents/registry.js';
+import { injectedSecretValues } from '../core/secret-scan.js';
+import { buildTrace } from '../core/run-trace.js';
 import type { DockerSandboxProvider } from '../sandbox/docker.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import type { AgentProvider } from '../agents/provider.js';
@@ -34,6 +36,29 @@ describe('usage cap', () => {
     const s = await openAgentSession({ choice: {}, repoPath: '/x', agents: injected, sandbox: fakeSandbox });
     expect(s.agents.agent).toBe(agent);
     await s.close();
+  });
+});
+
+describe('explicit auth masking', () => {
+  // A runner-supplied credential that is never in process.env, with a prefix the OpenAI-key pattern matches.
+  const token = 'sk-Zq3xT9pLm2Vb7NcR4hKd8WfY:opaqueSuffix9xQ';
+  const traceOf = (): string => {
+    const use = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r', name: 'Read', input: { file_path: `/repo/${token}/a.ts` } }] } });
+    const done = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r' }] } });
+    return JSON.stringify(buildTrace([{ ts: 10, line: use }, { ts: 20, line: done }], 0, injectedSecretValues()));
+  };
+
+  it('masks an explicit AgentAuth value in trace labels while the session is open, and releases it on close', async () => {
+    const a = await openAgentSession({ choice: {}, repoPath: '/x', agents: injected, sandbox: fakeSandbox, auth: { mode: 'api', apiKey: token } });
+    const b = await openAgentSession({ choice: {}, repoPath: '/x', agents: injected, sandbox: fakeSandbox, auth: { mode: 'api', apiKey: token } });
+    expect(injectedSecretValues()).toContain(token);
+    const trace = traceOf();
+    expect(trace).not.toContain('opaqueSuffix9xQ');
+    expect(trace).not.toContain('Zq3xT9pLm2');
+    await a.close();
+    expect(injectedSecretValues()).toContain(token); // b still holds it
+    await b.close();
+    expect(injectedSecretValues()).not.toContain(token);
   });
 });
 
