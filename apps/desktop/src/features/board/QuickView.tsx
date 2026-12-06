@@ -13,6 +13,7 @@ import { ASKED_WORDS, NEEDS_YOU_CHIP, startedByLabel } from '../../runLabels';
 import { verdictWord } from '../../status';
 import { RunWithFlow } from './RunWithFlow';
 import { AgentText } from '../../components/AgentText';
+import { RunSummaryBlock } from '../../components/RunSummaryBlock';
 import { AgentQuestion } from '../../components/AgentQuestion';
 import { ExternalLink, hostName } from '../../components/ExternalLink';
 import { MergeButton, ReplyBox } from '../needs-you/NeedsYou';
@@ -333,6 +334,7 @@ export function QuickView({
           </button>
         )}
         {item?.kind === 'pr' && <MergeButton project={repoPath} item={item} onMerged={reload} />}
+        {run?.detail?.summary !== undefined && <div className="w-full"><RunSummaryBlock summary={run.detail.summary} /></div>}
         {prUrl !== undefined && <ExternalLink href={prUrl}>{prLabel(prUrl)}</ExternalLink>}
         {issueCard && (
           <Button className="ml-auto" variant="outlined" onClick={onFullPage}>

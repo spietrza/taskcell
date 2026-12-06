@@ -143,3 +143,13 @@ test('names the entry a stage ran on after a provider limit moved it; nothing on
   render(<RunDetail detail={{ taskId: 'task-1', timestamp: plain.record.timestamp, stages: [plain] }} project="/repo" />);
   expect(screen.queryByText(/^Ran on/)).toBeNull();
 });
+
+test('the run detail shows the summary as safe markdown (no raw HTML) and no block without one', () => {
+  const base: RunDetailT = { taskId: 'task-1', timestamp: 't', stages: [stage()] };
+  const { container, rerender } = render(<RunDetail detail={{ ...base, summary: '- Changed **x**\n- <script>window.pwned=1</script><img src=x onerror="window.pwned=1">' }} project="/repo" />);
+  expect(screen.getByRole('region', { name: 'Summary' })).toBeInTheDocument();
+  expect(screen.getByText('x', { selector: 'strong' })).toBeInTheDocument();
+  expect(container.querySelector('script, img')).toBeNull();
+  rerender(<RunDetail detail={base} project="/repo" />);
+  expect(screen.queryByRole('region', { name: 'Summary' })).not.toBeInTheDocument();
+});

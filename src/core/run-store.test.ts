@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execa } from 'execa';
-import { VERDICT_STAGES, beginRun, diffPaths, listRuns, readRun, runsRoot, setRunTrigger, persistBaseMerge, persistDecisionProbe, persistRunRecord, persistStageOutcomes } from './run-store.js';
+import { VERDICT_STAGES, beginRun, diffPaths, listRuns, readRun, runsRoot, setRunTrigger, persistBaseMerge, persistDecisionProbe, persistRunRecord, persistStageOutcomes, replaceRunSummary } from './run-store.js';
 import { STAGE } from '../pipeline/pipeline.js';
 import { parseMetrics } from './stats.js';
 import type { RunResult } from './types.js';
@@ -980,5 +980,17 @@ describe('beginRun — proxy credential', () => {
     await beginRun(repo, 'TES-LN', TS).writeStages([{ name: 'implementer', result: { ...result, taskId: 'TES-LN' } }]);
     const plain = JSON.parse(await readFile(join(runsRoot(repo), 'TES-LN', `${PREFIX}-implementer.json`), 'utf8'));
     expect(plain.llmCredential).toBeUndefined();
+  });
+});
+
+describe('run summary', () => {
+  const PR = 'https://github.com/o/r/pull/9';
+  it('is recorded on the run detail and replaced by a revision round', async () => {
+    await beginRun(repo, 'gh-9', TS).writeStages([{ name: 'implementer', result: { ...result, taskId: 'gh-9' } }], { prUrl: PR, summary: '- first' });
+    expect((await readRun(runsRoot(repo), 'gh-9', TS)).summary).toBe('- first');
+    await replaceRunSummary(repo, PR, '- second');
+    expect((await readRun(runsRoot(repo), 'gh-9', TS)).summary).toBe('- second');
+    await replaceRunSummary(repo, PR, undefined);
+    expect((await readRun(runsRoot(repo), 'gh-9', TS)).summary).toBeUndefined();
   });
 });

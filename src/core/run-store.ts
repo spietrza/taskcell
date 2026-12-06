@@ -521,10 +521,12 @@ export async function readRunRecords(root: string, taskId: string, timestamp: st
   const prUrl = httpsUrl(stages.find((s) => s.record.prUrl !== undefined)?.record.prUrl);
   const diffUrl = diffUrlFor(prUrl);
   const ciUrl = httpsUrl(stages.find((s) => s.record.ciUrl !== undefined)?.record.ciUrl);
+  const summary = stages.find((s) => s.record.summary !== undefined)?.record.summary;
   return {
     taskId,
     timestamp,
     stages,
+    ...(summary !== undefined ? { summary } : {}),
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(diffUrl !== undefined ? { diffUrl } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
@@ -553,6 +555,8 @@ export type OmitDiff = boolean | 'not-scanned';
 export interface WriteStagesOptions {
   /** The PR opened for this run, if any. */
   prUrl?: string;
+  /** The run's `## Summary` bullets (latest round), recorded on every stage; masked like the rest of the record. */
+  summary?: string;
   /** Flow and provider names of the run, recorded on the exported trace (see otlp-sink). */
   flow?: string;
   provider?: string;
@@ -629,6 +633,7 @@ interface WriteRecordOptions {
   secretValues: readonly string[];
   label?: string;
   prUrl?: string;
+  summary?: string;
   requestedModel?: string;
   omitDiff?: OmitDiff;
   imageDigest?: string;
@@ -710,6 +715,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     timestamp,
     ...(opts.label !== undefined ? { stage: opts.label } : {}),
     ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
+    ...(opts.summary !== undefined ? { summary: redactForPublish(opts.summary, opts.secretValues) } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
     ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
     ...(opts.llmCredential !== undefined ? { llmCredential: { ...opts.llmCredential, ...(opts.llmCredential.note !== undefined ? { note: redactForPublish(opts.llmCredential.note, opts.secretValues) } : {}) } } : {}),
@@ -819,6 +825,7 @@ export function beginRun(
           secretValues: secretValues(),
           label: outcome.name,
           ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
+          ...(opts.summary !== undefined ? { summary: opts.summary } : {}),
           ...(outcome.model !== undefined ? { requestedModel: outcome.model } : {}),
           ...(opts.omitDiff ? { omitDiff: opts.omitDiff } : {}),
           ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
@@ -841,7 +848,7 @@ export function beginRun(
       }
       const first = outcomes[0];
       if (first === undefined) return;
-      const { omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { summary: _summary, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,
@@ -898,6 +905,29 @@ export function beginRun(
 // ---------------------------------------------------------------------------
 // Deprecated compatibility surface — one release, for the pre-RunWriter exports of src/index.ts
 // ---------------------------------------------------------------------------
+
+/**
+ * A revision round's summary replaces the one on the records of the run that opened `prUrl` (the card's run: a revision's
+ * own records are keyed `revise-pr-…`, which no card joins). `undefined` drops it, as the PR body then holds a placeholder.
+ */
+export async function replaceRunSummary(repoPath: string, prUrl: string, summary: string | undefined, secretValues: readonly string[] = []): Promise<void> {
+  const root = runsRoot(repoPath);
+  const masked = summary === undefined ? undefined : redactForPublish(summary, withRegisteredSecretValues(secretValues));
+  const taskEntries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const taskEntry of taskEntries) {
+    if (!taskEntry.isDirectory() || taskEntry.name.startsWith('revise-pr-')) continue;
+    const dir = join(root, taskEntry.name);
+    for (const file of await readdir(dir).catch(() => [] as string[])) {
+      if (!isRunRecordFile(file)) continue;
+      const path = join(dir, file);
+      const record = await tryReadRecord(path);
+      if (record === undefined || record.prUrl !== prUrl || record.summary === masked) continue;
+      const { summary: _old, ...rest } = record;
+      await assertStatePath(repoPath, path);
+      await writeFile(path, `${JSON.stringify(masked === undefined ? rest : { ...rest, summary: masked }, null, 2)}\n`);
+    }
+  }
+}
 
 /** @deprecated Options of {@link persistRunRecord}; `beginRun().writeStages()` covers these. */
 export interface PersistOptions {
