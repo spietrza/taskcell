@@ -7,6 +7,8 @@ import { execa } from 'execa';
 import { VERDICT_STAGES, beginRun, diffPaths, listRuns, readRun, runsRoot, setRunTrigger, persistBaseMerge, persistDecisionProbe, persistRunRecord, persistStageOutcomes, replaceRunSummary } from './run-store.js';
 import { STAGE } from '../pipeline/pipeline.js';
 import { parseMetrics } from './stats.js';
+import { buildTrace } from './run-trace.js';
+import { renderStepSummary } from './step-summary.js';
 import type { RunResult } from './types.js';
 
 const TS = '2026-06-06T10:00:00.000Z';
@@ -552,6 +554,30 @@ describe('beginRun — writing', () => {
       expect(metrics.every((metric) => !Object.hasOwn(metric, 'skillsUsed'))).toBe(true);
     }),
   );
+
+  it('withholds a label too long to mask whole: a URL password crossing the old cut leaks nowhere', async () => {
+    const password = `Zq9${'kQ'.repeat(2100)}`;
+    const command = `curl https://user:${password}@host/x`;
+    const line = (o: unknown): string => JSON.stringify(o);
+    const traced = buildTrace([
+      { ts: 10, line: line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command } }] } }) },
+      { ts: 20, line: line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a' }] } }) },
+    ], 0)!;
+    const staged = { ...result, ...traced.timing, trace: traced.trace };
+    await beginRun(repo, 'TES-LONG', TS).writeStages([{ name: 'implementer', result: staged }]);
+    const dir = join(runsRoot(repo), 'TES-LONG');
+    const published = [
+      await readFile(join(dir, `${PREFIX}-implementer.trace.json`), 'utf8'),
+      await readFile(join(dir, `${PREFIX}-implementer.json`), 'utf8'),
+      await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8'),
+      renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result: staged }], exit: 'completed' }),
+    ];
+    for (const text of published) {
+      expect(text).not.toContain('Zq9');
+      expect(text).not.toContain('kQkQ');
+      expect(text).toContain('[long input withheld]');
+    }
+  });
 
   it('omitDiff keeps only the numeric timing on the record and metric line (no tool names or labels)', async () => {
     const timing = { modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'echo plain-s3cr3t', ms: 20 }] };

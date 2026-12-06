@@ -131,11 +131,11 @@ describe('renderStepSummary timing', () => {
     expect(scanHit).not.toContain('opaque-label-77');
   });
 
-  it('clips tool names and labels as on the metric line, so a 2 MB label stays out of the summary', () => {
+  it('clips tool names and withholds a too-long label as on the metric line, so a 2 MB label stays out of the summary', () => {
     const result = { taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: '', modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'T'.repeat(500), label: 'x'.repeat(2_000_000), ms: 2000 }] };
     const out = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result: result as never }], exit: 'completed' });
     expect(out.length).toBeLessThan(2000);
-    expect(out).toContain(`\`${'T'.repeat(40)}\` 2.0s \`${'x'.repeat(200)}\``);
+    expect(out).toContain(`\`${'T'.repeat(40)}\` 2.0s \`[long input withheld]\``);
   });
 
   it("masks the run's secret values in published labels", () => {
