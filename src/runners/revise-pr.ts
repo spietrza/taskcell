@@ -50,7 +50,7 @@ import { resolveVerifyCommand, runVerification, renderVerificationFeedback } fro
 import { reviewRequestBody } from './review-body.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead } from './pr-notes.js';
-import { repairUntilGreen } from '../pipeline/repair-gate.js';
+import { repairUntilGreen, scanRepairRescan } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
@@ -675,6 +675,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // pipeline never reaches it (agent skipped) runs it after the stages.
       let verification: VerificationResult | undefined;
       let gated = false;
+      // The pre-review secret scan hit: verify and repair must not run on the tainted tree; the push-time scan takes the block path.
+      let gateSecretBlocked = false;
       // Test weakening over the whole PR (every earlier commit, not just this round), so a later round
       // cannot drop a finding an earlier one introduced. PR-body justification lines clear their file.
       let weakened: TestWeakeningFinding[] = [];
@@ -792,9 +794,18 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
           gateBeforeReview: async (outs) => {
             if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
-            const gate = await runVerifyGate(outs);
-            // A repair changed the tree: the reviewer must see the repaired diff, not the implementer's.
-            return { pass: gate.pass, ...(gate.repaired ? { diff: await ctx.wm.diff(ctx.worktreePath) } : {}) };
+            // Shared with the first delivery: a secret in the tree (before or after a verify repair) ends the
+            // round before the reviewer sees the diff; the push-time scan below then takes the block path.
+            const scanned = await scanRepairRescan({
+              scan: async () => scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), id, 'pre-review gate', session.credentials.keyEnvNames),
+              repair: async () => {
+                const gate = await runVerifyGate(outs);
+                return { passed: gate.pass, repaired: gate.repaired };
+              },
+              diff: () => ctx.wm.diff(ctx.worktreePath),
+            });
+            gateSecretBlocked = scanned.secretBlock !== undefined;
+            return scanned;
           },
         });
       }
@@ -854,7 +865,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const checklistAnswers = checklist.map((text, i) => ({ text, answer: answers[i]! }));
 
       // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
-      if (!gated) await runVerifyGate(outcomes);
+      if (!gated && !gateSecretBlocked) await runVerifyGate(outcomes);
       // Re-checked on the final tree: a later stage (reviewer, simplifier) may have changed it after the gate.
       weakened = await checkWeakening();
       // Weakened tests still standing make the round partial, like a red verification: never marked ready.

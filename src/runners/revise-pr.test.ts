@@ -1693,8 +1693,10 @@ describe('runRevisePullRequest — revise-pass verification', () => {
   });
 
   // Records the order of agent stages and verify runs; the sandbox's fix.txt content comes from `content(agentCalls)`, verify exits from `exitFor(verifyRuns)`.
-  async function runOrdered(content: (agentCalls: number) => string, exitFor: (verifyRuns: number) => number): Promise<{ events: string[]; inputs: AgentRunInput[] }> {
+  async function runOrdered(content: (agentCalls: number) => string, exitFor: (verifyRuns: number) => number): Promise<{ events: string[]; inputs: AgentRunInput[]; result: Awaited<ReturnType<typeof runRevisePullRequest>>; ghCalls: string[][]; pushCalls: string[][] }> {
     const events: string[] = [];
+    const ghCalls: string[][] = [];
+    const pushCalls: string[][] = [];
     const inputs: AgentRunInput[] = [];
     let agentCalls = 0;
     let verifyRuns = 0;
@@ -1717,13 +1719,40 @@ describe('runRevisePullRequest — revise-pass verification', () => {
       yield { text: 'ok' };
       return { finalText: 'done <promise>COMPLETE</promise>', turns: 1, sessionId: 'sess-1' };
     } };
-    await runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh: makeGh([], []), verifyCmd: VERIFY_CMD,
+    const result = await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh: makeGh(ghCalls, []), verifyCmd: VERIFY_CMD,
       _sandbox: sandbox, _agent: agent, _worktrees: new WorktreeManager(repo),
-      _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+      _pushRunner: async (_f, a) => { pushCalls.push(a); return ''; }, _baseBranch: 'feature-branch', provider: 'claude',
     });
-    return { events, inputs };
+    return { events, inputs, result, ghCalls, pushCalls };
   }
+
+  const SECRET = 'token = "ghp_' + 'A'.repeat(40) + '"\n';
+  const expectSecretBlockPath = async (run: Awaited<ReturnType<typeof runOrdered>>): Promise<void> => {
+    expect(run.events).not.toContain('reviewer');
+    expect(run.result.secretBlocked).toBe(true);
+    expect(run.result.pushed).toBe(false);
+    expect(run.pushCalls).toEqual([]);
+    expect(run.ghCalls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('--remove-label'))).toBe(true);
+    const comment = run.ghCalls.find((a) => a[0] === 'pr' && a[1] === 'comment');
+    expect(comment?.join(' ')).toMatch(/secret/i);
+    expect(comment?.join(' ')).not.toContain('ghp_' + 'A'.repeat(40));
+    const recordFiles = await readdir(join(repo, '.taskcell', 'runs'), { recursive: true });
+    expect(recordFiles.some((f) => f.endsWith('.diff') || f.endsWith('.bundle'))).toBe(false);
+  };
+
+  it('ends the round before the reviewer when the implementer diff carries a secret, without verifying or repairing', async () => {
+    // A red verify would resume the implementer on the tainted tree if it ran.
+    const run = await runOrdered(() => SECRET, () => 1);
+    expect(run.events).toEqual(['implementer']);
+    await expectSecretBlockPath(run);
+  });
+
+  it('ends the round before the reviewer when a verify repair introduces a secret', async () => {
+    const run = await runOrdered((calls) => (calls >= 2 ? SECRET : 'clean'), (runs) => (runs === 1 ? 1 : 0));
+    expect(run.events).toContain('repair');
+    await expectSecretBlockPath(run);
+  });
 
   it('runs the simplifier before the gate and reviewer when the round diff is above the threshold', async () => {
     const big = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');

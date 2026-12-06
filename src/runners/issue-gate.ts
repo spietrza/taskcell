@@ -20,7 +20,7 @@ import type { ConformanceResult, SpecManifest } from '../pipeline/conformance-ga
 import { runBudgetedStages, reviewFinalDiff, sandboxComplete, STAGE } from '../pipeline/pipeline.js';
 import type { ForkOptions, PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import { hasBlockingFinding } from '../pipeline/review-publish.js';
-import { repairUntilGreen, spentUsd } from '../pipeline/repair-gate.js';
+import { repairUntilGreen, scanRepairRescan, spentUsd } from '../pipeline/repair-gate.js';
 import type { GateResult, RepairGateOptions } from '../pipeline/repair-gate.js';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { checkTestWeakening, justifyingLines, renderTestWeakeningFeedback } from '../pipeline/test-weakening.js';
@@ -260,10 +260,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
 
   // A secret in the tree the reviewer would see is a hard stop, never repair feedback: the implementer
   // is not resumed and the reviewer never runs.
-  const scanBeforeReview = async (): Promise<boolean> => {
-    secretBlock = scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), task.id, 'pre-review gate', credentials.keyEnvNames);
-    return secretBlock === undefined;
-  };
+  const scanBeforeReview = async (): Promise<SecretBlock | undefined> =>
+    scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), task.id, 'pre-review gate', credentials.keyEnvNames);
 
   const result = (): GateOutcome => ({
     outcomes,
@@ -301,18 +299,20 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       gateBeforeReview: async (outs) => {
         setOutcomes(outs);
         gatedBeforeReview = true;
-        if (!(await scanBeforeReview())) return { pass: false };
-        const repair = await repairUntilGreen(ctx, { ...repairOpts(), gate });
-        gatePassed = repair.passed;
-        gateIterations = repair.iterations;
-        // A repair round may have written a secret of its own: the reviewer must not see that either.
-        if (repair.iterations > 0 && !(await scanBeforeReview())) return { pass: false };
-        reviewerSkipped = !repair.passed;
-        return {
-          pass: repair.passed,
-          // A repair changed the tree: the reviewer must see the repaired diff, not the implementer's.
-          ...(repair.iterations > 0 ? { diff: await ctx.wm.diff(ctx.worktreePath) } : {}),
-        };
+        const scanned = await scanRepairRescan({
+          scan: scanBeforeReview,
+          repair: async () => {
+            const repair = await repairUntilGreen(ctx, { ...repairOpts(), gate });
+            gatePassed = repair.passed;
+            gateIterations = repair.iterations;
+            return { passed: repair.passed, repaired: repair.iterations > 0 };
+          },
+          diff: () => ctx.wm.diff(ctx.worktreePath),
+        });
+        secretBlock = scanned.secretBlock;
+        if (scanned.secretBlock !== undefined) return { pass: false };
+        reviewerSkipped = !scanned.pass;
+        return scanned;
       },
     });
     setOutcomes(staged.outcomes);
