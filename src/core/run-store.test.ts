@@ -184,6 +184,29 @@ describe('beginRun — estimate', () => {
 });
 
 describe('beginRun — writing', () => {
+  it('writes trace.json beside the transcript, masked, and the timing aggregate on record and metric line', async () => {
+    const secret = 'acme-opaque-key-5532719';
+    vi.stubEnv('ACME_KEY', secret);
+    try {
+      const label = `curl -u ${secret} host`;
+      const timing = { modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label, ms: 20 }] };
+      const trace = { events: [{ kind: 'tool' as const, at: 0, ms: 20, tool: 'Bash', label }], totalMs: 30, truncated: false };
+      await beginRun(repo, 'TES-TR', TS, { secretEnvVars: ['ACME_KEY'] }).writeStages([{ name: 'implementer', result: { ...result, ...timing, trace } }]);
+      const dir = join(runsRoot(repo), 'TES-TR');
+      const traceText = await readFile(join(dir, `${PREFIX}-implementer.trace.json`), 'utf8');
+      expect(traceText).not.toContain(secret);
+      expect(JSON.parse(traceText).events).toHaveLength(1);
+      const record = JSON.parse(await readFile(join(dir, `${PREFIX}-implementer.json`), 'utf8'));
+      expect(record).not.toHaveProperty('trace');
+      expect(record).toMatchObject({ modelMs: 10, toolMs: 20, toolCalls: 1 });
+      const metrics = await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8');
+      expect(metrics).not.toContain(secret);
+      expect(metrics).toContain('"toolMs":20');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('records the injected lesson ids on the stage record', async () => {
     await beginRun(repo, 'TES-L', TS).writeStages([{ name: 'implementer', result }], { lessonIds: ['abc123def456'] });
     const record = JSON.parse(await readFile(join(runsRoot(repo), 'TES-L', `${PREFIX}-implementer.json`), 'utf8'));

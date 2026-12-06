@@ -97,3 +97,11 @@ describe('appendStepSummary', () => {
     expect(await readdir(dir)).toEqual([]);
   });
 });
+
+describe('renderStepSummary timing', () => {
+  it('shows the model/tool split and slowest steps as text', () => {
+    const result = { taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: '', modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'see https://evil.example/x | `b`', ms: 2000 }] } as never;
+    const out = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result }], exit: 'completed' } as never);
+    expect(out).toContain('- implementer: model 1.0s · tool 2.0s (1 call); slowest: `Bash` 2.0s `see https://evil.example/x | \'b\'`');
+  });
+});

@@ -1,0 +1,185 @@
+import { redactForPublish } from './secret-scan.js';
+
+/** Longest tool label kept (the label is agent-controlled text: a Bash command line, a file path). */
+export const TRACE_LABEL_MAX = 200;
+/** Most events kept in a `<ts>.trace.json`; the aggregate still covers every line. */
+export const TRACE_EVENT_CAP = 2000;
+/** A stream line longer than this is timed but not parsed (a malformed or oversized line cannot stall the host). */
+const MAX_PARSE_BYTES = 2_000_000;
+const SLOWEST_N = 3;
+
+/** One tool call (name + clipped label + wall ms), as recorded on the stage record and metric line. */
+export interface SlowStep {
+  tool: string;
+  label: string;
+  ms: number;
+}
+
+/** Per-stage timing aggregate; every field optional so old records still parse. */
+export interface StageTiming {
+  modelMs?: number;
+  toolMs?: number;
+  toolCalls?: number;
+  toolErrors?: number;
+  slowest?: SlowStep[];
+}
+
+export interface TraceEvent {
+  kind: 'model' | 'tool';
+  /** Ms since the stream started. */
+  at: number;
+  ms: number;
+  /** Tool events only. Agent-controlled: render as text, never as a path or link. */
+  tool?: string;
+  label?: string;
+  error?: true;
+}
+
+/** The persisted `<ts>.trace.json` body. */
+export interface RunTrace {
+  events: TraceEvent[];
+  totalMs: number;
+  truncated: boolean;
+}
+
+export interface TraceResult {
+  trace: RunTrace;
+  timing: Required<StageTiming>;
+}
+
+interface Block {
+  type?: string;
+  name?: string;
+  id?: string;
+  input?: Record<string, unknown>;
+  tool_use_id?: string;
+  is_error?: boolean;
+}
+
+/** What the call was about: the Bash command line, else the first path/pattern-like input. */
+function labelOf(input: Record<string, unknown> | undefined): string {
+  if (input === undefined || input === null || typeof input !== 'object') return '';
+  for (const key of ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description']) {
+    const v = input[key];
+    if (typeof v === 'string') return v;
+  }
+  return '';
+}
+
+/** Largest JSON-encoded size (bytes) of a clipped label, so three of them stay well inside the metric line's ~1 KB budget. */
+const LABEL_JSON_MAX = 280;
+
+/**
+ * Mask the whole text first (token shapes and, when known, the run's secret values), only then strip control
+ * characters and clip: clipping before an exact-value mask would leave an unmatchable secret fragment. The
+ * result is at most TRACE_LABEL_MAX chars and LABEL_JSON_MAX JSON bytes (escapes and multi-byte chars count).
+ */
+export function clipLabel(label: string, secretValues?: readonly string[], max: number = TRACE_LABEL_MAX): string {
+  let out = redactForPublish(label, secretValues).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
+  while (out !== '' && Buffer.byteLength(JSON.stringify(out)) > LABEL_JSON_MAX) out = out.slice(0, -1);
+  return out;
+}
+
+/** In-memory form before the run's secret values are known: token shapes masked, never clipped. */
+function maskLabel(label: string): string {
+  return redactForPublish(label);
+}
+
+/**
+ * Derive the model/tool split from stream lines stamped with their host arrival time. The CLI emits
+ * nothing while a tool runs, so time between a `tool_use` and its `tool_result` is tool time, and the
+ * rest (result → next assistant line, or stream start → first line) is model time. Never throws.
+ */
+export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, startTs: number): TraceResult | undefined {
+  if (lines.length === 0) return undefined;
+  const events: TraceEvent[] = [];
+  const pending = new Map<string, { tool: string; label: string; ts: number }>();
+  const slow: SlowStep[] = [];
+  let modelMs = 0;
+  let toolMs = 0;
+  let toolCalls = 0;
+  let toolErrors = 0;
+  let truncated = false;
+  let prev = startTs;
+  const push = (e: TraceEvent): void => {
+    if (events.length >= TRACE_EVENT_CAP) truncated = true;
+    else events.push(e);
+  };
+  for (const { ts, line } of lines) {
+    const gap = Math.max(0, ts - prev);
+    const toolRunning = pending.size > 0;
+    let blocks: Block[] = [];
+    let type: unknown;
+    if (line.length <= MAX_PARSE_BYTES) {
+      try {
+        const msg = JSON.parse(line) as { type?: unknown; message?: { content?: unknown } };
+        type = msg?.type;
+        if (Array.isArray(msg?.message?.content)) blocks = (msg.message.content as unknown[]).filter((b): b is Block => typeof b === 'object' && b !== null);
+      } catch {
+        // non-JSON diagnostic line: its gap is still counted
+      }
+    }
+    if (type === 'assistant') {
+      blocks.forEach((b, i) => {
+        if (b.type !== 'tool_use') return;
+        pending.set(typeof b.id === 'string' ? b.id : `#${ts}:${i}`, {
+          tool: typeof b.name === 'string' ? maskLabel(b.name) : '?',
+          label: maskLabel(labelOf(b.input)),
+          ts,
+        });
+      });
+    }
+    if (type === 'user') {
+      for (const b of blocks) {
+        if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue;
+        const call = pending.get(b.tool_use_id);
+        if (call === undefined) continue;
+        pending.delete(b.tool_use_id);
+        const ms = Math.max(0, ts - call.ts);
+        toolCalls += 1;
+        if (b.is_error === true) toolErrors += 1;
+        slow.push({ tool: call.tool, label: call.label, ms });
+        push({ kind: 'tool', at: call.ts - startTs, ms, tool: call.tool, label: call.label, ...(b.is_error === true ? { error: true as const } : {}) });
+      }
+    }
+    if (gap > 0) {
+      if (toolRunning) toolMs += gap;
+      else {
+        modelMs += gap;
+        push({ kind: 'model', at: prev - startTs, ms: gap });
+      }
+    }
+    prev = ts;
+  }
+  slow.sort((a, b) => b.ms - a.ms);
+  return {
+    trace: { events, totalMs: prev - startTs, truncated },
+    timing: { modelMs, toolMs, toolCalls, toolErrors, slowest: slow.slice(0, SLOWEST_N) },
+  };
+}
+
+/** Sum two attempts' aggregates (a resumed/repaired stage); either side may be absent. */
+export function mergeTiming(a: StageTiming, b: StageTiming): StageTiming {
+  const sum = (x?: number, y?: number): number | undefined => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
+  const slowest = [...(a.slowest ?? []), ...(b.slowest ?? [])].sort((p, q) => q.ms - p.ms).slice(0, SLOWEST_N);
+  const fields = { modelMs: sum(a.modelMs, b.modelMs), toolMs: sum(a.toolMs, b.toolMs), toolCalls: sum(a.toolCalls, b.toolCalls), toolErrors: sum(a.toolErrors, b.toolErrors) };
+  return {
+    ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
+    ...(slowest.length > 0 || a.slowest !== undefined || b.slowest !== undefined ? { slowest } : {}),
+  };
+}
+
+/** Mask (with the run's secret values) then clip a timing aggregate's labels, at record/metric write time. */
+export function redactTiming<T extends StageTiming>(t: T, secretValues?: readonly string[]): T {
+  if (t.slowest === undefined) return t;
+  return { ...t, slowest: t.slowest.map((s) => ({ ...s, tool: clipLabel(s.tool, secretValues, 40), label: clipLabel(s.label, secretValues) })) };
+}
+
+/** `model 12.0s · tool 20.0s (5 calls, 1 failed)` plus the slowest steps; undefined when no timing was recorded. */
+export function describeTiming(t: StageTiming): string | undefined {
+  if (t.modelMs === undefined && t.toolMs === undefined) return undefined;
+  const s = (ms: number | undefined): string => `${((ms ?? 0) / 1000).toFixed(1)}s`;
+  const calls = t.toolCalls ?? 0;
+  const failed = t.toolErrors ?? 0;
+  return `model ${s(t.modelMs)} · tool ${s(t.toolMs)} (${calls} call${calls === 1 ? '' : 's'}${failed > 0 ? `, ${failed} failed` : ''})`;
+}

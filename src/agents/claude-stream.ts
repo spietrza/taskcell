@@ -6,6 +6,7 @@ import type { ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import { shellQuote, assistantText } from './shell.js';
 import { isSafeSessionId } from './session-store.js';
+import { buildTrace, type TraceResult } from '../core/run-trace.js';
 import { parseClaudeUtilization, recordUtilization } from '../core/usage-cap.js';
 
 interface StreamContentBlock {
@@ -92,6 +93,7 @@ export async function* runClaudeCli(
   const idleMs = idleTimeoutMs();
   let idle = false;
   let res: ExecResult;
+  let traced: TraceResult | undefined;
   if (idleMs > 0 && typeof input.sandbox.execStream === 'function') {
     // Streamed so silence is observable: the watchdog aborts the process when no line arrives for idleMs.
     const abort = new AbortController();
@@ -101,6 +103,8 @@ export async function* runClaudeCli(
       signal: input.signal !== undefined ? AbortSignal.any([input.signal, abort.signal]) : abort.signal,
     });
     const lines: string[] = [];
+    const stamped: Array<{ ts: number; line: string }> = [];
+    const startTs = Date.now();
     let timer: NodeJS.Timeout | undefined;
     const arm = (): void => {
       clearTimeout(timer);
@@ -113,6 +117,7 @@ export async function* runClaudeCli(
     try {
       for await (const line of stream.stdout) {
         lines.push(line);
+        stamped.push({ ts: Date.now(), line });
         arm();
       }
     } catch (cause) {
@@ -122,6 +127,7 @@ export async function* runClaudeCli(
     }
     const done = await stream.result;
     res = { ...done, stdout: lines.join('\n') };
+    traced = buildTrace(stamped, startTs);
   } else {
     res = await input.sandbox.exec(command, {
       cwd: input.workdir,
@@ -250,5 +256,6 @@ export async function* runClaudeCli(
   // Only worth keeping when the run ended with nothing in finalText: otherwise finalText already is the evidence.
   if (finalText === '' && lastBlock !== undefined) output.lastBlock = lastBlock;
   if (model !== undefined) output.model = model;
+  if (traced !== undefined) output.trace = traced;
   return output;
 }

@@ -355,3 +355,44 @@ describe('runClaudeCli idle watchdog', () => {
     }
   });
 });
+
+describe('runClaudeCli trace', () => {
+  const use = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm test' } }] } });
+  const res = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } });
+  const done = JSON.stringify({ type: 'result', subtype: 'success', session_id: 'sess-1', result: 'ok' });
+  const drain = async (g: AsyncGenerator<unknown, AgentRunOutput, void>): Promise<AgentRunOutput> => {
+    for (;;) {
+      const n = await g.next();
+      if (n.done) return n.value;
+    }
+  };
+
+  it('records the model/tool split on the streamed path and none on the buffered one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const sandbox = {
+        execStream: () => ({
+          stdout: (async function* () {
+            vi.advanceTimersByTime(1000);
+            yield use;
+            vi.advanceTimersByTime(4000);
+            yield res;
+            vi.advanceTimersByTime(500);
+            yield done;
+          })(),
+          result: Promise.resolve({ stdout: '', stderr: '', exitCode: 0 }),
+        }),
+      } as unknown as IsolatedSandboxProvider;
+      const out = await drain(runClaudeCli(input(sandbox), noArgs));
+      expect(out.trace?.timing).toMatchObject({ modelMs: 1500, toolMs: 4000, toolCalls: 1, toolErrors: 0 });
+      expect(out.trace?.timing.slowest).toEqual([{ tool: 'Bash', label: 'pnpm test', ms: 4000 }]);
+
+      process.env.TASKCELL_IDLE_TIMEOUT_MIN = '0';
+      const buffered = await drain(runClaudeCli(input(fakeSandbox([use, res, done].join('\n'))), noArgs));
+      expect(buffered.trace).toBeUndefined();
+    } finally {
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+      vi.useRealTimers();
+    }
+  });
+});

@@ -1,6 +1,7 @@
 import { AgentError } from '../core/errors.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import type { ReasoningEffort } from '../core/types.js';
+import type { TraceResult } from '../core/run-trace.js';
 
 /**
  * What the agent may do in the sandbox. `full` (default) is the implement/revise access; `read-only` is
@@ -59,6 +60,8 @@ export interface AgentRunOutput {
   costUsd?: number;
   /** Raw agent output (e.g. the stream-json), persisted as the run transcript. */
   transcript?: string;
+  /** Host-stamped per-line timing of a streamed Claude run; absent on the buffered path and for other agents. */
+  trace?: TraceResult;
   /** Model the provider actually ran, parsed from its output stream when available. */
   model?: string;
   /** Set by a provider whose `usage.inputTokens` already includes cache reads (Codex). */

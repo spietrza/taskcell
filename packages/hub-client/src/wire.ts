@@ -489,6 +489,12 @@ export interface RunRecord {
   estCostUsd?: number;
   cacheEfficiency?: number;
   durationMs?: number;
+  /** Host-timed split of a streamed Claude stage: model vs tool time, tool calls/failures, the slowest steps (labels are agent text: render as text). */
+  modelMs?: number;
+  toolMs?: number;
+  toolCalls?: number;
+  toolErrors?: number;
+  slowest?: Array<{ tool: string; label: string; ms: number }>;
   model?: string;
   /** The model the stage asked for (alias or pin), when the writer was given one; `model` is what
    *  the provider served. Absent when the stage pinned nothing. */
