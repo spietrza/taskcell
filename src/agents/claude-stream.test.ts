@@ -385,7 +385,7 @@ describe('runClaudeCli trace', () => {
       } as unknown as IsolatedSandboxProvider;
       const out = await drain(runClaudeCli(input(sandbox), noArgs));
       expect(out.trace?.timing).toMatchObject({ modelMs: 1500, toolMs: 4000, toolCalls: 1, toolErrors: 0 });
-      expect(out.trace?.timing.slowest).toEqual([{ tool: 'Bash', label: 'pnpm test', ms: 4000 }]);
+      expect(out.trace?.timing.slowest).toEqual([{ tool: 'Bash', label: 'pnpm', ms: 4000 }]);
 
       process.env.TASKCELL_IDLE_TIMEOUT_MIN = '0';
       const buffered = await drain(runClaudeCli(input(fakeSandbox([use, res, done].join('\n'))), noArgs));
