@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { renderStepSummary } from './step-summary.js';
 import { formatVerifyStepStats, verifyStepReport } from './stats.js';
-import { formatVerifyStepsLine, medianVerifySteps, parseVerifySteps, verifyStepsNote } from './verify-steps.js';
+import { formatVerifyStepsLine, medianVerifySteps, parseVerifySteps, sanitizeVerifySteps, verifyStepsNote } from './verify-steps.js';
 
 describe('verify steps', () => {
+  it('keeps only plain step names, at most 16 (keys are agent-controlled and published unredacted)', () => {
+    const bad = { 'a\nb': 1, '\u001b[31mred': 2, ['ghp_' + 'x'.repeat(36)]: 3, 'Install': 4, '': 5, ['x'.repeat(33)]: 6 };
+    expect(sanitizeVerifySteps({ ...bad, install: 10, 'desktop:test': 20 })).toEqual({ install: 10, 'desktop:test': 20 });
+    expect(sanitizeVerifySteps(bad)).toBeUndefined();
+    const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`s${i}`, i]));
+    expect(Object.keys(sanitizeVerifySteps(many) ?? {})).toHaveLength(16);
+    expect(parseVerifySteps(`taskcell-verify-steps {"lint":1,"a b":2}`)).toEqual({ lint: 1 });
+  });
+
   it('round-trips the marker line, taking the last one and ignoring malformed ones', () => {
     const line = formatVerifyStepsLine({ install: 1500, typecheck: 40100 });
     expect(parseVerifySteps(`noise\n${line}\n`)).toEqual({ install: 1500, typecheck: 40100 });

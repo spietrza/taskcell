@@ -8,10 +8,18 @@ export function formatVerifyStepsLine(steps: VerifyStepMs): string {
   return `${VERIFY_STEPS_MARKER}${JSON.stringify(steps)}`;
 }
 
-/** The valid entries of an untrusted `{step: ms}` value (non-finite or negative values dropped), or undefined when none remain. */
+const STEP_NAME = /^[a-z][a-z0-9:_-]{0,31}$/;
+const MAX_STEPS = 16;
+
+/** The valid entries of an untrusted `{step: ms}` value (plain step names only, at most 16; non-finite or negative values dropped), or undefined when none remain. */
 export function sanitizeVerifySteps(value: unknown): VerifyStepMs | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const steps = Object.fromEntries(Object.entries(value).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]) && e[1] >= 0));
+  // Keys come from agent-controlled stdout and land unredacted in metrics, proof and logs: short plain names only, capped.
+  const steps = Object.fromEntries(
+    Object.entries(value)
+      .filter((e): e is [string, number] => STEP_NAME.test(e[0]) && typeof e[1] === 'number' && Number.isFinite(e[1]) && e[1] >= 0)
+      .slice(0, MAX_STEPS),
+  );
   return Object.keys(steps).length > 0 ? steps : undefined;
 }
 
