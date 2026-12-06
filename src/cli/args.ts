@@ -9,6 +9,7 @@ import type { CommandDecl } from './commands.js';
 import { CUSTOM_NAME_RE, fail, parseCommitAuthor, parseLimit, parseNamedSkills, parseRunOptions } from './flags.js';
 import type { StageOnlyKey, RunOnlyKey } from './flags.js';
 import type { RunOptions } from '../runners/source-adapter.js';
+import type { AblationStage } from '../evals/ablation.js';
 import type { LessonsCommand } from './lessons.js';
 import { parserFor } from './parsers.js';
 
@@ -343,6 +344,8 @@ type CommandKind =
       suggest: boolean;
       /** Run the agentic cases (sandbox, fixture repos, deterministic checks) instead of the text corpus. */
       agentic?: boolean;
+      /** With --agentic: stages to disable, one run each, compared against the full pipeline. */
+      ablate?: AblationStage[];
       /** Run the reviewer benchmark (AACR-Bench) instead of the corpus. */
       reviewerBench?: boolean;
       /** With --reviewer-bench: PRs to sample (default 25). */

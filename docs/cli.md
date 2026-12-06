@@ -208,6 +208,25 @@ taskcell eval --agentic
 taskcell eval --agentic --json > agentic.json
 ```
 
+#### Stage ablation
+
+Part of the pipeline was built for weaker models. `--ablate <stages>` measures whether each stage still earns its cost: it runs the agentic cases once with the full pipeline, then once per listed stage with only that stage disabled, on the same cases.
+
+```bash
+taskcell eval --agentic --ablate simplify,resume-nudge,repair
+taskcell eval --agentic --ablate repair --json
+```
+
+| Stage | What is switched off |
+|---|---|
+| `simplify` | the simplifier stage after the implementer |
+| `resume-nudge` | the auto-resume of an implementer that stops without `<promise>COMPLETE</promise>` (`RESUME_NUDGE`) |
+| `repair` | the repair rounds after the trusted tests fail |
+
+An unknown stage name (or `--ablate` without `--agentic`) is an error before anything runs. The ablation runs a reduced pipeline (implementer, simplifier, repair rounds), not the whole factory flow; the default pipeline and its config are not touched. It is manual and opt-in, meant to be run before a release; it multiplies the cost of `--agentic` by the number of listed stages plus one.
+
+Reading the report: one row per configuration (`full`, then `-<stage>`) with cases passed and rate, judge verdicts passed/scored, total wall time and cost; the `Δ` columns are that row minus the full run. A stage whose removal leaves the pass rate unchanged (Δ rate 0 or positive) while saving time and money (negative Δ wall / Δ cost) is a candidate to drop; a pass-rate loss means the stage still earns its cost. The case set is small, so treat a one-case difference as noise and rerun before deciding. Dropping a stage is a separate human decision; the report changes nothing.
+
 ### In CI
 
 `.github/workflows/eval.yml` runs two jobs:
