@@ -1,4 +1,4 @@
-import { createCipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -921,5 +921,103 @@ describe('resolveForRun with fallback-chain providers (extra)', () => {
     expect(Object.keys(first.env).sort()).toEqual(['ANTHROPIC_API_KEY', 'CODEX_API_KEY']);
     const next = await svc.rotationFor(undefined, 'claude', first)!.limited(a, new Date(Date.now() + 3600_000));
     expect(next?.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'oat-B', CODEX_API_KEY: 'inst-codex' });
+  });
+});
+
+describe('Codex direct-mode write-back', () => {
+  // A local RS256 key served as OpenAI's JWKS through a stubbed fetch: no network.
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const enc = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const jwt = (claims: Record<string, unknown>): string => {
+    const body = `${enc({ alg: 'RS256', kid: 'k1' })}.${enc({ iss: 'https://auth.openai.com', ...claims })}`;
+    return `${body}.${sign('RSA-SHA256', Buffer.from(body), privateKey).toString('base64url')}`;
+  };
+  const idToken = (accountId: string): string => jwt({ aud: ['app_EMoamEEZ73f0CkXaXp7hrann'], 'https://api.openai.com/auth': { chatgpt_account_id: accountId } });
+  // Issued (iat) at `issuedAt`, the refresh it came from.
+  const accessToken = (accountId: string, refresh: string, issuedAt: string): string =>
+    jwt({ aud: ['https://api.openai.com/v1'], iat: Date.parse(issuedAt) / 1000, exp: 4102444800, jti: refresh, 'https://api.openai.com/auth': { chatgpt_account_id: accountId } });
+  // `signedFor` is the account the tokens' verified claims name; tokens.account_id (sandbox-written) always says 'acct'.
+  const auth = (refresh: string, lastRefresh: string, signedFor = 'acct', access = accessToken(signedFor, refresh, lastRefresh)): string =>
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: idToken(signedFor), access_token: access, refresh_token: refresh }, last_refresh: lastRefresh });
+  let warn: ReturnType<typeof vi.spyOn>;
+  afterEach(() => vi.restoreAllMocks());
+  const setup = async (): Promise<{ run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined>; put: (v: string) => Promise<unknown> }> => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1' }] }));
+    const service = createCredentialService(await dir(), [], 'a'.repeat(43) + '=');
+    await service.putInstance('CODEX_AUTH_JSON', auth('r1', '2026-01-01T00:00:00Z'));
+    return {
+      run: () => service.resolveForRun(undefined, 'codex'),
+      stored: async () => (await service.store.values('instance')).CODEX_AUTH_JSON,
+      put: (v) => service.putInstance('CODEX_AUTH_JSON', v),
+    };
+  };
+
+  it('writes a refreshed token back, so the next run starts from it', async () => {
+    const { run, stored } = await setup();
+    await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(auth('r2', '2026-01-02T00:00:00Z'));
+    expect((await run()).env.CODEX_AUTH_JSON).toBe(auth('r2', '2026-01-02T00:00:00Z'));
+  });
+  it('leaves the stored credential for a wrong account, a malformed file or an unchanged file', async () => {
+    const { run, stored } = await setup();
+    const credential = await run();
+    for (const file of [auth('r2', '2026-01-02T00:00:00Z', 'other'), '{broken', auth('r1', '2026-01-01T00:00:00Z')]) await credential.codexWriteBack!(file);
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+  });
+  it('the later refresh wins whatever order two runs write back in', async () => {
+    const { run, stored } = await setup();
+    const [a, b] = [await run(), await run()];
+    await b.codexWriteBack!(auth('r3', '2026-01-03T00:00:00Z'));
+    await a.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(auth('r3', '2026-01-03T00:00:00Z'));
+  });
+  it('skips with one fixed line when the id_token cannot be verified (JWKS unreachable)', async () => {
+    const { run, stored } = await setup();
+    vi.mocked(globalThis.fetch).mockRejectedValue(new Error('offline'));
+    await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
+  });
+  it('keeps the stored credential when the genuine id_token comes with a forged or foreign access token', async () => {
+    const { run, stored } = await setup();
+    const credential = await run();
+    const [h, p] = accessToken('acct', 'r2', '2026-01-02T00:00:00Z').split('.');
+    const unsigned = `${enc({ alg: 'none', kid: 'k1' })}.${p}.`;
+    const forged = `${h}.${p}.${Buffer.from('forged').toString('base64url')}`;
+    for (const access of [unsigned, forged, accessToken('other', 'r2', '2026-01-02T00:00:00Z')]) await credential.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z', 'acct', access));
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
+  });
+  it('a slot re-saved for another account while the run was open never takes the run tokens', async () => {
+    const { run, stored, put } = await setup();
+    const credential = await run();
+    const forB = (refresh: string, at: string): string =>
+      JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'B', id_token: idToken('B'), access_token: accessToken('B', refresh, at), refresh_token: refresh }, last_refresh: at });
+    // The slot now holds account B (saved by an owner mid-run).
+    await put(forB('b1', '2026-01-01T00:00:00Z'));
+    // B-signed newer tokens: not the funding account.
+    await credential.codexWriteBack!(forB('b2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(forB('b1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's auth.json is not for the account that funded the run.");
+    // Funding-account newer tokens: the stored slot is no longer that account.
+    await credential.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(forB('b1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith('vanguard-hub: Codex login not written back: the stored credential is no longer the account that funded the run.');
+  });
+  it('skips a newer signed token paired with a far-future last_refresh', async () => {
+    const { run, stored } = await setup();
+    await (await run()).codexWriteBack!(auth('r2', '2099-01-01T00:00:00Z', 'acct', accessToken('acct', 'r2', '2026-01-02T00:00:00Z')));
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's auth.json has a last_refresh in the future.");
+  });
+  it('a replayed old token with an edited last_refresh is skipped and cannot block a later genuine refresh', async () => {
+    const { run, stored } = await setup();
+    const credential = await run();
+    await credential.codexWriteBack!(auth('r1', '2026-01-05T00:00:00Z', 'acct', accessToken('acct', 'r1', '2026-01-01T00:00:00Z')));
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's access token was not issued after the stored one.");
+    await credential.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(auth('r2', '2026-01-02T00:00:00Z'));
   });
 });

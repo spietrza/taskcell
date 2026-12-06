@@ -48,6 +48,15 @@ interface CodexEvent {
  */
 const CODEX_SETUP =
   'if [ -n "${CODEX_AUTH_JSON:-}" ]; then mkdir -p "${CODEX_HOME:-$HOME/.codex}"; printf %s "$CODEX_AUTH_JSON" > "${CODEX_HOME:-$HOME/.codex}/auth.json"; chmod 600 "${CODEX_HOME:-$HOME/.codex}/auth.json"; fi; if [ -n "${TASKCELL_OPENAI_BASE_URL:-}" ]; then if [ -z "${OPENAI_API_KEY:-}" ]; then echo \'taskcell: codex proxy mode requires the OPENAI_API_KEY nonce\' >&2; exit 1; fi; mkdir -p "${CODEX_HOME:-$HOME/.codex}"; printf \'model_provider = "vanguardproxy"\\n[model_providers.vanguardproxy]\\nname = "vanguard-proxy"\\nbase_url = "%s"\\nwire_api = "responses"\\nenv_key = "OPENAI_API_KEY"\\n\' "$TASKCELL_OPENAI_BASE_URL" > "${CODEX_HOME:-$HOME/.codex}/config.toml"; elif [ -z "${CODEX_AUTH_JSON:-}" ]; then printf %s "$OPENAI_API_KEY" | codex login --with-api-key; fi';
+/**
+ * CODEX_SETUP for a later Codex stage in a sandbox Codex already ran in: direct mode keeps an auth.json that is
+ * already there, since an earlier stage may have refreshed it and the env still holds the consumed token. Sidecar
+ * mode (base URL set: the env value is the run's placeholder) and a missing file are seeded as before.
+ */
+const CODEX_SETUP_KEEP_AUTH = CODEX_SETUP.replace(
+  'if [ -n "${CODEX_AUTH_JSON:-}" ]; then',
+  'if [ -n "${CODEX_AUTH_JSON:-}" ] && { [ -n "${TASKCELL_OPENAI_BASE_URL:-}" ] || [ ! -e "${CODEX_HOME:-$HOME/.codex}/auth.json" ]; }; then',
+);
 
 function buildArgs(input: AgentRunInput): string[] {
   // Always danger-full-access: `--sandbox read-only` needs bwrap namespaces the Taskcell container cannot create, so
@@ -88,6 +97,16 @@ async function sessionModel(
   }
 }
 
+/**
+ * Sandboxes a Codex invocation was launched in, recorded by the controller (the agent cannot forge it), with the
+ * absolute Codex home the first stage's login shell resolved (undefined when it could not be read).
+ */
+const HOME_MARK = '__TASKCELL_CODEX_HOME__';
+const codexLaunched = new WeakMap<object, string | undefined>();
+export const codexStartedIn = (sandbox: object): boolean => codexLaunched.has(sandbox);
+/** The Codex home captured at the first Codex stage in `sandbox`, so a non-login read finds a profile-only CODEX_HOME. */
+export const codexHomeIn = (sandbox: object): string | undefined => codexLaunched.get(sandbox);
+
 export class CodexProvider implements AgentProvider {
   readonly name = 'codex';
   readonly capabilities: AgentCapabilities = { systemPrompt: 'prepend', resume: false };
@@ -104,7 +123,27 @@ export class CodexProvider implements AgentProvider {
     // secret never reaches argv); proxy mode instead points codex at a trusted sidecar via config.toml.
     // See CODEX_SETUP. Best-effort: a missing/invalid key surfaces as an auth failure on the exec below,
     // caught by the graceful-exit guard.
-    await sh(CODEX_SETUP, execOpts);
+    // CODEX_SETUP writes the auth.json Codex then refreshes: from here on the file may be Codex's.
+    // The first Codex stage in this sandbox always seeds (overwriting anything planted before it); later ones keep a refreshed file.
+    const first = !codexLaunched.has(input.sandbox);
+    // First stage, before anything else runs: the effective Codex home of a login shell (the mode every command below
+    // uses). Framed, and taken from the last framed line only, so whatever the login profile prints first is ignored.
+    const home = first
+      ? await sh(`h="\${CODEX_HOME:-$HOME/.codex}"; case "$h" in /*) ;; *) h="$PWD/$h";; esac; printf '\\n${HOME_MARK}%s\\n' "$h"`, execOpts).then(
+          (r) => {
+            const line = r.exitCode === 0 ? r.stdout.split('\n').filter((l) => l.startsWith(HOME_MARK)).at(-1) : undefined;
+            const value = line?.slice(HOME_MARK.length);
+            return value !== undefined && /^\/[^\0]*$/.test(value) ? value : undefined;
+          },
+          () => undefined,
+        )
+      : codexLaunched.get(input.sandbox);
+    // Pinned after the profile has run (an exec env would be overridden by a profile export), so seed, launch and the
+    // close-time read all use one directory; no capture → today's `${CODEX_HOME:-$HOME/.codex}`.
+    // An identical value is left alone, and a read-only conflicting one (the subshell assignment fails) is kept so the launch still runs.
+    const q = home !== undefined ? shellQuote(home) : undefined;
+    const pin = q !== undefined ? `if [ "\${CODEX_HOME:-}" != ${q} ] && (CODEX_HOME=${q}) 2>/dev/null; then export CODEX_HOME=${q}; fi; ` : '';
+    await sh(pin + (first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH), execOpts);
 
     // Feed the prompt on stdin (`-` as the PROMPT arg), never on argv: the command runs through
     // `sh -lc "<command>"`, so the whole prompt lands in ONE argv string, which Linux caps at
@@ -112,8 +151,9 @@ export class CodexProvider implements AgentProvider {
     // (exit 1 within seconds, empty stdout AND stderr), which surfaces below as "no parseable output".
     const args = buildArgs(input);
     args.push('-');
-    const command = `codex ${args.map(shellQuote).join(' ')}`;
+    const command = `${pin}codex ${args.map(shellQuote).join(' ')}`;
 
+    if (first) codexLaunched.set(input.sandbox, home);
     const res = await sh(command, { ...execOpts, input: input.prompt });
 
     let sessionId: string | undefined;

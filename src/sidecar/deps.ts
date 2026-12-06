@@ -436,6 +436,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(params.allowFlowRefs === true ? { allowFlowRefs: true } : {}),
           ...(credential !== undefined ? { credentialSource: credential.source, providerEnv: authEnv } : {}),
           ...(credential?.accountName !== undefined ? { credentialName: credential.accountName } : {}),
+          ...(credential?.codexWriteBack !== undefined ? { codexWriteBack: credential.codexWriteBack } : {}),
           ...(paid !== undefined ? { paidFallback: paid } : {}),
           ...(rotation !== undefined && credential?.accountId !== undefined
             ? {
