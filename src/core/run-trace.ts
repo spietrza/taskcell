@@ -1,6 +1,6 @@
 import { redactForPublish } from './secret-scan.js';
 
-/** Longest tool label kept (the label is agent-controlled text: a Bash command line, a file path). */
+/** Longest tool label kept (the label is agent-controlled text: a command name, a URL host, a file path). */
 export const TRACE_LABEL_MAX = 200;
 /** Most events kept in a `<ts>.trace.json`; the aggregate still covers every line. */
 export const TRACE_EVENT_CAP = 2000;
@@ -56,10 +56,42 @@ interface Block {
   is_error?: boolean;
 }
 
-/** What the call was about: the Bash command line, else the first path/pattern-like input. */
+/** A program or subcommand name; anything else (a flag, path, URL, `user:pass`, `KEY=value`) may carry a secret. */
+const COMMAND_WORD = /^[A-Za-z][A-Za-z0-9._-]*$/;
+
+/**
+ * At most the command's first two words, each a plain name (`pnpm test`, `git status`, `curl`): arguments are never
+ * published, so no secret pattern has to recognise them. Leading `KEY=value` assignments and a `cd … &&` are skipped.
+ */
+function commandLabel(command: string): string {
+  const words = command.replace(/^\s*cd\s+[^;&|]*&&/, '').trim().split(/\s+/);
+  while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) words.shift();
+  const kept: string[] = [];
+  for (const w of words.slice(0, 2)) {
+    if (!COMMAND_WORD.test(w)) break;
+    kept.push(w);
+  }
+  return kept.join(' ');
+}
+
+/** A URL's host only: its userinfo, path and query may carry credentials. */
+function urlHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * What the call was about, from an allowlist: a Bash command's name (commandLabel), a URL's host, else a file path.
+ * Search patterns, queries and free-text descriptions are never labels (an agent may grep for the very secret).
+ */
 function labelOf(input: Record<string, unknown> | undefined): string {
   if (input === undefined || input === null || typeof input !== 'object') return '';
-  for (const key of ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description']) {
+  if (typeof input.command === 'string') return commandLabel(input.command);
+  if (typeof input.url === 'string') return urlHost(input.url);
+  for (const key of ['file_path', 'path']) {
     const v = input[key];
     if (typeof v === 'string') return v;
   }
@@ -119,7 +151,12 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
     const toolRunning = pending.size > 0;
     let blocks: Block[] = [];
     let type: unknown;
-    if (line.length <= MAX_PARSE_BYTES) {
+    if (line.length > MAX_PARSE_BYTES) {
+      // Unparsed, it may have been a tool's result: drop the open calls so later model time is not charged to a tool,
+      // and say the timing is incomplete.
+      pending.clear();
+      truncated = true;
+    } else {
       try {
         const msg = JSON.parse(line) as { type?: unknown; message?: { content?: unknown } };
         type = msg?.type;

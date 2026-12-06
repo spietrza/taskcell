@@ -555,14 +555,16 @@ describe('beginRun — writing', () => {
     }),
   );
 
-  it('withholds a label too long to mask whole: a URL password crossing the old cut leaks nowhere', async () => {
-    const password = `Zq9${'kQ'.repeat(2100)}`;
-    const command = `curl https://user:${password}@host/x`;
+  it.each([
+    ['a basic-auth password', 'curl -u service:Ab7xQ9mT4qF2 https://api.example.test/', 'Ab7xQ9mT4qF2'],
+    ['a URL password longer than the mask scan', `curl https://user:Zq9${'kQ'.repeat(2100)}@host/x`, 'Zq9'],
+  ])('publishes only the command name for a Bash call with %s, nowhere the password', async (_what, command, password) => {
     const line = (o: unknown): string => JSON.stringify(o);
     const traced = buildTrace([
       { ts: 10, line: line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command } }] } }) },
       { ts: 20, line: line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a' }] } }) },
     ], 0)!;
+    expect(traced.timing.slowest).toEqual([{ tool: 'Bash', label: 'curl', ms: 10 }]);
     const staged = { ...result, ...traced.timing, trace: traced.trace };
     await beginRun(repo, 'TES-LONG', TS).writeStages([{ name: 'implementer', result: staged }]);
     const dir = join(runsRoot(repo), 'TES-LONG');
@@ -573,9 +575,9 @@ describe('beginRun — writing', () => {
       renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result: staged }], exit: 'completed' }),
     ];
     for (const text of published) {
-      expect(text).not.toContain('Zq9');
-      expect(text).not.toContain('kQkQ');
-      expect(text).toContain('[long input withheld]');
+      expect(text).not.toContain(password);
+      expect(text).not.toContain('service:');
+      expect(text).toContain('curl');
     }
   });
 

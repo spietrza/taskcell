@@ -57,6 +57,34 @@ describe('buildTrace', () => {
     expect(r.timing).toMatchObject({ toolCalls: 2, toolErrors: 1 });
   });
 
+  it('labels from an allowlist: a command name, a URL host, a file path; never arguments, patterns or queries', () => {
+    const call = (id: string, name: string, input: Record<string, unknown>): string =>
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+    const inputs: Array<[string, Record<string, unknown>, string]> = [
+      ['Bash', { command: 'pnpm test --watch' }, 'pnpm test'],
+      ['Bash', { command: 'cd /repo && NODE_ENV=test TOKEN=abc git status -s' }, 'git status'],
+      ['Bash', { command: 'curl -u service:Ab7xQ9mT4qF2 https://api.example.test/' }, 'curl'],
+      ['Bash', { command: './scripts/run.sh secret' }, ''],
+      ['WebFetch', { url: 'https://u:pw-123@api.example.test/a?token=t0k3n' }, 'api.example.test'],
+      ['Grep', { pattern: 'sk-live-abc', path: 'src' }, 'src'],
+      ['WebSearch', { query: 'password hunter2' }, ''],
+      ['Read', { file_path: '/repo/src/a.ts' }, '/repo/src/a.ts'],
+    ];
+    const lines = inputs.flatMap(([name, input], i) => [{ ts: i * 10 + 1, line: call(`l${i}`, name, input) }, { ts: i * 10 + 5, line: result(`l${i}`) }]);
+    const labels = buildTrace(lines, 0)!.trace.events.filter((e) => e.kind === 'tool').map((e) => e.label);
+    expect(labels).toEqual(inputs.map(([, , label]) => label));
+  });
+
+  it('drops open calls at an oversized line and marks the trace incomplete, so later model time is not tool time', () => {
+    const r = buildTrace([
+      { ts: 10, line: use('a', 'pnpm test') }, // 10ms model
+      { ts: 20, line: 'x'.repeat(2_000_001) }, // 10ms tool, then the open call is dropped
+      { ts: 50, line: text }, // 30ms model, not tool
+    ], 0)!;
+    expect(r.timing).toMatchObject({ modelMs: 40, toolMs: 10, toolCalls: 1 });
+    expect(r.trace.truncated).toBe(true);
+  });
+
   it('keeps only the three longest calls while counting every one', () => {
     const lines: Array<{ ts: number; line: string }> = [];
     const durations = [5, 50, 1, 40, 60, 2, 50];
