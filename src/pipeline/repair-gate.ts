@@ -158,3 +158,28 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
     resumeSessionId = repaired.sessionId ?? resumeSessionId;
   }
 }
+
+/**
+ * The pre-review gate both deliveries share: scan the tree for secrets, repair, and scan again if a
+ * repair changed it. A hit is a hard stop (`secretBlock`) — the implementer is not resumed on it and the
+ * reviewer never sees the diff. A repair changed the tree, so the reviewer gets the repaired `diff`.
+ */
+export async function scanRepairRescan<B>(opts: {
+  /** Scans the outgoing diff; a block when it holds a secret. */
+  scan: () => Promise<B | undefined>;
+  /** The caller's repair gate (e.g. repairUntilGreen); its own results stay in the caller's closure. */
+  repair: () => Promise<{ passed: boolean; repaired: boolean }>;
+  /** The diff the reviewer should see after a repair. */
+  diff: () => Promise<string>;
+}): Promise<{ pass: boolean; diff?: string; secretBlock?: B }> {
+  const before = await opts.scan();
+  if (before !== undefined) return { pass: false, secretBlock: before };
+  const repair = await opts.repair();
+  const repaired = repair.repaired;
+  if (repaired) {
+    // A repair round may have written a secret of its own: the reviewer must not see that either.
+    const after = await opts.scan();
+    if (after !== undefined) return { pass: false, secretBlock: after };
+  }
+  return { pass: repair.passed, ...(repaired ? { diff: await opts.diff() } : {}) };
+}
