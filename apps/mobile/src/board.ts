@@ -20,10 +20,9 @@ const COLUMN_OF_STATION = ['card', 'spec', 'cell', 'gates', 'review', 'review', 
 
 /** The one-line notice for a repository a list could not read; a missing folder gets a plain, path-free line. */
 export function failureText(f: RepoReadFailure): string {
-  const name = f.repoName || 'A project';
   return f.kind === 'missing-repo'
-    ? `${name}'s folder is missing. Remove the project in the hub's Settings on the computer.`
-    : `Could not read ${name}: ${f.error}`;
+    ? `${f.repoName || 'A project'}'s folder is missing. Remove the project in the hub's Settings on the computer.`
+    : `Could not read ${f.repoName || f.repoPath}: ${f.error}`;
 }
 
 export interface Card {
