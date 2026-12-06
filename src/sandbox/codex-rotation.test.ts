@@ -215,68 +215,70 @@ describe('verifiedCodexAccountId', () => {
 });
 
 describe('codexWriteBackDecision', () => {
+  // An access token carrying `iat` (read unverified here: verifiedCodexAccountId has checked the file already).
+  const at = (iat: number | undefined, tag = ''): string => `h.${Buffer.from(JSON.stringify({ iat, tag })).toString('base64url')}.s`;
   const auth = (over: Record<string, unknown> = {}, tokens: Record<string, unknown> = {}): string =>
-    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: 'h.p.s', access_token: 'a1', refresh_token: 'r1', ...tokens }, last_refresh: '2026-01-01T00:00:00Z', ...over });
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: 'h.p.s', access_token: at(100), refresh_token: 'r1', ...tokens }, last_refresh: '2026-01-01T00:00:00Z', ...over });
   const stored = auth();
+  // A stored credential whose access token carries no iat: last_refresh orders it.
+  const legacy = (over: Record<string, unknown> = {}, tokens: Record<string, unknown> = {}): string => auth(over, { access_token: 'a1', ...tokens });
+  const notLater = { skip: "the run's access token was not issued after the stored one" };
 
   it('merges only the token fields and last_refresh, keeping every other stored field', () => {
     const prior = auth({ OPENAI_API_KEY: 'sk-keep', extra: { x: 1 } });
-    const file = auth({ last_refresh: '2026-01-02T00:00:00Z', OPENAI_API_KEY: 'sk-planted', extra: 'planted' }, { account_id: 'planted', id_token: 'h.p.s2', access_token: 'a2', refresh_token: 'r2' });
+    const file = auth({ last_refresh: '2026-01-02T00:00:00Z', OPENAI_API_KEY: 'sk-planted', extra: 'planted' }, { account_id: 'planted', id_token: 'h.p.s2', access_token: at(200), refresh_token: 'r2' });
     const decision = codexWriteBackDecision(prior, file, 'acct');
     expect('write' in decision && JSON.parse(decision.write)).toEqual({
       auth_mode: 'chatgpt',
       OPENAI_API_KEY: 'sk-keep',
       extra: { x: 1 },
-      tokens: { account_id: 'acct', id_token: 'h.p.s2', access_token: 'a2', refresh_token: 'r2' },
+      tokens: { account_id: 'acct', id_token: 'h.p.s2', access_token: at(200), refresh_token: 'r2' },
       last_refresh: '2026-01-02T00:00:00Z',
     });
   });
   it('skips when the verified account id is not the stored one', () => {
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:00:00Z' }, { refresh_token: 'r2' }), 'other')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({}, { access_token: at(200), refresh_token: 'r2' }), 'other')).toHaveProperty('skip');
   });
   it('skips a malformed file', () => {
     expect(codexWriteBackDecision(stored, '{nope', 'acct')).toHaveProperty('skip');
     expect(codexWriteBackDecision(stored, '[]', 'acct')).toHaveProperty('skip');
-    expect(codexWriteBackDecision(stored, auth({ auth_mode: 'apikey' }, { refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
-    expect(codexWriteBackDecision(stored, auth({}, { refresh_token: 'bad token\n' }), 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({ auth_mode: 'apikey' }, { access_token: at(200), refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({}, { access_token: at(200), refresh_token: 'bad token\n' }), 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({}, { access_token: at(undefined), refresh_token: 'r2' }), 'acct')).toEqual({ skip: "the run's access token has no iat" });
   });
   it('skips an unchanged file', () => {
     expect(codexWriteBackDecision(stored, JSON.stringify(JSON.parse(stored), null, 2), 'acct')).toEqual({ skip: "the run's auth.json is unchanged" });
   });
-  it('skips a refresh with a missing or invalid last_refresh', () => {
-    const noStamp = JSON.parse(auth({}, { refresh_token: 'r2' })) as Record<string, unknown>;
+  it('orders by the access token iat: a later-issued token wins whatever its last_refresh, an earlier or same-issued one is skipped', () => {
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2020-01-01T00:00:00Z' }, { access_token: at(200), refresh_token: 'r2' }), 'acct')).toHaveProperty('write');
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2099-01-01T00:00:00Z' }, { access_token: at(50), refresh_token: 'r2' }), 'acct')).toEqual(notLater);
+    expect(codexWriteBackDecision(stored, auth({}, { access_token: at(100, 'other'), refresh_token: 'r2' }), 'acct')).toEqual(notLater);
+  });
+  it('skips a file that changes only last_refresh: it is data, not ordering', () => {
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2099-01-01T00:00:00Z' }), 'acct')).toEqual(notLater);
+  });
+  it('a replayed old token with an edited last_refresh cannot block a later genuine refresh', () => {
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2099-01-01T00:00:00Z' }, { access_token: at(50, 'old'), refresh_token: 'r0' }), 'acct')).toEqual(notLater);
+    const genuine = auth({ last_refresh: '2026-01-02T00:00:00Z' }, { access_token: at(200), refresh_token: 'r2' });
+    expect(codexWriteBackDecision(stored, genuine, 'acct')).toHaveProperty('write');
+    // A far-future last_refresh already stored next to a real token does not hold back a later-issued one either.
+    expect(codexWriteBackDecision(auth({ last_refresh: '2099-01-01T00:00:00Z' }, { access_token: at(150), refresh_token: 'r1b' }), genuine, 'acct')).toHaveProperty('write');
+  });
+  it('stored token without an iat: skips a refresh with a missing or invalid last_refresh', () => {
+    const noStamp = JSON.parse(auth({}, { access_token: at(200), refresh_token: 'r2' })) as Record<string, unknown>;
     delete noStamp.last_refresh;
-    expect(codexWriteBackDecision(stored, JSON.stringify(noStamp), 'acct')).toHaveProperty('skip');
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: 'garbage' }, { refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(legacy(), JSON.stringify(noStamp), 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(legacy(), auth({ last_refresh: 'garbage' }, { access_token: at(200), refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
   });
-  it('skips a refresh older than the stored one', () => {
-    const newer = auth({ last_refresh: '2026-02-01T00:00:00Z' }, { refresh_token: 'r3' });
-    expect(codexWriteBackDecision(newer, auth({ last_refresh: '2026-01-02T00:00:00Z' }, { refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
-  });
-  it('orders sub-millisecond last_refresh stamps exactly, whichever run completes first', () => {
-    const earlier = auth({ last_refresh: '2026-01-02T00:00:00.123456Z' }, { access_token: 'a2', refresh_token: 'r2' });
-    const later = auth({ last_refresh: '2026-01-02T00:00:00.1234567Z' }, { access_token: 'a3', refresh_token: 'r3' });
-    // Earlier refresh stored first: the later one replaces it.
-    const decision = codexWriteBackDecision(earlier, later, 'acct');
+  it('stored token without an iat: orders sub-millisecond last_refresh stamps exactly, older or tied is skipped', () => {
+    const later = auth({ last_refresh: '2026-01-02T00:00:00.1234567Z' }, { access_token: at(300), refresh_token: 'r3' });
+    const decision = codexWriteBackDecision(legacy({ last_refresh: '2026-01-02T00:00:00.123456Z' }, { refresh_token: 'r2' }), later, 'acct');
     expect('write' in decision && (JSON.parse(decision.write) as { tokens: { refresh_token: string } }).tokens.refresh_token).toBe('r3');
-    // Later refresh stored first: the earlier one is skipped.
-    expect(codexWriteBackDecision(later, earlier, 'acct')).toEqual({ skip: "the stored credential was refreshed more recently than the run's auth.json" });
-  });
-  it('skips a different refresh token with the same last_refresh, in either write order', () => {
-    const a = auth({ last_refresh: '2026-01-02T00:00:00.1234Z' }, { access_token: 'a2', refresh_token: 'r2' });
-    const b = auth({ last_refresh: '2026-01-02T00:00:00.123400Z' }, { access_token: 'a3', refresh_token: 'r3' });
-    expect(codexWriteBackDecision(a, b, 'acct')).toHaveProperty('skip');
-    expect(codexWriteBackDecision(b, a, 'acct')).toHaveProperty('skip');
-  });
-  it('skips a last_refresh more than 5 minutes in the future, so it cannot block later refreshes', () => {
-    const now = Date.parse('2026-01-02T00:00:00Z');
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:06:00Z' }, { refresh_token: 'r2' }), 'acct', now)).toEqual({
-      skip: "the run's auth.json has a last_refresh in the future",
+    const earlier = auth({ last_refresh: '2026-01-02T00:00:00.123456Z' }, { access_token: at(200), refresh_token: 'r2' });
+    expect(codexWriteBackDecision(legacy({ last_refresh: '2026-01-02T00:00:00.1234567Z' }, { refresh_token: 'r3' }), earlier, 'acct')).toEqual({
+      skip: "the stored credential was refreshed more recently than the run's auth.json",
     });
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:04:00Z' }, { refresh_token: 'r2' }), 'acct', now)).toHaveProperty('write');
-  });
-  it('keeps the stored credential for a same-timestamp file, even with the same refresh token (a changed access token)', () => {
-    expect(codexWriteBackDecision(stored, auth({}, { access_token: 'a2' }), 'acct')).toEqual({ skip: "the run's auth.json was not refreshed after the stored credential" });
+    expect(codexWriteBackDecision(legacy(), auth({}, { access_token: at(200) }), 'acct')).toEqual({ skip: "the run's auth.json was not refreshed after the stored credential" });
   });
 });
 

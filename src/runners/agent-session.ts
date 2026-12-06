@@ -12,7 +12,7 @@ import type { AgentAuth } from '../agents/auth.js';
 import type { ProviderChoice, SelectedAgents } from '../agents/registry.js';
 import type { RunContext, PrepareOptions, RunDeps } from '../core/taskcell.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
-import { codexStartedIn } from '../agents/codex.js';
+import { codexHomeIn, codexStartedIn } from '../agents/codex.js';
 import { shellQuote } from '../agents/shell.js';
 import type { ProviderProxyDeps } from '../sandbox/llm-proxy.js';
 import type { SandboxWiring } from '../sandbox/sandbox-context.js';
@@ -188,9 +188,12 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
  * $HOME for a fresh gate directory, so the default Codex home is spelled out from `home`, never read from $HOME.
  */
 async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, home: string | undefined): Promise<void> {
-  if (writeBack === undefined || home === undefined || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
+  const codexHome = codexHomeIn(sandbox);
+  if (writeBack === undefined || (home === undefined && codexHome === undefined) || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
   try {
-    const res = await sandbox.exec(`h=${shellQuote(home)}; f="\${CODEX_HOME:-$h/.codex}/auth.json"; [ -f "$f" ] && head -c 65536 "$f"`, { loginShell: false });
+    // The Codex home the first stage's login shell resolved (a profile-only CODEX_HOME included); else the fallback below.
+    const file = codexHome !== undefined ? `f=${shellQuote(`${codexHome}/auth.json`)}` : `h=${shellQuote(home ?? '')}; f="\${CODEX_HOME:-$h/.codex}/auth.json"`;
+    const res = await sandbox.exec(`${file}; [ -f "$f" ] && head -c 65536 "$f"`, { loginShell: false });
     if (res.exitCode !== 0 || res.stdout === '') {
       console.warn('taskcell: Codex login not written back: the run left no readable auth.json.');
       return;

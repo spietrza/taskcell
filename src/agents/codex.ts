@@ -97,9 +97,14 @@ async function sessionModel(
   }
 }
 
-/** Sandboxes a Codex invocation was launched in, recorded by the controller (the agent cannot forge it). */
-const codexLaunched = new WeakSet<object>();
+/**
+ * Sandboxes a Codex invocation was launched in, recorded by the controller (the agent cannot forge it), with the
+ * absolute Codex home the first stage's login shell resolved (undefined when it could not be read).
+ */
+const codexLaunched = new WeakMap<object, string | undefined>();
 export const codexStartedIn = (sandbox: object): boolean => codexLaunched.has(sandbox);
+/** The Codex home captured at the first Codex stage in `sandbox`, so a non-login read finds a profile-only CODEX_HOME. */
+export const codexHomeIn = (sandbox: object): string | undefined => codexLaunched.get(sandbox);
 
 export class CodexProvider implements AgentProvider {
   readonly name = 'codex';
@@ -119,7 +124,15 @@ export class CodexProvider implements AgentProvider {
     // caught by the graceful-exit guard.
     // CODEX_SETUP writes the auth.json Codex then refreshes: from here on the file may be Codex's.
     // The first Codex stage in this sandbox always seeds (overwriting anything planted before it); later ones keep a refreshed file.
-    await sh(codexLaunched.has(input.sandbox) ? CODEX_SETUP_KEEP_AUTH : CODEX_SETUP, execOpts);
+    const first = !codexLaunched.has(input.sandbox);
+    await sh(first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH, execOpts);
+    // Same login-shell mode as the setup above, before the agent runs: the effective Codex home it seeded.
+    const home = first
+      ? await sh('printf %s "${CODEX_HOME:-$HOME/.codex}"', execOpts).then(
+          (r) => (r.exitCode === 0 && /^\/[^\0\n]*$/.test(r.stdout) ? r.stdout : undefined),
+          () => undefined,
+        )
+      : undefined;
 
     // Feed the prompt on stdin (`-` as the PROMPT arg), never on argv: the command runs through
     // `sh -lc "<command>"`, so the whole prompt lands in ONE argv string, which Linux caps at
@@ -129,7 +142,7 @@ export class CodexProvider implements AgentProvider {
     args.push('-');
     const command = `codex ${args.map(shellQuote).join(' ')}`;
 
-    codexLaunched.add(input.sandbox);
+    if (first) codexLaunched.set(input.sandbox, home);
     const res = await sh(command, { ...execOpts, input: input.prompt });
 
     let sessionId: string | undefined;

@@ -218,6 +218,28 @@ describe('direct-mode Codex write-back', () => {
     expect(readFileSync(file, 'utf8')).toBe('{"refreshed":1}');
     expect(writeBack).toHaveBeenCalledWith('{"refreshed":1}');
   });
+  it('reads auth.json from a CODEX_HOME only the login profile exports, captured at the first stage', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'codex-profile-'));
+    const [home, gate, profileHome] = [join(root, 'home'), join(root, 'gate'), join(root, 'profile codex')];
+    for (const d of [join(home, '.codex'), join(gate, '.codex')]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(home, '.codex', 'auth.json'), '{"default":1}');
+    writeFileSync(join(gate, '.codex', 'auth.json'), '{"stale":1}');
+    const sandbox = {
+      exec: vi.fn(async (cmd: string, opts?: { loginShell?: boolean }) => {
+        if (cmd.startsWith('codex ')) {
+          writeFileSync(join(profileHome, 'auth.json'), '{"profile":1}');
+          return { exitCode: 1, stdout: '', stderr: 'boom' };
+        }
+        // A login shell runs the profile, which exports CODEX_HOME; a non-login exec gets the gate $HOME and no CODEX_HOME.
+        const login = opts?.loginShell !== false;
+        const env = login ? { PATH: process.env.PATH, HOME: home, CODEX_HOME: profileHome, CODEX_AUTH_JSON: '{"orig":1}' } : { PATH: process.env.PATH, HOME: gate };
+        const res = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', env });
+        return { exitCode: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+      }),
+    } as unknown as IsolatedSandboxProvider;
+    homes.set(sandbox, home);
+    expect(await run({ sandbox })).toHaveBeenCalledWith('{"profile":1}');
+  });
   it('does nothing in sidecar mode (no real CODEX_AUTH_JSON in the sandbox)', async () => {
     expect(await run({ sandbox: sandboxWith('{"a":1}'), agents: injected })).not.toHaveBeenCalled();
   });

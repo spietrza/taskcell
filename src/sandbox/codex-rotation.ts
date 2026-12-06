@@ -194,18 +194,25 @@ const refreshStamp = (v: unknown): [number, string] | undefined => {
   const seconds = Date.parse(`${m[1]}${m[3]}`);
   return Number.isNaN(seconds) ? undefined : [seconds, (m[2] ?? '').padEnd(12, '0')];
 };
-const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 const compareStamps = (a: [number, string], b: [number, string]): number => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
+/** The `iat` claim of a JWT's payload, read without verification (the caller verified the token, or trusts it); undefined when absent. */
+const tokenIat = (token: unknown): number | undefined => {
+  const iat = typeof token === 'string' ? jwtSegment(token.split('.')[1] ?? '')?.iat : undefined;
+  return typeof iat === 'number' && Number.isFinite(iat) ? iat : undefined;
+};
 
 /**
  * Direct-mode write-back: may the auth.json a run left in its Codex home refresh the `stored` credential?
  * The file is untrusted (the agent can write it): `verifiedAccountId` must come from verifiedCodexAccountId on the
  * same file and equal the stored credential's account id. Only its tokens (id/access/refresh) and `last_refresh` are
- * merged in; every other stored field is kept. It must be `auth_mode: chatgpt`, change the stored credential, and not
- * be older (`last_refresh`, full precision) than the stored one, more than 5 minutes in the future, nor tied with it — a
- * slower earlier run never overwrites a later refresh. Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
+ * merged in; every other stored field is kept. It must be `auth_mode: chatgpt` and change the stored credential.
+ * Refreshes are ordered by the issuer: the run's (verified) access token must carry an `iat` strictly greater than the
+ * stored access token's, so a replayed old token cannot block a later refresh and a slower earlier run never overwrites
+ * a later one. `last_refresh` is data only: a file that changes it alone is skipped. Only a stored credential whose
+ * access token has no readable `iat` is ordered by `last_refresh` (full precision; older or tied is skipped).
+ * Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
  */
-export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string, now: number = Date.now()): { write: string } | { skip: string } {
+export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string): { write: string } | { skip: string } {
   const next = parse(file);
   const prior = parse(stored);
   if (next === undefined) return { skip: "the run's auth.json does not parse" };
@@ -215,13 +222,18 @@ export function codexWriteBackDecision(stored: string, file: string, verifiedAcc
   if (typeof id !== 'string' || id === '' || verifiedAccountId !== id) return { skip: "the run's auth.json is for another account" };
   const { id_token: idToken, access_token: access, refresh_token: refresh } = next.tokens ?? {};
   if (!clean(idToken) || !clean(access) || !clean(refresh)) return { skip: "the run's auth.json has no usable tokens" };
+  const nextIat = tokenIat(access);
+  if (nextIat === undefined) return { skip: "the run's access token has no iat" };
   const nextAt = refreshStamp(next.last_refresh);
-  // A refresh without a valid timestamp cannot be ordered against the stored one: never take it.
-  if (nextAt === undefined) return { skip: "the run's auth.json has no valid last_refresh" };
-  // A far-future stamp would outrank, and so block, every later genuine refresh.
-  if (nextAt[0] > now + MAX_CLOCK_SKEW_MS) return { skip: "the run's auth.json has a last_refresh in the future" };
-  const merged: AuthJson = { ...prior, tokens: { ...prior.tokens, id_token: idToken, access_token: access, refresh_token: refresh }, last_refresh: next.last_refresh };
+  const merged: AuthJson = { ...prior, tokens: { ...prior.tokens, id_token: idToken, access_token: access, refresh_token: refresh } };
+  if (nextAt !== undefined) merged.last_refresh = next.last_refresh;
   if (JSON.stringify(merged) === JSON.stringify(prior)) return { skip: "the run's auth.json is unchanged" };
+  const priorIat = tokenIat(prior.tokens?.access_token);
+  if (priorIat !== undefined) {
+    return nextIat > priorIat ? { write: JSON.stringify(merged) } : { skip: "the run's access token was not issued after the stored one" };
+  }
+  // Legacy stored credential without an iat: order by last_refresh; one without a valid timestamp is never taken.
+  if (nextAt === undefined) return { skip: "the run's auth.json has no valid last_refresh" };
   const priorAt = refreshStamp(prior.last_refresh);
   const order = priorAt === undefined ? 1 : compareStamps(nextAt, priorAt);
   if (order < 0) return { skip: "the stored credential was refreshed more recently than the run's auth.json" };

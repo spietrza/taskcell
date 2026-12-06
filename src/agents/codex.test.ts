@@ -117,8 +117,10 @@ describe('CodexProvider', () => {
     for await (const turn of gen) void turn;
     expect(commands[0]).toContain('codex login --with-api-key');
     expect(commands[0]).toContain('$OPENAI_API_KEY'); // key read from env, never embedded on the command line
-    expect(commands[1]).toContain('codex');
-    expect(commands[1]).toContain('exec');
+    // then the first stage captures its effective Codex home (same login-shell exec), then runs codex exec
+    expect(commands[1]).toBe('printf %s "${CODEX_HOME:-$HOME/.codex}"');
+    expect(commands[2]).toContain('codex');
+    expect(commands[2]).toContain('exec');
   });
 
   it('setup command (commands[0]) wires proxy mode without leaking the real key', async () => {
