@@ -30,11 +30,12 @@ export function fallbackLine(r: RunRecord): string | undefined {
 const secs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`
 
 /** Model/tool split and the slowest steps of a stage, as plain text (labels are agent-controlled); undefined when the stage has no timing. */
-export function timingLine(r: RunRecord): string | undefined {
+export function timingLine(r: Pick<RunRecord, 'modelMs' | 'toolMs' | 'toolCalls' | 'toolErrors' | 'slowest'>): string | undefined {
   if (r.modelMs === undefined && r.toolMs === undefined) return undefined
   const calls = r.toolCalls ?? 0
   const failed = r.toolErrors ?? 0
   const head = `model ${secs(r.modelMs ?? 0)} · tool ${secs(r.toolMs ?? 0)} (${calls} call${calls === 1 ? '' : 's'}${failed > 0 ? `, ${failed} failed` : ''})`
-  const slow = (r.slowest ?? []).map((s) => `${s.tool} ${secs(s.ms)}${s.label !== '' ? ` ${s.label}` : ''}`)
+  // A withheld (secret-blocked) stage keeps only the durations: no tool name or label.
+  const slow = (r.slowest ?? []).map((s) => `${s.tool !== '' ? `${s.tool} ` : ''}${secs(s.ms)}${s.label !== '' ? ` ${s.label}` : ''}`)
   return slow.length > 0 ? `${head} · slowest: ${slow.join(' · ')}` : head
 }

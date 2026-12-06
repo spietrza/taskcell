@@ -48,4 +48,7 @@ test('timingLine', () => {
   expect(timingLine({ modelMs: 12000, toolMs: 20000, toolCalls: 5, toolErrors: 1, slowest: [{ tool: 'Bash', label: 'pnpm test', ms: 9000 }] } as never)).toBe(
     'model 12.0s · tool 20.0s (5 calls, 1 failed) · slowest: Bash 9.0s pnpm test',
   )
+  expect(timingLine({ modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: '', label: '', ms: 2000 }] })).toBe(
+    'model 1.0s · tool 2.0s (1 call) · slowest: 2.0s',
+  )
 })

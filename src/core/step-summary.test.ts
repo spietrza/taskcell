@@ -104,4 +104,20 @@ describe('renderStepSummary timing', () => {
     const out = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result }], exit: 'completed' } as never);
     expect(out).toContain('- implementer: model 1.0s · tool 2.0s (1 call); slowest: `Bash` 2.0s `see https://evil.example/x | \'b\'`');
   });
+
+  it('folds a multiline label onto one line, so a blank line cannot start a block with a link', () => {
+    const result = { taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: '', modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Ba\nsh', label: 'echo a\n\n[x](https://e.com)\r\n', ms: 2000 }] } as never;
+    const out = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result }], exit: 'completed' } as never);
+    const line = out.split('\n').find((l) => l.startsWith('- implementer:'));
+    expect(line).toContain('slowest: `Ba sh` 2.0s `echo a [x](https://e.com)`');
+    expect(out).not.toMatch(/\n\s*\n\[x\]/);
+  });
+
+  it('publishes only the numbers on a secret-blocked run', () => {
+    const result = { taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: '', modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'curl -H hunter2-secret', ms: 2000 }] } as never;
+    const out = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result }], exit: 'secret-blocked' } as never);
+    expect(out).toContain('- implementer: model 1.0s · tool 2.0s (1 call); slowest: 2.0s');
+    expect(out).not.toContain('hunter2');
+    expect(out).not.toContain('Bash');
+  });
 });

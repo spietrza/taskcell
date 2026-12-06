@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TRACE_EVENT_CAP, TRACE_LABEL_MAX, buildTrace, clipLabel, redactTiming } from './run-trace.js';
+import { TIMING_JSON_MAX, TRACE_EVENT_CAP, TRACE_LABEL_MAX, buildTrace, clipLabel, redactTiming } from './run-trace.js';
 
 const use = (id: string, command: string, name = 'Bash'): string =>
   JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: { command } }] } });
@@ -50,5 +50,42 @@ describe('buildTrace', () => {
     expect(r.trace.truncated).toBe(true);
     expect(r.timing.toolCalls).toBe(TRACE_EVENT_CAP + 50);
     expect(buildTrace([], 0)).toBeUndefined();
+  });
+
+  it('keeps only the three longest calls while counting every one', () => {
+    const lines: Array<{ ts: number; line: string }> = [];
+    const durations = [5, 50, 1, 40, 60, 2, 50];
+    durations.forEach((d, i) => lines.push({ ts: i * 100, line: use(`c${i}`, `cmd${i}`) }, { ts: i * 100 + d, line: result(`c${i}`) }));
+    const r = buildTrace(lines, 0)!;
+    expect(r.timing.toolCalls).toBe(durations.length);
+    expect(r.timing.slowest).toEqual([
+      { tool: 'Bash', label: 'cmd4', ms: 60 },
+      { tool: 'Bash', label: 'cmd1', ms: 50 },
+      { tool: 'Bash', label: 'cmd6', ms: 50 },
+    ]);
+  });
+});
+
+describe('redactTiming', () => {
+  const big = { modelMs: 123456789, toolMs: 987654321, toolCalls: 99999, toolErrors: 9999 };
+  const bytes = (t: object): number => Buffer.byteLength(JSON.stringify(t));
+
+  it('fits the whole serialised timing payload in the byte budget with multibyte names and labels', () => {
+    const slowest = [0, 1, 2].map((i) => ({ tool: '\u{1F600}工具"\\'.repeat(10), label: `ząb 🙂 "\\\\" ${i} `.repeat(40), ms: 1000 - i }));
+    const t = redactTiming({ ...big, slowest });
+    expect(bytes(t)).toBeLessThanOrEqual(TIMING_JSON_MAX);
+    expect(t.slowest.map((s) => s.ms)).toEqual([1000, 999, 998]);
+    // Labels are shortened first, not dropped outright, while the names fit.
+    expect(t.slowest.some((s) => s.label !== '')).toBe(true);
+  });
+
+  it('keeps short labels untouched', () => {
+    const t = redactTiming({ ...big, slowest: [{ tool: 'Bash', label: 'pnpm test', ms: 5 }] });
+    expect(t.slowest).toEqual([{ tool: 'Bash', label: 'pnpm test', ms: 5 }]);
+  });
+
+  it('publishes only the numbers when the run is withheld', () => {
+    const t = redactTiming({ ...big, slowest: [{ tool: 'Bash', label: 'echo s3cr3t', ms: 5 }] }, undefined, true);
+    expect(t).toEqual({ ...big, slowest: [{ tool: '', label: '', ms: 5 }] });
   });
 });

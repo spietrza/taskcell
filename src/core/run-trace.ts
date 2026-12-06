@@ -138,7 +138,12 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
         const ms = Math.max(0, ts - call.ts);
         toolCalls += 1;
         if (b.is_error === true) toolErrors += 1;
-        slow.push({ tool: call.tool, label: call.label, ms });
+        // Only the three longest calls are kept: a long run never holds (or sorts) every label.
+        if (slow.length < SLOWEST_N || ms > slow[slow.length - 1]!.ms) {
+          slow.push({ tool: call.tool, label: call.label, ms });
+          slow.sort((a, b) => b.ms - a.ms);
+          if (slow.length > SLOWEST_N) slow.pop();
+        }
         push({ kind: 'tool', at: call.ts - startTs, ms, tool: call.tool, label: call.label, ...(b.is_error === true ? { error: true as const } : {}) });
       }
     }
@@ -151,10 +156,9 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
     }
     prev = ts;
   }
-  slow.sort((a, b) => b.ms - a.ms);
   return {
     trace: { events, totalMs: prev - startTs, truncated },
-    timing: { modelMs, toolMs, toolCalls, toolErrors, slowest: slow.slice(0, SLOWEST_N) },
+    timing: { modelMs, toolMs, toolCalls, toolErrors, slowest: slow },
   };
 }
 
@@ -169,10 +173,49 @@ export function mergeTiming(a: StageTiming, b: StageTiming): StageTiming {
   };
 }
 
-/** Mask (with the run's secret values) then clip a timing aggregate's labels, at record/metric write time. */
-export function redactTiming<T extends StageTiming>(t: T, secretValues?: readonly string[]): T {
+/** The metric line's growth budget for the whole serialised timing payload (UTF-8 bytes). */
+export const TIMING_JSON_MAX = 1024;
+
+const timingBytes = (t: StageTiming): number =>
+  Buffer.byteLength(JSON.stringify({ modelMs: t.modelMs, toolMs: t.toolMs, toolCalls: t.toolCalls, toolErrors: t.toolErrors, slowest: t.slowest }));
+
+/** Halve the longest label until the serialised timing fits TIMING_JSON_MAX; with every label gone, drop the tool names too. */
+function fitTiming(t: StageTiming, slowest: SlowStep[]): SlowStep[] {
+  let out = slowest;
+  while (timingBytes({ ...t, slowest: out }) > TIMING_JSON_MAX) {
+    const i = out.reduce((best, s, j) => (s.label.length > out[best]!.label.length ? j : best), 0);
+    if (out[i]!.label === '') return out.map((s) => ({ ...s, tool: '' }));
+    const chars = [...out[i]!.label];
+    out = out.map((s, j) => (j === i ? { ...s, label: chars.slice(0, Math.floor(chars.length / 2)).join('') } : s));
+  }
+  return out;
+}
+
+/**
+ * Mask (with the run's secret values) then clip a timing aggregate's labels, at record/metric write time, within
+ * TIMING_JSON_MAX. `withheld` (the stage's diff is withheld): only the numbers survive — the tool call that
+ * wrote a secret may hold it verbatim, so tool names and labels are blanked.
+ */
+export function redactTiming<T extends StageTiming>(t: T, secretValues?: readonly string[], withheld = false): T {
   if (t.slowest === undefined) return t;
-  return { ...t, slowest: t.slowest.map((s) => ({ ...s, tool: clipLabel(s.tool, secretValues, 40), label: clipLabel(s.label, secretValues) })) };
+  if (withheld) return { ...t, slowest: t.slowest.map((s) => ({ tool: '', label: '', ms: s.ms })) };
+  return { ...t, slowest: fitTiming(t, t.slowest.map((s) => ({ ...s, tool: clipLabel(s.tool, secretValues, 40), label: clipLabel(s.label, secretValues) }))) };
+}
+
+/** The timing fields of an untrusted metric line (the metrics branch): finite non-negative numbers, at most three text steps. */
+export function parseTiming(line: { [K in keyof StageTiming]?: unknown }): StageTiming {
+  const ms = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const out: StageTiming = {};
+  for (const key of ['modelMs', 'toolMs', 'toolCalls', 'toolErrors'] as const) if (ms(line[key])) out[key] = line[key];
+  if (Array.isArray(line.slowest)) {
+    out.slowest = line.slowest.flatMap((s: unknown) => {
+      const x = s as Partial<SlowStep> | null;
+      return typeof x === 'object' && x !== null && typeof x.tool === 'string' && typeof x.label === 'string' && ms(x.ms)
+        ? [{ tool: x.tool.slice(0, 40), label: x.label.slice(0, TRACE_LABEL_MAX), ms: x.ms }]
+        : [];
+    }).slice(0, SLOWEST_N);
+  }
+  return out;
 }
 
 /** `model 12.0s · tool 20.0s (5 calls, 1 failed)` plus the slowest steps; undefined when no timing was recorded. */

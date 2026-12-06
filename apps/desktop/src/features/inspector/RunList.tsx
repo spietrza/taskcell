@@ -12,6 +12,7 @@ import { stationOf } from '../../stations';
 import { readRunEvents } from '../../ipc';
 import { liveStage } from '../board/stageLine';
 import { foldRunEvents, withPendingGateSteps } from './runStages';
+import { timingLine } from './stage-meta';
 import { cardIdOf, repoInitials, runStateTone, outcomeOf, titleKey } from '../../runLabels';
 import type { ActiveRun, RunSummary } from '../../taskcell-output';
 import type { RepoStamp } from '../../wire';
@@ -265,10 +266,16 @@ export function RunList({
           )}
         </span>
       ) : ci ? (
-        <span className="flex items-center gap-2 text-xs">
-          <Chip color="secondary" variant="outlined">run in CI</Chip>
-          <span className="tabular-nums text-muted-foreground" {...estTitle(costLabel(r))}>{costLabel(r)}</span>
-          {r.prUrl !== undefined && <ExternalLink href={r.prUrl}>{`Open in ${hostName(r.prUrl)}`}</ExternalLink>}
+        <span className="flex flex-col gap-1 text-xs">
+          <span className="flex items-center gap-2">
+            <Chip color="secondary" variant="outlined">run in CI</Chip>
+            <span className="tabular-nums text-muted-foreground" {...estTitle(costLabel(r))}>{costLabel(r)}</span>
+            {r.prUrl !== undefined && <ExternalLink href={r.prUrl}>{`Open in ${hostName(r.prUrl)}`}</ExternalLink>}
+          </span>
+          {/* The CI run's only detail: each stage's timing from its metric line (labels are agent text, rendered as text). */}
+          {(r.stageTiming ?? []).map((t, i) => (
+            <span key={`${t.stage}-${i}`} className="text-muted-foreground">{t.stage}: {timingLine(t)}</span>
+          ))}
         </span>
       ) : undefined,
     );

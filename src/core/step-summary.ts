@@ -45,9 +45,13 @@ export function renderStepSummary(summary: StepSummary): string {
     const m = stageMetric(result, name);
     const line = describeTiming(m);
     if (line !== undefined) {
-      // Agent-controlled text: inside code spans nothing renders as a link, and a backtick cannot end the span.
-      const code = (text: string): string => `\`${text.replace(/`/g, "'")}\``;
-      const slow = (m.slowest ?? []).map((x) => `${code(x.tool)} ${seconds(x.ms)}${x.label !== '' ? ` ${code(redactForPublish(x.label))}` : ''}`);
+      // Agent-controlled text, redacted then folded onto one line (a blank line would end the span's paragraph):
+      // inside a code span nothing renders as a link, and a backtick cannot end the span.
+      const code = (text: string): string => `\`${redactForPublish(text).replace(/\s+/g, ' ').trim().replace(/`/g, "'")}\``;
+      // A secret-blocked run publishes only the numbers: the call that wrote the secret may hold it verbatim.
+      const slow = (m.slowest ?? []).map((x) => summary.exit === 'secret-blocked'
+        ? seconds(x.ms)
+        : `${code(x.tool)} ${seconds(x.ms)}${x.label !== '' ? ` ${code(x.label)}` : ''}`);
       timing.push(`- ${cell(name)}: ${line}${slow.length > 0 ? `; slowest: ${slow.join(', ')}` : ''}`);
     }
     totalCost += m.costUsd;

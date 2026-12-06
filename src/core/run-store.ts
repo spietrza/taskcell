@@ -713,7 +713,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   const estCostUsd = estimatedCostUsd(result);
   const ciUrl = ciRunUrl();
   const record = {
-    ...redactTiming(meta, opts.secretValues),
+    ...redactTiming(meta, opts.secretValues, diffOmitted !== undefined),
     ...(review !== undefined ? { verdict: review.verdict } : {}),
     ...(findings.length > 0 ? { findings } : {}),
     ...requested,
@@ -785,7 +785,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   const metric = {
     evt: 'run_complete',
     ts: timestamp,
-    ...redactTiming(stageMetric(result, opts.label, requested), opts.secretValues),
+    ...redactTiming(stageMetric(result, opts.label, requested), opts.secretValues, diffOmitted !== undefined),
     // `costUsd` reads 0 when the agent reported no cost: say so, so a reader shows "unknown", not $0.
     // A reported cost is the agent CLI's own figure at list prices, never a provider's invoice.
     ...(result.costUsd === undefined ? { costUnknown: true } : { costKind: 'estimated' }),
