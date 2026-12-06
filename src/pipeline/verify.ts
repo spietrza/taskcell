@@ -344,8 +344,17 @@ export function renderVerificationFeedback(result: VerificationResult): string {
   return lines.join('\n');
 }
 
-/** Fence-safe `<details>` block: one backtick longer than the longest run already inside `text`. */
-function detailsBlock(summary: string, text: string): string {
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
+
+/** `text` without ANSI escape sequences (colour codes, cursor movement, OSC). */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_RE, '');
+}
+
+/** Fence-safe `<details>` block (ANSI stripped): one backtick longer than the longest run already inside `text`. */
+function detailsBlock(summary: string, rawText: string): string {
+  const text = stripAnsi(rawText);
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
   const fence = '`'.repeat(Math.max(3, longest + 1));
   return [`<details><summary>${summary}</summary>`, '', fence, text, fence, '', '</details>'].join('\n');

@@ -1490,7 +1490,8 @@ describe('runRevisePullRequest — best-effort label hand-back', () => {
       // label ensure — succeed
       if (args[0] === 'label' && args[1] === 'create') return '';
       // label flip — fail (simulates missing label in target repo)
-      if (args[0] === 'pr' && args[1] === 'edit') throw new Error('label not found');
+      if (args[0] === 'pr' && args[1] === 'edit' && !args.includes('--body')) throw new Error('label not found');
+      if (args[0] === 'pr' && args[1] === 'edit') return '';
       throw new Error(`unexpected gh call: ${args.join(' ')}`);
     };
   }
@@ -1521,7 +1522,7 @@ describe('runRevisePullRequest — best-effort label hand-back', () => {
   it('ensures the rate-limited hold label exists before the hand-back removes it when the PR labels cannot be read', async () => {
     const { ghCalls } = await runWithLabelFailure();
     const createIndex = ghCalls.findIndex((a) => a[0] === 'label' && a[1] === 'create' && a.includes('taskcell:rate-limited'));
-    const editIndex = ghCalls.findIndex((a) => a[0] === 'pr' && a[1] === 'edit');
+    const editIndex = ghCalls.findIndex((a) => a[0] === 'pr' && a[1] === 'edit' && !a.includes('--body'));
     expect(createIndex).toBeGreaterThanOrEqual(0);
     expect(editIndex).toBeGreaterThan(createIndex);
   });
@@ -1587,7 +1588,7 @@ describe('runRevisePullRequest — best-effort label hand-back', () => {
     const createCallIndex = ghCalls.findIndex(
       (a) => a[0] === 'label' && a[1] === 'create' && a.includes('taskcell:needs-human-review'),
     );
-    const editCallIndex = ghCalls.findIndex((a) => a[0] === 'pr' && a[1] === 'edit');
+    const editCallIndex = ghCalls.findIndex((a) => a[0] === 'pr' && a[1] === 'edit' && !a.includes('--body'));
     expect(createCallIndex).toBeGreaterThanOrEqual(0);
     expect(editCallIndex).toBeGreaterThan(createCallIndex);
     expect(ghCalls[createCallIndex]).toContain('--force');
@@ -3638,7 +3639,8 @@ describe('runRevisePullRequest — <pr_notes>', () => {
     const items = prBodyGapWarningBlock([{ id: 'PR-1', contains: 'name: gate' }]);
     const prBody = [gate, rest, items, notes('old note'), proof, verdict].join('\n\n');
     const body = await round(prBody, 'done <pr_notes>new note</pr_notes> <promise>COMPLETE</promise>');
-    expect(body).toBe([gate, rest, items, notes('new note'), proof, verdict].join('\n\n'));
+    expect(body.replace(/<!-- vanguard:pr-summary:start -->[\s\S]*?pr-summary:end -->\n\n/, '')).toBe([gate, rest, items, notes('new note'), proof, verdict].join('\n\n'));
+    expect(body.indexOf('## Summary')).toBe(body.indexOf(rest) + rest.length + 2 + '<!-- vanguard:pr-summary:start -->\n'.length);
   });
 
   it('a closing keyword quoted in the notes never turns Part of into Closes', async () => {
@@ -3651,6 +3653,14 @@ describe('runRevisePullRequest — <pr_notes>', () => {
     const next = await round(body, 'done <promise>COMPLETE</promise>');
     expect(next).not.toMatch(/^Closes o\/r#42$/m);
     expect(next).toMatch(/^Part of o\/r#42$/m);
+  });
+
+  it('a closing keyword in the summary never turns Part of into Closes', async () => {
+    const partial = ['Part of o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
+    const summary = ['<!-- vanguard:pr-summary:start -->', '## Summary', '', 'Closes o/r#42', '<!-- vanguard:pr-summary:end -->'].join('\n');
+    const body = await round(`${partial}\n\n${summary}`, 'done <pr_summary>- Closes o/r#42</pr_summary> <promise>COMPLETE</promise>');
+    expect(body).not.toMatch(/^Closes o\/r#42$/m);
+    expect(body).toMatch(/^Part of o\/r#42$/m);
   });
 
   it('keeps the previous notes when the round writes none', async () => {

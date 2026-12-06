@@ -33,7 +33,7 @@ import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
-import { prNotesSection } from './pr-notes.js';
+import { prNotesSection, prSummarySection, withPrSummary } from './pr-notes.js';
 import { SANDBOX_WORKDIR, gitHostScreens, sandboxBaseCheckout, sandboxCapture, screensSection } from './ui-screens.js';
 import { testWeakeningWarningBlock } from '../pipeline/test-weakening.js';
 import { deliverChange, conventionalPrTitle } from './deliver-change.js';
@@ -486,8 +486,10 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       : reviewRepairSkippedForBudget
         ? `> ⚠️ The run budget of $${deps.maxCostUsd} was spent before the blocking review findings could be repaired: the gate passed, but the findings are still open.`
         : undefined;
-    const prNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+    const implementerText = outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n');
+    const prNotes = prNotesSection(implementerText);
     if (prNotes?.withheld) console.error(`taskcell: <pr_notes> for ${task.id} withheld from the PR body — it matched the secret scan`);
+    const prSummary = prSummarySection(implementerText);
     const delivery = await deliverChange(ctx, {
       taskId: task.id,
       // Default and white-label share the same type/scope logic as the PR title (conventionalPrTitle):
@@ -519,7 +521,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         draft,
         body: ({ commitLeaks, facts: { configBlock }, screensBlock }) => {
           // The PR-body gap block carries no branding, so white-label keeps it like the gate-config block.
-          return whiteLabel
+          return withPrSummary(whiteLabel
             ? [baseBody, configBlock, prBodyGapBlock, deviationBlock, weakenedBlock, authFallbackBlock, budgetBlock, prNotes?.block, screensBlock].filter(Boolean).join('\n\n')
             : [
               configBlock,
@@ -535,7 +537,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
               verification !== undefined ? proofBlock(verification) : verifySkippedBlock(),
               visualProof !== undefined ? visualProofBlock(visualProof) : undefined,
               reviewerOutcome !== undefined ? reviewVerdictLine(reviewVerdictOf(reviewerOutcome.result.finalText)) : undefined,
-            ].filter((s): s is string => s !== undefined && s !== '').join('\n\n');
+            ].filter((s): s is string => s !== undefined && s !== '').join('\n\n'), prSummary);
         },
       }),
     });
