@@ -154,3 +154,14 @@ function BoardScreen({ credentials, fetchImpl }: { credentials: Credentials; fet
     </HubProvider>
   );
 }
+
+test('a project whose folder is gone gets a short notice with no path', async () => {
+  const failures = [{ repoPath: '/tmp/x/smoke', repoName: 'smoke', error: 'repoPath does not exist: /tmp/x/smoke', kind: 'missing-repo' }];
+  const f = (async (input: string) => {
+    if (input.endsWith('/events')) return { ok: false, status: 404, body: null };
+    return { status: 200, json: async () => ({ result: input.includes('list_tasks_all') ? { tasks: [], capped: false, failures } : { runs: [], failures: [] } }) };
+  }) as unknown as typeof fetch;
+  await renderBoard(f);
+  expect(await screen.findByText("smoke's folder is missing. Remove the project in the hub's Settings on the computer.")).toBeTruthy();
+  expect(screen.queryByText(/repoPath|\/tmp/)).toBeNull();
+});

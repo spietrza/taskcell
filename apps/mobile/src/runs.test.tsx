@@ -248,3 +248,17 @@ function RunsScreen({ credentials, fetchImpl }: { credentials: Credentials; fetc
     </HubProvider>
   );
 }
+
+test('run detail says "1 file changed" for a single file', async () => {
+  const base = hub().fetchImpl;
+  const one = (async (input: string, init?: { body?: string }) => {
+    const res = await (base as unknown as (i: string, n?: unknown) => Promise<{ json?: () => Promise<{ result: { stages?: { diff?: string }[] } }> }>)(input, init);
+    if (!input.includes('read_run') || input.includes('read_run_events') || !res.json) return res;
+    const body = await res.json();
+    body.result.stages = body.result.stages?.map((s) => ({ ...s, diff: DIFF.split('diff --git a/b')[0] }));
+    return { ...res, json: async () => body };
+  }) as unknown as typeof fetch;
+  await renderRuns(one);
+  await fireEvent.press(await screen.findByText('Fix it'));
+  expect(await screen.findByText('1 file changed, +2 −1')).toBeTruthy();
+});

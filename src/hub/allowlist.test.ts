@@ -107,3 +107,9 @@ describe('ProjectAllowlist', () => {
     ).rejects.toThrow();
   });
 });
+
+test('a missing repoPath is a distinct MissingRepoError', async () => {
+  const { MissingRepoError } = await import('../sidecar/sidecar.js');
+  const allowlist = new ProjectAllowlist(async () => []);
+  await expect(allowlist.assertAllowed('/no/such/dir-xyz')).rejects.toBeInstanceOf(MissingRepoError);
+});

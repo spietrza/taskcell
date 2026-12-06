@@ -621,6 +621,8 @@ export interface RepoStamp {
 /** A repository an all-repositories list could not read (tracker down, bad config); the rest are still listed. */
 export interface RepoReadFailure extends RepoStamp {
   error: string;
+  /** `missing-repo`: the project's folder no longer exists; clients word it themselves instead of parsing `error`. */
+  kind?: 'missing-repo';
 }
 
 export interface RunSummary {

@@ -18,6 +18,14 @@ export const COLUMNS = [
 /** The column of a station index (the hub's `view.place.at`; 6 is past the line); as the desktop's `COLUMN_OF_STATION`. */
 const COLUMN_OF_STATION = ['card', 'spec', 'cell', 'gates', 'review', 'review', 'done'] as const;
 
+/** The one-line notice for a repository a list could not read; a missing folder gets a plain, path-free line. */
+export function failureText(f: RepoReadFailure): string {
+  const name = f.repoName || 'A project';
+  return f.kind === 'missing-repo'
+    ? `${name}'s folder is missing. Remove the project in the hub's Settings on the computer.`
+    : `Could not read ${name}: ${f.error}`;
+}
+
 export interface Card {
   id: string;
   title: string;
