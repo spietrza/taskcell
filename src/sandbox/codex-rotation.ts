@@ -194,7 +194,8 @@ const refreshStamp = (v: unknown): [number, string] | undefined => {
   const seconds = Date.parse(`${m[1]}${m[3]}`);
   return Number.isNaN(seconds) ? undefined : [seconds, (m[2] ?? '').padEnd(12, '0')];
 };
-const compareStamps = (a: [number, string], b: [number, string]): number => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
+const MAX_CLOCK_SKEW_MS = 5 * 60_000;
+const compareStamps =(a: [number, string], b: [number, string]): number => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
 /** The `iat` claim of a JWT's payload, read without verification (the caller verified the token, or trusts it); undefined when absent. */
 const tokenIat = (token: unknown): number | undefined => {
   const iat = typeof token === 'string' ? jwtSegment(token.split('.')[1] ?? '')?.iat : undefined;
@@ -208,11 +209,12 @@ const tokenIat = (token: unknown): number | undefined => {
  * merged in; every other stored field is kept. It must be `auth_mode: chatgpt` and change the stored credential.
  * Refreshes are ordered by the issuer: the run's (verified) access token must carry an `iat` strictly greater than the
  * stored access token's, so a replayed old token cannot block a later refresh and a slower earlier run never overwrites
- * a later one. `last_refresh` is data only: a file that changes it alone is skipped. Only a stored credential whose
+ * a later one; an equal `iat` keeps the stored credential. A `last_refresh` more than 5 minutes in the future is
+ * rejected and never stored; otherwise it is data only: a file that changes it alone is skipped. Only a stored credential whose
  * access token has no readable `iat` is ordered by `last_refresh` (full precision; older or tied is skipped).
  * Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
  */
-export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string): { write: string } | { skip: string } {
+export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string, now: number = Date.now()): { write: string } | { skip: string } {
   const next = parse(file);
   const prior = parse(stored);
   if (next === undefined) return { skip: "the run's auth.json does not parse" };
@@ -225,6 +227,8 @@ export function codexWriteBackDecision(stored: string, file: string, verifiedAcc
   const nextIat = tokenIat(access);
   if (nextIat === undefined) return { skip: "the run's access token has no iat" };
   const nextAt = refreshStamp(next.last_refresh);
+  // Never stored: Codex reads it to time its next refresh, and a legacy comparison would let it outrank later ones.
+  if (nextAt !== undefined && nextAt[0] > now + MAX_CLOCK_SKEW_MS) return { skip: "the run's auth.json has a last_refresh in the future" };
   const merged: AuthJson = { ...prior, tokens: { ...prior.tokens, id_token: idToken, access_token: access, refresh_token: refresh } };
   if (nextAt !== undefined) merged.last_refresh = next.last_refresh;
   if (JSON.stringify(merged) === JSON.stringify(prior)) return { skip: "the run's auth.json is unchanged" };

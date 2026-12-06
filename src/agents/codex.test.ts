@@ -118,7 +118,7 @@ describe('CodexProvider', () => {
     expect(commands[0]).toContain('codex login --with-api-key');
     expect(commands[0]).toContain('$OPENAI_API_KEY'); // key read from env, never embedded on the command line
     // then the first stage captures its effective Codex home (same login-shell exec), then runs codex exec
-    expect(commands[1]).toBe('printf %s "${CODEX_HOME:-$HOME/.codex}"');
+    expect(commands[1]).toBe('printf \'\\n__TASKCELL_CODEX_HOME__%s\\n\' "${CODEX_HOME:-$HOME/.codex}"');
     expect(commands[2]).toContain('codex');
     expect(commands[2]).toContain('exec');
   });

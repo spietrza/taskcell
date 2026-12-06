@@ -985,10 +985,16 @@ describe('Codex direct-mode write-back', () => {
     expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
     expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
   });
+  it('skips a newer signed token paired with a far-future last_refresh', async () => {
+    const { run, stored } = await setup();
+    await (await run()).codexWriteBack!(auth('r2', '2099-01-01T00:00:00Z', 'acct', accessToken('acct', 'r2', '2026-01-02T00:00:00Z')));
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's auth.json has a last_refresh in the future.");
+  });
   it('a replayed old token with an edited last_refresh is skipped and cannot block a later genuine refresh', async () => {
     const { run, stored } = await setup();
     const credential = await run();
-    await credential.codexWriteBack!(auth('r1', '2099-01-01T00:00:00Z', 'acct', accessToken('acct', 'r1', '2026-01-01T00:00:00Z')));
+    await credential.codexWriteBack!(auth('r1', '2026-01-05T00:00:00Z', 'acct', accessToken('acct', 'r1', '2026-01-01T00:00:00Z')));
     expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
     expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's access token was not issued after the stored one.");
     await credential.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));

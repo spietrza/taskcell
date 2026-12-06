@@ -101,6 +101,7 @@ async function sessionModel(
  * Sandboxes a Codex invocation was launched in, recorded by the controller (the agent cannot forge it), with the
  * absolute Codex home the first stage's login shell resolved (undefined when it could not be read).
  */
+const HOME_MARK = '__TASKCELL_CODEX_HOME__';
 const codexLaunched = new WeakMap<object, string | undefined>();
 export const codexStartedIn = (sandbox: object): boolean => codexLaunched.has(sandbox);
 /** The Codex home captured at the first Codex stage in `sandbox`, so a non-login read finds a profile-only CODEX_HOME. */
@@ -126,10 +127,15 @@ export class CodexProvider implements AgentProvider {
     // The first Codex stage in this sandbox always seeds (overwriting anything planted before it); later ones keep a refreshed file.
     const first = !codexLaunched.has(input.sandbox);
     await sh(first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH, execOpts);
-    // Same login-shell mode as the setup above, before the agent runs: the effective Codex home it seeded.
+    // Same login-shell mode as the setup above, before the agent runs: the effective Codex home it seeded. Framed, and
+    // taken from the last framed line only, so whatever the login profile prints first is ignored.
     const home = first
-      ? await sh('printf %s "${CODEX_HOME:-$HOME/.codex}"', execOpts).then(
-          (r) => (r.exitCode === 0 && /^\/[^\0\n]*$/.test(r.stdout) ? r.stdout : undefined),
+      ? await sh(`printf '\\n${HOME_MARK}%s\\n' "\${CODEX_HOME:-$HOME/.codex}"`, execOpts).then(
+          (r) => {
+            const line = r.exitCode === 0 ? r.stdout.split('\n').filter((l) => l.startsWith(HOME_MARK)).at(-1) : undefined;
+            const value = line?.slice(HOME_MARK.length);
+            return value !== undefined && /^\/[^\0]*$/.test(value) ? value : undefined;
+          },
           () => undefined,
         )
       : undefined;

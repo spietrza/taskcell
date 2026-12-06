@@ -230,10 +230,12 @@ describe('direct-mode Codex write-back', () => {
           writeFileSync(join(profileHome, 'auth.json'), '{"profile":1}');
           return { exitCode: 1, stdout: '', stderr: 'boom' };
         }
-        // A login shell runs the profile, which exports CODEX_HOME; a non-login exec gets the gate $HOME and no CODEX_HOME.
+        // A login shell runs the profile, which exports CODEX_HOME and prints a startup banner (including a decoy framed
+        // line); a non-login exec gets the gate $HOME and no CODEX_HOME.
         const login = opts?.loginShell !== false;
         const env = login ? { PATH: process.env.PATH, HOME: home, CODEX_HOME: profileHome, CODEX_AUTH_JSON: '{"orig":1}' } : { PATH: process.env.PATH, HOME: gate };
-        const res = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', env });
+        const profile = "echo 'Welcome to the sandbox /tmp'; printf '__TASKCELL_CODEX_HOME__/decoy'; ";
+        const res = spawnSync('sh', ['-c', login ? profile + cmd : cmd], { encoding: 'utf8', env });
         return { exitCode: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
       }),
     } as unknown as IsolatedSandboxProvider;

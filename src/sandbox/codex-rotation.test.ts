@@ -251,14 +251,26 @@ describe('codexWriteBackDecision', () => {
   });
   it('orders by the access token iat: a later-issued token wins whatever its last_refresh, an earlier or same-issued one is skipped', () => {
     expect(codexWriteBackDecision(stored, auth({ last_refresh: '2020-01-01T00:00:00Z' }, { access_token: at(200), refresh_token: 'r2' }), 'acct')).toHaveProperty('write');
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2099-01-01T00:00:00Z' }, { access_token: at(50), refresh_token: 'r2' }), 'acct')).toEqual(notLater);
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-05T00:00:00Z' }, { access_token: at(50), refresh_token: 'r2' }), 'acct')).toEqual(notLater);
     expect(codexWriteBackDecision(stored, auth({}, { access_token: at(100, 'other'), refresh_token: 'r2' }), 'acct')).toEqual(notLater);
   });
+  it('equal iat keeps the stored credential even with a later fractional last_refresh; a higher iat with an identical last_refresh is written', () => {
+    const prior = auth({ last_refresh: '2026-01-02T00:00:00.1Z' });
+    expect(codexWriteBackDecision(prior, auth({ last_refresh: '2026-01-02T00:00:00.2Z' }, { access_token: at(100, 'other'), refresh_token: 'r2' }), 'acct')).toEqual(notLater);
+    expect(codexWriteBackDecision(prior, auth({ last_refresh: '2026-01-02T00:00:00.1Z' }, { access_token: at(101), refresh_token: 'r2' }), 'acct')).toHaveProperty('write');
+  });
+  it('rejects a last_refresh more than 5 minutes in the future before comparing iat, even with a newer token', () => {
+    const now = Date.parse('2026-01-02T00:00:00Z');
+    const future = { skip: "the run's auth.json has a last_refresh in the future" };
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2099-01-01T00:00:00Z' }, { access_token: at(200), refresh_token: 'r2' }), 'acct', now)).toEqual(future);
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:06:00Z' }, { access_token: at(200), refresh_token: 'r2' }), 'acct', now)).toEqual(future);
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:04:00Z' }, { access_token: at(200), refresh_token: 'r2' }), 'acct', now)).toHaveProperty('write');
+  });
   it('skips a file that changes only last_refresh: it is data, not ordering', () => {
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2099-01-01T00:00:00Z' }), 'acct')).toEqual(notLater);
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-05T00:00:00Z' }), 'acct')).toEqual(notLater);
   });
   it('a replayed old token with an edited last_refresh cannot block a later genuine refresh', () => {
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2099-01-01T00:00:00Z' }, { access_token: at(50, 'old'), refresh_token: 'r0' }), 'acct')).toEqual(notLater);
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-05T00:00:00Z' }, { access_token: at(50, 'old'), refresh_token: 'r0' }), 'acct')).toEqual(notLater);
     const genuine = auth({ last_refresh: '2026-01-02T00:00:00Z' }, { access_token: at(200), refresh_token: 'r2' });
     expect(codexWriteBackDecision(stored, genuine, 'acct')).toHaveProperty('write');
     // A far-future last_refresh already stored next to a real token does not hold back a later-issued one either.
