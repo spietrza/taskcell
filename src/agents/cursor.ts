@@ -1,7 +1,7 @@
 import { AgentError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { assertToolPolicy } from './provider.js';
-import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
+import type { AgentCapabilities, AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import { shellQuote, assistantText } from './shell.js';
 
 /**
@@ -90,12 +90,12 @@ function buildArgs(input: AgentRunInput): string[] {
 
 export class CursorProvider implements AgentProvider {
   readonly name = 'cursor';
+  readonly capabilities: AgentCapabilities = { systemPrompt: 'prepend', resume: true };
 
   async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
     assertToolPolicy(this.name, input.toolPolicy, ['full', 'read-only']);
     // The prompt goes on stdin, never argv: `sh -lc` puts the whole command in one argv string, which
-    // Linux caps at 128 KiB (see codex.ts). Cursor has no system-prompt flag, so it leads the prompt.
-    const prompt = input.systemPrompt !== undefined ? `${input.systemPrompt}\n\n${input.prompt}` : input.prompt;
+    // Linux caps at 128 KiB (see codex.ts). A system prompt already leads input.prompt (see runAgent).
     const execOpts = { cwd: input.workdir, ...(input.signal !== undefined ? { signal: input.signal } : {}) };
     // Under `full`, best-effort like codex's login: a failed setup surfaces as rejected commands, not a crash
     // here. A restricted policy is enforced by this setup alone, so its failure fails the stage.
@@ -104,7 +104,7 @@ export class CursorProvider implements AgentProvider {
       throw new AgentError(`cursor could not write its ${input.toolPolicy} permissions (exit ${setup.exitCode}): ${redactForPublish(setup.stderr.trim())}`);
     }
     const command = `agent ${buildArgs(input).map(shellQuote).join(' ')}`;
-    const res = await input.sandbox.exec(command, { ...execOpts, input: prompt });
+    const res = await input.sandbox.exec(command, { ...execOpts, input: input.prompt });
 
     let sessionId: string | undefined;
     let finalText = '';

@@ -62,6 +62,8 @@ export interface RunResult {
   stopReason?: string;
   /** Truncated summary of the last assistant message's content when finalText ended up empty. See AgentRunOutput.lastBlock. */
   lastBlock?: string;
+  /** In-memory only: the rendered stage prompt of the first attempt, re-sent where a provider cannot resume. */
+  prompt?: string;
   /** Number of agent calls folded into this result (resumes, repairs, fork variants); absent = 1. */
   attempts?: number;
   /** Exit reason of the FIRST attempt when more than one was folded in — keeps a truncation visible after a repair. */

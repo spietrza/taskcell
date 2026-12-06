@@ -5,6 +5,8 @@ import { runAgent } from '../core/taskcell.js';
 import { enforceUsageCap, UsageCapError } from '../core/usage-cap.js';
 import type { RunContext, StageInput } from '../core/taskcell.js';
 import type { RunResult } from '../core/types.js';
+import { agentCapabilities } from '../agents/provider.js';
+import { literalPrompt } from '../context/prompt-engine.js';
 import type { AgentProvider } from '../agents/provider.js';
 import type { PipelineStage } from './pipeline.js';
 import { MAX_RATE_LIMIT_WAIT_MS } from './pipeline.js';
@@ -22,6 +24,17 @@ export interface StageInputOverrides {
   maxBudgetUsd?: number | undefined;
   stageCapUsd?: number | undefined;
   remainingBudgetUsd?: number | undefined;
+}
+
+/**
+ * Overrides for a follow-up turn (resume nudge, repair feedback) on a prior session. A provider that cannot
+ * resume gets the stage's original prompt ahead of the follow-up instead, so it never sees a context-free nudge.
+ * The follow-up text is taken literally (no template or `!cmd` expansion).
+ */
+export function followUpOverrides(agent: AgentProvider, priorPrompt: string | undefined, sessionId: string | undefined, followUp: string): StageInputOverrides & { promptTemplate: string } {
+  const resumes = agentCapabilities(agent).resume;
+  const { promptTemplate, variables } = literalPrompt(resumes || priorPrompt === undefined ? followUp : `${priorPrompt}\n\n${followUp}`);
+  return { promptTemplate, variables, ...(resumes && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) };
 }
 
 /** The one PipelineStage → StageInput mapping. */
