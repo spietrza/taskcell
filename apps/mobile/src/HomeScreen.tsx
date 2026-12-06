@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { failureText } from './board';
 import { loadWaiting, toRows, type Row } from './needsYou';
 import { useHub } from './hubContext';
 import { useHubQuery } from './useHubQuery';
@@ -85,7 +86,7 @@ export function HomeScreen({ openItem }: {
           ) : null}
           {state.failures.map((f) => (
             <Text key={f.repoPath} accessibilityRole="alert" style={[styles.notice, { color: theme.destructive }]}>
-              Could not read {f.repoName || f.repoPath}: {f.error}
+              {failureText(f)}
             </Text>
           ))}
         <FlatList

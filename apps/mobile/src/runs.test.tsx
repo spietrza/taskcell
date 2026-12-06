@@ -38,7 +38,7 @@ function hub(): Hub {
       const events = log.filter((e) => e.id > after);
       return reply({ events, nextAfter: log.at(-1)?.id ?? after, hasMore: false, truncated: false });
     }
-    if (input.includes('read_run')) return reply({ taskId: 'gh-3', timestamp: run.timestamp, stages: [{ record: { stage: 'implementer', completed: true, model: 'opus' }, diff: DIFF }], prUrl: 'https://github.com/o/r/pull/3', diffUrl: 'http://insecure/x', ciUrl: 'https://ci/x' });
+    if (input.includes('read_run')) return reply({ taskId: 'gh-3', timestamp: run.timestamp, stages: [{ record: { stage: 'implementer', completed: true, model: 'opus' }, diff: DIFF }], prUrl: 'https://github.com/o/r/pull/3', ...(args.taskId === 'gh-3' ? { summary: '- Added <script>alert(1)</script> x\n- Risk: low' } : {}), diffUrl: 'http://insecure/x', ciUrl: 'https://ci/x' });
     return reply(null);
   }) as unknown as typeof fetch;
   return {
@@ -151,6 +151,21 @@ test('finished run view shows the timeline, diff summary and https links only', 
   expect(open).toHaveBeenCalledWith('https://github.com/o/r/issues/3');
 });
 
+test('the run view shows the summary as plain text; a run without one shows no summary block', async () => {
+  await renderRuns(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText('Fix it'));
+  expect(await screen.findByText('Summary')).toBeTruthy();
+  expect(screen.getByText('• Added <script>alert(1)</script> x')).toBeTruthy();
+  expect(screen.getByText('• Risk: low')).toBeTruthy();
+});
+
+test('a run without a summary shows no summary block', async () => {
+  await renderRuns(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText('gh-9'));
+  expect(await screen.findByText('Timeline')).toBeTruthy();
+  expect(screen.queryByText('Summary')).toBeNull();
+});
+
 test('diffSummary counts files and changed lines of the last diff', () => {
   expect(diffSummary([{ record: {} as never, diff: DIFF }])).toEqual({ files: 2, added: 3, removed: 1 });
   expect(diffSummary([{ record: {} as never }])).toBeNull();
@@ -233,3 +248,17 @@ function RunsScreen({ credentials, fetchImpl }: { credentials: Credentials; fetc
     </HubProvider>
   );
 }
+
+test('run detail says "1 file changed" for a single file', async () => {
+  const base = hub().fetchImpl;
+  const one = (async (input: string, init?: { body?: string }) => {
+    const res = await (base as unknown as (i: string, n?: unknown) => Promise<{ json?: () => Promise<{ result: { stages?: { diff?: string }[] } }> }>)(input, init);
+    if (!input.includes('read_run') || input.includes('read_run_events') || !res.json) return res;
+    const body = await res.json();
+    body.result.stages = body.result.stages?.map((s) => ({ ...s, diff: DIFF.split('diff --git a/b')[0] }));
+    return { ...res, json: async () => body };
+  }) as unknown as typeof fetch;
+  await renderRuns(one);
+  await fireEvent.press(await screen.findByText('Fix it'));
+  expect(await screen.findByText('1 file changed, +2 −1')).toBeTruthy();
+});

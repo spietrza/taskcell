@@ -97,7 +97,7 @@ export function withCardViews<T extends BoardTask>(tasks: readonly T[], runs: re
     const waiting = waitingItem(needsYou, task, prUrl);
     const view: CardView = {
       place,
-      ...(run !== undefined && outcome !== undefined ? { run: { ...outcome, timestamp: run.timestamp, ...(run.prUrl !== undefined ? { prUrl: run.prUrl } : {}) } } : {}),
+      ...(run !== undefined && outcome !== undefined ? { run: { ...outcome, taskId: run.taskId, timestamp: run.timestamp, ...(run.prUrl !== undefined ? { prUrl: run.prUrl } : {}) } } : {}),
       ...(waiting !== undefined ? { waiting } : {}),
       ...(unchecked ? { waitingUnchecked: true as const } : {}),
     };

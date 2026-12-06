@@ -34,7 +34,7 @@ import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
-import { prNotesSection, prSummarySection, withPrSummary } from './pr-notes.js';
+import { prNotesSection, prSummarySection, prSummaryText, withPrSummary } from './pr-notes.js';
 import { SANDBOX_WORKDIR, gitHostScreens, sandboxBaseCheckout, sandboxCapture, screensSection } from './ui-screens.js';
 import { testWeakeningWarningBlock } from '../pipeline/test-weakening.js';
 import { deliverChange, conventionalPrTitle } from './deliver-change.js';
@@ -496,6 +496,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const prNotes = prNotesSection(implementerText);
     if (prNotes?.withheld) console.error(`taskcell: <pr_notes> for ${task.id} withheld from the PR body — it matched the secret scan`);
     const prSummary = prSummarySection(implementerText);
+    const summaryText = prSummaryText(implementerText);
     const delivery = await deliverChange(ctx, {
       taskId: task.id,
       // Default and white-label share the same type/scope logic as the PR title (conventionalPrTitle):
@@ -559,7 +560,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ? delivery.facts.configPaths
       : [];
     if (delivery.kind === 'delivered-local') {
-      await writer.writeStages(outcomes, { ...await stageMeta(), ...(configPaths.length > 0 ? { configPaths } : {}) });
+      await writer.writeStages(outcomes, { ...await stageMeta(), ...(summaryText !== undefined ? { summary: summaryText } : {}), ...(configPaths.length > 0 ? { configPaths } : {}) });
       await stepSummary(verificationFailed ? 'verify-failed' : 'completed');
       onEvent({ type: 'run-end' });
       return { task, branch: delivery.branch, ...(verificationFailed ? { verificationFailed: true } : {}), ...(!implementerDone ? { implementerIncomplete: true } : {}) };
@@ -587,7 +588,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         ...(deps.reviewGate === true ? { gate: true } : {}),
       });
     }
-    await writer.writeStages(outcomes, { ...await stageMeta(), prUrl: pr.prUrl, ...(configPaths.length > 0 ? { configPaths } : {}) });
+    await writer.writeStages(outcomes, { ...await stageMeta(), prUrl: pr.prUrl, ...(summaryText !== undefined ? { summary: summaryText } : {}), ...(configPaths.length > 0 ? { configPaths } : {}) });
     await stepSummary(verificationFailed ? 'verify-failed' : 'completed', { prUrl: pr.prUrl });
     if (verification !== undefined && !verification.passed) await host.addFailureLabel(pr.prUrl, 'verify');
     if (visualProofFailed) await host.addFailureLabel(pr.prUrl, 'visual-proof');

@@ -5,13 +5,13 @@ import { Linking } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BoardScreen as Board } from './BoardScreen';
 import { HubProvider } from './hubContext';
-import { COLUMNS, toCards, type HubTask } from './board';
+import { COLUMNS, failureText, toCards, type HubTask } from './board';
 
 const creds: Credentials = { url: 'http://hub.local:4317', token: 't', kind: 'owner' };
 const METRICS = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
 const NOW = Date.parse('2026-07-06T12:00:00Z');
 const task = (o: Partial<HubTask>): HubTask => ({ id: 'gh-1', title: 'T', column: 'queued', state: 'ready', repoPath: '/r', repoName: 'o/r', ...o });
-const view = (at: number, run?: { state: string; prUrl?: string }) => ({ place: { at, failed: false }, ...(run ? { run: { ...run, place: { at, failed: false }, timestamp: '2026-07-06T09:00:00Z' } } : {}) });
+const view = (at: number, run?: { state: string; prUrl?: string }) => ({ place: { at, failed: false }, ...(run ? { run: { ...run, taskId: 'gh-o-r-3', place: { at, failed: false }, timestamp: '2026-07-06T09:00:00Z' } } : {}) });
 const TASKS: HubTask[] = [
   task({ id: 'gh-6', title: 'Merged one', column: 'done', view: view(6) }),
   task({ id: 'gh-3', title: 'In review', column: 'review', url: 'https://github.com/o/r/issues/3', labels: ['bug'], view: view(5, { state: 'PR open', prUrl: 'https://github.com/o/r/pull/3' }) }),
@@ -47,13 +47,14 @@ function hub(): { fetchImpl: typeof fetch; reads: () => number; emit: (f: string
   let reads = 0;
   let fail = false;
   let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const fetchImpl = (async (input: string) => {
+  const fetchImpl = (async (input: string, init?: { body?: string }) => {
     if (input.endsWith('/events')) return { ok: true, status: 200, body: new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) }) };
     if (input.includes('list_tasks_all')) {
       reads += 1;
       if (fail) throw new Error('Network request failed');
       return { status: 200, json: async () => ({ result: { tasks: TASKS, capped: false, failures: [] } }) };
     }
+    if (input.includes('read_run')) return JSON.parse(init?.body ?? '{}').taskId !== 'gh-o-r-3' ? { status: 200, json: async () => ({ result: { stages: [] } }) } :  { status: 200, json: async () => ({ result: { stages: [], summary: '- Changed the <b>card</b>' } }) };
     return { status: 200, json: async () => ({ result: {} }) };
   }) as unknown as typeof fetch;
   return { fetchImpl, reads: () => reads, emit: (f) => controller.enqueue(new TextEncoder().encode(f)), failNext: () => void (fail = true) };
@@ -75,6 +76,17 @@ test('card view shows title, repository, status, https links and latest run', as
   expect(open).toHaveBeenCalledWith('https://github.com/o/r/issues/3');
   await fireEvent.press(screen.getByText('Open pull request'));
   expect(open).toHaveBeenCalledWith('https://github.com/o/r/pull/3');
+});
+
+test('card view shows the latest run\'s summary as text; a card without a run shows none', async () => {
+  await renderBoard(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+  await fireEvent.press(await screen.findByText('In review'));
+  expect(await screen.findByText('• Changed the <b>card</b>')).toBeTruthy();
+  await fireEvent.press(screen.getByText('‹ Back to the board'));
+  await fireEvent.press(await screen.findByText(/Card 1/));
+  await fireEvent.press(await screen.findByText('Queued one'));
+  expect(screen.queryByText('Summary')).toBeNull();
 });
 
 test('only vanguard:changed reloads, coalesced; a failed reload keeps the board', async () => {
@@ -142,3 +154,19 @@ function BoardScreen({ credentials, fetchImpl }: { credentials: Credentials; fet
     </HubProvider>
   );
 }
+
+test('a project whose folder is gone gets a short notice with no path', async () => {
+  const failures = [{ repoPath: '/tmp/x/smoke', repoName: 'smoke', error: 'repoPath does not exist: /tmp/x/smoke', kind: 'missing-repo' }];
+  const f = (async (input: string) => {
+    if (input.endsWith('/events')) return { ok: false, status: 404, body: null };
+    return { status: 200, json: async () => ({ result: input.includes('list_tasks_all') ? { tasks: [], capped: false, failures } : { runs: [], failures: [] } }) };
+  }) as unknown as typeof fetch;
+  await renderBoard(f);
+  expect(await screen.findByText("smoke's folder is missing. Remove the project in the hub's Settings on the computer.")).toBeTruthy();
+  expect(screen.queryByText(/repoPath|\/tmp/)).toBeNull();
+});
+
+test('a read failure other than a missing folder keeps the path when the repo has no name', () => {
+  expect(failureText({ repoName: '', repoPath: '/r', error: 'tracker down' })).toBe('Could not read /r: tracker down');
+  expect(failureText({ repoName: '', repoPath: '/r', error: 'gone', kind: 'missing-repo' })).toBe("A project's folder is missing. Remove the project in the hub's Settings on the computer.");
+});

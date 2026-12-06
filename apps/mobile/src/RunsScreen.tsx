@@ -6,6 +6,7 @@ import { useHub } from './hubContext';
 import { RejectedNotice } from './RejectedNotice';
 import { RerunButton, canRerun } from './Rerun';
 import { followRun, loadRunView, loadRuns, type RunRow, type RunView, type RunsData } from './runs';
+import { RunSummaryText } from './RunSummaryText';
 import { useTheme } from './useTheme';
 
 type State = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ready'; data: RunsData };
@@ -163,8 +164,9 @@ function RunDetailView({ client, row, onBack }: { client: HubClient; row: RunRow
           ))}
           <Text style={[styles.section, { color: theme.mutedForeground }]}>Changes</Text>
           <Text style={{ color: theme.foreground }}>
-            {view.diff ? `${view.diff.files} files changed, +${view.diff.added} −${view.diff.removed}` : 'No diff recorded.'}
+            {view.diff ? `${view.diff.files} ${view.diff.files === 1 ? 'file' : 'files'} changed, +${view.diff.added} −${view.diff.removed}` : 'No diff recorded.'}
           </Text>
+          <RunSummaryText summary={view.detail.summary} />
           {view.prUrl ? link('Open pull request', view.prUrl) : null}
           {view.diffUrl ? link('Open files changed', view.diffUrl) : null}
           {view.ciUrl ? link('Open CI run', view.ciUrl) : null}

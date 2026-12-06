@@ -397,6 +397,8 @@ export interface RunOutcome {
 
 /** A card's newest local run (CI-imported runs are never it). */
 export interface CardRun extends RunOutcome {
+  /** The run's own record id (a card `gh-owner-repo-904` can hold runs recorded as `gh-904`): what `read_run` takes. */
+  taskId: string;
   timestamp: string;
   /** The run's pull request / merge request address. Absent when it opened none. */
   prUrl?: string;
@@ -475,6 +477,8 @@ export interface RunRecord {
   exitReason: string;
   turns: number;
   sessionId?: string;
+  /** The run's `## Summary` bullets (secret-redacted); the latest round's. */
+  summary?: string;
   worktreePath: string;
   worktreePreserved: boolean;
   finalText: string;
@@ -619,6 +623,8 @@ export interface RepoStamp {
 /** A repository an all-repositories list could not read (tracker down, bad config); the rest are still listed. */
 export interface RepoReadFailure extends RepoStamp {
   error: string;
+  /** `missing-repo`: the project's folder no longer exists; clients word it themselves instead of parsing `error`. */
+  kind?: 'missing-repo';
 }
 
 export interface RunSummary {
@@ -781,6 +787,8 @@ export interface RunDetail {
   stages: StageDetail[];
   proof?: Proof;
   visualProof?: VisualProof;
+  /** The run's PR summary bullets (plain text / markdown); absent when the run wrote none. */
+  summary?: string;
   /** Addresses in the Git host, computed by the server; each absent when unknown. */
   prUrl?: string;
   /** The pull/merge request's diff page ("Files changed" / "Changes"). */

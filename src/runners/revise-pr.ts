@@ -50,9 +50,9 @@ import { resolveVerifyCommand, runVerification, renderVerificationFeedback } fro
 import { verifyStepsNote } from '../core/verify-steps.js';
 import { reviewRequestBody } from './review-body.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
-import { extractPrNotesBlock, extractPrSummaryBlock, prNotesSection, prSummarySection, withPrNotes, withPrSummary, withRederivedHead } from './pr-notes.js';
+import { extractPrNotesBlock, extractPrSummaryBlock, prNotesSection, prSummarySection, prSummaryText, withPrNotes, withPrSummary, withRederivedHead } from './pr-notes.js';
 import { repairUntilGreen, scanRepairRescan } from '../pipeline/repair-gate.js';
-import { beginRun, persistBaseMerge } from '../core/run-store.js';
+import { beginRun, persistBaseMerge, replaceRunSummary } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
 import type { StageOutcome } from '../pipeline/pipeline.js';
@@ -827,6 +827,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const roundNotes = prNotesSection(implementerText);
       // This round's summary always replaces the old one (a placeholder when the agent wrote none), so none goes stale.
       const roundSummary = prSummarySection(implementerText);
+      const roundSummaryText = prSummaryText(implementerText);
       if (roundNotes?.withheld) log(`revise-pr ${id}: <pr_notes> withheld from the PR body — it matched the secret scan`);
       const answers = parseChecklistAnswers(
         outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
@@ -906,8 +907,12 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // the scan so a blocked round leaves no `.diff` / `.bundle` on disk (the diff holds the secret).
       await writer.writeStages(outcomes, {
         ...revisionStageMeta,
+        ...(roundSummaryText !== undefined ? { summary: roundSummaryText } : {}),
         ...(block !== undefined ? { omitDiff: true } : {}),
       });
+      // Carried to the card's run only once the PR body holds this round's summary (after the push and setBody): a failed
+      // push or body edit never leaves the card showing a summary the PR does not.
+      const carrySummary = (): Promise<void> => replaceRunSummary(deps.repoPath, pr.url, roundSummaryText).catch((err: unknown) => log(`revise-pr ${id}: summary not carried to the card's run (${err instanceof Error ? err.message : String(err)})`));
       if (block !== undefined) {
         // --out is a dry-run that touches NEITHER the branch NOR the PR: report the block on stderr only,
         // write no preview (it would carry the raw secret), and leave the labels alone.
@@ -1010,6 +1015,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         if (deps.out === undefined) {
           const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
           if (updated !== pr.body) await forge.setBody(updated);
+          await carrySummary();
         }
         log(`revise-pr ${id}: no changes — skipping push`);
         await stepSummary('no-changes');
@@ -1072,6 +1078,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
         if (updated !== pr.body) await forge.setBody(updated);
       }
+      await carrySummary();
 
       // Reply to and resolve each addressed thread (one reply per unique thread).
       // Map each threadId to its first actionable item to derive a per-thread point.

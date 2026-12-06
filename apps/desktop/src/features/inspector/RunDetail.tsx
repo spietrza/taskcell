@@ -6,6 +6,7 @@ import { DiffView } from './DiffView';
 import { TranscriptView } from './TranscriptView';
 import { SpecPane } from './SpecPane';
 import { AppliedLessons } from '../lessons/Lessons';
+import { RunSummaryBlock } from '../../components/RunSummaryBlock';
 import { ExternalLink, hostName } from '../../components/ExternalLink';
 import type { RunDetail as RunDetailT } from '../../taskcell-output';
 import { cn } from '@/ui';
@@ -107,6 +108,7 @@ export function RunDetail({ detail, project, prLink = true, steps, flow, flowUna
             Moved to paid usage: {paidFallback}, subscription accounts were cooling
           </div>
         )}
+        <RunSummaryBlock summary={detail.summary} />
         {((prLink && detail.prUrl !== undefined) || detail.ciUrl !== undefined) && (
           <div className="flex flex-wrap gap-3">
             {prLink && detail.prUrl !== undefined && <ExternalLink href={detail.prUrl}>{`Open in ${hostName(detail.prUrl)}`}</ExternalLink>}

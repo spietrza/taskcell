@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, readFile, readdir, access, writeFile, mkdir, symlink } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, access, writeFile, mkdir, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execa } from 'execa';
-import { VERDICT_STAGES, beginRun, diffPaths, listRuns, readRun, runsRoot, setRunTrigger, persistBaseMerge, persistDecisionProbe, persistRunRecord, persistStageOutcomes } from './run-store.js';
+import { VERDICT_STAGES, beginRun, diffPaths, listRuns, readRun, runsRoot, setRunTrigger, persistBaseMerge, persistDecisionProbe, persistRunRecord, persistStageOutcomes, replaceRunSummary } from './run-store.js';
 import { STAGE } from '../pipeline/pipeline.js';
 import { parseMetrics } from './stats.js';
 import type { RunResult } from './types.js';
@@ -980,5 +980,32 @@ describe('beginRun — proxy credential', () => {
     await beginRun(repo, 'TES-LN', TS).writeStages([{ name: 'implementer', result: { ...result, taskId: 'TES-LN' } }]);
     const plain = JSON.parse(await readFile(join(runsRoot(repo), 'TES-LN', `${PREFIX}-implementer.json`), 'utf8'));
     expect(plain.llmCredential).toBeUndefined();
+  });
+});
+
+describe('run summary', () => {
+  const PR = 'https://github.com/o/r/pull/9';
+  it('is recorded on the run detail and replaced by a revision round', async () => {
+    await beginRun(repo, 'gh-9', TS).writeStages([{ name: 'implementer', result: { ...result, taskId: 'gh-9' } }], { prUrl: PR, summary: '- first' });
+    expect((await readRun(runsRoot(repo), 'gh-9', TS)).summary).toBe('- first');
+    await replaceRunSummary(repo, PR, '- second');
+    expect((await readRun(runsRoot(repo), 'gh-9', TS)).summary).toBe('- second');
+    await replaceRunSummary(repo, PR, undefined);
+    expect((await readRun(runsRoot(repo), 'gh-9', TS)).summary).toBeUndefined();
+  });
+
+  it('rewrites each record atomically: a fresh file renamed over the old one, no temp file left behind', async () => {
+    await beginRun(repo, 'gh-9', TS).writeStages([{ name: 'implementer', result: { ...result, taskId: 'gh-9' } }], { prUrl: PR, summary: '- first' });
+    const dir = join(runsRoot(repo), 'gh-9');
+    const before = await readdir(dir);
+    const records = before.filter((f) => f.endsWith('.json'));
+    expect(records.length).toBeGreaterThan(0);
+    const inodes = await Promise.all(records.map(async (f) => (await stat(join(dir, f))).ino));
+    await replaceRunSummary(repo, PR, '- second');
+    // An in-place write keeps the inode; temp file + rename gives every rewritten record a new one.
+    const after = await Promise.all(records.map(async (f) => (await stat(join(dir, f))).ino));
+    after.forEach((ino, i) => expect(ino).not.toBe(inodes[i]));
+    expect((await readdir(dir)).sort()).toEqual([...before].sort());
+    expect((await readRun(runsRoot(repo), 'gh-9', TS)).summary).toBe('- second');
   });
 });

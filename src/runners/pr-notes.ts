@@ -76,15 +76,25 @@ const wrapSummary = (body: string): string => [SUMMARY_START, '## Summary', '', 
  * throws: a missing, empty or secret-tripping summary yields a one-line placeholder.
  */
 export function prSummarySection(finalText: string): string {
+  const { text, note } = summaryParts(finalText);
+  return wrapSummary(text ?? note);
+}
+
+/** The summary bullets alone (what the run record keeps); undefined when the agent wrote none or it was withheld. */
+export function prSummaryText(finalText: string): string | undefined {
+  return summaryParts(finalText).text;
+}
+
+function summaryParts(finalText: string): { text?: string; note: string } {
   const raw = extractTag(finalText, 'pr_summary');
   const stripped = (raw ?? '').replace(/<!--\s*vanguard:[\s\S]*?-->/gi, '').trim();
-  if (stripped === '') return wrapSummary(SUMMARY_PLACEHOLDER);
-  if (tripsSecretScan(stripped)) return wrapSummary('_The summary the agent wrote was withheld: it matched the secret scan._');
+  if (stripped === '') return { note: SUMMARY_PLACEHOLDER };
+  if (tripsSecretScan(stripped)) return { note: '_The summary the agent wrote was withheld: it matched the secret scan._' };
   const lines = stripped.split('\n').map((l) => l.trim()).filter((l) => l !== '');
   const bullets = lines.filter((l) => /^[-*] /.test(l));
   const picked = (bullets.length > 0 ? bullets : lines.map((l) => `- ${l}`)).slice(0, PR_SUMMARY_MAX_BULLETS);
   const text = picked.join('\n').replace(CLOSING_REF_RE, (m) => `\`${m}\``);
-  return wrapSummary(text.length > PR_SUMMARY_MAX_CHARS ? `${text.slice(0, PR_SUMMARY_MAX_CHARS)}…` : text);
+  return { text: text.length > PR_SUMMARY_MAX_CHARS ? `${text.slice(0, PR_SUMMARY_MAX_CHARS)}…` : text, note: '' };
 }
 
 /** Where the head (closing or `Part of` line plus the attribution line after it) sits: `at` is -1 when the body has none. */
