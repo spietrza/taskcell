@@ -116,6 +116,105 @@ describe('EventBus', () => {
   });
 });
 
+describe('EventBus revalidate', () => {
+  test('a client whose authorize now answers undefined is ended (sign-out, revoke)', async () => {
+    const bus = new EventBus();
+    const res = new FakeRes();
+    let allowed = true;
+    const authorize = async (): Promise<(() => boolean) | undefined> => (allowed ? () => true : undefined);
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse, () => true, authorize);
+    allowed = false;
+    await bus.revalidate();
+    expect(res.destroyed).toBe(true);
+    expect(bus.clientCount).toBe(0);
+  });
+
+  test('a narrowed filter applies to later events (member removed from a team)', async () => {
+    const bus = new EventBus();
+    const res = new FakeRes();
+    let filter = (): boolean => true;
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse, () => true, async () => filter);
+    filter = () => false;
+    await bus.revalidate();
+    bus.publish('api:event', { n: 1 });
+    expect(res.chunks.join('')).not.toContain('"n":1');
+    expect(bus.clientCount).toBe(1);
+  });
+
+  test('while a pass is pending, a still-authorized member keeps receiving their events', async () => {
+    const bus = new EventBus();
+    const res = new FakeRes();
+    let release!: () => void;
+    const answered = new Promise<void>((ok) => (release = ok));
+    const mine = (data: unknown): boolean => (data as { repoPath?: string }).repoPath === '/r';
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse, mine, async () => {
+      await answered;
+      return mine;
+    });
+    const pass = bus.revalidate();
+    bus.publish('api:event', { repoPath: '/r', n: 'during' });
+    expect(res.chunks.join('')).toContain('during');
+    release();
+    await pass;
+    bus.publish('api:event', { repoPath: '/r', n: 'after' });
+    expect(res.chunks.join('')).toContain('after');
+  });
+
+  test('concurrent calls coalesce into one follow-up pass', async () => {
+    const bus = new EventBus();
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => (release = ok));
+    bus.subscribe(fakeReq(), new FakeRes() as unknown as ServerResponse, () => true, async () => {
+      calls += 1;
+      await gate;
+      return () => true;
+    });
+    const a = bus.revalidate();
+    const b = bus.revalidate();
+    const c = bus.revalidate();
+    release();
+    await Promise.all([a, b, c]);
+    expect(calls).toBe(2);
+  });
+
+  test('a stale answer never overwrites a newer filter; a client subscribing mid-pass is re-checked', async () => {
+    const bus = new EventBus();
+    // A bystander holds the first pass open.
+    let releaseFirst!: () => void;
+    const first = new Promise<void>((ok) => (releaseFirst = ok));
+    bus.subscribe(fakeReq(), new FakeRes() as unknown as ServerResponse, () => true, async () => {
+      await first;
+      return () => true;
+    });
+    const pass = bus.revalidate();
+    // A client joins mid-pass: re-checked at once (answer 1, held), then by the follow-up pass (answer 2).
+    const res = new FakeRes();
+    const answers: Array<(v: (() => boolean) | undefined) => void> = [];
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse, () => true, () => new Promise((ok) => answers.push(ok)));
+    expect(answers).toHaveLength(1);
+    void bus.revalidate();
+    releaseFirst();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]!(() => false); // newer: revoked from the repository
+    await pass;
+    answers[0]!(() => true); // older answer arrives late
+    await Promise.resolve();
+    await Promise.resolve();
+    bus.publish('api:event', { n: 1 });
+    expect(res.chunks.join('')).not.toContain('"n":1');
+  });
+
+  test('a client without authorize (token holder) is untouched', async () => {
+    const bus = new EventBus();
+    const res = new FakeRes();
+    bus.subscribe(fakeReq(), res as unknown as ServerResponse);
+    await bus.revalidate();
+    bus.publish('api:event', { n: 1 });
+    expect(res.chunks.join('')).toContain('"n":1');
+  });
+});
+
 describe('EventBus restart', () => {
   test('an id newer than any issued (restarted hub) emits stream-reset', () => {
     const bus = new EventBus();
