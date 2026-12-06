@@ -7,7 +7,7 @@ import { renderPrompt } from '../context/prompt-engine.js';
 import { hasTerminationSignal } from '../structured/extract.js';
 import { captureSession, hostSessionFile, isSafeSessionId, restoreSession, sessionPath } from '../agents/session-store.js';
 import { IDLE_STOP_REASON } from '../agents/claude-stream.js';
-import { agentFamily, cacheEfficiency } from '../agents/provider.js';
+import { agentCapabilities, agentFamily, cacheEfficiency } from '../agents/provider.js';
 import { stageMetric } from './run-metric.js';
 import { assertStatePath, ensureStateDir, stateDir } from './state-path.js';
 import { createLogger } from './logger.js';
@@ -20,7 +20,7 @@ import { exportWorkspace, isCiConfigPath } from '../sandbox/copy-back.js';
 import { overlaySandboxInstructions, snapshotSandboxInstructions, snapshotSkillBodies, type SkillBody } from './sandbox-instructions.js';
 import type { RunOptions, RunResult, ExitReason, ReasoningEffort } from './types.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
-import type { AgentProvider, AgentUsage } from '../agents/provider.js';
+import type { AgentProvider, AgentUsage, ToolPolicy } from '../agents/provider.js';
 import type { TaskcellLogger } from './logger.js';
 
 const WORKDIR = '/workspace';
@@ -107,6 +107,7 @@ export interface StageInput {
   systemPrompt?: string;
   mcpConfig?: string;
   allowedTools?: string[];
+  toolPolicy?: ToolPolicy;
   model?: string;
   signal?: AbortSignal;
   /**
@@ -398,7 +399,9 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     ctx.log.warn({ taskId: ctx.taskId, sessionId: JSON.stringify(id).slice(0, 80) }, 'ignoring malformed session id');
     return undefined;
   };
-  const resumeSessionId = safeSession(input.resumeSessionId);
+  // A provider that cannot resume ignores the id; callers re-send the full prompt (see agentCapabilities).
+  const caps = agentCapabilities(input.agent);
+  const resumeSessionId = caps.resume ? safeSession(input.resumeSessionId) : undefined;
 
   try {
     // Only the claude-CLI providers have a captured jsonl to restore (see captureSession below); codex/cursor
@@ -420,7 +423,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     const instructionRef = input.instructionRef ?? ctx.instructionRef;
     const restoreInstructions = instructionRef !== undefined ? await overlaySandboxInstructions(ctx, instructionRef) : undefined;
     const gen = input.agent.run({
-      prompt,
+      prompt: caps.systemPrompt === 'prepend' && input.systemPrompt !== undefined ? `${input.systemPrompt}\n\n${prompt}` : prompt,
       sandbox: ctx.sandbox,
       workdir: WORKDIR,
       home: ctx.home,
@@ -433,6 +436,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
       ...(input.mcpConfig !== undefined ? { mcpConfig: input.mcpConfig } : {}),
       ...(input.allowedTools !== undefined ? { allowedTools: input.allowedTools } : {}),
+      ...(input.toolPolicy !== undefined ? { toolPolicy: input.toolPolicy } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
     });
 
@@ -530,6 +534,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       worktreePath: ctx.worktreePath,
       worktreePreserved: preserved,
       finalText,
+      prompt,
       durationMs,
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(diff !== '' ? { diff } : {}),
@@ -594,6 +599,7 @@ export async function run(opts: RunOptions, deps: RunDeps = {}): Promise<RunResu
       ...(opts.systemPrompt !== undefined ? { systemPrompt: opts.systemPrompt } : {}),
       ...(opts.mcpConfig !== undefined ? { mcpConfig: opts.mcpConfig } : {}),
       ...(opts.allowedTools !== undefined ? { allowedTools: opts.allowedTools } : {}),
+      ...(opts.toolPolicy !== undefined ? { toolPolicy: opts.toolPolicy } : {}),
       ...(opts.model !== undefined ? { model: opts.model } : {}),
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     });

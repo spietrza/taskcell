@@ -119,6 +119,7 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
   ]);
   return {
     ...next,
+    ...(prior.prompt !== undefined ? { prompt: prior.prompt } : {}),
     ...(estCostUsd !== undefined ? { mergedEstCostUsd: estCostUsd } : {}),
     turns: prior.turns + next.turns,
     attempts: (prior.attempts ?? 1) + (next.attempts ?? 1),

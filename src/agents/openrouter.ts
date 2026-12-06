@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentRunInput } from './provider.js';
+import type { AgentCapabilities, AgentProvider, AgentRunInput } from './provider.js';
 import { runClaudeCli } from './claude-stream.js';
 import { buildClaudeArgs } from './claude-code.js';
 import { OPENROUTER_PRICING } from '../core/openrouter-pricing.js';
@@ -49,6 +49,7 @@ const buildArgs = (input: AgentRunInput): string[] =>
  */
 export class OpenRouterProvider implements AgentProvider {
   readonly name = 'openrouter';
+  readonly capabilities: AgentCapabilities = { systemPrompt: 'native', resume: true };
 
   run(input: AgentRunInput) {
     return runClaudeCli(input, buildArgs);

@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentRunInput } from './provider.js';
+import type { AgentCapabilities, AgentProvider, AgentRunInput } from './provider.js';
 import { runClaudeCli } from './claude-stream.js';
 
 /** Build the `claude` CLI arg list from a run input. Exported so ZaiProvider reuses it (same CLI). */
@@ -11,6 +11,8 @@ export function buildClaudeArgs(input: AgentRunInput): string[] {
   if (input.forkSession === true) args.push('--fork-session');
   if (input.systemPrompt !== undefined) args.push('--append-system-prompt', input.systemPrompt);
   if (input.mcpConfig !== undefined) args.push('--mcp-config', input.mcpConfig, '--strict-mcp-config');
+  if (input.toolPolicy === 'read-only') args.push('--tools', 'Read,Grep,Glob,Skill');
+  else if (input.toolPolicy === 'none') args.push('--tools', '');
   if (input.allowedTools !== undefined && input.allowedTools.length > 0) {
     args.push('--allowed-tools', ...input.allowedTools);
   }
@@ -26,6 +28,7 @@ export function buildClaudeArgs(input: AgentRunInput): string[] {
  */
 export class ClaudeCodeProvider implements AgentProvider {
   readonly name = 'claude-code';
+  readonly capabilities: AgentCapabilities = { systemPrompt: 'native', resume: true };
 
   run(input: AgentRunInput) {
     return runClaudeCli(input, buildClaudeArgs, this.name);

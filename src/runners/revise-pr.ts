@@ -50,8 +50,8 @@ import { resolveVerifyCommand, runVerification, renderVerificationFeedback } fro
 import { verifyStepsNote } from '../core/verify-steps.js';
 import { reviewRequestBody } from './review-body.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
-import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead } from './pr-notes.js';
-import { repairUntilGreen } from '../pipeline/repair-gate.js';
+import { extractPrNotesBlock, extractPrSummaryBlock, prNotesSection, prSummarySection, withPrNotes, withPrSummary, withRederivedHead } from './pr-notes.js';
+import { repairUntilGreen, scanRepairRescan } from '../pipeline/repair-gate.js';
 import { beginRun, persistBaseMerge } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
@@ -676,6 +676,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // pipeline never reaches it (agent skipped) runs it after the stages.
       let verification: VerificationResult | undefined;
       let gated = false;
+      // The pre-review secret scan hit: verify and repair must not run on the tainted tree; the push-time scan takes the block path.
+      let gateSecretBlocked = false;
       let verifyRounds = 0;
       // Test weakening over the whole PR (every earlier commit, not just this round), so a later round
       // cannot drop a finding an earlier one introduced. PR-body justification lines clear their file.
@@ -795,9 +797,18 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
           gateBeforeReview: async (outs) => {
             if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
-            const gate = await runVerifyGate(outs);
-            // A repair changed the tree: the reviewer must see the repaired diff, not the implementer's.
-            return { pass: gate.pass, ...(gate.repaired ? { diff: await ctx.wm.diff(ctx.worktreePath) } : {}) };
+            // Shared with the first delivery: a secret in the tree (before or after a verify repair) ends the
+            // round before the reviewer sees the diff; the push-time scan below then takes the block path.
+            const scanned = await scanRepairRescan({
+              scan: async () => scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), id, 'pre-review gate', session.credentials.keyEnvNames),
+              repair: async () => {
+                const gate = await runVerifyGate(outs);
+                return { passed: gate.pass, repaired: gate.repaired };
+              },
+              diff: () => ctx.wm.diff(ctx.worktreePath),
+            });
+            gateSecretBlocked = scanned.secretBlock !== undefined;
+            return scanned;
           },
         });
       }
@@ -812,7 +823,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // reporting success. Only the implementer is given the checklist: a reviewer or simplifier line shaped
       // like an answer must not stand in for one. --out is a dry run and never posts.
       // This round's `<pr_notes>`: replaces the notes section; without one the previous section stays.
-      const roundNotes = prNotesSection(outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'));
+      const implementerText = outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n');
+      const roundNotes = prNotesSection(implementerText);
+      // This round's summary always replaces the old one (a placeholder when the agent wrote none), so none goes stale.
+      const roundSummary = prSummarySection(implementerText);
       if (roundNotes?.withheld) log(`revise-pr ${id}: <pr_notes> withheld from the PR body — it matched the secret scan`);
       const answers = parseChecklistAnswers(
         outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
@@ -838,7 +852,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const implementerStop = outcomes.find((o) => o.name === STAGE.IMPLEMENTER && (o.result.exitReason === 'maxTurns' || o.result.exitReason === 'budget_exceeded'))?.result.exitReason;
       const turnCap = pipeline.find((s) => s.name === STAGE.IMPLEMENTER)?.maxTurns;
       const capLabel = turnCap !== undefined ? ` (${turnCap})` : '';
-      if (unanswered.length > 0) {
+      // A gate secret block skips the checklist: the round never reached the reviewer, so the push-time scan
+      // below hits the same tree and takes the secret-block path (masked notice, marker), not an unanswered-items hand-off.
+      if (unanswered.length > 0 && !gateSecretBlocked) {
         await writeStagesWithoutDiff();
         const list = unanswered.map((t) => `- ${t}`).join('\n');
         // Every blocking item of the latest review is taken each round, so the advice is a hand fix, not a split.
@@ -857,7 +873,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const checklistAnswers = checklist.map((text, i) => ({ text, answer: answers[i]! }));
 
       // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
-      if (!gated) await runVerifyGate(outcomes);
+      if (!gated && !gateSecretBlocked) await runVerifyGate(outcomes);
       // Re-checked on the final tree: a later stage (reviewer, simplifier) may have changed it after the gate.
       weakened = await checkWeakening();
       // Weakened tests still standing make the round partial, like a red verification: never marked ready.
@@ -991,8 +1007,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
         }
         // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
-        if (roundNotes !== undefined && deps.out === undefined) {
-          const updated = withPrNotes(pr.body, roundNotes.block);
+        if (deps.out === undefined) {
+          const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
           if (updated !== pr.body) await forge.setBody(updated);
         }
         log(`revise-pr ${id}: no changes — skipping push`);
@@ -1022,9 +1038,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // forces the `Part of #N` path, and a commit-level closing keyword is downgraded to `Part of`.
       const issueTaskId = extractTaskIdFromPrBody(pr.body);
       if (issueTaskId !== undefined) {
-        // The agent-written notes section never counts: a quoted `Closes #N` there must not turn `Part of` into `Closes`.
-        const oldNotes = extractPrNotesBlock(pr.body);
-        const scannedBody = oldNotes === undefined ? pr.body : pr.body.replace(oldNotes, () => '');
+        // The agent-written notes and summary sections never count: a quoted `Closes #N` there must not turn `Part of` into `Closes`.
+        const scannedBody = [extractPrNotesBlock(pr.body), extractPrSummaryBlock(pr.body)].reduce<string>((b, block) => (block === undefined ? b : b.replace(block, () => '')), pr.body);
         const closeIssueOnMerge = scanCommitClosingKeywords([scannedBody], issueTaskId).length > 0;
         // Red verification, or a body already declared partial (`Part of #N` outside the notes), stays partial: without this the
         // non-closing path emits no issue line and the `Part of` line would be dropped with the rest.
@@ -1047,14 +1062,14 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const dischargedItems = await dischargedItemsBlockFor(forge, deps, pr.body, issueTaskId, log);
         const withItems = itemsBlock !== undefined && dischargedItems !== undefined ? pr.body.replace(itemsBlock, () => dischargedItems) : pr.body;
         const withHead = withTestWeakeningBlock(withRederivedHead(withItems, rederived), testWeakeningWarningBlock(weakened));
-        const newBody = roundNotes === undefined ? withHead : withPrNotes(withHead, roundNotes.block);
+        const newBody = withPrSummary(roundNotes === undefined ? withHead : withPrNotes(withHead, roundNotes.block), roundSummary);
         if (newBody !== pr.body) {
           log(`revise-pr ${id}: body -> re-derived (${partial ? 'Part of' : closeIssueOnMerge ? 'Closes' : 'no-close'})`);
           await forge.setBody(newBody);
         }
-      } else if (roundNotes !== undefined) {
-        // No issue reference to re-derive from: only the notes section changes, in place.
-        const updated = withPrNotes(pr.body, roundNotes.block);
+      } else {
+        // No issue reference to re-derive from: only the notes and summary sections change, in place.
+        const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
         if (updated !== pr.body) await forge.setBody(updated);
       }
 

@@ -8,12 +8,13 @@ import { skillRegistryForRun } from '../context/skill-registry.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { adversarySystemPrompt } from '../pipeline/pipeline.js';
 import { DEFAULT_REVIEW_MAX_TURNS } from './flags.js';
+import { AgentError } from '../core/errors.js';
 import type { InstructionOverlay } from '../context/instruction-files.js';
 import type { RunResult } from '../core/types.js';
 import type { AgentSession, AgentSessionOptions } from '../runners/agent-session.js';
 
-/** The reviewer may read the repository for context but never execute anything (no Bash/Write/Edit). */
-export const PR_REVIEW_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob'];
+/** The sandbox env vars that would carry Codex's real model credential (direct mode). */
+const CODEX_CREDENTIAL_ENV = ['CODEX_AUTH_JSON', 'OPENAI_API_KEY'] as const;
 
 /** Opens an agent session; injectable so the CLI commands can be tested without a sandbox. */
 export type OpenAgentSession = (opts: AgentSessionOptions) => Promise<AgentSession>;
@@ -41,6 +42,7 @@ export interface ReviewAgentInput {
  */
 export async function runReviewAgent(session: AgentSession, input: ReviewAgentInput): Promise<RunResult> {
   try {
+    assertNoCodexCredentialInSandbox(session);
     const { baseBranch, instructionRef } = await input.target();
     let overlay: InstructionOverlay | undefined;
     const overlayInstructions = instructionRef !== baseBranch;
@@ -63,12 +65,25 @@ export async function runReviewAgent(session: AgentSession, input: ReviewAgentIn
       maxTurns: input.isRetry ? Math.min(Math.ceil(baseTurns * 1.5), Number.MAX_SAFE_INTEGER) : baseTurns,
       copyBack: false,
       // Read-only: the change under review is untrusted and never run. With Bash the reviewer installs
-      // node_modules and runs the project instead of reviewing the diff it was given.
-      allowedTools: [...PR_REVIEW_TOOLS],
+      // node_modules and runs the project instead of reviewing the diff it was given. Each adapter
+      // enforces this or refuses to run.
+      toolPolicy: 'read-only',
       ...(input.reviewModel !== undefined ? { model: input.reviewModel } : {}),
     });
   } finally {
     await session.close();
+  }
+}
+
+/**
+ * Codex keeps its shell in a read-only stage (see readOnlyRunEnvRequest), so its model credential must sit in
+ * the LLM proxy, never in the sandbox: refuse before anything runs when the session would inject the real one.
+ */
+function assertNoCodexCredentialInSandbox(session: AgentSession): void {
+  if (session.agents.agent.name !== 'codex') return;
+  const exposed = CODEX_CREDENTIAL_ENV.filter((name) => session.agents.secrets[name] !== undefined);
+  if (exposed.length > 0) {
+    throw new AgentError(`A read-only codex review must not run with its real model credential in the sandbox (${exposed.join(', ')}); it needs the LLM proxy`);
   }
 }
 
