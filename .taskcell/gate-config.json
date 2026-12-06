@@ -1,0 +1,4 @@
+{
+  "extraGlobs": ["scripts/verify-gate.ts", "src/core/gate-scope.ts"],
+  "ruleFiles": "disclose"
+}
