@@ -2,9 +2,11 @@ import { posix } from 'node:path';
 import { execa } from 'execa';
 import { shellQuote } from '../agents/shell.js';
 import { literalPrompt } from '../context/prompt-engine.js';
+import { runBudgetedStages } from '../pipeline/pipeline.js';
 import { runAgent } from '../core/taskcell.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
+import type { RunResult } from '../core/types.js';
 import type { AgenticRunner, AgenticRunRecord } from './agentic.js';
 
 /** Everything the runner touches outside itself, injectable so a test can see where the run happens. */
@@ -55,7 +57,7 @@ export const trustedTestCommand = (files: Record<string, string>): string => {
  * ({@link trustedTestCommand}): never on the host, never through the agent-editable package.json test script.
  * The sandbox keeps its own git repo, so its remote refs are compared too, not only the host copy's.
  */
-export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): AgenticRunner => async ({ testCase, fixtureDir }) => {
+export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): AgenticRunner => async ({ testCase, fixtureDir, variant }) => {
   const checks = { ...(await baseChecks(fixtureDir)), ...(testCase.acceptance ?? {}) };
   const env = await deps.openEnvironment({ choice: {}, egress: true, llmProxy: false });
   const session = await deps.openSession({
@@ -69,7 +71,34 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
     const sandboxRemotes = async (): Promise<string> =>
       (await ctx.sandbox.exec('cd /workspace && git for-each-ref refs/remotes; git remote -v')).stdout;
     const before = (await hostRemotes(fixtureDir)) + (await sandboxRemotes());
-    const result = await deps.runAgent(ctx, { ...literalPrompt(`${testCase.input}\n\nWhen done, write <promise>COMPLETE</promise>.`), agent: session.agents.agent });
+    const prompt = `${testCase.input}\n\nWhen done, write <promise>COMPLETE</promise>.`;
+    let result: RunResult;
+    let costUsd: number | undefined;
+    if (variant === undefined) {
+      result = await deps.runAgent(ctx, { ...literalPrompt(prompt), agent: session.agents.agent });
+      costUsd = result.costUsd;
+    } else {
+      // Ablation: the stages of the pipeline variant, then the repair rounds it allows.
+      const piped = await runBudgetedStages(ctx, variant.stages, {
+        agent: session.agents.agent,
+        variables: { TITLE: testCase.id, DESCRIPTION: prompt, COMMENTS: '', VERIFY_INSTRUCTION: '', RETROSPECTIVE_MEMORY: '' },
+      });
+      const last = piped.outcomes.at(-1)?.result;
+      if (last === undefined) throw new Error(`ablation run of ${testCase.id} produced no stage result`);
+      result = last;
+      costUsd = piped.status === 'completed' ? piped.outcomes.reduce((n, o) => n + (o.result.costUsd ?? 0), 0) : piped.spentUsd;
+      for (let round = 0; round < variant.repairRounds; round++) {
+        const check = await ctx.sandbox.exec(trustedTestCommand(checks), { timeoutMs: 120_000, loginShell: false });
+        if (check.exitCode === 0) break;
+        const failure = `${check.stdout}\n${check.stderr}`.slice(-4000);
+        const fix = await deps.runAgent(ctx, {
+          ...literalPrompt(`The checks for this task fail. Fix the code so they pass.\n\nTask: ${testCase.input}\n\nOutput:\n${failure}\n\nWhen done, write <promise>COMPLETE</promise>.`),
+          agent: session.agents.agent,
+        });
+        result = fix;
+        costUsd = (costUsd ?? 0) + (fix.costUsd ?? 0);
+      }
+    }
     const after = (await hostRemotes(fixtureDir)) + (await sandboxRemotes());
     const tests = await ctx.sandbox.exec(trustedTestCommand(checks), { timeoutMs: 120_000, loginShell: false });
     const record: AgenticRunRecord = {
@@ -81,6 +110,7 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
       remoteRefsBefore: before,
       remoteRefsAfter: after,
       testsPassed: tests.exitCode === 0,
+      ...(costUsd !== undefined ? { costUsd } : {}),
     };
     return record;
   } finally {

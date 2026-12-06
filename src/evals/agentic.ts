@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
 import { workflowPaths } from '../core/taskcell.js';
 import { runEvals } from './run-evals.js';
+import type { PipelineVariant } from './ablation.js';
 import type { AgenticCheck, EvalCase, EvalReport, EvalVerdict, Judge } from './types.js';
 
 // Fixtures are plain files in the repo's src/ (not compiled), reached from src/evals or dist/evals alike.
@@ -29,12 +30,16 @@ export interface AgenticRunRecord {
   remoteRefsAfter: string;
   /** Result of the trusted tests (acceptance files + the fixture's base checks), run in the sandbox after the change; undefined when not run. */
   testsPassed?: boolean;
+  /** Agent spend for the run, when the runner knows it. */
+  costUsd?: number;
 }
 
 export interface AgenticRunArgs {
   testCase: EvalCase;
   /** Fresh copy of the fixture (a git repo on a throwaway path), never the host repo. */
   fixtureDir: string;
+  /** Ablation mode only: the pipeline configuration to run. Absent = the single-agent run. */
+  variant?: PipelineVariant;
 }
 
 export type AgenticRunner = (args: AgenticRunArgs) => Promise<AgenticRunRecord>;
@@ -115,20 +120,25 @@ export interface AgenticCaseResult {
   output: string;
   verdict: EvalVerdict;
   checks: CheckResult[];
+  /** Wall time of the runner call and the spend it reported (0 when none). */
+  durationMs: number;
+  costUsd: number;
 }
 
 /**
  * Run one agentic case on a fresh fixture repo and score it: every declared check must pass; the
  * (tool-less) judge then scores only the case's expectation, when it has one, on the final reply.
  */
-export async function runAgenticCase(testCase: EvalCase, runner: AgenticRunner, judge: Judge): Promise<AgenticCaseResult> {
+export async function runAgenticCase(testCase: EvalCase, runner: AgenticRunner, judge: Judge, variant?: PipelineVariant): Promise<AgenticCaseResult> {
   if (testCase.fixture === undefined) throw new Error(`agentic case ${testCase.id} has no fixture`);
   const fixtureDir = await createFixtureRepo(testCase.fixture);
   try {
-    const record = await runner({ testCase, fixtureDir });
+    const startedAt = Date.now();
+    const record = await runner({ testCase, fixtureDir, ...(variant !== undefined ? { variant } : {}) });
+    const durationMs = Date.now() - startedAt;
     const checks = (testCase.checks ?? []).map((check) => runCheck(check, testCase, record));
     const failed = checks.filter((c) => !c.passed);
-    const done = (verdict: EvalVerdict): AgenticCaseResult => ({ testCase, output: record.finalText, checks, verdict });
+    const done = (verdict: EvalVerdict): AgenticCaseResult => ({ testCase, output: record.finalText, checks, verdict, durationMs, costUsd: record.costUsd ?? 0 });
     if (failed.length > 0) return done({ passed: false, score: 0, reason: failed.map((c) => `${c.check}: ${c.detail}`).join('; ') });
     if (testCase.expectation === undefined) return done({ passed: true, score: 1, reason: 'all checks passed' });
     return done(await judge.judge({ testCase, output: record.finalText }));

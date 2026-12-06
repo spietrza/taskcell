@@ -1,4 +1,6 @@
-import { parseLimit, parseMaxDrop } from './flags.js';
+import { parseAblationStages } from '../evals/ablation.js';
+import type { AblationStage } from '../evals/ablation.js';
+import { fail, parseLimit, parseMaxDrop } from './flags.js';
 import type { ParseCtx } from './flags.js';
 import type { Command } from './args.js';
 
@@ -8,6 +10,15 @@ export function parseEvalCommand(ctx: ParseCtx): Command {
   const limit = parseLimit(values.limit);
   const benchSample = parseLimit(values['bench-sample']);
   const maxDrop = parseMaxDrop(values['max-drop']);
+  let ablate: AblationStage[] | undefined;
+  if (typeof values.ablate === 'string') {
+    if (values.agentic !== true) return fail('--ablate needs --agentic.');
+    try {
+      ablate = parseAblationStages(values.ablate);
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+  }
   return {
     kind: 'eval',
     json: values.json === true,
@@ -15,6 +26,7 @@ export function parseEvalCommand(ctx: ParseCtx): Command {
     ...(typeof values['produce-model'] === 'string' ? { produceModel: values['produce-model'] } : {}),
     suggest: values.suggest === true,
     ...(values.agentic === true ? { agentic: true } : {}),
+    ...(ablate !== undefined ? { ablate } : {}),
     ...(values['reviewer-bench'] === true ? { reviewerBench: true } : {}),
     ...(benchSample !== undefined ? { benchSample } : {}),
     ...(typeof values['bench-models'] === 'string' ? { benchModels: values['bench-models'] } : {}),

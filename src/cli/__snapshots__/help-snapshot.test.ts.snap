@@ -155,6 +155,7 @@ exports[`--help output > eval help is unchanged 1`] = `
     --bench-sample <n>          With --reviewer-bench: PRs to sample (default 25; the full set is 200)
     --bench-dataset <file|url>  With --reviewer-bench: dataset file or URL (default: the pinned data/v2 file)
     --agentic                   Run the agentic cases through the Docker sandbox on fixture repos, scored by what the agent did
+    --ablate <stages>           With --agentic: also re-run the cases with each listed stage disabled (simplify,resume-nudge,repair) and report the delta against the full pipeline
     --suggest                   Draft eval-corpus candidates from retrospective memory instead of running the corpus
     --markdown                  With --suggest: force markdown output
     --baseline <file|main>      Gate against a saved baseline: a local file, or "main" for the latest on the metrics branch
@@ -990,6 +991,7 @@ taskcell eval [options]
     --bench-sample <n>          With --reviewer-bench: PRs to sample (default 25; the full set is 200)
     --bench-dataset <file|url>  With --reviewer-bench: dataset file or URL (default: the pinned data/v2 file)
     --agentic                   Run the agentic cases through the Docker sandbox on fixture repos, scored by what the agent did
+    --ablate <stages>           With --agentic: also re-run the cases with each listed stage disabled (simplify,resume-nudge,repair) and report the delta against the full pipeline
     --suggest                   Draft eval-corpus candidates from retrospective memory instead of running the corpus
     --markdown                  With --suggest: force markdown output
     --baseline <file|main>      Gate against a saved baseline: a local file, or "main" for the latest on the metrics branch
