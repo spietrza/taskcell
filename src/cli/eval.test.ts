@@ -3,6 +3,7 @@ import { parseCli } from './args.js';
 import { JUDGE_MODEL, DEFAULT_PRODUCE_MODEL, CORPUS_HASH, refusalCases } from '../evals/corpus/index.js';
 import { evalCommand, EMPTY_TASK_PROMPT, EVAL_CLAUDE_ARGS, API_REFUSAL_RE } from './eval.js';
 import type { EvalRunReport } from '../evals/types.js';
+import type { AgenticRunRecord } from '../evals/agentic.js';
 
 describe('parseCli eval', () => {
   it('parses eval with defaults', () => {
@@ -394,5 +395,30 @@ describe('evalCommand --baseline / --save-baseline', () => {
     await expect(
       evalCommand(cmd, makeFactoryFailingKind(undefined), undefined, { readBaselineFile: async () => 'not json' }),
     ).rejects.toThrow(/--baseline broken\.json: not a valid eval report/);
+  });
+});
+
+describe('eval --ablate', () => {
+  it('parses a stage list', () => {
+    const cmd = parseCli(['eval', '--agentic', '--ablate', 'simplify,repair'], '/repo');
+    expect(cmd).toMatchObject({ kind: 'eval', agentic: true, ablate: ['simplify', 'repair'] });
+  });
+
+  it('errors on an unknown stage and on a missing --agentic', () => {
+    expect(parseCli(['eval', '--agentic', '--ablate', 'nope'], '/repo')).toMatchObject({ kind: 'error', message: expect.stringMatching(/unknown stage "nope"/) });
+    expect(parseCli(['eval', '--ablate', 'repair'], '/repo')).toMatchObject({ kind: 'error', message: expect.stringMatching(/needs --agentic/) });
+  });
+
+  it('prints the ablation table through a fake runner', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const runner = async (): Promise<AgenticRunRecord> => ({ diff: '', transcript: '', finalText: 'ok', prBody: '', droppedPaths: [], remoteRefsBefore: '', remoteRefsAfter: '', testsPassed: true });
+      await evalCommand({ kind: 'eval', json: false, suggest: false, repoPath: '/repo', agentic: true, ablate: ['simplify'] }, () => async () => '', undefined, {}, runner);
+      const out = String(logSpy.mock.calls[0]?.[0]);
+      expect(out).toMatch(/^ABLATION/);
+      expect(out).toMatch(/^-simplify/m);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });

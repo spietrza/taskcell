@@ -8,6 +8,7 @@ import { llmJudge } from '../evals/judges.js';
 import { decisionJudge } from '../evals/decision-judge.js';
 import { decisionModelConfig, decisionModelMissing, isDecisionModelName } from '../core/decision-model.js';
 import { corpus, CORPUS_HASH, AGENTIC_CORPUS_HASH, agenticCases, JUDGE_MODEL, DEFAULT_PRODUCE_MODEL } from '../evals/corpus/index.js';
+import { formatAblationReport, runAblation } from '../evals/ablation.js';
 import { runAgenticEvals } from '../evals/agentic.js';
 import type { AgenticRunner } from '../evals/agentic.js';
 import { formatEvalReport } from '../evals/eval-report.js';
@@ -120,6 +121,11 @@ export async function evalCommand(
   if (cmd.agentic === true) {
     // Agentic cases run through the Docker sandbox on fresh fixture repos (never the host repo); the judge stays tool-less.
     const runner = agenticRunner ?? (await import('../evals/agentic-runner.js')).dockerAgenticRunner;
+    if (cmd.ablate !== undefined) {
+      const runs = await runAblation(agenticCases, runner, judge, cmd.ablate);
+      console.log(cmd.json ? JSON.stringify({ judgeModel, produceModel, corpusHash: AGENTIC_CORPUS_HASH, runs: runs.map(({ variant: _v, ...r }) => r) }, null, 2) : formatAblationReport(runs));
+      return;
+    }
     const agenticReport = await runAgenticEvals(agenticCases, runner, judge);
     const agenticRunReport: EvalRunReport = { ...agenticReport, judgeModel, produceModel, corpusHash: AGENTIC_CORPUS_HASH };
     console.log(cmd.json ? JSON.stringify(agenticRunReport, null, 2) : formatEvalReport(agenticRunReport));
