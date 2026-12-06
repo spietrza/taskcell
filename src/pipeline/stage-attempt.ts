@@ -69,6 +69,8 @@ export interface StageAttempt {
   model?: string;
   primaryLimitResetAt?: string;
   primaryAuthRefused?: string;
+  /** The stage's own provider failed (any cause) and the fallback ran it: that provider's name. */
+  primaryFailed?: string;
   /** The stage ran on its fallback rather than the requested agent. */
   fellBack: boolean;
 }
@@ -121,6 +123,7 @@ export async function attemptStage(
   let usingFallback = skipPrimary;
   let primaryLimitResetAt: string | undefined;
   let primaryAuthRefused: string | undefined;
+  let primaryFailed: string | undefined;
 
   // User-set usage cap: do not start the stage on a provider at/over it. A capped primary falls back
   // only when the fallback is under its own cap; otherwise the UsageCapError parks the task.
@@ -145,6 +148,7 @@ export async function attemptStage(
     ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
     ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
     ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
+    ...(primaryFailed !== undefined ? { primaryFailed } : {}),
     fellBack: usingFallback,
   });
 
@@ -169,6 +173,7 @@ export async function attemptStage(
             : `${stage.name} provider unavailable — falling back to ${fallback.provider.name}`,
       );
       if (authRefused) primaryAuthRefused = effectiveAgent.name;
+      primaryFailed = effectiveAgent.name;
       // A fallback on the SAME provider (the --review-model shape: a reviewer degrading to the
       // primary agent on the same transport) draws on the account that just refused, so an
       // immediate retry only fails again. When the refusal names its reset, wait for it first.

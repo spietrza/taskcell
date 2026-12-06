@@ -24,6 +24,7 @@ export function ReplyBox({ project, item, onReplied, placeholder = 'Answer the f
   const gate = useCallerCapabilities(project)?.project?.canReply;
 
   const send = async (): Promise<void> => {
+    if (item.kind === 'credential') return; // nothing to answer: the fix is the secret
     setSending(true);
     setError(null);
     try {
@@ -213,7 +214,7 @@ export function NeedsYou({
           {items.map((item) => {
             const key = `${item.repoPath ?? ''}:${item.id}`;
             const broken = needsYouAlert(item);
-            const action = item.kind === 'pr' ? 'Review' : 'Answer';
+            const action = item.kind === 'pr' ? 'Review' : item.kind === 'credential' ? 'Fix' : 'Answer';
             const expanded = open === key;
             return (
               <li key={key} className="space-y-3 p-4">
@@ -226,7 +227,9 @@ export function NeedsYou({
                         <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                           {item.repoName !== undefined && <span className="font-mono">{item.repoName}</span>}
                           <span>
-                            {item.kind === 'card' ? (
+                            {item.kind === 'credential' ? (
+                              <span>Reviewer credential</span>
+                            ) : item.kind === 'card' ? (
                               <span className="font-mono">{item.id}</span>
                             ) : (
                               <>
@@ -278,7 +281,7 @@ export function NeedsYou({
                     )}
                     {item.kind === 'pr' && <MergeButton project={item.repoPath ?? project} item={item} onMerged={onReload} />}
                     {item.kind === 'pr' && <ReReviewButton project={item.repoPath ?? project} item={item} />}
-                    <ReplyBox project={item.repoPath ?? project} item={item} onReplied={onReload} />
+                    {item.kind !== 'credential' && <ReplyBox project={item.repoPath ?? project} item={item} onReplied={onReload} />}
                   </div>
                 )}
               </li>

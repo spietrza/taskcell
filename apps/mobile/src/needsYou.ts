@@ -60,6 +60,7 @@ export async function mergeItem(client: HubClient, item: WaitingItem): Promise<v
 
 /** The hub's `reply_needs_you`. Rejects with the hub's message. */
 export async function replyItem(client: HubClient, item: WaitingItem, body: string): Promise<void> {
+  if (item.kind === 'credential') throw new Error('Nothing to answer: refresh the credential secret.');
   await client.call('reply_needs_you', { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, body });
 }
 

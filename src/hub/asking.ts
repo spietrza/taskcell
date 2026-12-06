@@ -9,7 +9,33 @@ import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { newestRuns } from './card-view.js';
 import { ensureLabel, listNeedsYou, withLastComments, type CommentMemo } from './needs-you.js';
 import { DEFAULT_GITHUB_AGENT_LABEL } from '../core/labels.js';
-import type { NeedsYouItem } from '../wire.js';
+import { isReviewStage, primaryFailureReason } from '../core/primary-failure.js';
+import { withCiRuns } from './ci-metrics.js';
+import type { NeedsYouItem, RunSummary } from '../wire.js';
+
+/** How many of the newest reviewed runs are looked at, and how many of them must show the refusal. */
+const CREDENTIAL_WINDOW = 5;
+const CREDENTIAL_MIN_REFUSALS = 2;
+
+/**
+ * One item per provider whose credential the primary reviewer keeps being refused on (the fallback reviewed instead):
+ * at least CREDENTIAL_MIN_REFUSALS of the newest CREDENTIAL_WINDOW reviewed runs. It goes away once the primary reviews again.
+ */
+export function credentialItems(summaries: readonly RunSummary[]): NeedsYouItem[] {
+  const recent = summaries.filter((s) => s.stages.some(isReviewStage)).slice(0, CREDENTIAL_WINDOW);
+  const counts = new Map<string, number>();
+  for (const s of recent) if (s.reviewFallback?.auth === true) counts.set(s.reviewFallback.provider, (counts.get(s.reviewFallback.provider) ?? 0) + 1);
+  return [...counts].filter(([, n]) => n >= CREDENTIAL_MIN_REFUSALS).map(([provider, n]) => ({
+    id: `credential:${provider}`,
+    kind: 'credential' as const,
+    number: 0,
+    repoSlug: '',
+    title: `${provider} credential refused on ${n} of the last ${recent.length} reviews`,
+    url: '',
+    reason: 'credential',
+    lastComment: { author: 'taskcell', body: `The fallback reviewed instead, so runs stay green. ${primaryFailureReason({ provider, kind: 'auth' })}` },
+  }));
+}
 
 const issueNumberOf = (key: string): number | undefined => {
   const m = /^gh-(\d+)$/.exec(key);
@@ -45,7 +71,8 @@ async function issueAwaitsAnswer(target: GithubAnswerTarget, number: number): Pr
  * already answered (it carries the trigger label again). A `gh` failure keeps the card listed. `id` is the card id.
  */
 export async function askingCards(configDir: string, repoPath: string, github?: GithubAnswerTarget): Promise<NeedsYouItem[]> {
-  const runs = newestRuns(await listRunSummaries(defaultRunsRoot(repoPath)).catch(() => []));
+  const summaries = await listRunSummaries(defaultRunsRoot(repoPath)).catch(() => []);
+  const runs = newestRuns(summaries);
   const hub = (await readAppConfig(repoPath)).taskSource === 'hub';
   const tasks = hub ? new Map((await listHubTasks(configDir, repoPath)).map((t) => [t.id, t])) : undefined;
   const items: NeedsYouItem[] = [];
@@ -69,7 +96,9 @@ export async function askingCards(configDir: string, repoPath: string, github?: 
       lastComment: { author: 'agent', body: run.asked },
     });
   }
-  return items;
+  // Workflow reviews reach the hub through the metrics branch (`taskcell metrics push`), not local records.
+  const reviewed = await withCiRuns(repoPath, summaries).catch(() => summaries);
+  return [...items, ...credentialItems(reviewed)];
 }
 
 /** A GitHub card's answer target: the repository and its configured trigger label (app.json `label`). */

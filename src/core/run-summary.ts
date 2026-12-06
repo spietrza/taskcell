@@ -11,6 +11,9 @@ export interface SummaryOutcome {
   model?: string;
   /** The stage's own provider refused its credential and the fallback ran it. */
   primaryAuthRefused?: string;
+  /** The stage's own provider failed (any cause) and the fallback ran it. */
+  primaryFailed?: string;
+  primaryLimitResetAt?: string;
   providerName?: string;
 }
 

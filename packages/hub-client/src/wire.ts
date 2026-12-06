@@ -531,6 +531,8 @@ export interface RunRecord {
   modelPick?: { provider: string; model?: string; pick: string; skipped?: Array<{ entry: string; until?: string }> };
   /** Why the primary provider's auth was refused and the stage ran on the fallback instead. */
   primaryAuthRefused?: string;
+  /** The stage's own provider failed (any cause) and the fallback ran it: the failed provider's name. */
+  primaryFailed?: string;
   /** Under the LLM proxy with several subscription tokens: the credential (1-based) the run ended on and the sidecar's last switch line; never a value. */
   llmCredential?: { index: number; of: number; note?: string };
   /** Which kind of credential funded the run (hub per-user credentials); never the value. Absent on CLI/CI runs. */
@@ -658,6 +660,8 @@ export interface RunSummary {
   extraAttempts?: number;
   /** The stage of the run's first record that did not complete; absent when every stage completed. */
   failedStage?: string;
+  /** The reviewer's own provider failed and the fallback posted the review: which provider, and whether its credential was refused (`auth`). Absent when the primary reviewed. */
+  reviewFallback?: { provider: string; auth: boolean };
   /** The run's own proof says its verify command failed. */
   verifyFailed?: true;
   /** The run's own proof says its verify command passed. */
@@ -1242,8 +1246,8 @@ export interface StartTaskResult {
 export interface NeedsYouItem {
   /** `owner/repo#number` — also the id a reply targets. A `card`: the card id (`hub-4`, `gh-27`). */
   id: string;
-  /** `card`: a card whose newest run's agent stopped to ask (from run records, not the tracker); `lastComment` holds its question. */
-  kind: 'issue' | 'pr' | 'card';
+  /** `credential`: one item per provider whose credential the reviewer keeps being refused on (`id` `credential:<provider>`); `lastComment` holds the fix. Not repliable. `card`: a card whose newest run's agent stopped to ask (from run records, not the tracker); `lastComment` holds its question. */
+  kind: 'issue' | 'pr' | 'card' | 'credential';
   number: number;
   repoSlug: string;
   title: string;
