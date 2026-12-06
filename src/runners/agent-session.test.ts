@@ -245,6 +245,26 @@ describe('direct-mode Codex write-back', () => {
     expect(logins).toBeGreaterThan(2);
     for (let n = 1; n < logins; n++) expect(() => readFileSync(join(profileHome(n), 'auth.json'))).toThrow();
   });
+  it('a relative, profile-only CODEX_HOME is resolved against the stage workdir and read from there at close', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'codex-rel-'));
+    const [home, gate, workdir] = [join(root, 'home'), join(root, 'gate'), join(root, 'work dir')];
+    for (const d of [join(home, '.codex'), join(gate, '.codex'), workdir]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(gate, '.codex', 'auth.json'), '{"stale":1}');
+    const sandbox = {
+      exec: vi.fn(async (cmd: string, opts?: { loginShell?: boolean }) => {
+        // Login shells run in the stage workdir with a profile exporting a relative CODEX_HOME; the close-time read
+        // runs elsewhere (the gate) with no CODEX_HOME.
+        const login = opts?.loginShell !== false;
+        const env = login ? { PATH: process.env.PATH, HOME: home, CODEX_AUTH_JSON: '{"orig":1}' } : { PATH: process.env.PATH, HOME: gate };
+        const script = cmd.replace(/codex '.*$/s, 'printf %s \'{"launched":1}\' > "$CODEX_HOME/auth.json"; exit 1');
+        const res = spawnSync('sh', ['-c', login ? `CODEX_HOME='rel codex'; export CODEX_HOME; ${script}` : script], { encoding: 'utf8', env, cwd: login ? workdir : gate });
+        return { exitCode: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+      }),
+    } as unknown as IsolatedSandboxProvider;
+    homes.set(sandbox, home);
+    expect(await run({ sandbox })).toHaveBeenCalledWith('{"launched":1}');
+    expect(readFileSync(join(workdir, 'rel codex', 'auth.json'), 'utf8')).toBe('{"launched":1}');
+  });
   it('a read that times out is one fixed line, and the context is still disposed', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sandbox = sandboxWith('{"a":1}');

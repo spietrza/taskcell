@@ -116,7 +116,7 @@ describe('CodexProvider', () => {
     const gen = new CodexProvider().run(input(sandbox));
     for await (const turn of gen) void turn;
     // the first stage captures its effective Codex home (same login-shell exec) before anything else
-    expect(commands[0]).toBe('printf \'\\n__TASKCELL_CODEX_HOME__%s\\n\' "${CODEX_HOME:-$HOME/.codex}"');
+    expect(commands[0]).toBe('h="${CODEX_HOME:-$HOME/.codex}"; case "$h" in /*) ;; *) h="$PWD/$h";; esac; printf \'\\n__TASKCELL_CODEX_HOME__%s\\n\' "$h"');
     // no framed answer here, so nothing is pinned and the setup is unchanged
     expect(commands[1]).toMatch(/^if /);
     expect(commands[1]).toContain('codex login --with-api-key');

@@ -129,7 +129,7 @@ export class CodexProvider implements AgentProvider {
     // First stage, before anything else runs: the effective Codex home of a login shell (the mode every command below
     // uses). Framed, and taken from the last framed line only, so whatever the login profile prints first is ignored.
     const home = first
-      ? await sh(`printf '\\n${HOME_MARK}%s\\n' "\${CODEX_HOME:-$HOME/.codex}"`, execOpts).then(
+      ? await sh(`h="\${CODEX_HOME:-$HOME/.codex}"; case "$h" in /*) ;; *) h="$PWD/$h";; esac; printf '\\n${HOME_MARK}%s\\n' "$h"`, execOpts).then(
           (r) => {
             const line = r.exitCode === 0 ? r.stdout.split('\n').filter((l) => l.startsWith(HOME_MARK)).at(-1) : undefined;
             const value = line?.slice(HOME_MARK.length);
