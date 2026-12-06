@@ -12,6 +12,8 @@ coverage/
 # Same for the current state dir name (.vanguard/ is the legacy one).
 .taskcell/*
 !.taskcell/approver.json
+# Read from the base branch too (extra gate-config globs), so tracked.
+!.taskcell/gate-config.json
 *.log
 docker/sbom.spdx.json
 package-lock.json
