@@ -23,7 +23,7 @@ function selfHealingRunner(): { run: PreflightRunner; calls: string[] } {
   const run: PreflightRunner = async (name, args) => {
     calls.push(`${name} ${args.join(' ')}`);
     if (name === 'docker' && args[0] === 'create' && args.includes('sh')) {
-      version = '2.1.326';
+      version = '2.1.335';
       return { stdout: '' };
     }
     if (name === 'docker' && args[0] === 'run') return { stdout: `${version} (Claude Code)` };
@@ -37,7 +37,7 @@ function selfHealingRunner(): { run: PreflightRunner; calls: string[] } {
 const runner: PreflightRunner = async (name, args) => {
   if (name === 'git' && args[0] === 'rev-parse') return { stdout: '/repo' };
   if (name === 'git' && args[0] === 'remote') return { stdout: 'https://github.com/owner/repo.git' };
-  if (name === 'docker' && args[0] === 'run') return { stdout: '2.1.326 (Claude Code)' };
+  if (name === 'docker' && args[0] === 'run') return { stdout: '2.1.335 (Claude Code)' };
   if (name === 'docker') return { stdout: '' };
   if (name === 'gh' && args[0] === 'label') {
     return {
@@ -53,11 +53,11 @@ const runner: PreflightRunner = async (name, args) => {
 function versionRunner(codex: string, installs: string[], install: 'ok' | 'fail' | 'noop' = 'ok'): PreflightRunner {
   let codexNow = codex;
   return async (name, args, o) => {
-    if (name === 'docker' && args[0] === 'run' && args.includes('sh')) return { stdout: `claude 2.1.326\ncodex ${codexNow}\nagent \n` };
+    if (name === 'docker' && args[0] === 'run' && args.includes('sh')) return { stdout: `claude 2.1.335\ncodex ${codexNow}\nagent \n` };
     if (name === 'docker' && args[0] === 'create' && args.includes('sh')) {
       installs.push(args.at(-1) ?? '');
       if (install === 'fail') throw new Error('npm down');
-      if (install === 'ok') codexNow = '0.169.0';
+      if (install === 'ok') codexNow = '0.173.0';
       return { stdout: '' };
     }
     return runner(name, args, o);
@@ -74,9 +74,9 @@ describe('doctorCommand cli versions', () => {
       ...base,
       run: runner,
       log: (l) => logs.push(l),
-      cliVersions: async () => ({ enabled: true, clis: [{ name: 'codex', installed: '0.100.0', latest: '0.169.0', changelog: 'https://x', outdated: true, updatable: true }] }),
+      cliVersions: async () => ({ enabled: true, clis: [{ name: 'codex', installed: '0.100.0', latest: '0.173.0', changelog: 'https://x', outdated: true, updatable: true }] }),
     });
-    expect(logs).toContain('cli versions: codex installed 0.100.0, latest 0.169.0 — newer available (https://x)');
+    expect(logs).toContain('cli versions: codex installed 0.100.0, latest 0.173.0 — newer available (https://x)');
     // The preflight report comes first: the version check must not delay it.
     expect(logs.findIndex((l) => l.startsWith('preflight:'))).toBeLessThan(logs.findIndex((l) => l.startsWith('cli versions:')));
   });
@@ -93,12 +93,12 @@ describe('doctorCommand cli versions', () => {
     await doctorCommand(fix, { ...base, run: versionRunner('0.100.0', installs), log: (l) => logs.push(l) });
     expect(installs).toHaveLength(1);
     expect(installs[0]).toContain('npm ci --prefix /opt/cli/codex');
-    expect(logs).toContain('doctor --fix: installing codex 0.169.0 into the sandbox image');
+    expect(logs).toContain('doctor --fix: installing codex 0.173.0 into the sandbox image');
   });
 
   it('--fix leaves a current codex alone', async () => {
     const installs: string[] = [];
-    await doctorCommand(fix, { ...base, run: versionRunner('0.169.0', installs), log: () => undefined, cliVersions: async () => ({ enabled: false, clis: [] }) });
+    await doctorCommand(fix, { ...base, run: versionRunner('0.173.0', installs), log: () => undefined, cliVersions: async () => ({ enabled: false, clis: [] }) });
     expect(installs).toEqual([]);
   });
 
