@@ -59,14 +59,18 @@ function cursorModel(model: string): string {
 const AUTO_ROUTED = /^> Auto routed to ([^\n]+)\n*/;
 
 /**
- * Sandbox setup run before `agent`: allow every shell command and file access in
- * `~/.cursor/cli-config.json`, keeping the rest of the file. This replaces `--force`, which a team
+ * Sandbox setup run before `agent`: write the permissions to `~/.cursor/cli-config.json`, keeping the rest
+ * of the file. Under `full`, allow every shell command and file access; this replaces `--force`, which a team
  * admin can disable ("Run Everything"); without either, print mode rejects every command but `ls`. The
- * Taskcell container is the boundary, as for codex's danger-full-access.
+ * Taskcell container is the boundary, as for codex's danger-full-access. Under `read-only`, allow only
+ * `Read(**)` and deny `Shell(*)` and `Write(**)`: the tool restriction is the boundary, so `run` fails the
+ * stage when this setup fails instead of running Cursor with whatever permissions the image holds.
  */
 function cursorSetup(input: AgentRunInput): string {
-  const allow = input.toolPolicy === 'read-only' ? '["Read(**)"]' : '["Shell(*)","Read(**)","Write(**)"]';
-  return `node -e 'const fs=require("fs"),p=require("path"),f=p.join(process.env.HOME,".cursor","cli-config.json");let c={version:1};try{c=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}c.permissions={allow:${allow},deny:[]};fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(c,null,2))'`;
+  const readOnly = input.toolPolicy === 'read-only';
+  const allow = readOnly ? '["Read(**)"]' : '["Shell(*)","Read(**)","Write(**)"]';
+  const deny = readOnly ? '["Shell(*)","Write(**)"]' : '[]';
+  return `node -e 'const fs=require("fs"),p=require("path"),f=p.join(process.env.HOME,".cursor","cli-config.json");let c={version:1};try{c=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}c.permissions={allow:${allow},deny:${deny}};fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(c,null,2))'`;
 }
 
 function toUsage(raw: StreamMessage['usage']): AgentUsage | undefined {
@@ -93,8 +97,12 @@ export class CursorProvider implements AgentProvider {
     // Linux caps at 128 KiB (see codex.ts). Cursor has no system-prompt flag, so it leads the prompt.
     const prompt = input.systemPrompt !== undefined ? `${input.systemPrompt}\n\n${input.prompt}` : input.prompt;
     const execOpts = { cwd: input.workdir, ...(input.signal !== undefined ? { signal: input.signal } : {}) };
-    // Best-effort like codex's login: a failed setup surfaces as rejected commands, not a crash here.
-    await input.sandbox.exec(cursorSetup(input), execOpts);
+    // Under `full`, best-effort like codex's login: a failed setup surfaces as rejected commands, not a crash
+    // here. A restricted policy is enforced by this setup alone, so its failure fails the stage.
+    const setup = await input.sandbox.exec(cursorSetup(input), execOpts);
+    if ((input.toolPolicy ?? 'full') !== 'full' && setup.exitCode !== 0) {
+      throw new AgentError(`cursor could not write its ${input.toolPolicy} permissions (exit ${setup.exitCode}): ${redactForPublish(setup.stderr.trim())}`);
+    }
     const command = `agent ${buildArgs(input).map(shellQuote).join(' ')}`;
     const res = await input.sandbox.exec(command, { ...execOpts, input: prompt });
 

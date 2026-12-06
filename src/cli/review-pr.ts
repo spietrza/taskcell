@@ -2,7 +2,7 @@ import { githubDefaultBranch, defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { openRunEnvironment } from '../runners/run-environment.js';
+import { openRunEnvironment, readOnlyRunEnvRequest } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
 import { buildPullRequestReviewPrompt, PullRequestReviewIncompleteError, reviewPullRequest } from '../runners/pr-review.js';
@@ -104,7 +104,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
     return;
   }
 
-  const { auth, sandbox: sandboxContext, close } = await openRunEnvironment({ choice: cmd.provider !== undefined ? { provider: cmd.provider } : {}, egress: cmd.egress, llmProxy: cmd.llmProxy === true, reviewOnly: true });
+  const { auth, sandbox: sandboxContext, close } = await openRunEnvironment(readOnlyRunEnvRequest({ choice: cmd.provider !== undefined ? { provider: cmd.provider } : {}, egress: cmd.egress, llmProxy: cmd.llmProxy === true, reviewOnly: true }));
   try {
     await runAndDeliver((pr, opts) => runDefaultReviewer(pr, cmd, auth, sandboxContext, opts, outcomes, deps.gh ?? defaultGhRunner, deps.openSession ?? openAgentSession));
   } finally {

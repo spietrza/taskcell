@@ -81,7 +81,6 @@ describe('reviewPrCommand', () => {
   it.each([
     ['codex on its API key', { provider: 'codex' as const }, { CODEX_API_KEY: 'sk-test' }, true],
     ['cursor (no sidecar fronts its key)', { provider: 'cursor' as const }, { CURSOR_API_KEY: 'k' }, false],
-    ['codex on a non-ChatGPT auth.json', { provider: 'codex' as const }, { CODEX_AUTH_JSON: '{"OPENAI_API_KEY":"sk"}' }, false],
   ])('--llm-proxy skips the primary sidecar only when every credential routes to a sidecar: %s', async (_n, choice, env, skip) => {
     vi.mocked(startSandboxContext).mockClear();
     for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
@@ -94,6 +93,34 @@ describe('reviewPrCommand', () => {
       vi.unstubAllEnvs();
     }
     expect(vi.mocked(startSandboxContext).mock.calls[0]?.[0]).toMatchObject({ llmProxy: true, skipPrimarySidecar: skip });
+  });
+
+  it('codex without --llm-proxy: the review forces the LLM proxy on (no primary sidecar)', async () => {
+    vi.mocked(startSandboxContext).mockClear();
+    vi.stubEnv('CODEX_API_KEY', 'sk-test');
+    try {
+      await reviewPrCommand(
+        { kind: 'review-pr', prRef: '12', repoSlug: 'o/r', repoPath: '/repo', egress: false, provider: 'codex' },
+        { reviewPullRequest: async () => fakeResult(), log: () => undefined },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(vi.mocked(startSandboxContext).mock.calls[0]?.[0]).toMatchObject({ llmProxy: true, skipPrimarySidecar: true });
+  });
+
+  it('codex on a credential no sidecar can hold: refuses before any sandbox starts', async () => {
+    vi.mocked(startSandboxContext).mockClear();
+    vi.stubEnv('CODEX_AUTH_JSON', '{"OPENAI_API_KEY":"sk"}');
+    try {
+      await expect(reviewPrCommand(
+        { kind: 'review-pr', prRef: '12', repoSlug: 'o/r', repoPath: '/repo', egress: false, provider: 'codex' },
+        { reviewPullRequest: async () => fakeResult(), log: () => undefined },
+      )).rejects.toThrow(/not a ChatGPT-plan credential/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(startSandboxContext).not.toHaveBeenCalled();
   });
 
   it('delegates to the PR review runner and preserves operator logs', async () => {

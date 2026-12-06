@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { execa } from 'execa';
 import { isProviderName } from '../agents/registry.js';
 import { estimatedCostUsd } from '../core/run-metric.js';
-import { openRunEnvironment } from '../runners/run-environment.js';
+import { openRunEnvironment, readOnlyRunEnvRequest } from '../runners/run-environment.js';
 import type { RunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import {
@@ -112,7 +112,7 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
     const environmentFor = (provider: ProviderName): Promise<RunEnvironment> => {
       const existing = environments.get(provider);
       if (existing !== undefined) return existing;
-      const started = openRunEnvironment({ choice: { provider }, egress: false, llmProxy: false });
+      const started = openRunEnvironment(readOnlyRunEnvRequest({ choice: { provider }, egress: false, llmProxy: false }));
       environments.set(provider, started);
       return started;
     };
