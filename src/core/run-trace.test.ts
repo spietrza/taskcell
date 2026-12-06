@@ -52,6 +52,11 @@ describe('buildTrace', () => {
     expect(buildTrace([], 0)).toBeUndefined();
   });
 
+  it('counts a call on its start, so a stream cut before the result still counts it; only failed results are errors', () => {
+    const r = buildTrace([{ ts: 10, line: use('a', 'ls') }, { ts: 20, line: result('a', true) }, { ts: 30, line: use('b', 'pnpm test') }], 0)!;
+    expect(r.timing).toMatchObject({ toolCalls: 2, toolErrors: 1 });
+  });
+
   it('keeps only the three longest calls while counting every one', () => {
     const lines: Array<{ ts: number; line: string }> = [];
     const durations = [5, 50, 1, 40, 60, 2, 50];

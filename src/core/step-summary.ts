@@ -1,6 +1,6 @@
 import { appendFile } from 'node:fs/promises';
 import { stageMetric } from './run-metric.js';
-import { describeTiming } from './run-trace.js';
+import { describeTiming, redactTiming } from './run-trace.js';
 import { diffOmittedReason, type OmitDiff } from './run-store.js';
 import { redactForPublish } from './secret-scan.js';
 import { fallbackReviewNote, isReviewStage, outcomeFailureKind } from './primary-failure.js';
@@ -57,7 +57,8 @@ export function renderStepSummary(summary: StepSummary): string {
       // wrote a secret may hold it verbatim.
       const omit = summary.exit === 'secret-blocked' ? true : summary.omitDiff;
       const withheld = diffOmittedReason(result.diff, omit, summary.secretValues) !== undefined;
-      const slow = (m.slowest ?? []).map((x) => withheld
+      // Masked and clipped as on the metric line (names 40 chars, labels 200, 1 KB in all): one huge label cannot blow the summary's size limit.
+      const slow = (redactTiming(m, summary.secretValues).slowest ?? []).map((x) => withheld
         ? seconds(x.ms)
         : `${code(x.tool)} ${seconds(x.ms)}${x.label !== '' ? ` ${code(x.label)}` : ''}`);
       timing.push(`- ${cell(name)}: ${line}${slow.length > 0 ? `; slowest: ${slow.join(', ')}` : ''}`);

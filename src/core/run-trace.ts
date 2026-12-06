@@ -66,6 +66,13 @@ function labelOf(input: Record<string, unknown> | undefined): string {
   return '';
 }
 
+/**
+ * Most label chars masked: the pattern pass is superlinear on long input (a 2 MB command line would stall the host),
+ * and only the first TRACE_LABEL_MAX survive the clip. shortcut: a secret straddling this cut is masked only if its
+ * kept fragment still matches; that fragment lands in the clipped label only when ~3,800 chars before it mask away.
+ */
+const MASK_SCAN_MAX = 4000;
+
 /** Largest JSON-encoded size (bytes) of a clipped label, so three of them stay well inside the metric line's ~1 KB budget. */
 const LABEL_JSON_MAX = 280;
 
@@ -75,14 +82,14 @@ const LABEL_JSON_MAX = 280;
  * result is at most TRACE_LABEL_MAX chars and LABEL_JSON_MAX JSON bytes (escapes and multi-byte chars count).
  */
 export function clipLabel(label: string, secretValues?: readonly string[], max: number = TRACE_LABEL_MAX): string {
-  let out = redactForPublish(label, secretValues).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
+  let out = redactForPublish(label.slice(0, MASK_SCAN_MAX), secretValues).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
   while (out !== '' && Buffer.byteLength(JSON.stringify(out)) > LABEL_JSON_MAX) out = out.slice(0, -1);
   return out;
 }
 
-/** In-memory form before the run's secret values are known: token shapes masked, never clipped. */
+/** In-memory form before the run's secret values are known: token shapes masked, cut only to MASK_SCAN_MAX. */
 function maskLabel(label: string): string {
-  return redactForPublish(label);
+  return redactForPublish(label.slice(0, MASK_SCAN_MAX));
 }
 
 /**
@@ -122,6 +129,8 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
     if (type === 'assistant') {
       blocks.forEach((b, i) => {
         if (b.type !== 'tool_use') return;
+        // Counted at the start: a stream cut before the result still made the call.
+        toolCalls += 1;
         pending.set(typeof b.id === 'string' ? b.id : `#${ts}:${i}`, {
           tool: typeof b.name === 'string' ? maskLabel(b.name) : '?',
           label: maskLabel(labelOf(b.input)),
@@ -136,7 +145,6 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
         if (call === undefined) continue;
         pending.delete(b.tool_use_id);
         const ms = Math.max(0, ts - call.ts);
-        toolCalls += 1;
         if (b.is_error === true) toolErrors += 1;
         // Only the three longest calls are kept: a long run never holds (or sorts) every label.
         if (slow.length < SLOWEST_N || ms > slow[slow.length - 1]!.ms) {
