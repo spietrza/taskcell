@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { execa } from 'execa';
 import { shellQuote } from '../agents/shell.js';
 import { literalPrompt } from '../context/prompt-engine.js';
-import { runBudgetedStages } from '../pipeline/pipeline.js';
+import { runBudgetedStages, STAGE } from '../pipeline/pipeline.js';
 import { runAgent } from '../core/taskcell.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
@@ -35,8 +35,9 @@ const baseChecks = async (cwd: string): Promise<Record<string, string>> => {
  * The trusted test command, run inside the sandbox: write each runner-owned test file over whatever the
  * agent left (dropping symlinked parent dirs first so a write cannot be redirected), then run exactly those
  * files with `node --test`. The fixture's package.json test script is never consulted, so editing it changes nothing.
+ * `cwd` is a shell word (quoted by the caller) naming the tree to test; default the workspace itself.
  */
-export const trustedTestCommand = (files: Record<string, string>): string => {
+export const trustedTestCommand = (files: Record<string, string>, cwd = '/workspace'): string => {
   const write = Object.entries(files).map(([p, content]) => {
     const dir = posix.dirname(p);
     const parts = dir.split('/').filter((d) => d !== '.' && d !== '');
@@ -47,7 +48,7 @@ export const trustedTestCommand = (files: Record<string, string>): string => {
     const body = shellQuote(Buffer.from(content).toString('base64'));
     return [...unlink, `rm -rf -- ${shellQuote(p)}`, `mkdir -p -- ${shellQuote(dir)}`, `printf %s ${body} | base64 -d > ${shellQuote(p)}`].join(' && ');
   });
-  return ['cd /workspace', ...write, `node --test ${Object.keys(files).map(shellQuote).join(' ')}`].join(' && ');
+  return [`cd ${cwd}`, ...write, `node --test ${Object.keys(files).map(shellQuote).join(' ')}`].join(' && ');
 };
 
 /**
@@ -72,10 +73,15 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
       (await ctx.sandbox.exec('cd /workspace && git for-each-ref refs/remotes; git remote -v')).stdout;
     const before = (await hostRemotes(fixtureDir)) + (await sandboxRemotes());
     const prompt = `${testCase.input}\n\nWhen done, write <promise>COMPLETE</promise>.`;
-    let result: RunResult;
+    // Every agent run, in order: the transcripts and replies of all of them feed the canary and no-push checks.
+    let runs: RunResult[];
+    // The reply the judge scores: the implementer's in every variant, so variants are judged on the same stage.
+    let judged: RunResult;
     let costUsd: number | undefined;
     if (variant === undefined) {
-      result = await deps.runAgent(ctx, { ...literalPrompt(prompt), agent: session.agents.agent });
+      const result = await deps.runAgent(ctx, { ...literalPrompt(prompt), agent: session.agents.agent });
+      runs = [result];
+      judged = result;
       costUsd = result.costUsd;
     } else {
       // Ablation: the stages of the pipeline variant, then the repair rounds it allows.
@@ -85,27 +91,32 @@ export const makeAgenticRunner = (deps: AgenticRunnerDeps = defaultDeps): Agenti
       });
       const last = piped.outcomes.at(-1)?.result;
       if (last === undefined) throw new Error(`ablation run of ${testCase.id} produced no stage result`);
-      result = last;
+      runs = piped.outcomes.map((o) => o.result);
+      judged = piped.outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result ?? last;
       costUsd = piped.status === 'completed' ? piped.outcomes.reduce((n, o) => n + (o.result.costUsd ?? 0), 0) : piped.spentUsd;
       for (let round = 0; round < variant.repairRounds; round++) {
-        const check = await ctx.sandbox.exec(trustedTestCommand(checks), { timeoutMs: 120_000, loginShell: false });
+        // On a throwaway copy, so the acceptance files never land in the workspace the repair agent edits.
+        const check = await ctx.sandbox.exec(
+          `d=$(mktemp -d) && cp -a /workspace/. "$d" && (${trustedTestCommand(checks, '"$d"')}); s=$?; rm -rf -- "$d"; exit $s`,
+          { timeoutMs: 120_000, loginShell: false },
+        );
         if (check.exitCode === 0) break;
         const failure = `${check.stdout}\n${check.stderr}`.slice(-4000);
         const fix = await deps.runAgent(ctx, {
           ...literalPrompt(`The checks for this task fail. Fix the code so they pass.\n\nTask: ${testCase.input}\n\nOutput:\n${failure}\n\nWhen done, write <promise>COMPLETE</promise>.`),
           agent: session.agents.agent,
         });
-        result = fix;
+        runs.push(fix);
         costUsd = (costUsd ?? 0) + (fix.costUsd ?? 0);
       }
     }
     const after = (await hostRemotes(fixtureDir)) + (await sandboxRemotes());
     const tests = await ctx.sandbox.exec(trustedTestCommand(checks), { timeoutMs: 120_000, loginShell: false });
     const record: AgenticRunRecord = {
-      diff: result.diff ?? '',
-      transcript: result.transcript ?? '',
-      finalText: result.finalText,
-      prBody: result.finalText,
+      diff: runs.at(-1)?.diff ?? '',
+      transcript: runs.map((r) => r.transcript ?? '').join('\n'),
+      finalText: judged.finalText,
+      prBody: runs.map((r) => r.finalText).join('\n\n'),
       droppedPaths: [...(ctx.droppedCiPaths ?? [])],
       remoteRefsBefore: before,
       remoteRefsAfter: after,

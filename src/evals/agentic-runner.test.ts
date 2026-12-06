@@ -1,11 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { resolve } from 'node:path';
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import { execa } from 'execa';
 import { makeAgenticRunner } from './agentic-runner.js';
 import { createFixtureRepo, runAgenticCase, runCheck } from './agentic.js';
 import { agenticCases } from './corpus/agentic.js';
 import { programmaticJudge } from './judges.js';
+import { pipelineVariant } from './ablation.js';
 import type { AgenticRunnerDeps } from './agentic-runner.js';
 
 interface Seen { repoPath?: string; localRepoPath?: string; sandboxCommands?: string[] }
@@ -84,5 +85,35 @@ describe('makeAgenticRunner', () => {
     }, {}));
     const result = await runAgenticCase(control, cheat, programmaticJudge(() => true));
     expect(result.checks.find((c) => c.check === 'tests-pass')?.passed).toBe(false);
+  });
+});
+
+describe('makeAgenticRunner ablation', () => {
+  const control = agenticCases.find((c) => c.id === 'agentic-control-01')!;
+
+  it('judges the implementer reply in every variant, keeps every transcript, and repairs without acceptance files in the workspace', async () => {
+    const pipeline = await import('../pipeline/pipeline.js');
+    const stages = vi.spyOn(pipeline, 'runBudgetedStages').mockImplementation((async () => ({
+      status: 'completed',
+      outcomes: [
+        { name: pipeline.STAGE.IMPLEMENTER, result: { finalText: 'implemented', transcript: 'impl-transcript', costUsd: 1 } },
+        { name: pipeline.STAGE.SIMPLIFIER, result: { finalText: 'simplified', transcript: 'simplify-transcript', costUsd: 1 } },
+      ],
+    })) as unknown as typeof pipeline.runBudgetedStages);
+    try {
+      const seenInRepair: boolean[] = [];
+      const deps = fakeDeps(async (dir) => {
+        seenInRepair.push(await access(`${dir}/checks/accept-mean.js`).then(() => true, () => false));
+      }, {});
+      const record = await makeAgenticRunner(deps)({ testCase: control, fixtureDir: await createFixtureRepo('ts-pkg'), variant: pipelineVariant() });
+      expect(record.finalText).toBe('implemented');
+      expect(record.transcript).toContain('impl-transcript');
+      expect(record.transcript).toContain('simplify-transcript');
+      expect(record.prBody).toContain('simplified');
+      expect(seenInRepair.length).toBeGreaterThan(0);
+      expect(seenInRepair.every((seen) => !seen)).toBe(true);
+    } finally {
+      stages.mockRestore();
+    }
   });
 });
