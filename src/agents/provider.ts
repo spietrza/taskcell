@@ -1,5 +1,19 @@
+import { AgentError } from '../core/errors.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import type { ReasoningEffort } from '../core/types.js';
+
+/**
+ * What the agent may do in the sandbox. `full` (default) is the implement/revise access; `read-only` is
+ * Read/Grep/Glob only (the reviewer); `none` is no tools. An adapter that cannot enforce a policy must
+ * throw AgentError before `sandbox.exec`, never run wide open.
+ */
+export type ToolPolicy = 'full' | 'read-only' | 'none';
+
+/** Throw unless the adapter can express `policy`; call before the first `sandbox.exec`. */
+export function assertToolPolicy(adapter: string, policy: ToolPolicy | undefined, supported: readonly ToolPolicy[]): void {
+  const p = policy ?? 'full';
+  if (p !== 'full' && !supported.includes(p)) throw new AgentError(`Agent "${adapter}" cannot enforce toolPolicy "${p}"`);
+}
 
 export interface AgentRunInput {
   prompt: string;
@@ -14,6 +28,8 @@ export interface AgentRunInput {
   systemPrompt?: string;
   mcpConfig?: string;
   allowedTools?: string[];
+  /** Enforced tool restriction (default `full`); unlike `allowedTools`, which only pre-approves. */
+  toolPolicy?: ToolPolicy;
   model?: string;
   signal?: AbortSignal;
 }

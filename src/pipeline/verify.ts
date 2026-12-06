@@ -5,6 +5,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import { gateExec, type GateExec } from '../sandbox/gate-exec.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import { readEnv } from '../core/env.js';
+import { parseVerifySteps, formatVerifySteps, type VerifyStepMs } from '../core/verify-steps.js';
 
 export interface VerificationResult {
   command: string;
@@ -26,6 +27,8 @@ export interface VerificationResult {
    * `passed` or the counter could not be read.
    */
   oomKilled?: boolean;
+  /** Per-step wall times `pnpm verify:gate` printed (install, typecheck, lint, test, gate); absent for any other verify command. */
+  stepMs?: VerifyStepMs;
 }
 
 /** The one wording for the OOM evidence, shared by the run log and the proof block. */
@@ -271,6 +274,7 @@ export async function runVerification(
   const output = `${res.stdout}\n${res.stderr}`;
   const sha256 = createHash('sha256').update(output).digest('hex');
   const passed = res.exitCode === 0;
+  const stepMs = parseVerifySteps(res.stdout);
   // On a pass neither stream may evict the other: stderr noise (React act() warnings) must not hide a stdout
   // summary (Vitest), and stdout banners (pnpm install) must not hide a stderr summary (Jest).
   // stderr gets every line of the 40 that stdout does not use.
@@ -289,7 +293,9 @@ export async function runVerification(
     outputTail,
     firstErrorLines: passed ? '' : extractFirstErrorLines(output),
     ...(oomKilled !== undefined ? { oomKilled } : {}),
+    ...(stepMs !== undefined ? { stepMs } : {}),
   };
+  if (stepMs !== undefined) console.log(`taskcell: verify steps — ${formatVerifySteps(stepMs)}`);
   if (oomKilled !== undefined) console.log(`taskcell: verify failed — OOM kill: ${oomNote(oomKilled)}`);
   return result;
 }

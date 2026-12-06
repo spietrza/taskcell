@@ -47,6 +47,7 @@ import { seedPrDiff } from '../context/diff-summary.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveVerifyCommand, runVerification, renderVerificationFeedback } from '../pipeline/verify.js';
+import { verifyStepsNote } from '../core/verify-steps.js';
 import { reviewRequestBody } from './review-body.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { extractPrNotesBlock, prNotesSection, withPrNotes, withRederivedHead } from './pr-notes.js';
@@ -677,6 +678,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       let gated = false;
       // The pre-review secret scan hit: verify and repair must not run on the tainted tree; the push-time scan takes the block path.
       let gateSecretBlocked = false;
+      let verifyRounds = 0;
       // Test weakening over the whole PR (every earlier commit, not just this round), so a later round
       // cannot drop a finding an earlier one introduced. PR-body justification lines clear their file.
       let weakened: TestWeakeningFinding[] = [];
@@ -690,6 +692,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           label: id,
           gate: async () => {
             if (verifyCmd !== undefined) verification = await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
+            if (verification?.stepMs !== undefined) notes.push(verifyStepsNote(++verifyRounds, verification.stepMs));
             weakened = await checkWeakening();
             const verified = verification?.passed !== false;
             return {

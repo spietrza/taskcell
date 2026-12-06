@@ -26,6 +26,7 @@ import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { checkTestWeakening, justifyingLines, renderTestWeakeningFeedback } from '../pipeline/test-weakening.js';
 import type { TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { redactVerificationOutput, renderVerificationFeedback, resolveVerifyCommand, runVerification } from '../pipeline/verify.js';
+import { verifyStepsNote } from '../core/verify-steps.js';
 import type { VerificationResult } from '../pipeline/verify.js';
 import { gateResultBlock, verifyInstruction } from '../pipeline/verify-prompt.js';
 import { extractTag } from '../structured/extract.js';
@@ -55,6 +56,8 @@ export interface GateOutcome {
   /** Gate rounds that skipped verify because a cheaper check failed, and rounds that reused the previous result for an identical diff. */
   verifySkippedRounds: number;
   verifyReusedRounds: number;
+  /** One run-summary line per verify round that reported per-step times (`pnpm verify:gate`). */
+  verifyStepNotes: string[];
   /** The implementer's in-run justification lines for cleared test-weakening findings, for the PR body. */
   weakenedJustification?: string;
   /** The run budget was spent before the reviewer. */
@@ -150,11 +153,13 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   let verified: { tree: string; cmd: string; result: VerificationResult } | undefined;
   let verifySkippedRounds = 0;
   let verifyReusedRounds = 0;
+  const verifyStepNotes: string[] = [];
   // Runs the verify command on the current tree (gatedTree) and remembers the result.
   const verifyTree = async (): Promise<void> => {
     if (verifyCmd === undefined) return;
     verification = await runVerification(ctx.sandbox, verifyCmd, undefined, await gateChangedFilesEnv(ctx.worktreePath, ctx.baseBranch));
     verified = { tree: gatedTree, cmd: verifyCmd, result: verification };
+    if (verification?.stepMs !== undefined) verifyStepNotes.push(verifyStepsNote(verifyStepNotes.length + 1, verification.stepMs));
   };
 
   const setGateResult = (): void => {
@@ -276,6 +281,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     weakened,
     verifySkippedRounds,
     verifyReusedRounds,
+    verifyStepNotes,
     weakenedJustification,
     budgetSpentBeforeReview,
     frozenBeforeReview,
