@@ -173,6 +173,8 @@ export interface PublishVerdictInput {
   conformanceOutcome?: StageOutcome | undefined;
   /** Attribution string e.g. "codex" or "claude/sonnet". */
   attribution: string;
+  /** Set when the fallback produced this review because the primary failed: shown above the verdict. */
+  fallbackNote?: string;
   /** When true, blocking (high/critical) findings gate the PR/MR. */
   gate?: boolean;
 }

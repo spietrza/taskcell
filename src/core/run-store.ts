@@ -24,6 +24,7 @@ import { taskRefKey } from '../tasks/board.js';
 import { workflowPaths } from './taskcell.js';
 import type { DecisionProbeResult } from './decision-probe.js';
 import type { BaseMergeEvent } from './conflict-stats.js';
+import { isReviewStage } from './primary-failure.js';
 import type { Finding, Proof, RunDetail, RunRecord, RunSummary, StageDetail, VisualProof } from '../wire.js';
 
 export { readTextNoSymlink };
@@ -258,6 +259,8 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
       const ranOn = moved !== undefined && (moved.pick === 'skip-limit' || moved.pick === 'fallback')
         ? { entry: `${moved.provider}/${moved.model ?? ''}`, pick: moved.pick, ...(moved.skipped !== undefined && moved.skipped.length > 0 ? { skipped: moved.skipped.map((k) => (k.until !== undefined ? `${k.entry} until ${k.until}` : k.entry)) } : {}) }
         : undefined;
+      const reviewer = records.find((r) => isReviewStage(r.stage) && r.primaryFailed !== undefined);
+      const reviewFallback = reviewer?.primaryFailed === undefined ? undefined : { provider: reviewer.primaryFailed, auth: reviewer.primaryAuthRefused !== undefined };
       // shortcut: only a proof stamped with the run's own timestamp counts (not readRunDetail's fallback for older runs).
       const proofName = `${sanitizeTimestamp(timestamp)}.proof.json`;
       const proofPassed = files.some((f) => f.name === proofName) ? await tryReadProofPassed(join(taskPath, proofName)) : undefined;
@@ -282,6 +285,7 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
         ...(proofPassed === true ? { verifyPassed: true as const } : {}),
         ...(asked !== undefined ? { asked } : {}),
         ...(ranOn !== undefined ? { ranOn } : {}),
+        ...(reviewFallback !== undefined ? { reviewFallback } : {}),
       });
     }
   }
@@ -609,7 +613,7 @@ export interface StageModelPick {
 export interface RunWriter {
   /** Persist one record per pipeline stage under the writer's timestamp, then mirror the run as one
    * OTLP trace when an exporter is configured (opt-in, best-effort — see otlp-sink). */
-  writeStages(outcomes: ReadonlyArray<{ name: string; result: RunResult; model?: string; primaryAuthRefused?: string }>, opts?: WriteStagesOptions): Promise<void>;
+  writeStages(outcomes: ReadonlyArray<{ name: string; result: RunResult; model?: string; primaryAuthRefused?: string; primaryFailed?: string }>, opts?: WriteStagesOptions): Promise<void>;
   /** Persist a verification proof to `<ts>.proof.json` and append a `{ evt: 'verify', ... }` metric line. */
   writeProof(result: VerificationResult, opts?: { baseRed?: boolean }): Promise<string>;
   /** Persist a visual proof to `<ts>.visual-proof.json` and append a `{ evt: 'visual_proof', ... }` metric line. */
@@ -648,6 +652,8 @@ interface WriteRecordOptions {
   modelPick?: StageModelPick;
   /** The stage's own provider refused its credential and the fallback ran it: the refused provider's name. */
   primaryAuthRefused?: string;
+  /** The stage's own provider failed (any cause) and the fallback ran it: the failed provider's name. */
+  primaryFailed?: string;
 }
 
 /**
@@ -727,6 +733,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.skills !== undefined ? { skills: opts.skills } : {}),
     ...(opts.modelPick !== undefined ? { modelPick: opts.modelPick } : {}),
     ...(opts.primaryAuthRefused !== undefined ? { primaryAuthRefused: opts.primaryAuthRefused } : {}),
+    ...(opts.primaryFailed !== undefined ? { primaryFailed: opts.primaryFailed } : {}),
   };
   const suffix = opts.label !== undefined ? `-${opts.label}` : '';
   const base = join(taskDir, `${sanitizeTimestamp(timestamp)}${suffix}`);
@@ -781,6 +788,9 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.modelPick !== undefined ? { provider: opts.modelPick.provider, pick: opts.modelPick.pick } : {}),
     ...(opts.credentialName !== undefined ? { credential: redactForPublish(opts.credentialName, opts.secretValues) } : {}),
     ...(opts.reviewTier !== undefined ? { reviewTier: opts.reviewTier } : {}),
+    // Provider names only (never the error): lets the hub flag a fallback review from the metrics branch too.
+    ...(opts.primaryFailed !== undefined ? { primaryFailed: opts.primaryFailed } : {}),
+    ...(opts.primaryAuthRefused !== undefined ? { primaryAuthRefused: opts.primaryAuthRefused } : {}),
     // Implement/revise runs pass their lesson ids (possibly none): how many the run loaded, 0 when none.
     ...(opts.lessonIds !== undefined ? { lessonsLoaded: opts.lessonIds.length, ...(opts.lessonIds.length > 0 ? { lessonIds: [...opts.lessonIds] } : {}) } : {}),
   };
@@ -837,6 +847,7 @@ export function beginRun(
           ...(opts.skillIds !== undefined ? { skillIds: opts.skillIds } : {}),
           ...(opts.modelPicks?.[outcome.name] !== undefined ? { modelPick: opts.modelPicks[outcome.name] } : {}),
           ...(outcome.primaryAuthRefused !== undefined ? { primaryAuthRefused: outcome.primaryAuthRefused } : {}),
+          ...(outcome.primaryFailed !== undefined ? { primaryFailed: outcome.primaryFailed } : {}),
         });
       }
       const first = outcomes[0];

@@ -136,6 +136,8 @@ export interface StageOutcome {
   primaryLimitResetAt?: string;
   /** Set when the stage's own provider refused its credential (expired/revoked) and its fallback ran it: that provider's name. */
   primaryAuthRefused?: string;
+  /** Set when the stage's own provider failed (any cause: auth, limit, outage) and its fallback ran it: that provider's name. */
+  primaryFailed?: string;
 }
 
 export interface FrozenRun {
@@ -347,7 +349,7 @@ export async function runBudgetedStages(
     result: RunResult,
     providerName: string,
     stageCost: number,
-    extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused'>,
+    extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused' | 'primaryFailed'>,
   ): void => {
     outcomes.push({ name: stage.name, result, providerName, ...extra });
     previous = result;
@@ -492,6 +494,7 @@ export async function runBudgetedStages(
       ...(attempt.model !== undefined ? { model: attempt.model } : {}),
       ...(attempt.primaryLimitResetAt !== undefined ? { primaryLimitResetAt: attempt.primaryLimitResetAt } : {}),
       ...(attempt.primaryAuthRefused !== undefined ? { primaryAuthRefused: attempt.primaryAuthRefused } : {}),
+      ...(attempt.primaryFailed !== undefined ? { primaryFailed: attempt.primaryFailed } : {}),
     });
 
     // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).

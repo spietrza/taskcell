@@ -16,10 +16,18 @@ export interface PublishReviewVerdictInput {
   conformanceOutcome?: StageOutcome | undefined;
   /** Attribution string e.g. "codex" or "claude/sonnet". */
   attribution: string;
+  /** Set when the fallback produced this review because the primary failed: shown above the verdict. */
+  fallbackNote?: string;
   /** When true, blocking (high/critical) findings post as --request-changes to block merge. */
   gate?: boolean;
   /** Injected for tests; defaults to the real gh runner. */
   gh?: GhRunner;
+}
+
+/** Put `note` directly under the review heading, so it is the first thing the reader sees. */
+export function injectReviewNote(body: string, note: string): string {
+  const [heading = '', ...rest] = body.split('\n\n');
+  return [heading, `> ${note}`, ...rest].join('\n\n');
 }
 
 /** Build an attribution string from a reviewer stage outcome, e.g. "codex/gpt-5" or "claude". */
@@ -79,6 +87,8 @@ export async function publishReviewVerdict(input: PublishReviewVerdictInput): Pr
     attribution: input.attribution,
     completed: input.reviewerOutcome.result.completed,
   });
+
+  if (input.fallbackNote !== undefined) commentBody = injectReviewNote(commentBody, input.fallbackNote);
 
   const conformanceResult = input.conformanceOutcome?.result;
   if (conformanceResult !== undefined) {

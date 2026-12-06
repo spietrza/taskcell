@@ -61,6 +61,7 @@ export function RunDetail({ detail, project, prLink = true, steps, flow, flowUna
   const credentialSource = detail.stages.find((s) => s.record.credentialSource !== undefined)?.record.credentialSource;
   const credentialName = detail.stages.find((s) => s.record.credentialName !== undefined)?.record.credentialName;
   const paidFallback = detail.stages.find((s) => s.record.paidFallback !== undefined)?.record.paidFallback;
+  const reviewer = detail.stages.find((s) => s.record.stage === 'reviewer' && s.record.primaryFailed !== undefined)?.record;
   const diffStages = detail.stages.filter((s) => s.diff || s.record.diffOmitted);
   const transcriptStages = detail.stages.filter((s) => s.transcript);
 
@@ -94,6 +95,11 @@ export function RunDetail({ detail, project, prLink = true, steps, flow, flowUna
         {credentialSource !== undefined && (
           <div className="text-sm text-muted-foreground">
             Model usage billed to {credentialSource === 'user' ? "the starter's own account" : "the hub's account"}{credentialName !== undefined && ` "${credentialName}"`}
+          </div>
+        )}
+        {reviewer?.primaryFailed !== undefined && (
+          <div role="note" className="text-sm text-warning-text">
+            Reviewed by the fallback: {reviewer.primaryFailed} failed{reviewer.primaryAuthRefused !== undefined ? ' (credential expired or refused: refresh its secret)' : ''}
           </div>
         )}
         {paidFallback !== undefined && (

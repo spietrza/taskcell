@@ -2,6 +2,7 @@
 // `taskcell stats --branch` reads). Cached per repository; never a model call.
 import { readBranchMetrics, METRICS_BRANCH_DEFAULT } from '../core/metrics-branch.js';
 import { httpsUrl } from '../core/links.js';
+import { isReviewStage } from '../core/primary-failure.js';
 import { aggregateMetrics, costReported, modelKey, parseJsonlLines, parseMetrics, type Bucket, type MetricRecord } from '../core/stats.js';
 import type { CostBreakdown, CostPeriod, CostRow, RunSummary } from '../wire.js';
 
@@ -100,6 +101,7 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
       && rs.some((r) => !r.costKnown && r.record.estCostUsd === undefined && r.record.inputTokens + r.record.outputTokens > 0);
     const failed = rs.filter((r) => r.record.exitReason !== undefined && r.record.exitReason !== 'completed');
     const providerLimit = failed.length > 0 && failed.every((r) => r.record.stoppedBy === 'provider-limit');
+    const fellBack = rs.find((r) => isReviewStage(r.record.stage) && r.record.primaryFailed !== undefined)?.record;
     return {
       taskId,
       timestamp: stamps[stamps.length - 1] ?? new Date(0).toISOString(),
@@ -110,6 +112,7 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
       anyFailed: failed.length > 0,
       ...(providerLimit ? { stoppedBy: 'provider-limit' as const } : {}),
       ...(prUrl !== undefined ? { prUrl } : {}),
+      ...(fellBack?.primaryFailed !== undefined ? { reviewFallback: { provider: fellBack.primaryFailed, auth: fellBack.primaryAuthRefused !== undefined } } : {}),
       source: 'ci' as const,
       ...(known ? {} : { costUnknown: true as const }),
     };
