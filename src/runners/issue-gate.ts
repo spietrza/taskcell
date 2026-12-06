@@ -238,12 +238,10 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   // Shared by the gate loop and the review-findings round below, so the caps, the escalation rule
   // and the provider the implementer's session belongs to cannot drift between them.
   const repairOpts = (spentIterations = 0): Omit<RepairGateOptions<GateResult>, 'gate'> => {
-    const implementerIdx = outcomes.findIndex((o) => o.name === STAGE.IMPLEMENTER);
-    const fallbackHolder = agents.fallbackAgent !== undefined && outcomes[implementerIdx]?.providerName === agents.fallbackAgent.name ? agents.fallbackAgent : undefined;
     return {
       label: task.id,
-      // Resume on the provider that actually ran the stage: after a fallback the session belongs to it.
-      agent: fallbackHolder ?? agents.agent,
+      // repairUntilGreen resumes on the provider that actually ran the stage (after a fallback, the fallback).
+      agents,
       outcomes,
       pipeline,
       // One cap for the whole run: later gate runs get what the pre-review gate left over.
@@ -252,9 +250,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       maxIterations: Math.max(0, (deps.maxRepairIterations ?? MAX_REPAIR_ITERATIONS) - spentIterations),
       // Repairs spend from the same run budget as the stages (app.json `budgetUsd` on hub runs).
       ...(deps.maxCostUsd !== undefined ? { maxCostUsd: deps.maxCostUsd } : {}),
-      // --escalate-model names a model of the implementer's provider; handed to the fallback CLI it is
-      // an AgentError, so the fallback repairs on its own model only.
-      ...(deps.escalateModel !== undefined && fallbackHolder === undefined ? { escalateModel: deps.escalateModel } : {}),
+      ...(deps.escalateModel !== undefined ? { escalateModel: deps.escalateModel } : {}),
       // A per-task label is the human's own escalation call; the fleet-wide --escalate-model does not
       // override it (it could even downgrade).
       modelPinned: labelModel !== undefined || pipeline.find((s) => s.name === STAGE.IMPLEMENTER)?.modelFromFlow === true,
