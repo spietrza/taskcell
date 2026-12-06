@@ -99,6 +99,14 @@ function headEnd(lines: string[]): { at: number; end: number } {
   return { at, end };
 }
 
+/** The summary section already in a PR body (markers included), so a revise round can leave it out of its keyword scan. */
+export function extractPrSummaryBlock(body: string): string | undefined {
+  const start = body.indexOf(SUMMARY_START);
+  const end = body.indexOf(SUMMARY_END, start);
+  if (start === -1 || end === -1) return undefined;
+  return body.slice(start, end + SUMMARY_END.length);
+}
+
 /** `body` with its summary section replaced by `block` in place; inserted right below the head when it has none. */
 export function withPrSummary(body: string, block: string): string {
   const start = body.indexOf(SUMMARY_START);

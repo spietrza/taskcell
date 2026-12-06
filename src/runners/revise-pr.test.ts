@@ -3655,6 +3655,14 @@ describe('runRevisePullRequest — <pr_notes>', () => {
     expect(next).toMatch(/^Part of o\/r#42$/m);
   });
 
+  it('a closing keyword in the summary never turns Part of into Closes', async () => {
+    const partial = ['Part of o/r#42', 'Automated implementation of o/r#42 by Taskcell.'].join('\n\n');
+    const summary = ['<!-- vanguard:pr-summary:start -->', '## Summary', '', 'Closes o/r#42', '<!-- vanguard:pr-summary:end -->'].join('\n');
+    const body = await round(`${partial}\n\n${summary}`, 'done <pr_summary>- Closes o/r#42</pr_summary> <promise>COMPLETE</promise>');
+    expect(body).not.toMatch(/^Closes o\/r#42$/m);
+    expect(body).toMatch(/^Part of o\/r#42$/m);
+  });
+
   it('keeps the previous notes when the round writes none', async () => {
     const body = await round(`${rest}\n\n${notes('old note')}`, 'done <promise>COMPLETE</promise>');
     expect(body).toContain('old note');
