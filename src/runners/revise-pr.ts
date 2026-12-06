@@ -846,7 +846,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const implementerStop = outcomes.find((o) => o.name === STAGE.IMPLEMENTER && (o.result.exitReason === 'maxTurns' || o.result.exitReason === 'budget_exceeded'))?.result.exitReason;
       const turnCap = pipeline.find((s) => s.name === STAGE.IMPLEMENTER)?.maxTurns;
       const capLabel = turnCap !== undefined ? ` (${turnCap})` : '';
-      if (unanswered.length > 0) {
+      // A gate secret block skips the checklist: the round never reached the reviewer, so the push-time scan
+      // below hits the same tree and takes the secret-block path (masked notice, marker), not an unanswered-items hand-off.
+      if (unanswered.length > 0 && !gateSecretBlocked) {
         await writeStagesWithoutDiff();
         const list = unanswered.map((t) => `- ${t}`).join('\n');
         // Every blocking item of the latest review is taken each round, so the advice is a hand fix, not a split.

@@ -3151,7 +3151,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[] } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3173,6 +3173,10 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
     const sandbox = makeSandbox();
     if (opts.noChange === true) sandbox.copyFileOut = async (p: string, host: string): Promise<void> => { if (p === '/workspace') await mkdir(host, { recursive: true }); };
+    if (opts.content !== undefined) {
+      const content = opts.content;
+      sandbox.copyFileOut = async (p: string, host: string): Promise<void> => { if (p !== '/workspace') return; await mkdir(host, { recursive: true }); await writeFile(join(host, 'fix.txt'), content); };
+    }
     const result = runRevisePullRequest('7', {
       repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop),
       _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude', log: (line) => logs.push(line),
@@ -3278,6 +3282,15 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   it('names the stage cap number in the turn-cap notice when the stage sets one', async () => {
     const { ghCalls } = await run('', { stop: 'error_max_turns' });
     expect(JSON.stringify(ghCalls)).toMatch(/hit the turn cap \(\d+\)/);
+  });
+
+  it('a pre-review secret block takes the secret-block path even with unanswered items', async () => {
+    const { ghCalls, pushes } = await run('', { content: 'token = "ghp_' + 'A'.repeat(40) + '"\n' });
+    const body = JSON.stringify(ghCalls);
+    expect(body).toMatch(/secret/i);
+    expect(body).not.toContain('have no answer');
+    expect(body).not.toContain('ghp_' + 'A'.repeat(40));
+    expect(pushes.some((a) => a[0] === 'push')).toBe(false);
   });
 
   it('names the budget cap, not the generic unanswered notice, when the implementer stops on budget', async () => {

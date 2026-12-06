@@ -175,7 +175,7 @@ export async function scanRepairRescan<B>(opts: {
   const before = await opts.scan();
   if (before !== undefined) return { pass: false, secretBlock: before };
   const repair = await opts.repair();
-  const repaired = repair.iterations > 0;
+  const repaired = repair.repaired;
   if (repaired) {
     // A repair round may have written a secret of its own: the reviewer must not see that either.
     const after = await opts.scan();
