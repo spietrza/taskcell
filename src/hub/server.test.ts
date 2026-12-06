@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { request } from 'node:http';
+import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -511,6 +511,110 @@ describe('team caller wiring', () => {
       expect((await post(h, 'add_team_member', { 'x-test-user': 'ann' }, add)).status).toBe(200);
       expect((await post(h, 'instance_credentials_status', { 'x-test-user': 'ann' })).status).toBe(403);
       expect((await post(h, 'instance_credentials_status', tok)).status).toBe(200);
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+describe('/events re-authorization', () => {
+  const TOKEN = 't'.repeat(64);
+  const user = (id: string): { id: string; email: string; name: string } => ({ id, email: `${id}@x.test`, name: id });
+  // Sessions live in `live`: a browser session is named by the x-test-user header, a device session by the
+  // token header. Sign-out (the identity handler) and device revoke delete them, as the real identity does.
+  const setup = async (live: Set<string>): Promise<{ h: HubServer; origin: string }> => {
+    const { saveTeams } = await import('./teams.js');
+    await savePaths(configDir, [repo]);
+    await saveTeams(configDir, [{ id: 'default', name: 'D', members: [{ login: 'mia@x.test', role: 'member' }], repositories: [repo] }]);
+    const identity = {
+      ...localOnlyIdentity(),
+      baseURL: 'http://127.0.0.1',
+      handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+        live.delete(String(req.headers['x-test-user']));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      },
+      sessionUser: async (req: IncomingMessage) => {
+        const id = req.headers['x-test-user'];
+        return typeof id === 'string' && live.has(id) ? user(id) : undefined;
+      },
+      userById: async (id: string) => user(id),
+      deviceSessionUser: async (t: string) => (live.has(t) ? user(t) : undefined),
+      revokeDeviceSession: async (t: string) => void live.delete(t),
+    };
+    const h = createHubServer({ uiDir, configDir, browseRoot, bind: { isLoopback: true, allowAdd: false }, seedRepoPath: repo, deps: unimplementedDeps(), token: TOKEN, identity });
+    await h.listen(0, '127.0.0.1');
+    return { h, origin: `http://127.0.0.1:${(h.server.address() as AddressInfo).port}` };
+  };
+  const connect = async (origin: string, headers: Record<string, string>): Promise<ReadableStreamDefaultReader<Uint8Array>> => {
+    const res = await fetch(`${origin}/events`, { headers });
+    expect(res.status).toBe(200);
+    return res.body!.getReader();
+  };
+  /** Reads until the stream ends (done or aborted), failing after 3s. */
+  const ends = async (reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> => {
+    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('stream still open')), 3000));
+    const drain = (async (): Promise<void> => {
+      for (;;) {
+        const r = await reader.read().catch(() => ({ done: true }));
+        if (r.done) return;
+      }
+    })();
+    await Promise.race([drain, timeout]);
+  };
+  const post = (origin: string, path: string, headers: Record<string, string>, body: unknown = {}): Promise<Response> =>
+    fetch(`${origin}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin, ...headers }, body: JSON.stringify(body) });
+
+  test('a member removed from the repository team is not sent a later run event', async () => {
+    const { h, origin } = await setup(new Set(['mia@x.test']));
+    try {
+      const reader = await connect(origin, { 'x-test-user': 'mia@x.test' });
+      h.eventBus.publish('api:event', { repoPath: repo, n: 'before' });
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('before');
+      const rm = await post(origin, '/rpc/remove_team_member', { 'x-vanguard-hub-token': TOKEN }, { teamId: 'default', login: 'mia@x.test' });
+      expect(rm.status).toBe(200);
+      h.eventBus.publish('api:event', { repoPath: repo, n: 'after' });
+      const got = await Promise.race([reader.read().then((r) => (r.done ? '' : new TextDecoder().decode(r.value))).catch(() => ''), new Promise<string>((ok) => setTimeout(() => ok(''), 400))]);
+      expect(got).not.toContain('after');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('a refused (401/403) removal does not re-authorize open streams', async () => {
+    const { h, origin } = await setup(new Set(['mia@x.test']));
+    try {
+      const spy = vi.spyOn(h.eventBus, 'revalidate');
+      const body = { teamId: 'default', login: 'mia@x.test' };
+      expect((await post(origin, '/rpc/remove_team_member', {}, body)).status).toBe(401);
+      expect((await post(origin, '/rpc/remove_team_member', { 'x-test-user': 'mia@x.test' }, body)).status).toBe(403);
+      expect(spy).not.toHaveBeenCalled();
+      expect((await post(origin, '/rpc/remove_team_member', { 'x-vanguard-hub-token': TOKEN }, body)).status).toBe(200);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('revoking a device session ends its stream', async () => {
+    const { h, origin } = await setup(new Set(['dev-1']));
+    try {
+      const reader = await connect(origin, { 'x-vanguard-hub-token': 'dev-1' });
+      const revoke = await post(origin, '/api/device/revoke', { 'x-vanguard-hub-token': 'dev-1' });
+      expect(revoke.status).toBe(200);
+      await ends(reader);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('signing out a browser session ends its stream', async () => {
+    const { h, origin } = await setup(new Set(['mia@x.test']));
+    try {
+      const reader = await connect(origin, { 'x-test-user': 'mia@x.test' });
+      const out = await post(origin, '/api/auth/sign-out', { 'x-test-user': 'mia@x.test' });
+      expect(out.status).toBe(200);
+      await ends(reader);
     } finally {
       await h.close();
     }
