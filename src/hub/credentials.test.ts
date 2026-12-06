@@ -1,4 +1,4 @@
-import { createCipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -925,10 +925,21 @@ describe('resolveForRun with fallback-chain providers (extra)', () => {
 });
 
 describe('Codex direct-mode write-back', () => {
-  const auth = (refresh: string, lastRefresh: string, accountId = 'acct'): string =>
-    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: accountId, access_token: `a-${refresh}`, refresh_token: refresh }, last_refresh: lastRefresh });
+  // A local RS256 key served as OpenAI's JWKS through a stubbed fetch: no network.
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const enc = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const idToken = (accountId: string): string => {
+    const body = `${enc({ alg: 'RS256', kid: 'k1' })}.${enc({ iss: 'https://auth.openai.com', aud: ['app_EMoamEEZ73f0CkXaXp7hrann'], 'https://api.openai.com/auth': { chatgpt_account_id: accountId } })}`;
+    return `${body}.${sign('RSA-SHA256', Buffer.from(body), privateKey).toString('base64url')}`;
+  };
+  // `signedFor` is the account the id_token's verified claim names; tokens.account_id (sandbox-written) always says 'acct'.
+  const auth = (refresh: string, lastRefresh: string, signedFor = 'acct'): string =>
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: idToken(signedFor), access_token: `a-${refresh}`, refresh_token: refresh }, last_refresh: lastRefresh });
+  let warn: ReturnType<typeof vi.spyOn>;
+  afterEach(() => vi.restoreAllMocks());
   const setup = async (): Promise<{ run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined> }> => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1' }] }));
     const service = createCredentialService(await dir(), [], 'a'.repeat(43) + '=');
     await service.putInstance('CODEX_AUTH_JSON', auth('r1', '2026-01-01T00:00:00Z'));
     return { run: () => service.resolveForRun(undefined, 'codex'), stored: async () => (await service.store.values('instance')).CODEX_AUTH_JSON };
@@ -952,5 +963,12 @@ describe('Codex direct-mode write-back', () => {
     await b.codexWriteBack!(auth('r3', '2026-01-03T00:00:00Z'));
     await a.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
     expect(await stored()).toBe(auth('r3', '2026-01-03T00:00:00Z'));
+  });
+  it('skips with one fixed line when the id_token cannot be verified (JWKS unreachable)', async () => {
+    const { run, stored } = await setup();
+    vi.mocked(globalThis.fetch).mockRejectedValue(new Error('offline'));
+    await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token could not be verified.");
   });
 });

@@ -1,7 +1,8 @@
 import { appendFile, chmod, lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createPublicKey, randomUUID, verify } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { CODEX_CLIENT_ID } from './llm-proxy-rewrite.mjs';
 
 /** Where a local run's Codex credential lives: `CODEX_AUTH_FILE`, else `$CODEX_HOME|~/.codex/auth.json`. */
 const hostCodexAuthFile = (env: NodeJS.ProcessEnv): string =>
@@ -15,7 +16,7 @@ const MAX_LAST_REFRESH = 64;
 const clean = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_TOKEN && /^[\x21-\x7e]+$/.test(v);
 const cleanTimestamp = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_LAST_REFRESH && /^[\x20-\x7e]+$/.test(v);
 
-type AuthJson = { tokens?: { access_token?: unknown; refresh_token?: unknown }; last_refresh?: unknown; [k: string]: unknown };
+type AuthJson = { tokens?: { access_token?: unknown; refresh_token?: unknown; id_token?: unknown; account_id?: unknown }; last_refresh?: unknown; [k: string]: unknown };
 
 const parse = (json: string): AuthJson | undefined => {
   try {
@@ -123,33 +124,91 @@ async function handBack(file: string, original: string, rotated: AuthJson): Prom
   }
 }
 
+const OPENAI_ISSUER = 'https://auth.openai.com';
+/** Fetches OpenAI's published signing keys (a JWKS document); injected in tests. */
+export type JwksFetcher = () => Promise<unknown>;
+const fetchOpenAiJwks: JwksFetcher = async () => {
+  const res = await fetch(`${OPENAI_ISSUER}/.well-known/jwks.json`, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`JWKS HTTP ${res.status}`);
+  return res.json();
+};
+
+const jwtSegment = (segment: string): Record<string, unknown> | undefined => {
+  try {
+    const v: unknown = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
- * Direct-mode write-back: may the auth.json a run left in its Codex home replace the `stored` credential?
- * The file is untrusted (the agent can write it), so it is taken only when it parses, is `auth_mode: chatgpt`,
- * carries the stored credential's account id and differs from it, and is not older (`last_refresh`) than the
- * stored one, nor tied with it under a different refresh token — a slower earlier run never overwrites a later
- * refresh. Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
+ * The ChatGPT account id of a run's auth.json, read from its `tokens.id_token` only once that JWT's RS256
+ * signature checks out against OpenAI's JWKS and it was issued by `auth.openai.com` to the Codex client.
+ * Undefined when it cannot be verified for any reason (no id_token, fetch failed, unknown kid, bad signature,
+ * wrong issuer or audience, no account claim). Expiry is not checked: an old but genuine token still names its account.
  */
-export function codexWriteBackDecision(stored: string, file: string): { write: string } | { skip: string } {
+export async function verifiedCodexAccountId(file: string, fetchJwks: JwksFetcher = fetchOpenAiJwks): Promise<string | undefined> {
+  try {
+    const token = parse(file)?.tokens?.id_token;
+    if (!clean(token)) return undefined;
+    const [h, p, sig, ...rest] = token.split('.');
+    if (h === undefined || p === undefined || sig === undefined || rest.length > 0) return undefined;
+    const header = jwtSegment(h);
+    if (header?.alg !== 'RS256' || typeof header.kid !== 'string') return undefined;
+    const keys = ((await fetchJwks()) as { keys?: unknown } | null)?.keys;
+    const jwk = Array.isArray(keys) ? (keys as (JsonWebKey & { kid?: unknown })[]).find((k) => k?.kid === header.kid && k.kty === 'RSA') : undefined;
+    if (jwk === undefined) return undefined;
+    if (!verify('RSA-SHA256', Buffer.from(`${h}.${p}`), createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(sig, 'base64url'))) return undefined;
+    const claims = jwtSegment(p);
+    if (claims?.iss !== OPENAI_ISSUER) return undefined;
+    if (!(Array.isArray(claims.aud) ? claims.aud : [claims.aud]).includes(CODEX_CLIENT_ID)) return undefined;
+    const id = (claims['https://api.openai.com/auth'] as { chatgpt_account_id?: unknown } | undefined)?.chatgpt_account_id;
+    return typeof id === 'string' && id !== '' ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `last_refresh` as [whole seconds since epoch, fraction digits padded to 12], so sub-millisecond stamps order exactly; undefined when malformed. */
+const refreshStamp = (v: unknown): [number, string] | undefined => {
+  const m = typeof v === 'string' ? /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,12}))?(Z|[+-]\d{2}:\d{2})$/.exec(v) : null;
+  if (m === null) return undefined;
+  const seconds = Date.parse(`${m[1]}${m[3]}`);
+  return Number.isNaN(seconds) ? undefined : [seconds, (m[2] ?? '').padEnd(12, '0')];
+};
+const compareStamps = (a: [number, string], b: [number, string]): number => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
+
+/**
+ * Direct-mode write-back: may the auth.json a run left in its Codex home refresh the `stored` credential?
+ * The file is untrusted (the agent can write it): `verifiedAccountId` must come from verifiedCodexAccountId on the
+ * same file and equal the stored credential's account id. Only its tokens (id/access/refresh) and `last_refresh` are
+ * merged in; every other stored field is kept. It must be `auth_mode: chatgpt`, change the stored credential, and not
+ * be older (`last_refresh`, full precision) than the stored one, nor tied with it under a different refresh token — a
+ * slower earlier run never overwrites a later refresh. Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
+ */
+export function codexWriteBackDecision(stored: string, file: string, verifiedAccountId: string): { write: string } | { skip: string } {
   const next = parse(file);
   const prior = parse(stored);
   if (next === undefined) return { skip: "the run's auth.json does not parse" };
   if (prior === undefined) return { skip: 'the stored credential does not parse' };
   if (next.auth_mode !== 'chatgpt') return { skip: "the run's auth.json is not auth_mode chatgpt" };
-  const accountId = (a: AuthJson): unknown => (typeof a.tokens === 'object' && a.tokens !== null ? (a.tokens as { account_id?: unknown }).account_id : undefined);
-  const id = accountId(prior);
-  if (typeof id !== 'string' || id === '' || accountId(next) !== id) return { skip: "the run's auth.json is for another account" };
-  if (!clean(next.tokens?.access_token) || !clean(next.tokens?.refresh_token)) return { skip: "the run's auth.json has no usable tokens" };
-  if (JSON.stringify(next) === JSON.stringify(prior)) return { skip: "the run's auth.json is unchanged" };
-  const at = (a: AuthJson): number => (typeof a.last_refresh === 'string' ? Date.parse(a.last_refresh) : NaN);
-  const [nextAt, priorAt] = [at(next), at(prior)];
+  const id = typeof prior.tokens === 'object' && prior.tokens !== null ? prior.tokens.account_id : undefined;
+  if (typeof id !== 'string' || id === '' || verifiedAccountId !== id) return { skip: "the run's auth.json is for another account" };
+  const { id_token: idToken, access_token: access, refresh_token: refresh } = next.tokens ?? {};
+  if (!clean(idToken) || !clean(access) || !clean(refresh)) return { skip: "the run's auth.json has no usable tokens" };
+  const nextAt = refreshStamp(next.last_refresh);
   // A refresh without a valid timestamp cannot be ordered against the stored one: never take it.
-  if (Number.isNaN(nextAt)) return { skip: "the run's auth.json has no valid last_refresh" };
-  if (nextAt < priorAt) return { skip: "the stored credential was refreshed more recently than the run's auth.json" };
+  if (nextAt === undefined) return { skip: "the run's auth.json has no valid last_refresh" };
+  const merged: AuthJson = { ...prior, tokens: { ...prior.tokens, id_token: idToken, access_token: access, refresh_token: refresh }, last_refresh: next.last_refresh };
+  if (JSON.stringify(merged) === JSON.stringify(prior)) return { skip: "the run's auth.json is unchanged" };
+  const priorAt = refreshStamp(prior.last_refresh);
+  const order = priorAt === undefined ? 1 : compareStamps(nextAt, priorAt);
+  if (order < 0) return { skip: "the stored credential was refreshed more recently than the run's auth.json" };
   // Same timestamp, different refresh token: two refreshes that cannot be ordered — keep the stored one rather than
   // let write order decide, so an older refresh never replaces a newer one.
-  if (nextAt === priorAt && next.tokens?.refresh_token !== prior.tokens?.refresh_token) {
+  if (order === 0 && refresh !== prior.tokens?.refresh_token) {
     return { skip: "the run's auth.json and the stored credential were refreshed at the same last_refresh with different tokens" };
   }
-  return { write: JSON.stringify(next) };
+  return { write: JSON.stringify(merged) };
 }

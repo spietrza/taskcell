@@ -178,8 +178,10 @@ describe('direct-mode Codex write-back', () => {
   it('does nothing when the session never prepared', async () => {
     expect(await run({ sandbox: sandboxWith('{"a":1}'), prepare: false })).not.toHaveBeenCalled();
   });
-  it('does nothing without an auth file', async () => {
+  it('does nothing without an auth file, and says so in one secret-free line', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(await run({ sandbox: sandboxWith('') })).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('taskcell: Codex login not written back: the run left no readable auth.json.');
   });
   it('does nothing in sidecar mode (no real CODEX_AUTH_JSON in the sandbox)', async () => {
     expect(await run({ sandbox: sandboxWith('{"a":1}'), agents: injected })).not.toHaveBeenCalled();

@@ -191,7 +191,11 @@ async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void
   if (writeBack === undefined || home === undefined || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
   try {
     const res = await sandbox.exec(`h=${shellQuote(home)}; f="\${CODEX_HOME:-$h/.codex}/auth.json"; [ -f "$f" ] && head -c 65536 "$f"`, { loginShell: false });
-    if (res.exitCode === 0 && res.stdout !== '') await writeBack(res.stdout);
+    if (res.exitCode !== 0 || res.stdout === '') {
+      console.warn('taskcell: Codex login not written back: the run left no readable auth.json.');
+      return;
+    }
+    await writeBack(res.stdout);
   } catch (error) {
     console.warn(`taskcell: could not write the Codex login back: ${error instanceof Error ? error.message : String(error)}`);
   }

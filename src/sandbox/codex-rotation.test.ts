@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtemp, readFile, writeFile, stat, lstat, chmod, symlink, readdir, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexWriteBackDecision, reportRotation } from './codex-rotation.js';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { codexWriteBackDecision, reportRotation, verifiedCodexAccountId } from './codex-rotation.js';
+import { CODEX_CLIENT_ID } from './llm-proxy-rewrite.mjs';
 
 const rotated = JSON.stringify({ tokens: { access_token: 'new-access', refresh_token: 'new-refresh', id_token: 'synthetic' }, last_refresh: '2026-01-01T00:00:00Z' });
 const host = JSON.stringify({ OPENAI_API_KEY: 'sk-keep', tokens: { id_token: 'real-id', access_token: 'old-access', refresh_token: 'old-refresh' }, last_refresh: 'old' });
@@ -164,44 +166,96 @@ describe('reportRotation', () => {
   });
 });
 
+// A locally generated RS256 key stands in for OpenAI's: no network in tests.
+const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwks = { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' }] };
+const idToken = (accountId = 'acct', claims: Record<string, unknown> = {}, kid = 'k1', key = privateKey): string => {
+  const enc = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const body = `${enc({ alg: 'RS256', kid, typ: 'JWT' })}.${enc({ iss: 'https://auth.openai.com', aud: [CODEX_CLIENT_ID], 'https://api.openai.com/auth': { chatgpt_account_id: accountId }, ...claims })}`;
+  return `${body}.${sign('RSA-SHA256', Buffer.from(body), key).toString('base64url')}`;
+};
+
+describe('verifiedCodexAccountId', () => {
+  const file = (token: string, accountId = 'acct'): string => JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: accountId, id_token: token, access_token: 'a', refresh_token: 'r' } });
+  const fetchJwks = async (): Promise<unknown> => jwks;
+
+  it('returns the account id of a genuinely signed id_token', async () => {
+    expect(await verifiedCodexAccountId(file(idToken('acct-9')), fetchJwks)).toBe('acct-9');
+  });
+  it('ignores the sandbox-written tokens.account_id: only the signed claim counts', async () => {
+    expect(await verifiedCodexAccountId(file(idToken('attacker'), 'victim'), fetchJwks)).toBe('attacker');
+  });
+  it('rejects a bad signature, an unknown kid, another issuer or audience, and an unsigned token', async () => {
+    const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+    const [h, p] = idToken().split('.');
+    const unsigned = `${Buffer.from(JSON.stringify({ alg: 'none', kid: 'k1' })).toString('base64url')}.${p}.`;
+    for (const token of [idToken('acct', {}, 'k1', other), idToken('acct', {}, 'k2'), idToken('acct', { iss: 'https://evil.example' }), idToken('acct', { aud: 'app_other' }), unsigned, `${h}.${p}`]) {
+      expect(await verifiedCodexAccountId(file(token), fetchJwks)).toBeUndefined();
+    }
+  });
+  it('returns undefined when the JWKS cannot be fetched or the file has no id_token', async () => {
+    expect(await verifiedCodexAccountId(file(idToken()), async () => { throw new Error('offline'); })).toBeUndefined();
+    expect(await verifiedCodexAccountId(file(idToken()), async () => ({}))).toBeUndefined();
+    expect(await verifiedCodexAccountId('{"tokens":{}}', fetchJwks)).toBeUndefined();
+  });
+});
+
 describe('codexWriteBackDecision', () => {
   const auth = (over: Record<string, unknown> = {}, tokens: Record<string, unknown> = {}): string =>
-    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', access_token: 'a1', refresh_token: 'r1', ...tokens }, last_refresh: '2026-01-01T00:00:00Z', ...over });
+    JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: 'h.p.s', access_token: 'a1', refresh_token: 'r1', ...tokens }, last_refresh: '2026-01-01T00:00:00Z', ...over });
   const stored = auth();
 
-  it('takes a refreshed token', () => {
-    const file = auth({ last_refresh: '2026-01-02T00:00:00Z' }, { access_token: 'a2', refresh_token: 'r2' });
-    expect(codexWriteBackDecision(stored, file)).toEqual({ write: JSON.stringify(JSON.parse(file)) });
+  it('merges only the token fields and last_refresh, keeping every other stored field', () => {
+    const prior = auth({ OPENAI_API_KEY: 'sk-keep', extra: { x: 1 } });
+    const file = auth({ last_refresh: '2026-01-02T00:00:00Z', OPENAI_API_KEY: 'sk-planted', extra: 'planted' }, { account_id: 'planted', id_token: 'h.p.s2', access_token: 'a2', refresh_token: 'r2' });
+    const decision = codexWriteBackDecision(prior, file, 'acct');
+    expect('write' in decision && JSON.parse(decision.write)).toEqual({
+      auth_mode: 'chatgpt',
+      OPENAI_API_KEY: 'sk-keep',
+      extra: { x: 1 },
+      tokens: { account_id: 'acct', id_token: 'h.p.s2', access_token: 'a2', refresh_token: 'r2' },
+      last_refresh: '2026-01-02T00:00:00Z',
+    });
   });
-  it('skips another account id', () => {
-    expect(codexWriteBackDecision(stored, auth({}, { account_id: 'other', refresh_token: 'r2' }))).toHaveProperty('skip');
+  it('skips when the verified account id is not the stored one', () => {
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: '2026-01-02T00:00:00Z' }, { refresh_token: 'r2' }), 'other')).toHaveProperty('skip');
   });
   it('skips a malformed file', () => {
-    expect(codexWriteBackDecision(stored, '{nope')).toHaveProperty('skip');
-    expect(codexWriteBackDecision(stored, '[]')).toHaveProperty('skip');
-    expect(codexWriteBackDecision(stored, auth({ auth_mode: 'apikey' }, { refresh_token: 'r2' }))).toHaveProperty('skip');
-    expect(codexWriteBackDecision(stored, auth({}, { refresh_token: 'bad token\n' }))).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, '{nope', 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, '[]', 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({ auth_mode: 'apikey' }, { refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({}, { refresh_token: 'bad token\n' }), 'acct')).toHaveProperty('skip');
   });
   it('skips an unchanged file', () => {
-    expect(codexWriteBackDecision(stored, JSON.stringify(JSON.parse(stored), null, 2))).toEqual({ skip: "the run's auth.json is unchanged" });
+    expect(codexWriteBackDecision(stored, JSON.stringify(JSON.parse(stored), null, 2), 'acct')).toEqual({ skip: "the run's auth.json is unchanged" });
   });
   it('skips a refresh with a missing or invalid last_refresh', () => {
     const noStamp = JSON.parse(auth({}, { refresh_token: 'r2' })) as Record<string, unknown>;
     delete noStamp.last_refresh;
-    expect(codexWriteBackDecision(stored, JSON.stringify(noStamp))).toHaveProperty('skip');
-    expect(codexWriteBackDecision(stored, auth({ last_refresh: 'garbage' }, { refresh_token: 'r2' }))).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, JSON.stringify(noStamp), 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(stored, auth({ last_refresh: 'garbage' }, { refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
   });
   it('skips a refresh older than the stored one', () => {
     const newer = auth({ last_refresh: '2026-02-01T00:00:00Z' }, { refresh_token: 'r3' });
-    expect(codexWriteBackDecision(newer, auth({ last_refresh: '2026-01-02T00:00:00Z' }, { refresh_token: 'r2' }))).toHaveProperty('skip');
+    expect(codexWriteBackDecision(newer, auth({ last_refresh: '2026-01-02T00:00:00Z' }, { refresh_token: 'r2' }), 'acct')).toHaveProperty('skip');
+  });
+  it('orders sub-millisecond last_refresh stamps exactly, whichever run completes first', () => {
+    const earlier = auth({ last_refresh: '2026-01-02T00:00:00.123456Z' }, { access_token: 'a2', refresh_token: 'r2' });
+    const later = auth({ last_refresh: '2026-01-02T00:00:00.1234567Z' }, { access_token: 'a3', refresh_token: 'r3' });
+    // Earlier refresh stored first: the later one replaces it.
+    const decision = codexWriteBackDecision(earlier, later, 'acct');
+    expect('write' in decision && (JSON.parse(decision.write) as { tokens: { refresh_token: string } }).tokens.refresh_token).toBe('r3');
+    // Later refresh stored first: the earlier one is skipped.
+    expect(codexWriteBackDecision(later, earlier, 'acct')).toEqual({ skip: "the stored credential was refreshed more recently than the run's auth.json" });
   });
   it('skips a different refresh token with the same last_refresh, in either write order', () => {
-    const a = auth({ last_refresh: '2026-01-02T00:00:00Z' }, { access_token: 'a2', refresh_token: 'r2' });
-    const b = auth({ last_refresh: '2026-01-02T00:00:00.000Z' }, { access_token: 'a3', refresh_token: 'r3' });
-    expect(codexWriteBackDecision(a, b)).toHaveProperty('skip');
-    expect(codexWriteBackDecision(b, a)).toHaveProperty('skip');
+    const a = auth({ last_refresh: '2026-01-02T00:00:00.1234Z' }, { access_token: 'a2', refresh_token: 'r2' });
+    const b = auth({ last_refresh: '2026-01-02T00:00:00.123400Z' }, { access_token: 'a3', refresh_token: 'r3' });
+    expect(codexWriteBackDecision(a, b, 'acct')).toHaveProperty('skip');
+    expect(codexWriteBackDecision(b, a, 'acct')).toHaveProperty('skip');
   });
   it('takes a same-timestamp file with the same refresh token (a changed access token)', () => {
-    expect(codexWriteBackDecision(stored, auth({}, { access_token: 'a2' }))).toHaveProperty('write');
+    expect(codexWriteBackDecision(stored, auth({}, { access_token: 'a2' }), 'acct')).toHaveProperty('write');
   });
 });
+
