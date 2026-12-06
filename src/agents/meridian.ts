@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentRunInput } from './provider.js';
+import type { AgentCapabilities, AgentProvider, AgentRunInput } from './provider.js';
 import { runClaudeCli } from './claude-stream.js';
 import { buildClaudeArgs } from './claude-code.js';
 
@@ -31,6 +31,7 @@ export const MERIDIAN_PLACEHOLDER_TOKEN = 'meridian';
  */
 export class MeridianProvider implements AgentProvider {
   readonly name = 'meridian';
+  readonly capabilities: AgentCapabilities = { systemPrompt: 'native', resume: true };
 
   run(input: AgentRunInput) {
     return runClaudeCli(input, buildClaudeArgs);

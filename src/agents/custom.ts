@@ -1,7 +1,7 @@
 import { PROVIDER_NAMES } from './registry.js';
 import { runClaudeCli } from './claude-stream.js';
 import { buildClaudeArgs } from './claude-code.js';
-import type { AgentProvider, AgentRunInput } from './provider.js';
+import type { AgentCapabilities, AgentProvider, AgentRunInput } from './provider.js';
 
 /**
  * Custom providers (Subsystem 6): named, repo-configured, Anthropic-Messages-compatible
@@ -168,6 +168,7 @@ export async function loadCustomProviders(repoPath: string): Promise<CustomProvi
  */
 export class CustomProvider implements AgentProvider {
   readonly name: string;
+  readonly capabilities: AgentCapabilities = { systemPrompt: 'native', resume: true };
 
   constructor(private readonly spec: CustomProviderSpec) {
     this.name = `${CUSTOM_PROVIDER_PREFIX}${spec.name}`;

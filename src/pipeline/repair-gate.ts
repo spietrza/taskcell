@@ -1,9 +1,8 @@
 import { runAgent } from '../core/taskcell.js';
 import { mergeAttempts } from '../core/run-metric.js';
-import { literalPrompt } from '../context/prompt-engine.js';
 import { AgentError, isProviderLimitError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
-import { assertUnderUsageCap, stageInput } from './stage-attempt.js';
+import { assertUnderUsageCap, followUpOverrides, stageInput } from './stage-attempt.js';
 import { roundUsd } from '../core/usd.js';
 import { DEFAULT_RUN_MAX_COST_USD, STAGE } from './pipeline.js';
 import type { RunContext } from '../core/taskcell.js';
@@ -126,13 +125,13 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
       // Each repair is a new agent run: not started when the provider is at the usage cap.
       assertUnderUsageCap(ctx, resumeAgent);
       // Gate output is author-controlled text (test output, spec); see literalPrompt.
-      const prompt = literalPrompt(`${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`);
+      // A provider that cannot resume gets the implementer's original prompt ahead of the feedback.
+      const followUp = followUpOverrides(resumeAgent, opts.outcomes[implementerIdx]?.result.prompt, resumeSessionId, `${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`);
       repaired = await run(ctx, stageInput(
-        { name: STAGE.IMPLEMENTER, promptTemplate: prompt.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
+        { name: STAGE.IMPLEMENTER, promptTemplate: followUp.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
         resumeAgent,
         {
-          variables: prompt.variables,
-          resumeSessionId,
+          ...followUp,
           model,
           ...(budgetUsd !== undefined ? { maxBudgetUsd: budgetUsd } : {}),
           // Honor cancel here too, else an aborted run keeps burning repair iterations.

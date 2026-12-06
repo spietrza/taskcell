@@ -4,7 +4,7 @@ import { hostGitArgs } from '../worktree/host-git.js';
 import { runAgent } from '../core/taskcell.js';
 import { mergeAttempts } from '../core/run-metric.js';
 import { forkAndSelect } from './fork-select.js';
-import { assertUnderUsageCap, attemptStage, stageInput } from './stage-attempt.js';
+import { assertUnderUsageCap, attemptStage, followUpOverrides, stageInput } from './stage-attempt.js';
 import type { StageInputOverrides } from './stage-attempt.js';
 import { buildXmlPrompt } from '../context/xml-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
@@ -479,8 +479,7 @@ export async function runBudgetedStages(
       const resumed = await runAgent(ctx, stageInput(stage, effectiveAgent, {
         ...stageOverrides,
         model: attempt.model,
-        promptTemplate: stage.resumeNudge ?? RESUME_NUDGE,
-        resumeSessionId: result.sessionId,
+        ...followUpOverrides(effectiveAgent, result.prompt, result.sessionId, stage.resumeNudge ?? RESUME_NUDGE),
         ...(isFiniteCap ? { maxBudgetUsd: effectiveCap - stageCost } : {}),
       }));
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;

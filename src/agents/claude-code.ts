@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentRunInput } from './provider.js';
+import type { AgentCapabilities, AgentProvider, AgentRunInput } from './provider.js';
 import { runClaudeCli } from './claude-stream.js';
 
 /** Build the `claude` CLI arg list from a run input. Exported so ZaiProvider reuses it (same CLI). */
@@ -28,6 +28,7 @@ export function buildClaudeArgs(input: AgentRunInput): string[] {
  */
 export class ClaudeCodeProvider implements AgentProvider {
   readonly name = 'claude-code';
+  readonly capabilities: AgentCapabilities = { systemPrompt: 'native', resume: true };
 
   run(input: AgentRunInput) {
     return runClaudeCli(input, buildClaudeArgs, this.name);
