@@ -766,8 +766,8 @@ export function createCredentialService(configDir: string, adminLogins: readonly
     },
   };
   // Direct-mode Codex refreshes its own auth.json in the sandbox (single-use refresh tokens); the controller hands
-  // the refreshed file back after the run. Writes run in the store's serial chain and skip an older refresh, so two
-  // runs from one account cannot write back out of order: the later refresh wins.
+  // the refreshed file back after the run. Writes run in the store's serial chain and skip an older (or tied) refresh, so
+  // two runs from one account cannot write back out of order: the later refresh wins.
   const codexWriteBack = (scope: Scope): NonNullable<RunCredential['codexWriteBack']> => async (file) => {
     let reason: string | undefined;
     const wrote = await store.updateEnv(scope, 'CODEX_AUTH_JSON', (stored) => {

@@ -127,8 +127,8 @@ async function handBack(file: string, original: string, rotated: AuthJson): Prom
  * Direct-mode write-back: may the auth.json a run left in its Codex home replace the `stored` credential?
  * The file is untrusted (the agent can write it), so it is taken only when it parses, is `auth_mode: chatgpt`,
  * carries the stored credential's account id and differs from it, and is not older (`last_refresh`) than the
- * stored one — a slower earlier run never overwrites a later refresh. Returns the JSON to store, or `{ skip }`
- * with the reason to log (never a value).
+ * stored one, nor tied with it under a different refresh token — a slower earlier run never overwrites a later
+ * refresh. Returns the JSON to store, or `{ skip }` with the reason to log (never a value).
  */
 export function codexWriteBackDecision(stored: string, file: string): { write: string } | { skip: string } {
   const next = parse(file);
@@ -142,8 +142,14 @@ export function codexWriteBackDecision(stored: string, file: string): { write: s
   if (!clean(next.tokens?.access_token) || !clean(next.tokens?.refresh_token)) return { skip: "the run's auth.json has no usable tokens" };
   if (JSON.stringify(next) === JSON.stringify(prior)) return { skip: "the run's auth.json is unchanged" };
   const at = (a: AuthJson): number => (typeof a.last_refresh === 'string' ? Date.parse(a.last_refresh) : NaN);
+  const [nextAt, priorAt] = [at(next), at(prior)];
   // A refresh without a valid timestamp cannot be ordered against the stored one: never take it.
-  if (Number.isNaN(at(next))) return { skip: "the run's auth.json has no valid last_refresh" };
-  if (at(next) < at(prior)) return { skip: "the stored credential was refreshed more recently than the run's auth.json" };
+  if (Number.isNaN(nextAt)) return { skip: "the run's auth.json has no valid last_refresh" };
+  if (nextAt < priorAt) return { skip: "the stored credential was refreshed more recently than the run's auth.json" };
+  // Same timestamp, different refresh token: two refreshes that cannot be ordered — keep the stored one rather than
+  // let write order decide, so an older refresh never replaces a newer one.
+  if (nextAt === priorAt && next.tokens?.refresh_token !== prior.tokens?.refresh_token) {
+    return { skip: "the run's auth.json and the stored credential were refreshed at the same last_refresh with different tokens" };
+  }
   return { write: JSON.stringify(next) };
 }

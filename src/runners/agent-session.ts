@@ -13,6 +13,7 @@ import type { ProviderChoice, SelectedAgents } from '../agents/registry.js';
 import type { RunContext, PrepareOptions, RunDeps } from '../core/taskcell.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import { codexStartedIn } from '../agents/codex.js';
+import { shellQuote } from '../agents/shell.js';
 import type { ProviderProxyDeps } from '../sandbox/llm-proxy.js';
 import type { SandboxWiring } from '../sandbox/sandbox-context.js';
 
@@ -166,7 +167,7 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
         if (closed) return;
         closed = true;
         try {
-          await writeBackCodexAuth(opts.choice.codexWriteBack, agents, sandbox, ctx !== undefined);
+          await writeBackCodexAuth(opts.choice.codexWriteBack, agents, sandbox, ctx?.home);
           if (ctx !== undefined) await disposeContext(ctx);
         } finally {
           await providerProxies.destroy();
@@ -183,11 +184,13 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
  * Direct mode only (the sandbox holds the real CODEX_AUTH_JSON, so Codex may have refreshed it there): read the run's
  * auth.json from the Codex home and hand it to the controller-side write-back, which treats it as untrusted. Runs
  * on success and failure alike; Codex never launched by the controller, or no file or any error is a log line, never a failed run.
+ * `home` is the run's login-shell $HOME (RunContext.home, the one Codex ran with): the `loginShell: false` exec swaps
+ * $HOME for a fresh gate directory, so the default Codex home is spelled out from `home`, never read from $HOME.
  */
-async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, prepared: boolean): Promise<void> {
-  if (writeBack === undefined || !prepared || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
+async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, home: string | undefined): Promise<void> {
+  if (writeBack === undefined || home === undefined || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
   try {
-    const res = await sandbox.exec('f="${CODEX_HOME:-$HOME/.codex}/auth.json"; [ -f "$f" ] && head -c 65536 "$f"', { loginShell: false });
+    const res = await sandbox.exec(`h=${shellQuote(home)}; f="\${CODEX_HOME:-$h/.codex}/auth.json"; [ -f "$f" ] && head -c 65536 "$f"`, { loginShell: false });
     if (res.exitCode === 0 && res.stdout !== '') await writeBack(res.stdout);
   } catch (error) {
     console.warn(`taskcell: could not write the Codex login back: ${error instanceof Error ? error.message : String(error)}`);

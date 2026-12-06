@@ -1,4 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as taskcell from '../core/taskcell.js';
 import { CodexProvider } from '../agents/codex.js';
 import { openAgentSession, buildSessionSandbox, runCredentialContext } from './agent-session.js';
@@ -118,18 +122,33 @@ describe('sandbox', () => {
 
 describe('direct-mode Codex write-back', () => {
   const codexAgents = { ...injected, secrets: { CODEX_AUTH_JSON: '{}' } };
-  // The fake sandbox serves the auth file; a Codex launch (the `codex exec` command) exits `codexExit` with no parseable output.
-  const sandboxWith = (file: string, codexExit = 0): IsolatedSandboxProvider =>
-    ({
-      exec: vi.fn(async (cmd: string) =>
-        cmd.startsWith('codex ') ? { exitCode: codexExit, stdout: '', stderr: 'boom' } : cmd.includes('auth.json"; [ -f') ? { exitCode: file === '' ? 1 : 0, stdout: file, stderr: '' } : { exitCode: 0, stdout: '', stderr: '' },
-      ),
-    }) as unknown as IsolatedSandboxProvider;
+  const homes = new WeakMap<object, string>();
+  // The fake sandbox runs the write-back read through a real `sh` the way docker.ts runs a `loginShell: false` exec:
+  // $HOME swapped for a gate directory (which here holds a stale decoy auth.json), while Codex ran in the login
+  // $HOME, whose .codex/auth.json holds `file`. A Codex launch (the `codex exec` command) exits `codexExit` with no parseable output.
+  const sandboxWith = (file: string, codexExit = 0, env: NodeJS.ProcessEnv = {}): IsolatedSandboxProvider => {
+    const root = mkdtempSync(join(tmpdir(), 'codex-wb-'));
+    const [home, gate] = [join(root, 'home agent'), join(root, 'gate')];
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    mkdirSync(join(gate, '.codex'), { recursive: true });
+    if (file !== '') writeFileSync(join(home, '.codex', 'auth.json'), file);
+    writeFileSync(join(gate, '.codex', 'auth.json'), '{"stale":1}');
+    const sandbox = {
+      exec: vi.fn(async (cmd: string, opts?: { loginShell?: boolean }) => {
+        if (cmd.startsWith('codex ')) return { exitCode: codexExit, stdout: '', stderr: 'boom' };
+        if (opts?.loginShell !== false) return { exitCode: 0, stdout: '', stderr: '' };
+        const res = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: gate, ...env } });
+        return { exitCode: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+      }),
+    } as unknown as IsolatedSandboxProvider;
+    homes.set(sandbox, home);
+    return sandbox;
+  };
   const launchCodex = async (sandbox: IsolatedSandboxProvider): Promise<void> => {
     await new CodexProvider().run({ prompt: 'p', sandbox, workdir: '/w', home: '/h' }).next().catch(() => undefined);
   };
   const run = async (opts: { sandbox: IsolatedSandboxProvider; agents?: typeof injected; prepare?: boolean; launch?: boolean }): Promise<ReturnType<typeof vi.fn>> => {
-    vi.spyOn(taskcell, 'prepareContext').mockResolvedValue({} as never);
+    vi.spyOn(taskcell, 'prepareContext').mockResolvedValue({ home: homes.get(opts.sandbox) } as never);
     vi.spyOn(taskcell, 'disposeContext').mockResolvedValue(undefined as never);
     const writeBack = vi.fn(async () => {});
     const s = await openAgentSession({ choice: { codexWriteBack: writeBack }, repoPath: '/x', agents: opts.agents ?? codexAgents, sandbox: opts.sandbox, usageCap: 'stages' });
@@ -141,6 +160,11 @@ describe('direct-mode Codex write-back', () => {
 
   it('hands the run auth.json to the write-back on close', async () => {
     expect(await run({ sandbox: sandboxWith('{"a":1}') })).toHaveBeenCalledWith('{"a":1}');
+  });
+  it('honours an explicit CODEX_HOME over the login home', async () => {
+    const codexHome = mkdtempSync(join(tmpdir(), 'codex-home-'));
+    writeFileSync(join(codexHome, 'auth.json'), '{"b":2}');
+    expect(await run({ sandbox: sandboxWith('{"a":1}', 0, { CODEX_HOME: codexHome }) })).toHaveBeenCalledWith('{"b":2}');
   });
   it('still hands it back when the Codex run itself failed', async () => {
     const sandbox = sandboxWith('{"a":1}', 1);

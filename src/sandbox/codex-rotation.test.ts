@@ -195,4 +195,13 @@ describe('codexWriteBackDecision', () => {
     const newer = auth({ last_refresh: '2026-02-01T00:00:00Z' }, { refresh_token: 'r3' });
     expect(codexWriteBackDecision(newer, auth({ last_refresh: '2026-01-02T00:00:00Z' }, { refresh_token: 'r2' }))).toHaveProperty('skip');
   });
+  it('skips a different refresh token with the same last_refresh, in either write order', () => {
+    const a = auth({ last_refresh: '2026-01-02T00:00:00Z' }, { access_token: 'a2', refresh_token: 'r2' });
+    const b = auth({ last_refresh: '2026-01-02T00:00:00.000Z' }, { access_token: 'a3', refresh_token: 'r3' });
+    expect(codexWriteBackDecision(a, b)).toHaveProperty('skip');
+    expect(codexWriteBackDecision(b, a)).toHaveProperty('skip');
+  });
+  it('takes a same-timestamp file with the same refresh token (a changed access token)', () => {
+    expect(codexWriteBackDecision(stored, auth({}, { access_token: 'a2' }))).toHaveProperty('write');
+  });
 });
