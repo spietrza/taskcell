@@ -1,6 +1,6 @@
 import { gitlabDefaultBranch, defaultGlabRunner } from '../tasks/gitlab.js';
 import type { GlabRunner } from '../tasks/gitlab.js';
-import { openRunEnvironment, resolveRunAuth } from '../runners/run-environment.js';
+import { openRunEnvironment, readOnlyRunEnvRequest, resolveRunAuth } from '../runners/run-environment.js';
 import type { RunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
@@ -49,7 +49,7 @@ export async function reviewMrCommand(cmd: ReviewMrCommand, deps: ReviewMrComman
     return;
   }
 
-  const request = { choice: cmd.provider !== undefined ? { provider: cmd.provider } : {}, egress: cmd.egress, llmProxy: cmd.llmProxy === true, reviewOnly: true };
+  const request = readOnlyRunEnvRequest({ choice: cmd.provider !== undefined ? { provider: cmd.provider } : {}, egress: cmd.egress, llmProxy: cmd.llmProxy === true, reviewOnly: true });
   const auth = resolveRunAuth(request); // eager, so a missing credential fails before any MR is fetched
   // Started on the first reviewer call, so an already-reviewed head never starts a sandbox, and shared by
   // the incomplete-retry so it does not rebuild the egress network and llm-proxy sidecar. The promise is

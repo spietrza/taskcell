@@ -1,7 +1,7 @@
 import { agentAuthFromEnv, authFromEnv, subscriptionTokens } from '../agents/auth.js';
 import type { AgentAuth } from '../agents/auth.js';
-import { CliUsageError } from '../core/errors.js';
-import { customEgressHosts, llmProxyNeedsNoPrimarySidecar } from '../agents/registry.js';
+import { AgentError, CliUsageError } from '../core/errors.js';
+import { customEgressHosts, llmProxyNeedsNoPrimarySidecar, providerSecrets } from '../agents/registry.js';
 import type { ProviderChoice } from '../agents/registry.js';
 import { startSandboxContext } from '../sandbox/sandbox-context.js';
 import type { SandboxContext } from '../sandbox/sandbox-context.js';
@@ -37,6 +37,29 @@ export function refuseLlmProxyWithoutPrimarySidecar(req: RunEnvRequest): void {
   const env = req.env ?? process.env;
   if (!req.llmProxy || req.reviewOnly === true || !llmProxyNeedsNoPrimarySidecar(req.choice, env)) return;
   throw new CliUsageError(`--llm-proxy with --provider ${req.choice.provider ?? 'claude'} is supported on review commands only for now`);
+}
+
+/**
+ * The run request for a read-only (review) stage. Codex keeps its shell there (`--sandbox read-only` needs
+ * bwrap namespaces the Taskcell container cannot create), so read-only is enforced instead by keeping the
+ * model credential out of the sandbox: --llm-proxy is forced on and the credential goes to its sidecar (an
+ * API key to the OpenAI sidecar, a ChatGPT-plan CODEX_AUTH_JSON to the chatgpt sidecar). Throws, naming the
+ * reason, when no sidecar can hold it. Any other provider's request is returned unchanged.
+ */
+export function readOnlyRunEnvRequest(req: RunEnvRequest): RunEnvRequest {
+  if (req.choice.provider !== 'codex') return req;
+  let reason: string | undefined;
+  try {
+    const { sandboxSecrets } = providerSecrets(['codex'], req.env ?? process.env, { proxyMode: true });
+    if (Object.keys(sandboxSecrets).length > 0) reason = 'CODEX_AUTH_JSON is not a ChatGPT-plan credential, so no sidecar can front it';
+  } catch (error) {
+    if (!(error instanceof AgentError)) throw error;
+    reason = error.message;
+  }
+  if (reason !== undefined) {
+    throw new CliUsageError(`A read-only codex review keeps its model credential in the LLM proxy, never in the sandbox, and the proxy cannot hold it: ${reason}`);
+  }
+  return { ...req, llmProxy: true, reviewOnly: true };
 }
 
 /** The run's auth, after the --llm-proxy refusal; throws a CliUsageError when a required credential is missing. */
