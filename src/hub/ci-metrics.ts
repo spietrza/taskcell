@@ -81,6 +81,14 @@ export async function readCiRecords(
   return entry.read;
 }
 
+const isPrReviewStage = (stage: string | undefined): boolean => stage === 'pr-review' || stage === 'pr-review-retry';
+
+/** One run's identity: task id plus its timestamp, normalised to ISO so a local record and its metrics line match. */
+const runKey = (taskId: string, ts: string | undefined): string => {
+  const ms = ts === undefined ? NaN : Date.parse(ts);
+  return `${taskId}\0${Number.isNaN(ms) ? (ts ?? '') : new Date(ms).toISOString()}`;
+};
+
 /**
  * One summary per run on the branch; its cost is unknown when no record of it carries one. A run is a task, except
  * that every `review-pr` of a PR reuses one task id: its records (one run's share a timestamp) split by timestamp too.
@@ -89,7 +97,7 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
   const byRun = new Map<string, { taskId: string; rs: CiRecord[] }>();
   for (const r of records) {
     const { taskId, stage, ts } = r.record;
-    const key = stage === 'pr-review' || stage === 'pr-review-retry' ? `${taskId}\0${ts ?? ''}` : taskId;
+    const key = isPrReviewStage(stage) ? runKey(taskId, ts) : taskId;
     const group = byRun.get(key);
     if (group === undefined) byRun.set(key, { taskId, rs: [r] });
     else group.rs.push(r);
@@ -125,14 +133,17 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
 }
 
 /**
- * The repo's local run summaries plus the CI runs only the metrics branch knows. A task present in
- * both is the local record (the same run is never counted twice).
+ * The repo's local run summaries plus the CI runs only the metrics branch knows. A run present in
+ * both is the local record (the same run is never counted twice). A `review-pr` run is matched by
+ * task id and timestamp, as every review of a PR reuses one task id; any other run by task id alone.
  */
 export async function withCiRuns(repoPath: string, local: RunSummary[]): Promise<RunSummary[]> {
   const records = await readCiRecords(repoPath);
   if (records === undefined) return local;
   const localTasks = new Set(local.map((r) => r.taskId));
-  const ci = ciRunSummaries(records).filter((r) => !localTasks.has(r.taskId));
+  const localRuns = new Set(local.map((r) => runKey(r.taskId, r.timestamp)));
+  const ci = ciRunSummaries(records).filter((r) =>
+    r.stages.some(isPrReviewStage) ? !localRuns.has(runKey(r.taskId, r.timestamp)) : !localTasks.has(r.taskId));
   return ci.length === 0 ? local : [...local, ...ci].sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0));
 }
 
