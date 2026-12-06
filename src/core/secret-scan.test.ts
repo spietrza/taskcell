@@ -650,3 +650,20 @@ describe('renderSecretBlockComment stage wording', () => {
     expect(renderSecretBlockComment({ reason: 'scan-error', message: 'boom' }, 'revision')).toContain('Nothing was pushed to this branch');
   });
 });
+
+describe('registered secret values are counted', () => {
+  it('keeps a value redacted until every registration is released, and drops a revoked one outright', async () => {
+    const { registerInjectedSecretValue, forgetInjectedSecretValue } = await import('./secret-scan.js');
+    const v = 'Zq3xT9pLm2Vb7NcR4hKd8WfYcount';
+    registerInjectedSecretValue(v);
+    registerInjectedSecretValue(v);
+    forgetInjectedSecretValue(v);
+    expect(injectedSecretValues({})).toContain(v);
+    forgetInjectedSecretValue(v);
+    expect(injectedSecretValues({})).not.toContain(v);
+    registerInjectedSecretValue(v);
+    registerInjectedSecretValue(v);
+    forgetInjectedSecretValue(v, true);
+    expect(injectedSecretValues({})).not.toContain(v);
+  });
+});

@@ -290,6 +290,7 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
       try {
         for (;;) {
           for (const v of credentialSecretValues(current)) {
+            if (secrets.has(v)) continue; // registrations are counted: one per value, matched by the forget below
             secrets.add(v);
             registerInjectedSecretValue(v);
           }

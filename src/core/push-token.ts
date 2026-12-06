@@ -144,7 +144,7 @@ export async function releaseToken(token: string | undefined): Promise<void> {
   minted.delete(token);
   try {
     const res = await githubJson(entry.fetch, `${entry.api}/installation/token`, 'DELETE', token);
-    if (res.status === 204) forgetInjectedSecretValue(token);
+    if (res.status === 204) forgetInjectedSecretValue(token, true);
   } catch { /* still expires within the hour, and stays redacted */ }
 }
 

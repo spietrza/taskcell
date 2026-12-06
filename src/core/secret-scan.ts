@@ -282,24 +282,30 @@ const registeredSecretEnvVars = new Set<string>();
  * Secret values no env var holds: taskcell App installation tokens minted at run time, and the App
  * private key once it is taken out of process.env. A minted token leaves the set when it is revoked.
  */
-const registeredSecretValues = new Set<string>();
+const registeredSecretValues = new Map<string, number>(); // value -> open registrations
 
 /**
  * Register a credential so every injectedSecretValues() call made from now on redacts it. A snapshot
  * taken earlier does not see it: pass such a snapshot through withRegisteredSecretValues at use.
+ * Registrations are counted, so independent holders of the same value can each forget their own.
  */
 export function registerInjectedSecretValue(value: string): void {
-  registeredSecretValues.add(value);
+  registeredSecretValues.set(value, (registeredSecretValues.get(value) ?? 0) + 1);
 }
 
-/** Drop a registered value (a revoked token grants nothing, and the set must not grow for the whole process). */
-export function forgetInjectedSecretValue(value: string): void {
-  registeredSecretValues.delete(value);
+/**
+ * Release one registration (the set must not grow for the whole process). The value stays redacted while any
+ * other registration of it is open. `revoked`: the credential is dead for every holder, so drop it outright.
+ */
+export function forgetInjectedSecretValue(value: string, revoked = false): void {
+  const n = revoked ? 0 : (registeredSecretValues.get(value) ?? 0) - 1;
+  if (n > 0) registeredSecretValues.set(value, n);
+  else registeredSecretValues.delete(value);
 }
 
 /** `snapshot` plus the values registered since it was taken. */
 export function withRegisteredSecretValues(snapshot: readonly string[]): string[] {
-  return [...new Set([...snapshot, ...[...registeredSecretValues].filter(isPlausibleInjectedSecret)])];
+  return [...new Set([...snapshot, ...[...registeredSecretValues.keys()].filter(isPlausibleInjectedSecret)])];
 }
 
 /** Register a run's extra credential env var names (see registeredSecretEnvVars). Called from selectAgents. */
@@ -318,7 +324,7 @@ export function injectedSecretValues(env: NodeJS.ProcessEnv = process.env, extra
     // CLAUDE_CODE_OAUTH_TOKEN may hold several tokens, one per line: each is its own secret.
     .flatMap((name) => (name === 'CLAUDE_CODE_OAUTH_TOKEN' ? (env[name] ?? '').split(/\r?\n/).map((t) => t.trim()) : [env[name]]))
     .filter((v): v is string => v !== undefined && isPlausibleInjectedSecret(v));
-  values.push(...[...registeredSecretValues].filter(isPlausibleInjectedSecret));
+  values.push(...[...registeredSecretValues.keys()].filter(isPlausibleInjectedSecret));
   // The PEM key arrives verbatim or \n-escaped, and can leak a line at a time: cover the unescaped
   // form and each base64 body line, not just the env value as written.
   const pem = env.TASKCELL_APP_PRIVATE_KEY?.replace(/\\n/g, '\n');

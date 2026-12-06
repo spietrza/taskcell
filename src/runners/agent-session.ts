@@ -118,25 +118,12 @@ export function buildSessionSandbox(
   });
 }
 
-/** Explicit-auth values registered for masking, counted per open session so one close doesn't unmask another's. */
-const explicitAuthRefs = new Map<string, number>();
-
 /** Register an explicit `AgentAuth`'s values (never in process.env) so every mask, trace labels included, covers them. */
 function holdExplicitAuth(auth: AgentAuth | undefined): () => void {
   const values = auth === undefined ? [] : Object.values(authSecrets(auth)).flatMap((v) => subscriptionTokens(v));
-  for (const v of values) {
-    explicitAuthRefs.set(v, (explicitAuthRefs.get(v) ?? 0) + 1);
-    registerInjectedSecretValue(v);
-  }
+  for (const v of values) registerInjectedSecretValue(v);
   return () => {
-    for (const v of values) {
-      const n = (explicitAuthRefs.get(v) ?? 1) - 1;
-      if (n > 0) explicitAuthRefs.set(v, n);
-      else {
-        explicitAuthRefs.delete(v);
-        forgetInjectedSecretValue(v);
-      }
-    }
+    for (const v of values) forgetInjectedSecretValue(v);
   };
 }
 
