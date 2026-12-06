@@ -164,7 +164,7 @@ function RunDetailView({ client, row, onBack }: { client: HubClient; row: RunRow
           ))}
           <Text style={[styles.section, { color: theme.mutedForeground }]}>Changes</Text>
           <Text style={{ color: theme.foreground }}>
-            {view.diff ? `${view.diff.files} files changed, +${view.diff.added} −${view.diff.removed}` : 'No diff recorded.'}
+            {view.diff ? `${view.diff.files} ${view.diff.files === 1 ? 'file' : 'files'} changed, +${view.diff.added} −${view.diff.removed}` : 'No diff recorded.'}
           </Text>
           <RunSummaryText summary={view.detail.summary} />
           {view.prUrl ? link('Open pull request', view.prUrl) : null}

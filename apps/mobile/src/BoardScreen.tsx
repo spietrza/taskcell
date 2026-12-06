@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { FlatList, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NO_TASK_SOURCE_MESSAGE } from '../../../packages/hub-client/src/wire';
-import { COLUMNS, loadBoard, type Card } from './board';
+import { COLUMNS, failureText, loadBoard, type Card } from './board';
 import { useHub } from './hubContext';
 import { useHubQuery } from './useHubQuery';
 import { RejectedNotice } from './RejectedNotice';
@@ -108,7 +108,7 @@ export function BoardScreen(): ReactNode {
         ) : null}
         {failures.map((f) => (
           <Text key={f.repoPath} accessibilityRole="alert" style={[styles.notice, { color: theme.destructive }]}>
-            Could not read {f.repoName || f.repoPath}: {f.error}
+            {failureText(f)}
           </Text>
         ))}
         {unsourced.length > 0 ? (

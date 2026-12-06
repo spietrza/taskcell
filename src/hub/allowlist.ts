@@ -5,7 +5,7 @@
 // between "a local tool" and "arbitrary-repo execution for anyone who reaches the port".
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import { BadRequestError } from '../sidecar/sidecar.js';
+import { BadRequestError, MissingRepoError } from '../sidecar/sidecar.js';
 import { STATE_DIR_NAMES } from '../core/state-path.js';
 
 /** Mirror of the former desktop Rust `is_session_path`: only a real `.taskcell/sessions/**.jsonl` path qualifies. */
@@ -92,8 +92,10 @@ export class ProjectAllowlist {
     let real: string;
     try {
       real = await realpath(repoPath);
-    } catch {
-      throw new BadRequestError(`repoPath does not exist: ${repoPath}`);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      // Only a folder that is really gone is "missing"; EACCES and the like keep the plain error.
+      throw new (code === 'ENOENT' || code === 'ENOTDIR' ? MissingRepoError : BadRequestError)(`repoPath does not exist: ${repoPath}`);
     }
     const live = await this.liveRealPaths();
     if (!live.has(real)) {

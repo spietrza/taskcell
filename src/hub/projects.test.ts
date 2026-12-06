@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { MissingRepoError } from '../sidecar/sidecar.js';
 import { aggregate, add, list, listAcrossProjects, loadPaths, remove, savePaths, type MarkDone } from './projects.js';
 
 let cfg: string;
@@ -182,6 +183,14 @@ describe('aggregate', () => {
 });
 
 describe('listAcrossProjects', () => {
+  it('marks a missing project folder as missing-repo', async () => {
+    await savePaths(cfg, ['/r/gone']);
+    const out = await listAcrossProjects(cfg, async (p) => p, async () => {
+      throw new MissingRepoError('repoPath does not exist: /r/gone');
+    });
+    expect(out.failures).toEqual([{ repoPath: '/r/gone', repoName: 'gone', error: 'repoPath does not exist: /r/gone', kind: 'missing-repo' }]);
+  });
+
   it('stamps items with their repository and names a failing one', async () => {
     await savePaths(cfg, ['/r/one', '/r/bad', '/r/two']);
     const out = await listAcrossProjects(

@@ -6,6 +6,7 @@ import { readAppConfig } from './app-config.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { withCiRuns } from './ci-metrics.js';
 import { listActive } from './active.js';
+import { MissingRepoError } from '../sidecar/sidecar.js';
 import { fanOut } from '../pipeline/fan-out.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import type { RepoReadFailure, RepoStamp, RunLocationId, RunSummary, TaskSourceId } from '../wire.js';
@@ -192,7 +193,7 @@ export async function listAcrossProjects<T extends object>(
   for (const o of outcomes) {
     const stamp = { repoPath: o.item, repoName: repoDisplayName(o.item) };
     if (o.status === 'fulfilled') items.push(...o.value.map((i) => ({ ...i, ...stamp })));
-    else failures.push({ ...stamp, error: failureMessage(o.reason) });
+    else failures.push({ ...stamp, error: failureMessage(o.reason), ...(o.reason instanceof MissingRepoError ? { kind: 'missing-repo' as const } : {}) });
   }
   return { items, failures };
 }
