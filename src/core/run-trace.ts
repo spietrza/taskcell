@@ -7,6 +7,8 @@ export const TRACE_EVENT_CAP = 2000;
 /** A stream line longer than this is timed but not parsed (a malformed or oversized line cannot stall the host). */
 const MAX_PARSE_BYTES = 2_000_000;
 const SLOWEST_N = 3;
+/** Most tool calls tracked open at once; later starts are counted but not timed. */
+export const TRACE_PENDING_CAP = 256;
 
 /** One tool call (name + clipped label + wall ms), as recorded on the stage record and metric line. */
 export interface SlowStep {
@@ -117,9 +119,9 @@ export function clipLabel(label: string, secretValues?: readonly string[], max: 
   return out;
 }
 
-/** In-memory form before the run's secret values are known: token shapes masked, never clipped (over MASK_SCAN_MAX: withheld). */
-function maskLabel(label: string): string {
-  return label.length > MASK_SCAN_MAX ? LONG_LABEL : redactForPublish(label);
+/** In-memory form: the run's secret values (exact, before any pattern could alter them) and token shapes masked, never clipped (over MASK_SCAN_MAX: withheld). */
+function maskLabel(label: string, secretValues?: readonly string[]): string {
+  return label.length > MASK_SCAN_MAX ? LONG_LABEL : redactForPublish(label, secretValues);
 }
 
 /**
@@ -127,7 +129,7 @@ function maskLabel(label: string): string {
  * nothing while a tool runs, so time between a `tool_use` and its `tool_result` is tool time, and the
  * rest (result → next assistant line, or stream start → first line) is model time. Never throws.
  */
-export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, startTs: number): TraceResult | undefined {
+export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, startTs: number, secretValues?: readonly string[]): TraceResult | undefined {
   if (lines.length === 0) return undefined;
   const events: TraceEvent[] = [];
   const pending = new Map<string, { tool: string; label: string; ts: number }>();
@@ -166,9 +168,14 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
         if (b.type !== 'tool_use') return;
         // Counted at the start: a stream cut before the result still made the call.
         toolCalls += 1;
+        // Open calls are capped: a stream of starts without results cannot grow the map without bound.
+        if (pending.size >= TRACE_PENDING_CAP) {
+          truncated = true;
+          return;
+        }
         pending.set(typeof b.id === 'string' ? b.id : `#${ts}:${i}`, {
-          tool: typeof b.name === 'string' ? maskLabel(b.name) : '?',
-          label: maskLabel(labelOf(b.input)),
+          tool: typeof b.name === 'string' ? maskLabel(b.name, secretValues) : '?',
+          label: maskLabel(labelOf(b.input), secretValues),
           ts,
         });
       });

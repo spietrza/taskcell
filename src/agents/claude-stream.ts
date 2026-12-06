@@ -1,7 +1,7 @@
 import { constants } from 'node:os';
 import { AgentError, ProviderLimitError, isRateLimitError } from '../core/errors.js';
 import { readEnv } from '../core/env.js';
-import { redactForPublish } from '../core/secret-scan.js';
+import { injectedSecretValues, redactForPublish } from '../core/secret-scan.js';
 import type { ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import { shellQuote, assistantText } from './shell.js';
@@ -127,7 +127,8 @@ export async function* runClaudeCli(
     }
     const done = await stream.result;
     res = { ...done, stdout: lines.join('\n') };
-    traced = buildTrace(stamped, startTs);
+    // The run's injected credentials (incl. a custom provider's registered key env vars), masked by exact value first.
+    traced = buildTrace(stamped, startTs, injectedSecretValues());
   } else {
     res = await input.sandbox.exec(command, {
       cwd: input.workdir,

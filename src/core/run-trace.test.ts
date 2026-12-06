@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TIMING_JSON_MAX, TRACE_EVENT_CAP, TRACE_LABEL_MAX, buildTrace, clipLabel, redactTiming } from './run-trace.js';
+import { TIMING_JSON_MAX, TRACE_EVENT_CAP, TRACE_PENDING_CAP, TRACE_LABEL_MAX, buildTrace, clipLabel, redactTiming } from './run-trace.js';
 
 const use = (id: string, command: string, name = 'Bash'): string =>
   JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: { command } }] } });
@@ -84,6 +84,24 @@ describe('buildTrace', () => {
     ], 0)!;
     expect(r.timing).toMatchObject({ modelMs: 40, toolMs: 10, toolCalls: 1 });
     expect(r.trace.truncated).toBe(true);
+  });
+
+  it("masks the run's secret values exactly before any pattern, so no part of a credential in a path survives", () => {
+    const secret = 'sk-abc:opaqueSuffix123';
+    const line = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: `/tmp/${secret}/x.txt` } }] } });
+    const r = buildTrace([{ ts: 10, line }, { ts: 20, line: result('a') }], 0, [secret])!;
+    const published = JSON.stringify([r.trace, r.timing, redactTiming(r.timing, [secret])]);
+    for (const part of ['sk-abc', 'opaqueSuffix123', 'opaque']) expect(published).not.toContain(part);
+  });
+
+  it('caps open calls: later starts are counted, not tracked, and the trace is marked incomplete', () => {
+    const lines = Array.from({ length: TRACE_PENDING_CAP + 10 }, (_, i) => ({ ts: i + 1, line: use(`p${i}`, 'ls') }));
+    lines.push({ ts: 10_000, line: result(`p${TRACE_PENDING_CAP + 5}`) }, { ts: 10_001, line: result('p0') });
+    const r = buildTrace(lines, 0)!;
+    expect(r.timing.toolCalls).toBe(TRACE_PENDING_CAP + 10);
+    expect(r.trace.truncated).toBe(true);
+    // Only the tracked call's result is timed; the untracked one is ignored.
+    expect(r.trace.events.filter((e) => e.kind === 'tool')).toHaveLength(1);
   });
 
   it('keeps only the three longest calls while counting every one', () => {
