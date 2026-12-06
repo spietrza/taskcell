@@ -202,7 +202,7 @@ export function QuickView({
   // The lists carry no comments: the opened item's last one is read here (a card's question comes with the list).
   const [fetched, setFetched] = useState<({ id: string; updatedAt?: string | undefined } & Pick<NeedsYouItem, 'lastComment' | 'ask'>) | null>(null);
   useEffect(() => {
-    if (waiting === null || waiting.kind === 'card' || waiting.lastComment !== undefined) return;
+    if (waiting === null || waiting.kind === 'card' || waiting.kind === 'credential' || waiting.lastComment !== undefined) return;
     let alive = true;
     hub().call('needs_you_comment', { repoPath, id: waiting.id, kind: waiting.kind }).then((c) => alive && setFetched({ id: waiting.id, updatedAt: waiting.updatedAt, ...c }), () => alive && setFetched(null));
     return () => { alive = false; };

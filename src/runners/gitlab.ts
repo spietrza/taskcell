@@ -13,7 +13,7 @@ import { implementReviewSimplifyStages } from '../pipeline/pipeline.js';
 import { parseMergeRequestRef, postMergeRequestNote, mergeRequestReviewMarker } from './mr-review.js';
 import { REVIEW_INCOMPLETE, stripReviewMarkers } from './review-prompt.js';
 import type { MergeRequestReviewTarget } from './mr-review.js';
-import { renderConformanceSection, hasBlockingFinding } from '../pipeline/review-publish.js';
+import { renderConformanceSection, hasBlockingFinding, injectReviewNote } from '../pipeline/review-publish.js';
 import { runSourcedIssue } from './source-adapter.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
 import { gitlabFailureLabel, GITLAB_GATE_CONFIG_LABEL, GITLAB_SECRET_BLOCKED_LABEL } from '../gitlab-labels.js';
@@ -99,6 +99,8 @@ export async function publishGitlabVerdict(project: string, input: PublishVerdic
       ? `${REVIEW_HEADING}\n\n${header}: no blocking issues`
       : `${REVIEW_HEADING}\n\n${header}:\n\n${body}`;
   let commentBody = completed ? `${visible}\n\n${mergeRequestReviewMarker(input.headSha)}` : visible;
+
+  if (input.fallbackNote !== undefined) commentBody = injectReviewNote(commentBody, input.fallbackNote);
 
   const conformanceResult = input.conformanceOutcome?.result;
   if (conformanceResult !== undefined) {

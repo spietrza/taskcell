@@ -154,11 +154,16 @@ describe('reviewPrCommand', () => {
       '12',
       expect.objectContaining({
         repoSlug: 'o/r',
-        reviewer,
+        // Wrapped so a failure is recorded for the fallback's note; the call still reaches the injected reviewer.
+        reviewer: expect.any(Function),
         allowedAuthors: ['trusted-dev'],
         log: expect.any(Function),
       }),
     );
+    const passed = vi.mocked(reviewPullRequest).mock.calls[0]![1].reviewer;
+    vi.mocked(reviewer).mockClear();
+    await passed(fakeResult().pr, { isRetry: false });
+    expect(reviewer).toHaveBeenCalledTimes(1);
     expect(logs).toEqual([
       'review-pr o/r#12: fetch -> diff',
       'review-pr o/r#12: posted -> pr review',

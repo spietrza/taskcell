@@ -7,7 +7,7 @@
 
 /** The parts of a Needs-you item the caption depends on. */
 export interface NeedsYouCaptionInput {
-  kind: 'issue' | 'pr' | 'card';
+  kind: 'issue' | 'pr' | 'card' | 'credential';
   reason: string;
   ask?: string;
 }
@@ -18,11 +18,12 @@ export function needsYouCaption(item: NeedsYouCaptionInput): string {
     if (item.reason === 'changes requested') return 'Changes requested';
     return item.reason.endsWith(':verify-failed') ? 'Verify failed' : 'PR ready';
   }
+  if (item.kind === 'credential') return 'Credential refused';
   return item.ask === 'too-vague' ? 'Too vague' : 'Question';
 }
 
 /** True for a state that is broken, not just waiting. */
-export const needsYouAlert = (item: NeedsYouCaptionInput): boolean => needsYouCaption(item) === 'Verify failed';
+export const needsYouAlert = (item: NeedsYouCaptionInput): boolean => item.kind === 'credential' || needsYouCaption(item) === 'Verify failed';
 
 /** Compact "Ns/m/h/d ago" from elapsed milliseconds; negative (future) clamps to "0s ago". */
 export function agoWords(elapsedMs: number): string {

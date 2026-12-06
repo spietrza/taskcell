@@ -15,6 +15,9 @@ import type { CreatedTask } from '../tasks/create.js';
 /** A caller mistake in a request (bad params, unknown method) — classified `kind: "bad-request"`. */
 export class BadRequestError extends TaskcellError {}
 
+/** A registered project whose folder no longer exists. */
+export class MissingRepoError extends BadRequestError {}
+
 /** Typed projection of a run request — a subset of RunOptions plus the issue ref and transport. */
 // CreateRunParams lives in src/wire.ts (the shared desktop contract — S7).
 export type { CreateRunParams } from '../wire.js';

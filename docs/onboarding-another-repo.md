@@ -196,7 +196,7 @@ jobs:
       pinned-only: true # one run per labelled PR (the per-PR concurrency group above)
       author: YOUR_LOGIN
       provider: codex
-      review-model: gpt-6-sol
+      review-model: gpt-6.2-sol
       fallback-provider: claude
       fallback-model: opus
     secrets:
@@ -206,7 +206,7 @@ jobs:
 
 **One run per labelled PR.** The concurrency group carries the PR number and `pinned-only: true` makes each run review only its own PR. With one shared group, GitHub keeps a single pending run, so a third PR labelled while a review runs and another waits cancelled the waiting one, and that PR never got a review (#1070). A `workflow_dispatch` run has no event PR, shares the `-sweep` group and still reviews every labelled PR. Several PRs labelled at once now review in parallel (one runner each), so plan for that many concurrent model sessions. A pinned run that fails retries its own PR in the same job, up to three passes in all (the incomplete-review cap still posts its "stopped automatic review retries" comment); if the pin is still not reviewed after that, the job is red. Remove and re-add the trigger label to retry (after the cap, or a rate-limit hold, the label is not put back automatically).
 
-Inputs: `allowed-actors` (required), `pinned-only`, `provider`, `review-model`, `fallback-provider`, `fallback-model`, `author` (`--author`), `llm-proxy`, `skills` (default `.vanguard-src/skills`, as for `implement.yml`: keep the default; a custom path that does not exist fails the review step), `vanguard-ref`. Leave the fallback inputs empty for no fallback. The fallback provider is preflighted too; if its *credential* is missing the job warns (step annotation + run summary) and reviews without a fallback rather than failing before the primary provider runs, so a Codex primary keeps working while the Claude secret is unset. Any other fallback preflight failure — an unknown provider name, a malformed `CODEX_AUTH_JSON` — fails the run, as for the primary. The fallback fires whenever the first attempt exits non-zero. It keeps the event hint, so the just-labeled PR is found even when the label search lags behind the label restore the failed attempt made; a head the first attempt already reviewed no longer carries the trigger label and is skipped. The one residual: a review that posted but whose label update then failed gets a second review. Do not combine `llm-proxy` with a Codex subscription (see the Full tier below).
+Inputs: `allowed-actors` (required), `pinned-only`, `provider`, `review-model`, `fallback-provider`, `fallback-model`, `author` (`--author`), `llm-proxy`, `skills` (default `.vanguard-src/skills`, as for `implement.yml`: keep the default; a custom path that does not exist fails the review step), `vanguard-ref`. Leave the fallback inputs empty for no fallback. The fallback provider is preflighted too; if its *credential* is missing the job warns (step annotation + run summary) and reviews without a fallback rather than failing before the primary provider runs, so a Codex primary keeps working while the Claude secret is unset. Any other fallback preflight failure — an unknown provider name, a malformed `CODEX_AUTH_JSON` — fails the run, as for the primary. The fallback fires whenever the first attempt exits non-zero. **When the fallback reviews, it says so:** the review comment opens with a note naming the failed provider and a one-line reason (for a refused Codex credential: run `codex login` and update the `CODEX_AUTH_JSON` secret), the run summary carries the same line, and a `::warning::` annotation gives the run a warning badge. The failed attempt leaves its provider and failure kind in `$RUNNER_TEMP` for the retry to read; no workflow change is needed. Each review also writes a run record whose metric line carries `primaryFailed` / `primaryAuthRefused` (provider names only), as does the implement path's reviewer stage. The hub reads local records directly and CI reviews from the metrics branch, so add a `taskcell metrics push --repo "$GITHUB_WORKSPACE"` step after the review in your PR-review workflow (with `contents: write`) to see workflow reviews there. The hub shows a chip on the run, a note in run detail, and one "Credential refused" item under Waiting for you once two of the last five reviewed runs show the primary's credential refused. It keeps the event hint, so the just-labeled PR is found even when the label search lags behind the label restore the failed attempt made; a head the first attempt already reviewed no longer carries the trigger label and is skipped. The one residual: a review that posted but whose label update then failed gets a second review. Do not combine `llm-proxy` with a Codex subscription (see the Full tier below).
 
 ### `.github/workflows/taskcell-approver.yml` — the approver (optional)
 
@@ -432,10 +432,10 @@ Models are set once, in the `with:` block of your implement caller — globally 
 |---|---|---|
 | Plan (spec) | `spec-model` | `opus` |
 | Implement + simplify | `provider` / `provider-model` | `claude` / `sonnet` |
-| Review | `review-provider` (+ `review-model`) | `codex` / `gpt-6-sol` |
+| Review | `review-provider` (+ `review-model`) | `codex` / `gpt-6.2-sol` |
 | Escalation | `escalate-model` | `claude-fable-5-1` (example; off unless set) |
 
-To change which models run, edit the caller's `with:` block. A cross-provider reviewer (e.g. Codex) takes its own model names — never pass it an Anthropic model name. On a ChatGPT subscription only Codex-flavoured names work (e.g. `gpt-6-sol`); a bare `gpt-6` is rejected with a 400, and `gpt-6-sol` needs Codex CLI 0.169 or newer.
+To change which models run, edit the caller's `with:` block. A cross-provider reviewer (e.g. Codex) takes its own model names — never pass it an Anthropic model name. On a ChatGPT subscription only Codex-flavoured names work (e.g. `gpt-6.2-sol`); a bare `gpt-6` is rejected with a 400, and `gpt-6.2-sol` needs a Codex CLI that knows it (the sandbox pin is 0.169.0).
 
 ### Full: cross-provider on a Codex subscription
 
@@ -454,7 +454,7 @@ To run **Opus** spec / **Sonnet** impl / **Codex** review with Codex on a ChatGP
          provider-model: sonnet
          spec-model: opus
          review-provider: codex
-         review-model: gpt-6-sol
+         review-model: gpt-6.2-sol
        secrets:
          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}

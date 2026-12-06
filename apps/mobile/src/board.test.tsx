@@ -5,7 +5,7 @@ import { Linking } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BoardScreen as Board } from './BoardScreen';
 import { HubProvider } from './hubContext';
-import { COLUMNS, toCards, type HubTask } from './board';
+import { COLUMNS, failureText, toCards, type HubTask } from './board';
 
 const creds: Credentials = { url: 'http://hub.local:4317', token: 't', kind: 'owner' };
 const METRICS = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
@@ -154,3 +154,19 @@ function BoardScreen({ credentials, fetchImpl }: { credentials: Credentials; fet
     </HubProvider>
   );
 }
+
+test('a project whose folder is gone gets a short notice with no path', async () => {
+  const failures = [{ repoPath: '/tmp/x/smoke', repoName: 'smoke', error: 'repoPath does not exist: /tmp/x/smoke', kind: 'missing-repo' }];
+  const f = (async (input: string) => {
+    if (input.endsWith('/events')) return { ok: false, status: 404, body: null };
+    return { status: 200, json: async () => ({ result: input.includes('list_tasks_all') ? { tasks: [], capped: false, failures } : { runs: [], failures: [] } }) };
+  }) as unknown as typeof fetch;
+  await renderBoard(f);
+  expect(await screen.findByText("smoke's folder is missing. Remove the project under Projects on the hub's Home on the computer.")).toBeTruthy();
+  expect(screen.queryByText(/repoPath|\/tmp/)).toBeNull();
+});
+
+test('a read failure other than a missing folder keeps the path when the repo has no name', () => {
+  expect(failureText({ repoName: '', repoPath: '/r', error: 'tracker down' })).toBe('Could not read /r: tracker down');
+  expect(failureText({ repoName: '', repoPath: '/r', error: 'gone', kind: 'missing-repo' })).toBe("A project's folder is missing. Remove the project under Projects on the hub's Home on the computer.");
+});

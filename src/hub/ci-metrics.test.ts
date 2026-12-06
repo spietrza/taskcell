@@ -196,6 +196,23 @@ describe('withCiRuns / projects.aggregate', () => {
     expect(runs.every((r) => r.prUrl === undefined)).toBe(true);
   });
 
+  it('a local review of a PR hides only its own CI record, not later CI reviews of the same PR', async () => {
+    const id = 'pr-review-o-r-7';
+    await push([
+      line({ ts: '2026-11-12T09:00:00.000Z', taskId: id, stage: 'pr-review', costUsd: 1 }),
+      line({ ts: '2026-11-12T10:00:00.000Z', taskId: id, stage: 'pr-review', costUsd: 1 }),
+      line({ ts: '2026-11-12T11:00:00Z', taskId: id, stage: 'pr-review-retry', costUsd: 1 }),
+    ]);
+    // The local record's timestamp is in another ISO form than its metrics line: it still matches.
+    const mine: RunSummary = { ...local(id, 1), timestamp: '2026-11-12T09:00:00Z', stages: ['pr-review'] };
+    const runs = (await withCiRuns(repo, [mine])).filter((r) => r.taskId === id);
+    expect(runs.map((r) => [r.timestamp, r.source])).toEqual([
+      ['2026-11-12T11:00:00Z', 'ci'],
+      ['2026-11-12T10:00:00.000Z', 'ci'],
+      ['2026-11-12T09:00:00Z', undefined],
+    ]);
+  });
+
   it('a run present both locally and on the branch is counted once (the local record wins)', async () => {
     await push(FIXTURE);
     const runs = await withCiRuns(repo, [local('T-1', 1.75)]);

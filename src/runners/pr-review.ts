@@ -86,6 +86,8 @@ export interface ReviewPullRequestDeps {
   allowedAuthors?: readonly string[];
   /** Actions run id of the PR-review workflow posting this review; stamped next to the head marker (see postPullRequestReview). */
   runId?: string;
+  /** Set when this review is the fallback's after the primary failed: stated above the verdict. */
+  fallbackNote?: string;
 }
 
 export interface ReviewPullRequestResult {
@@ -439,12 +441,12 @@ function reviewBody(agentText: string): string {
 export function buildPullRequestReviewComment(
   agentText: string,
   headRefOid?: string,
-  opts: { completed?: boolean; linkedIssueNote?: string } = {},
+  opts: { completed?: boolean; linkedIssueNote?: string; fallbackNote?: string } = {},
 ): string {
   const body = reviewBody(agentText);
   // A stated verdict without the completion signal still carries the head marker: the verdict is the
   // review; the note tells the reader the findings may stop short.
-  const note = opts.completed === false ? `${VERDICT_WITHOUT_COMPLETION_NOTE}\n\n` : '';
+  const note = `${opts.fallbackNote !== undefined ? `> ${opts.fallbackNote}\n\n` : ''}${opts.completed === false ? `${VERDICT_WITHOUT_COMPLETION_NOTE}\n\n` : ''}`;
   const issueNote = opts.linkedIssueNote !== undefined ? `\n\n${opts.linkedIssueNote}` : '';
   return appendMarker(`${PR_REVIEW_HEADING}\n\n${note}${body}${issueNote}`, headRefOid);
 }
@@ -537,7 +539,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   }
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
   const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff) }) : { text: outcome.text, downgraded: 0 };
-  const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: linkedIssueNote(pr) });
+  const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: linkedIssueNote(pr), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
   if (deps.publish !== false) {
     await postPullRequestReview(target, commentBody, 'comment', gh, deps.runId);
     deps.log?.(`review-pr ${id}: posted -> pr review`);

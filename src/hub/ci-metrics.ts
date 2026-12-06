@@ -2,6 +2,7 @@
 // `taskcell stats --branch` reads). Cached per repository; never a model call.
 import { readBranchMetrics, METRICS_BRANCH_DEFAULT } from '../core/metrics-branch.js';
 import { httpsUrl } from '../core/links.js';
+import { isReviewStage } from '../core/primary-failure.js';
 import { aggregateMetrics, costReported, modelKey, parseJsonlLines, parseMetrics, type Bucket, type MetricRecord } from '../core/stats.js';
 import type { CostBreakdown, CostPeriod, CostRow, RunSummary } from '../wire.js';
 
@@ -80,15 +81,28 @@ export async function readCiRecords(
   return entry.read;
 }
 
-/** One summary per task on the branch; its cost is unknown when no record of it carries one. */
+const isPrReviewStage = (stage: string | undefined): boolean => stage === 'pr-review' || stage === 'pr-review-retry';
+
+/** One run's identity: task id plus its timestamp, normalised to ISO so a local record and its metrics line match. */
+const runKey = (taskId: string, ts: string | undefined): string => {
+  const ms = ts === undefined ? NaN : Date.parse(ts);
+  return `${taskId}\0${Number.isNaN(ms) ? (ts ?? '') : new Date(ms).toISOString()}`;
+};
+
+/**
+ * One summary per run on the branch; its cost is unknown when no record of it carries one. A run is a task, except
+ * that every `review-pr` of a PR reuses one task id: its records (one run's share a timestamp) split by timestamp too.
+ */
 export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
-  const byTask = new Map<string, CiRecord[]>();
+  const byRun = new Map<string, { taskId: string; rs: CiRecord[] }>();
   for (const r of records) {
-    const group = byTask.get(r.record.taskId);
-    if (group === undefined) byTask.set(r.record.taskId, [r]);
-    else group.push(r);
+    const { taskId, stage, ts } = r.record;
+    const key = isPrReviewStage(stage) ? runKey(taskId, ts) : taskId;
+    const group = byRun.get(key);
+    if (group === undefined) byRun.set(key, { taskId, rs: [r] });
+    else group.rs.push(r);
   }
-  return [...byTask.entries()].map(([taskId, rs]) => {
+  return [...byRun.values()].map(({ taskId, rs }) => {
     const stamps = rs.flatMap((r) => (r.record.ts !== undefined ? [r.record.ts] : [])).sort();
     // Branch data is never trusted to be a link: only an https URL reaches the UI, as for local records.
     const prUrl = httpsUrl(rs.find((r) => r.record.prUrl !== undefined)?.record.prUrl);
@@ -100,6 +114,7 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
       && rs.some((r) => !r.costKnown && r.record.estCostUsd === undefined && r.record.inputTokens + r.record.outputTokens > 0);
     const failed = rs.filter((r) => r.record.exitReason !== undefined && r.record.exitReason !== 'completed');
     const providerLimit = failed.length > 0 && failed.every((r) => r.record.stoppedBy === 'provider-limit');
+    const fellBack = rs.find((r) => isReviewStage(r.record.stage) && r.record.primaryFailed !== undefined)?.record;
     return {
       taskId,
       timestamp: stamps[stamps.length - 1] ?? new Date(0).toISOString(),
@@ -110,6 +125,7 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
       anyFailed: failed.length > 0,
       ...(providerLimit ? { stoppedBy: 'provider-limit' as const } : {}),
       ...(prUrl !== undefined ? { prUrl } : {}),
+      ...(fellBack?.primaryFailed !== undefined ? { reviewFallback: { provider: fellBack.primaryFailed, auth: fellBack.primaryAuthRefused !== undefined } } : {}),
       source: 'ci' as const,
       ...(known ? {} : { costUnknown: true as const }),
     };
@@ -117,14 +133,17 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
 }
 
 /**
- * The repo's local run summaries plus the CI runs only the metrics branch knows. A task present in
- * both is the local record (the same run is never counted twice).
+ * The repo's local run summaries plus the CI runs only the metrics branch knows. A run present in
+ * both is the local record (the same run is never counted twice). A `review-pr` run is matched by
+ * task id and timestamp, as every review of a PR reuses one task id; any other run by task id alone.
  */
 export async function withCiRuns(repoPath: string, local: RunSummary[]): Promise<RunSummary[]> {
   const records = await readCiRecords(repoPath);
   if (records === undefined) return local;
   const localTasks = new Set(local.map((r) => r.taskId));
-  const ci = ciRunSummaries(records).filter((r) => !localTasks.has(r.taskId));
+  const localRuns = new Set(local.map((r) => runKey(r.taskId, r.timestamp)));
+  const ci = ciRunSummaries(records).filter((r) =>
+    r.stages.some(isPrReviewStage) ? !localRuns.has(runKey(r.taskId, r.timestamp)) : !localTasks.has(r.taskId));
   return ci.length === 0 ? local : [...local, ...ci].sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0));
 }
 

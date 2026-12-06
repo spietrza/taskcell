@@ -18,6 +18,10 @@ export interface MetricRecord {
   firstExitReason?: string;
   exitReasons?: string[];
   stoppedBy?: 'provider-limit';
+  /** The stage's own provider failed and its fallback ran it (a provider name). */
+  primaryFailed?: string;
+  /** That failure was a refused credential (a provider name). */
+  primaryAuthRefused?: string;
   costUsd: number;
   /** API-price estimate for a run without a reported cost; kept apart from `costUsd`. */
   estCostUsd?: number;
@@ -138,6 +142,8 @@ export function costReported(line: Record<string, unknown>): boolean {
 /** Parse metrics.jsonl text into records, tolerating blank and malformed lines. Keeps run_complete. */
 export function parseMetrics(text: string): MetricRecord[] {
   const records: MetricRecord[] = [];
+  // Branch data is untrusted: a provider name is a short identifier, nothing else reaches the UI.
+  const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
   for (const parsed of parseJsonlLines(text)) {
     if (parsed.evt !== 'run_complete' || typeof parsed.taskId !== 'string') continue;
     records.push({
@@ -151,6 +157,8 @@ export function parseMetrics(text: string): MetricRecord[] {
       ...(typeof parsed.firstExitReason === 'string' ? { firstExitReason: parsed.firstExitReason } : {}),
       ...(Array.isArray(parsed.exitReasons) ? { exitReasons: parsed.exitReasons.filter((r: unknown): r is string => typeof r === 'string') } : {}),
       ...(parsed.stoppedBy === 'provider-limit' ? { stoppedBy: parsed.stoppedBy } : {}),
+      ...(typeof parsed.primaryFailed === 'string' && PROVIDER_NAME_RE.test(parsed.primaryFailed) ? { primaryFailed: parsed.primaryFailed } : {}),
+      ...(typeof parsed.primaryAuthRefused === 'string' && PROVIDER_NAME_RE.test(parsed.primaryAuthRefused) ? { primaryAuthRefused: parsed.primaryAuthRefused } : {}),
       ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
       ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
       ...(Array.isArray(parsed.lessonIds) ? { lessonIds: parsed.lessonIds.filter((x): x is string => typeof x === 'string') } : {}),

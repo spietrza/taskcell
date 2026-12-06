@@ -246,11 +246,16 @@ export function RunList({
       // A CI run has no local record to open: its PR/MR link is the way in.
       ci ? undefined : () => onSelect(r),
       // A run can both fall back to another entry and move onto a paid account: show both marks.
-      r.ranOn !== undefined || r.paidFallback !== undefined ? (
+      r.ranOn !== undefined || r.paidFallback !== undefined || r.reviewFallback !== undefined ? (
         <span className="flex items-center gap-2">
           {r.ranOn !== undefined && (
             <Chip color="secondary" variant="outlined" title={[`ran on ${r.ranOn.entry}`, ...(r.ranOn.skipped ?? [])].join(' · ')}>
               fallback: {r.ranOn.entry.split('/')[0]}
+            </Chip>
+          )}
+          {r.reviewFallback !== undefined && (
+            <Chip color="warning" variant="outlined" title={`${r.reviewFallback.provider} failed${r.reviewFallback.auth ? ' (credential refused)' : ''}; the fallback reviewed this run`}>
+              {r.reviewFallback.auth ? 'review: credential refused' : 'review: fallback'}
             </Chip>
           )}
           {r.paidFallback !== undefined && (
