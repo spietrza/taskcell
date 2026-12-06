@@ -2,11 +2,31 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { FlatList, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NO_TASK_SOURCE_MESSAGE } from '../../../packages/hub-client/src/wire';
-import { COLUMNS, loadBoard } from './board';
+import { COLUMNS, loadBoard, type Card } from './board';
 import { useHub } from './hubContext';
 import { useHubQuery } from './useHubQuery';
 import { RejectedNotice } from './RejectedNotice';
+import { RunSummaryText } from './RunSummaryText';
 import { useTheme } from './useTheme';
+
+/** The summary of the card's newest finished run, read from the run record; nothing while loading, on a failed read or without one. */
+function CardSummary({ card }: { card: Card }): ReactNode {
+  const { client } = useHub();
+  const [summary, setSummary] = useState<string | null>(null);
+  const { taskId, timestamp } = card.runStatus === null ? {} : card.task.view?.run ?? {};
+  const live = card.task.column === 'queued' || card.task.column === 'claimed' || card.task.column === 'running';
+  useEffect(() => {
+    setSummary(null);
+    if (taskId === undefined || timestamp === undefined || live || card.task.repoPath === undefined) return;
+    let cancelled = false;
+    client.call('read_run', { repoPath: card.task.repoPath, taskId, timestamp, source: { kind: 'local' } })
+      .then((d) => !cancelled && setSummary(d.summary ?? null), () => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [client, card.task.repoPath, taskId, timestamp, live]);
+  return <RunSummaryText summary={summary} />;
+}
 
 export function BoardScreen(): ReactNode {
   const theme = useTheme();
@@ -72,6 +92,7 @@ export function BoardScreen(): ReactNode {
           {card.task.stage ? <Text style={{ color: theme.mutedForeground }}>Stage: {card.task.stage}</Text> : null}
           {card.task.schedule ? <Text style={{ color: theme.mutedForeground }}>{card.task.schedule.label}</Text> : null}
           {card.labels.length > 0 ? <Text style={{ color: theme.mutedForeground }}>Labels: {card.labels.join(', ')}</Text> : null}
+          <CardSummary card={card} />
           {card.prUrl ? link('Open pull request', card.prUrl) : null}
           {card.issueUrl ? link('Open issue', card.issueUrl) : null}
         </ScrollView>

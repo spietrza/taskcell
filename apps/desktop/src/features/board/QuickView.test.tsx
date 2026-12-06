@@ -65,7 +65,7 @@ describe('QuickView', () => {
   test('a delivered card whose run stopped to ask: Done with the Board\'s warning, the stop station marked, the run "stopped to ask"', async () => {
     vi.mocked(listRuns).mockResolvedValue([{ ...summary, taskId: 'hub-4', anyFailed: true, asked: 'Which file?', prUrl: undefined } as RunSummary]);
     vi.mocked(listNeedsYou).mockResolvedValue({ items: [] });
-    open({ id: 'hub-4', title: 'Validate', column: 'done', state: 'done', chips: [{ key: 'warning', label: 'delivered, but a stage failed (see Runs)', tone: 'changes' }], view: { place: { at: 6, failed: false }, run: { state: 'stopped to ask', place: { at: 2, failed: true }, timestamp: 'ts' } } });
+    open({ id: 'hub-4', title: 'Validate', column: 'done', state: 'done', chips: [{ key: 'warning', label: 'delivered, but a stage failed (see Runs)', tone: 'changes' }], view: { place: { at: 6, failed: false }, run: { state: 'stopped to ask', taskId: 'hub-4', place: { at: 2, failed: true }, timestamp: 'ts' } } });
     expect(await screen.findByText('Done · delivered, but a stage failed (see Runs)')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('list', { name: 'Stage line' }).querySelector('[data-status="failed"]')).not.toBeNull());
     expect([...screen.getByRole('list', { name: 'Stage line' }).querySelectorAll('li')].map((l) => l.getAttribute('data-status'))).toEqual(['done', 'done', 'failed', 'done', 'done', 'done']);
@@ -256,6 +256,22 @@ describe('QuickView skills', () => {
     open(draft);
     await screen.findByRole('list', { name: 'Stage line' });
     expect(screen.queryByRole('region', { name: 'Skills' })).not.toBeInTheDocument();
+  });
+});
+
+describe('QuickView summary', () => {
+  test('shows the run summary above the PR link as safe markdown', async () => {
+    vi.mocked(readRun).mockResolvedValue({ ...detail, summary: '- Added the card\n- <script>window.pwned=1</script>' });
+    const { container } = open();
+    const region = await screen.findByRole('region', { name: 'Summary' });
+    expect(within(region).getByText('Added the card')).toBeInTheDocument();
+    expect(container.querySelector('script')).toBeNull();
+  });
+
+  test('a run without a summary shows no summary block', async () => {
+    open();
+    await screen.findByRole('link', { name: /PR #9/ });
+    expect(screen.queryByRole('region', { name: 'Summary' })).not.toBeInTheDocument();
   });
 });
 

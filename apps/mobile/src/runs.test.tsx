@@ -38,7 +38,7 @@ function hub(): Hub {
       const events = log.filter((e) => e.id > after);
       return reply({ events, nextAfter: log.at(-1)?.id ?? after, hasMore: false, truncated: false });
     }
-    if (input.includes('read_run')) return reply({ taskId: 'gh-3', timestamp: run.timestamp, stages: [{ record: { stage: 'implementer', completed: true, model: 'opus' }, diff: DIFF }], prUrl: 'https://github.com/o/r/pull/3', diffUrl: 'http://insecure/x', ciUrl: 'https://ci/x' });
+    if (input.includes('read_run')) return reply({ taskId: 'gh-3', timestamp: run.timestamp, stages: [{ record: { stage: 'implementer', completed: true, model: 'opus' }, diff: DIFF }], prUrl: 'https://github.com/o/r/pull/3', ...(args.taskId === 'gh-3' ? { summary: '- Added <script>alert(1)</script> x\n- Risk: low' } : {}), diffUrl: 'http://insecure/x', ciUrl: 'https://ci/x' });
     return reply(null);
   }) as unknown as typeof fetch;
   return {
@@ -149,6 +149,21 @@ test('finished run view shows the timeline, diff summary and https links only', 
   expect(screen.getByText('Open CI run')).toBeTruthy();
   await fireEvent.press(screen.getByText('Open issue'));
   expect(open).toHaveBeenCalledWith('https://github.com/o/r/issues/3');
+});
+
+test('the run view shows the summary as plain text; a run without one shows no summary block', async () => {
+  await renderRuns(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText('Fix it'));
+  expect(await screen.findByText('Summary')).toBeTruthy();
+  expect(screen.getByText('• Added <script>alert(1)</script> x')).toBeTruthy();
+  expect(screen.getByText('• Risk: low')).toBeTruthy();
+});
+
+test('a run without a summary shows no summary block', async () => {
+  await renderRuns(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText('gh-9'));
+  expect(await screen.findByText('Timeline')).toBeTruthy();
+  expect(screen.queryByText('Summary')).toBeNull();
 });
 
 test('diffSummary counts files and changed lines of the last diff', () => {
