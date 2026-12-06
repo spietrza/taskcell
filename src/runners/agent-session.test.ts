@@ -218,29 +218,56 @@ describe('direct-mode Codex write-back', () => {
     expect(readFileSync(file, 'utf8')).toBe('{"refreshed":1}');
     expect(writeBack).toHaveBeenCalledWith('{"refreshed":1}');
   });
-  it('reads auth.json from a CODEX_HOME only the login profile exports, captured at the first stage', async () => {
+  it('pins the Codex home the first login shell resolved: seed, launch and the close read share it whatever the profile does later', async () => {
     const root = mkdtempSync(join(tmpdir(), 'codex-profile-'));
-    const [home, gate, profileHome] = [join(root, 'home'), join(root, 'gate'), join(root, 'profile codex')];
+    const [home, gate] = [join(root, 'home'), join(root, 'gate')];
+    const profileHome = (n: number): string => join(root, `profile codex ${n}`);
     for (const d of [join(home, '.codex'), join(gate, '.codex')]) mkdirSync(d, { recursive: true });
     writeFileSync(join(home, '.codex', 'auth.json'), '{"default":1}');
     writeFileSync(join(gate, '.codex', 'auth.json'), '{"stale":1}');
+    let logins = 0;
     const sandbox = {
       exec: vi.fn(async (cmd: string, opts?: { loginShell?: boolean }) => {
-        if (cmd.startsWith('codex ')) {
-          writeFileSync(join(profileHome, 'auth.json'), '{"profile":1}');
-          return { exitCode: 1, stdout: '', stderr: 'boom' };
-        }
-        // A login shell runs the profile, which exports CODEX_HOME and prints a startup banner (including a decoy framed
-        // line); a non-login exec gets the gate $HOME and no CODEX_HOME.
+        // A login shell runs the profile, which exports a DIFFERENT CODEX_HOME on every invocation and prints a startup
+        // banner (including a decoy framed line); a non-login exec gets the gate $HOME and no CODEX_HOME.
         const login = opts?.loginShell !== false;
-        const env = login ? { PATH: process.env.PATH, HOME: home, CODEX_HOME: profileHome, CODEX_AUTH_JSON: '{"orig":1}' } : { PATH: process.env.PATH, HOME: gate };
+        const env = login ? { PATH: process.env.PATH, HOME: home, CODEX_HOME: profileHome(logins++), CODEX_AUTH_JSON: '{"orig":1}' } : { PATH: process.env.PATH, HOME: gate };
+        // `codex exec` refreshes auth.json in whatever $CODEX_HOME it runs with.
+        const script = cmd.replace(/codex '.*$/s, 'printf %s \'{"launched":1}\' > "$CODEX_HOME/auth.json"; exit 1');
         const profile = "echo 'Welcome to the sandbox /tmp'; printf '__TASKCELL_CODEX_HOME__/decoy'; ";
-        const res = spawnSync('sh', ['-c', login ? profile + cmd : cmd], { encoding: 'utf8', env });
+        const res = spawnSync('sh', ['-c', login ? profile + script : script], { encoding: 'utf8', env });
         return { exitCode: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
       }),
     } as unknown as IsolatedSandboxProvider;
     homes.set(sandbox, home);
-    expect(await run({ sandbox })).toHaveBeenCalledWith('{"profile":1}');
+    expect(await run({ sandbox })).toHaveBeenCalledWith('{"launched":1}');
+    expect(readFileSync(join(profileHome(0), 'auth.json'), 'utf8')).toBe('{"launched":1}');
+    expect(logins).toBeGreaterThan(2);
+    for (let n = 1; n < logins; n++) expect(() => readFileSync(join(profileHome(n), 'auth.json'))).toThrow();
+  });
+  it('a read that times out is one fixed line, and the context is still disposed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sandbox = sandboxWith('{"a":1}');
+    const exec = vi.mocked(sandbox.exec);
+    const real = exec.getMockImplementation()!;
+    exec.mockImplementation(async (cmd: string, opts?: { loginShell?: boolean; timeoutMs?: number }) => {
+      if (opts?.loginShell === false) {
+        expect(opts.timeoutMs).toBe(10_000);
+        throw new Error('timed out after 10000ms: secret-looking subprocess output');
+      }
+      return real(cmd, opts);
+    });
+    vi.spyOn(taskcell, 'prepareContext').mockResolvedValue({ home: homes.get(sandbox) } as never);
+    const dispose = vi.spyOn(taskcell, 'disposeContext').mockResolvedValue(undefined as never);
+    const writeBack = vi.fn(async () => {});
+    const s = await openAgentSession({ choice: { codexWriteBack: writeBack }, repoPath: '/x', agents: codexAgents, sandbox, usageCap: 'stages' });
+    await s.prepare({} as never);
+    await launchCodex(sandbox);
+    await s.close();
+    expect(writeBack).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('taskcell: Codex login not written back: the run left no readable auth.json.');
+    expect(warn.mock.calls.flat().join('\n')).not.toContain('subprocess output');
   });
   it('does nothing in sidecar mode (no real CODEX_AUTH_JSON in the sandbox)', async () => {
     expect(await run({ sandbox: sandboxWith('{"a":1}'), agents: injected })).not.toHaveBeenCalled();

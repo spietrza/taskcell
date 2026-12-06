@@ -126,9 +126,8 @@ export class CodexProvider implements AgentProvider {
     // CODEX_SETUP writes the auth.json Codex then refreshes: from here on the file may be Codex's.
     // The first Codex stage in this sandbox always seeds (overwriting anything planted before it); later ones keep a refreshed file.
     const first = !codexLaunched.has(input.sandbox);
-    await sh(first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH, execOpts);
-    // Same login-shell mode as the setup above, before the agent runs: the effective Codex home it seeded. Framed, and
-    // taken from the last framed line only, so whatever the login profile prints first is ignored.
+    // First stage, before anything else runs: the effective Codex home of a login shell (the mode every command below
+    // uses). Framed, and taken from the last framed line only, so whatever the login profile prints first is ignored.
     const home = first
       ? await sh(`printf '\\n${HOME_MARK}%s\\n' "\${CODEX_HOME:-$HOME/.codex}"`, execOpts).then(
           (r) => {
@@ -138,7 +137,11 @@ export class CodexProvider implements AgentProvider {
           },
           () => undefined,
         )
-      : undefined;
+      : codexLaunched.get(input.sandbox);
+    // Pinned after the profile has run (an exec env would be overridden by a profile export), so seed, launch and the
+    // close-time read all use one directory; no capture → today's `${CODEX_HOME:-$HOME/.codex}`.
+    const pin = home !== undefined ? `export CODEX_HOME=${shellQuote(home)}; ` : '';
+    await sh(pin + (first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH), execOpts);
 
     // Feed the prompt on stdin (`-` as the PROMPT arg), never on argv: the command runs through
     // `sh -lc "<command>"`, so the whole prompt lands in ONE argv string, which Linux caps at
@@ -146,7 +149,7 @@ export class CodexProvider implements AgentProvider {
     // (exit 1 within seconds, empty stdout AND stderr), which surfaces below as "no parseable output".
     const args = buildArgs(input);
     args.push('-');
-    const command = `codex ${args.map(shellQuote).join(' ')}`;
+    const command = `${pin}codex ${args.map(shellQuote).join(' ')}`;
 
     if (first) codexLaunched.set(input.sandbox, home);
     const res = await sh(command, { ...execOpts, input: input.prompt });

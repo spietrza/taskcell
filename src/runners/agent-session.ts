@@ -180,6 +180,8 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
   }
 }
 
+const CODEX_AUTH_READ_TIMEOUT_MS = 10_000;
+
 /**
  * Direct mode only (the sandbox holds the real CODEX_AUTH_JSON, so Codex may have refreshed it there): read the run's
  * auth.json from the Codex home and hand it to the controller-side write-back, which treats it as untrusted. Runs
@@ -190,14 +192,17 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
 async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, home: string | undefined): Promise<void> {
   const codexHome = codexHomeIn(sandbox);
   if (writeBack === undefined || (home === undefined && codexHome === undefined) || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
+  // The Codex home pinned at the first stage (seed and launch used it too); else the fallback below.
+  const file = codexHome !== undefined ? `f=${shellQuote(`${codexHome}/auth.json`)}` : `h=${shellQuote(home ?? '')}; f="\${CODEX_HOME:-$h/.codex}/auth.json"`;
+  // Bounded: the agent controls the file (a FIFO or a stalled mount must not hold close, and so dispose, open).
+  // `head` opens the file inside `timeout` when the image has it; the exec deadline covers the rest.
+  const read = `${file}; [ -f "$f" ] && [ ! -p "$f" ] && if command -v timeout >/dev/null 2>&1; then timeout 5 head -c 65536 "$f"; else head -c 65536 "$f"; fi`;
+  const res = await sandbox.exec(read, { loginShell: false, timeoutMs: CODEX_AUTH_READ_TIMEOUT_MS }).catch(() => undefined);
+  if (res === undefined || res.exitCode !== 0 || res.stdout === '') {
+    console.warn('taskcell: Codex login not written back: the run left no readable auth.json.');
+    return;
+  }
   try {
-    // The Codex home the first stage's login shell resolved (a profile-only CODEX_HOME included); else the fallback below.
-    const file = codexHome !== undefined ? `f=${shellQuote(`${codexHome}/auth.json`)}` : `h=${shellQuote(home ?? '')}; f="\${CODEX_HOME:-$h/.codex}/auth.json"`;
-    const res = await sandbox.exec(`${file}; [ -f "$f" ] && head -c 65536 "$f"`, { loginShell: false });
-    if (res.exitCode !== 0 || res.stdout === '') {
-      console.warn('taskcell: Codex login not written back: the run left no readable auth.json.');
-      return;
-    }
     await writeBack(res.stdout);
   } catch (error) {
     console.warn(`taskcell: could not write the Codex login back: ${error instanceof Error ? error.message : String(error)}`);

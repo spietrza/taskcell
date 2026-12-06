@@ -115,15 +115,17 @@ describe('CodexProvider', () => {
     } as unknown as IsolatedSandboxProvider;
     const gen = new CodexProvider().run(input(sandbox));
     for await (const turn of gen) void turn;
-    expect(commands[0]).toContain('codex login --with-api-key');
-    expect(commands[0]).toContain('$OPENAI_API_KEY'); // key read from env, never embedded on the command line
-    // then the first stage captures its effective Codex home (same login-shell exec), then runs codex exec
-    expect(commands[1]).toBe('printf \'\\n__TASKCELL_CODEX_HOME__%s\\n\' "${CODEX_HOME:-$HOME/.codex}"');
-    expect(commands[2]).toContain('codex');
+    // the first stage captures its effective Codex home (same login-shell exec) before anything else
+    expect(commands[0]).toBe('printf \'\\n__TASKCELL_CODEX_HOME__%s\\n\' "${CODEX_HOME:-$HOME/.codex}"');
+    // no framed answer here, so nothing is pinned and the setup is unchanged
+    expect(commands[1]).toMatch(/^if /);
+    expect(commands[1]).toContain('codex login --with-api-key');
+    expect(commands[1]).toContain('$OPENAI_API_KEY'); // key read from env, never embedded on the command line
+    expect(commands[2]).toMatch(/^codex /);
     expect(commands[2]).toContain('exec');
   });
 
-  it('setup command (commands[0]) wires proxy mode without leaking the real key', async () => {
+  it('setup command (commands[1]) wires proxy mode without leaking the real key', async () => {
     const commands: string[] = [];
     const sandbox = {
       exec: async (command: string): Promise<ExecResult> => {
@@ -133,7 +135,7 @@ describe('CodexProvider', () => {
     } as unknown as IsolatedSandboxProvider;
     const gen = new CodexProvider().run(input(sandbox));
     for await (const turn of gen) void turn;
-    const setup = commands[0];
+    const setup = commands[1];
 
     // branches at runtime on the runner-provided base URL
     expect(setup).toContain('TASKCELL_OPENAI_BASE_URL');
@@ -176,7 +178,7 @@ describe('CodexProvider', () => {
     } as unknown as IsolatedSandboxProvider;
     const gen = new CodexProvider().run(input(sandbox));
     for await (const turn of gen) void turn;
-    const setup = commands[0] ?? '';
+    const setup = commands[1] ?? '';
 
     // subscription branch is checked FIRST and writes the auth.json the runner forwarded via env
     expect(setup).toContain('if [ -n "${CODEX_AUTH_JSON:-}" ]; then');
