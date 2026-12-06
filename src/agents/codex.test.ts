@@ -226,6 +226,34 @@ describe('CodexProvider', () => {
     }
   });
 
+  it.each([
+    ['the same value', false],
+    ['a different value', true],
+  ])('a login profile with a readonly CODEX_HOME (%s) does not stop the setup or the launch', async (_n, differs) => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-ro-'));
+    let logins = 0;
+    const sandbox = {
+      exec: async (command: string): Promise<ExecResult> => {
+        // Every login shell runs a profile that pins CODEX_HOME read-only (a new directory each time when `differs`).
+        const dir = join(root, `home ${differs ? logins++ : 0}`);
+        const profile = `CODEX_HOME='${dir}'; export CODEX_HOME; readonly CODEX_HOME; `;
+        const script = command.replace(/codex '.*$/s, 'mkdir -p "$CODEX_HOME" && printf %s "$CODEX_HOME" > "$CODEX_HOME/launched"');
+        const res = await execa('sh', ['-c', profile + script], { env: { PATH: process.env.PATH ?? '', HOME: root, CODEX_AUTH_JSON: '{"orig":1}' }, extendEnv: false, reject: false });
+        return { stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode ?? 1 };
+      },
+    } as unknown as IsolatedSandboxProvider;
+    try {
+      await new CodexProvider().run(input(sandbox)).next().catch(() => undefined);
+      // The probe saw `home 0`; setup and launch ran in their own (read-only) home: seeded, then launched there.
+      const setupHome = join(root, `home ${differs ? 1 : 0}`);
+      const launchHome = join(root, `home ${differs ? 2 : 0}`);
+      expect(await readFile(join(setupHome, 'auth.json'), 'utf8')).toBe('{"orig":1}');
+      expect(await readFile(join(launchHome, 'launched'), 'utf8')).toBe(launchHome);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('feeds the prompt on stdin (`-` arg), never on argv', async () => {
     // A PR-review prompt embeds the diff and can exceed MAX_ARG_STRLEN (128 KiB) as a single argv string.
     const prompt = `review this diff\n${'+ line of diff\n'.repeat(20_000)}`;

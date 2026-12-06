@@ -140,7 +140,9 @@ export class CodexProvider implements AgentProvider {
       : codexLaunched.get(input.sandbox);
     // Pinned after the profile has run (an exec env would be overridden by a profile export), so seed, launch and the
     // close-time read all use one directory; no capture → today's `${CODEX_HOME:-$HOME/.codex}`.
-    const pin = home !== undefined ? `export CODEX_HOME=${shellQuote(home)}; ` : '';
+    // An identical value is left alone, and a read-only conflicting one (the subshell assignment fails) is kept so the launch still runs.
+    const q = home !== undefined ? shellQuote(home) : undefined;
+    const pin = q !== undefined ? `if [ "\${CODEX_HOME:-}" != ${q} ] && (CODEX_HOME=${q}) 2>/dev/null; then export CODEX_HOME=${q}; fi; ` : '';
     await sh(pin + (first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH), execOpts);
 
     // Feed the prompt on stdin (`-` as the PROMPT arg), never on argv: the command runs through

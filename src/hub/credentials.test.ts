@@ -941,12 +941,16 @@ describe('Codex direct-mode write-back', () => {
     JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: idToken(signedFor), access_token: access, refresh_token: refresh }, last_refresh: lastRefresh });
   let warn: ReturnType<typeof vi.spyOn>;
   afterEach(() => vi.restoreAllMocks());
-  const setup = async (): Promise<{ run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined> }> => {
+  const setup = async (): Promise<{ run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined>; put: (v: string) => Promise<unknown> }> => {
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1' }] }));
     const service = createCredentialService(await dir(), [], 'a'.repeat(43) + '=');
     await service.putInstance('CODEX_AUTH_JSON', auth('r1', '2026-01-01T00:00:00Z'));
-    return { run: () => service.resolveForRun(undefined, 'codex'), stored: async () => (await service.store.values('instance')).CODEX_AUTH_JSON };
+    return {
+      run: () => service.resolveForRun(undefined, 'codex'),
+      stored: async () => (await service.store.values('instance')).CODEX_AUTH_JSON,
+      put: (v) => service.putInstance('CODEX_AUTH_JSON', v),
+    };
   };
 
   it('writes a refreshed token back, so the next run starts from it', async () => {
@@ -984,6 +988,22 @@ describe('Codex direct-mode write-back', () => {
     for (const access of [unsigned, forged, accessToken('other', 'r2', '2026-01-02T00:00:00Z')]) await credential.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z', 'acct', access));
     expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
     expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
+  });
+  it('a slot re-saved for another account while the run was open never takes the run tokens', async () => {
+    const { run, stored, put } = await setup();
+    const credential = await run();
+    const forB = (refresh: string, at: string): string =>
+      JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'B', id_token: idToken('B'), access_token: accessToken('B', refresh, at), refresh_token: refresh }, last_refresh: at });
+    // The slot now holds account B (saved by an owner mid-run).
+    await put(forB('b1', '2026-01-01T00:00:00Z'));
+    // B-signed newer tokens: not the funding account.
+    await credential.codexWriteBack!(forB('b2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(forB('b1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's auth.json is not for the account that funded the run.");
+    // Funding-account newer tokens: the stored slot is no longer that account.
+    await credential.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(await stored()).toBe(forB('b1', '2026-01-01T00:00:00Z'));
+    expect(warn).toHaveBeenCalledWith('vanguard-hub: Codex login not written back: the stored credential is no longer the account that funded the run.');
   });
   it('skips a newer signed token paired with a far-future last_refresh', async () => {
     const { run, stored } = await setup();

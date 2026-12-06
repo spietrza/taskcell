@@ -769,14 +769,24 @@ export function createCredentialService(configDir: string, adminLogins: readonly
   // the refreshed file back after the run. Writes run in the store's serial chain and skip an older (or tied) refresh, so
   // two runs from one account cannot write back out of order: the later refresh wins. The file is sandbox-written, so its
   // account id is taken only from a signature-verified id_token, with an access token verified for the same account; no verification, no write.
-  const codexWriteBack = (scope: Scope): NonNullable<RunCredential['codexWriteBack']> => async (file) => {
+  // `funding` is the account of the credential the run was resolved with: a slot re-saved for another account while
+  // the run was open never takes this run's tokens.
+  const codexWriteBack = (scope: Scope, funding: string | undefined): NonNullable<RunCredential['codexWriteBack']> => async (file) => {
     const accountId = await verifiedCodexAccountId(file);
     if (accountId === undefined) {
       console.warn("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
       return;
     }
+    if (funding === undefined || accountId !== funding) {
+      console.warn("vanguard-hub: Codex login not written back: the run's auth.json is not for the account that funded the run.");
+      return;
+    }
     let reason: string | undefined;
     const wrote = await store.updateEnv(scope, 'CODEX_AUTH_JSON', (stored) => {
+      if (codexAccountOf(stored) !== funding) {
+        reason = 'the stored credential is no longer the account that funded the run';
+        return undefined;
+      }
       const decision = codexWriteBackDecision(stored, file, accountId);
       if ('skip' in decision) reason = decision.skip;
       return 'write' in decision ? decision.write : undefined;
@@ -787,9 +797,20 @@ export function createCredentialService(configDir: string, adminLogins: readonly
   service.resolveForRun = async (user, provider, extra, customs) => {
     const credential = await resolveForRun(user, provider, extra, customs);
     if (credential.env.CODEX_AUTH_JSON === undefined) return credential;
-    return { ...credential, codexWriteBack: codexWriteBack(credential.source === 'user' && user !== undefined ? USER_SCOPE(user) : 'instance') };
+    const scope = credential.source === 'user' && user !== undefined ? USER_SCOPE(user) : 'instance';
+    return { ...credential, codexWriteBack: codexWriteBack(scope, codexAccountOf(credential.env.CODEX_AUTH_JSON)) };
   };
   return service;
+}
+
+/** The `tokens.account_id` of a stored (trusted) CODEX_AUTH_JSON; undefined when it has none or does not parse. */
+function codexAccountOf(json: string): string | undefined {
+  try {
+    const id = (JSON.parse(json) as { tokens?: { account_id?: unknown } } | null)?.tokens?.account_id;
+    return typeof id === 'string' && id !== '' ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Validate a `{ name, value }` credential save: a known provider variable, a non-blank value. */
