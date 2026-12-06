@@ -63,6 +63,14 @@ The flag **implies `--egress`** and additionally **removes `api.anthropic.com` f
 
 See [smoke-tests/codex-openai-proxy.md](../smoke-tests/codex-openai-proxy.md) for the current verification status, a zero-cost negative preflight check, and a controlled live runbook that walks through the Codex/OpenAI proxy preflight and a read-only `review-pr` smoke run when active OpenAI billing is available.
 
+The reviewer is read-only, enforced per provider through `AgentRunInput.toolPolicy: 'read-only'` (default `full` for implement/revise). What read-only means differs by provider:
+
+- **Claude-CLI family** (claude, zai, openrouter, meridian, custom providers): a tool restriction. The CLI runs with `--tools Read,Grep,Glob,Skill`, so Bash, Write and Edit do not exist for the reviewer (`Skill` only loads instructions and runs nothing).
+- **Cursor**: a tool restriction. The CLI permissions allow only `Read(**)` and deny `Shell(*)` and `Write(**)`; when writing those permissions fails, the stage fails with `AgentError` before Cursor runs.
+- **Codex**: not read-only in the tool sense. It keeps a full, writable shell (`--sandbox danger-full-access`) and can run commands in the review sandbox; nothing it writes is copied back (`copyBack: false`). The shell is kept because Codex's own `--sandbox read-only` needs bubblewrap namespaces the Taskcell container cannot create, so every command, even `cat`, would fail. What is enforced instead is credential isolation: the model credential never enters the sandbox, so a prompt-injected command has nothing to steal: a review on Codex turns the LLM proxy on by itself (as `--llm-proxy` does). An API key goes to the OpenAI sidecar and a ChatGPT-plan `CODEX_AUTH_JSON` goes to the chatgpt sidecar, so the sandbox gets only the per-run nonce or a placeholder auth.json. When no sidecar can hold the credential (a non-ChatGPT auth.json, or no credential), the review fails before the sandbox starts, and `runReviewAgent` also refuses to run a Codex review whose session would inject `CODEX_AUTH_JSON` or `OPENAI_API_KEY`.
+
+An adapter that cannot express the policy (`none` on Codex or Cursor; Pi) throws `AgentError` before `sandbox.exec` instead of running wide open.
+
 The `review-pr` and `review-mr` commands read code from the change's real base branch and repository instruction files and skills from the repository's default branch. Default-branch guidance applies even when a release branch carries different review rules; an unavailable default branch fails the review.
 
 ## Several credentials per run

@@ -1,5 +1,6 @@
 import { AgentError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
+import { assertToolPolicy } from './provider.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import type { ExecOptions, ExecResult } from '../sandbox/provider.js';
 import { shellQuote } from './shell.js';
@@ -49,6 +50,8 @@ const CODEX_SETUP =
   'if [ -n "${CODEX_AUTH_JSON:-}" ]; then mkdir -p "${CODEX_HOME:-$HOME/.codex}"; printf %s "$CODEX_AUTH_JSON" > "${CODEX_HOME:-$HOME/.codex}/auth.json"; chmod 600 "${CODEX_HOME:-$HOME/.codex}/auth.json"; fi; if [ -n "${TASKCELL_OPENAI_BASE_URL:-}" ]; then if [ -z "${OPENAI_API_KEY:-}" ]; then echo \'taskcell: codex proxy mode requires the OPENAI_API_KEY nonce\' >&2; exit 1; fi; mkdir -p "${CODEX_HOME:-$HOME/.codex}"; printf \'model_provider = "vanguardproxy"\\n[model_providers.vanguardproxy]\\nname = "vanguard-proxy"\\nbase_url = "%s"\\nwire_api = "responses"\\nenv_key = "OPENAI_API_KEY"\\n\' "$TASKCELL_OPENAI_BASE_URL" > "${CODEX_HOME:-$HOME/.codex}/config.toml"; elif [ -z "${CODEX_AUTH_JSON:-}" ]; then printf %s "$OPENAI_API_KEY" | codex login --with-api-key; fi';
 
 function buildArgs(input: AgentRunInput): string[] {
+  // Always danger-full-access: `--sandbox read-only` needs bwrap namespaces the Taskcell container cannot create, so
+  // every command (even `cat`) would fail. A read-only stage is enforced by the LLM proxy holding the credential.
   const args = ['exec', '--json', '--sandbox', 'danger-full-access'];
   if (input.model !== undefined) args.push('-m', input.model);
   return args;
@@ -89,6 +92,7 @@ export class CodexProvider implements AgentProvider {
   readonly name = 'codex';
 
   async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+    assertToolPolicy(this.name, input.toolPolicy, ['full', 'read-only']);
     const sh = input.sandbox.exec.bind(input.sandbox);
     const execOpts = {
       cwd: input.workdir,

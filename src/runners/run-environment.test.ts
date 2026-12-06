@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CliUsageError } from '../core/errors.js';
 import { agentAuthFromEnv } from '../agents/auth.js';
-import { checkRunEnvironment, openRunEnvironment, refuseLlmProxyWithoutPrimarySidecar } from './run-environment.js';
+import { selectAgents } from '../agents/registry.js';
+import { checkRunEnvironment, openRunEnvironment, readOnlyRunEnvRequest, refuseLlmProxyWithoutPrimarySidecar } from './run-environment.js';
 import type { RunEnvRequest } from './run-environment.js';
 
 const req = (over: Partial<RunEnvRequest> & Pick<RunEnvRequest, 'choice'>): RunEnvRequest => ({ egress: false, llmProxy: false, ...over });
@@ -66,5 +67,43 @@ describe('checkRunEnvironment', () => {
   it('flags whitespace inside a token and counts distinct tokens', () => {
     expect(checkRunEnvironment(req({ choice: {}, env: { CLAUDE_CODE_OAUTH_TOKEN: 'a b' } })).find((c) => c.name === 'llm auth tokens')?.ok).toBe(false);
     expect(find(checkRunEnvironment(req({ choice: {}, env: { CLAUDE_CODE_OAUTH_TOKEN: 'a\nb' } })), 'llm auth tokens (2)')).toBe(true);
+  });
+});
+
+/** A JWT-shaped id_token carrying `claims` — only the payload is read. */
+const idToken = (claims: unknown): string => `e30.${Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url')}.sig`;
+const chatgptAuthJson = JSON.stringify({
+  auth_mode: 'chatgpt',
+  tokens: { access_token: 'real-access', refresh_token: 'real-refresh', account_id: 'acct-1', id_token: idToken({ 'https://api.openai.com/auth': { chatgpt_plan_type: 'pro' } }) },
+});
+
+describe('readOnlyRunEnvRequest', () => {
+  it.each([
+    ['an API key', { CODEX_API_KEY: 'sk-real' }, 'sk-real'],
+    ['a ChatGPT-plan auth.json', { CODEX_AUTH_JSON: chatgptAuthJson }, 'real-access'],
+  ])('codex on %s: forces the LLM proxy, and the sandbox gets no real credential', (_n, env, secret) => {
+    const forced = readOnlyRunEnvRequest(req({ choice: { provider: 'codex' }, env }));
+    expect(forced).toMatchObject({ llmProxy: true, reviewOnly: true });
+    // What the session then injects into the sandbox under that proxy mode.
+    const { secrets, proxySecrets } = selectAgents(forced.choice, env, { proxyMode: forced.llmProxy });
+    expect(secrets['CODEX_AUTH_JSON']).toBeUndefined();
+    expect(secrets['OPENAI_API_KEY']).toBeUndefined();
+    expect(JSON.stringify(secrets)).not.toContain(secret);
+    expect(JSON.stringify(proxySecrets)).toContain(secret);
+  });
+
+  it.each([
+    ['a non-ChatGPT auth.json', { CODEX_AUTH_JSON: '{"OPENAI_API_KEY":"sk"}' }, /not a ChatGPT-plan credential/],
+    ['no credential', {}, /needs CODEX_API_KEY or OPENAI_API_KEY/],
+  ])('codex on %s: throws, naming the reason, before any sandbox starts', (_n, env, reason) => {
+    expect(() => readOnlyRunEnvRequest(req({ choice: { provider: 'codex' }, env }))).toThrow(CliUsageError);
+    expect(() => readOnlyRunEnvRequest(req({ choice: { provider: 'codex' }, env }))).toThrow(reason);
+  });
+
+  it('leaves every other provider unchanged', () => {
+    for (const provider of [undefined, 'claude', 'cursor', 'zai']) {
+      const r = req({ choice: provider !== undefined ? { provider } : {}, env: {} });
+      expect(readOnlyRunEnvRequest(r)).toBe(r);
+    }
   });
 });
