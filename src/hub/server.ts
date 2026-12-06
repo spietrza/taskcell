@@ -201,7 +201,14 @@ function respondBodyTooLarge(res: ServerResponse): void {
   writeJson(res, encoded.status, encoded.body, { connection: 'close' }, () => res.socket?.destroy());
 }
 
-async function handleRpcRequest(ctx: RpcContext, req: IncomingMessage, res: ServerResponse, cmd: string, caller: Caller): Promise<void> {
+async function handleRpcRequest(
+  ctx: RpcContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  cmd: string,
+  caller: Caller,
+  onSuccess?: () => Promise<void>,
+): Promise<void> {
   if (!sameOriginOk(req)) {
     jsonError(res, 400, 'cross-origin request rejected', 'bad-request');
     return;
@@ -226,6 +233,8 @@ async function handleRpcRequest(ctx: RpcContext, req: IncomingMessage, res: Serv
 
   try {
     const result = await dispatchRpc(ctx, cmd, body, caller);
+    // Before the reply, so a caller that sees the 200 knows its side effect (e.g. narrowed streams) applied.
+    await onSuccess?.();
     // Spec §2.3: success is `{ result }` (null for void commands); apps/desktop/src/transport.ts reads
     // `body.result`. A bare body here left the UI with `undefined` projects on first paint.
     writeJson(res, 200, encodeResult(result));
@@ -288,14 +297,14 @@ async function handleRequest(
     // every load; "no session" (Better Auth's `null`) answers that without an error in the browser console.
     if (identity.handler === undefined) return pathname === '/api/auth/get-session' && req.method === 'GET' ? writeJson(res, 200, null) : notFound(res);
     await identity.handler(req, res);
-    if (/\/(sign-out|revoke-session|revoke-sessions|revoke-other-sessions)$/.test(pathname)) await eventBus.revalidate();
+    if (/\/(sign-out|revoke-session|revoke-sessions|revoke-other-sessions)$/.test(pathname) && res.statusCode < 300) await eventBus.revalidate();
     return;
   }
 
   if (pathname.startsWith('/api/device/') || pathname === '/device') {
     if (identity.handler === undefined || identity.baseURL === undefined) return notFound(res);
     await handleDevice(ctx, auth, identity, req, res, pathname, identity.baseURL, offeredToken);
-    if (pathname === '/api/device/revoke') await eventBus.revalidate();
+    if (pathname === '/api/device/revoke' && res.statusCode < 300) await eventBus.revalidate();
     return;
   }
 
@@ -385,9 +394,10 @@ async function handleRequest(
     const { user, caller } = who;
     // The caller's identity rides on a per-request context: credential RPCs act on THIS user only. The
     // token holder is the owner (admin of every team); a session user is limited to their teams.
-    await handleRpcRequest({ ...ctx, user, actor: actorOf(user) }, req, res, pathname.slice('/rpc/'.length), caller);
-    // Removing a member, repository or team narrows what open streams may see.
-    if (/^(remove|delete)_team/.test(pathname.slice('/rpc/'.length))) await eventBus.revalidate();
+    const cmd = pathname.slice('/rpc/'.length);
+    // Removing a member, repository or team narrows what open streams may see (only once it succeeded).
+    const onSuccess = /^(remove|delete)_team/.test(cmd) ? (): Promise<void> => eventBus.revalidate() : undefined;
+    await handleRpcRequest({ ...ctx, user, actor: actorOf(user) }, req, res, cmd, caller, onSuccess);
     return;
   }
 

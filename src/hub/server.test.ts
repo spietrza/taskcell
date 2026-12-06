@@ -581,6 +581,21 @@ describe('/events re-authorization', () => {
     }
   });
 
+  test('a refused (401/403) removal does not re-authorize open streams', async () => {
+    const { h, origin } = await setup(new Set(['mia@x.test']));
+    try {
+      const spy = vi.spyOn(h.eventBus, 'revalidate');
+      const body = { teamId: 'default', login: 'mia@x.test' };
+      expect((await post(origin, '/rpc/remove_team_member', {}, body)).status).toBe(401);
+      expect((await post(origin, '/rpc/remove_team_member', { 'x-test-user': 'mia@x.test' }, body)).status).toBe(403);
+      expect(spy).not.toHaveBeenCalled();
+      expect((await post(origin, '/rpc/remove_team_member', { 'x-vanguard-hub-token': TOKEN }, body)).status).toBe(200);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.close();
+    }
+  });
+
   test('revoking a device session ends its stream', async () => {
     const { h, origin } = await setup(new Set(['dev-1']));
     try {

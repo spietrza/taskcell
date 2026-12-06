@@ -30,6 +30,8 @@ interface ClientState {
   visible?: Visible;
   /** Re-asks who this client is now: a filter, or undefined when it is no longer authorized (the stream ends). */
   authorize?: Authorize;
+  /** Bumped by each re-check; an answer is applied only if no newer re-check started meanwhile. */
+  generation: number;
 }
 
 export type Visible = (data: unknown) => boolean;
@@ -44,6 +46,8 @@ export class EventBus {
   private readonly clients = new Map<ServerResponse, ClientState>();
   private keepaliveTimer: ReturnType<typeof setInterval> | undefined;
   private revalidateTimer: ReturnType<typeof setInterval> | undefined;
+  private revalidating: Promise<void> | undefined;
+  private revalidateAgain = false;
 
   get clientCount(): number {
     return this.clients.size;
@@ -110,6 +114,7 @@ export class EventBus {
     const client: ClientState = {
       res,
       pendingWrites: 0,
+      generation: 0,
       ...(visible !== undefined ? { visible } : {}),
       ...(authorize !== undefined ? { authorize } : {}),
     };
@@ -132,24 +137,41 @@ export class EventBus {
     }
 
     res.on('close', () => this.clients.delete(res));
+    // Its filter may predate a revoke the running pass is applying: re-check it too.
+    if (this.revalidating !== undefined) void this.recheck(client);
     return true;
   }
 
   /**
    * Re-authorize every client that has an `authorize`: a revoked one is ended, others get a fresh filter.
-   * `strict` (an explicit revoke/removal) blocks that client's events until the answer arrives; the TTL
-   * pass does not, so a healthy stream is never interrupted by the backstop.
+   * Until its answer arrives a client keeps its current filter, so a still-authorized member misses
+   * nothing. Concurrent calls coalesce: a call during a pass runs one more pass after it, and every
+   * caller's promise settles when the passes are done.
    */
-  async revalidate(strict = true): Promise<void> {
-    await Promise.all([...this.clients.values()].map(async (client) => {
-      const { authorize } = client;
-      if (authorize === undefined) return;
-      if (strict) client.visible = () => false;
-      const next = await authorize().catch(() => undefined);
-      if (!this.clients.has(client.res)) return;
-      if (next === undefined) this.drop(client.res);
-      else client.visible = next;
-    }));
+  revalidate(): Promise<void> {
+    if (this.revalidating !== undefined) {
+      this.revalidateAgain = true;
+      return this.revalidating;
+    }
+    this.revalidating = (async (): Promise<void> => {
+      do {
+        this.revalidateAgain = false;
+        await Promise.all([...this.clients.values()].map((client) => this.recheck(client)));
+      } while (this.revalidateAgain);
+    })().finally(() => {
+      this.revalidating = undefined;
+    });
+    return this.revalidating;
+  }
+
+  private async recheck(client: ClientState): Promise<void> {
+    const { authorize } = client;
+    if (authorize === undefined) return;
+    const generation = ++client.generation;
+    const next = await authorize().catch(() => undefined);
+    if (generation !== client.generation || !this.clients.has(client.res)) return;
+    if (next === undefined) this.drop(client.res);
+    else client.visible = next;
   }
 
   /** Start the keepalive comment timer (idempotent). */
@@ -161,7 +183,7 @@ export class EventBus {
       }
     }, intervalMs);
     this.keepaliveTimer.unref?.();
-    this.revalidateTimer = setInterval(() => void this.revalidate(false), REVALIDATE_MS);
+    this.revalidateTimer = setInterval(() => void this.revalidate(), REVALIDATE_MS);
     this.revalidateTimer.unref?.();
   }
 
