@@ -910,9 +910,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         ...(roundSummaryText !== undefined ? { summary: roundSummaryText } : {}),
         ...(block !== undefined ? { omitDiff: true } : {}),
       });
-      if (block === undefined && deps.out === undefined) {
-        await replaceRunSummary(deps.repoPath, pr.url, roundSummaryText).catch((err: unknown) => log(`revise-pr ${id}: summary not carried to the card's run (${err instanceof Error ? err.message : String(err)})`));
-      }
+      // Carried to the card's run only once the PR body holds this round's summary (after the push and setBody): a failed
+      // push or body edit never leaves the card showing a summary the PR does not.
+      const carrySummary = (): Promise<void> => replaceRunSummary(deps.repoPath, pr.url, roundSummaryText).catch((err: unknown) => log(`revise-pr ${id}: summary not carried to the card's run (${err instanceof Error ? err.message : String(err)})`));
       if (block !== undefined) {
         // --out is a dry-run that touches NEITHER the branch NOR the PR: report the block on stderr only,
         // write no preview (it would carry the raw secret), and leave the labels alone.
@@ -1015,6 +1015,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         if (deps.out === undefined) {
           const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
           if (updated !== pr.body) await forge.setBody(updated);
+          await carrySummary();
         }
         log(`revise-pr ${id}: no changes — skipping push`);
         await stepSummary('no-changes');
@@ -1077,6 +1078,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
         if (updated !== pr.body) await forge.setBody(updated);
       }
+      await carrySummary();
 
       // Reply to and resolve each addressed thread (one reply per unique thread).
       // Map each threadId to its first actionable item to derive a per-thread point.

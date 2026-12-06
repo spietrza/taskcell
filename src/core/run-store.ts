@@ -1,8 +1,8 @@
 // The one implementation of the on-disk run-record format: naming, writing, listing and reading.
 // The reader that used to re-derive this format now forwards here: src/hub/runs.ts (thin re-export
 // shim). The desktop app has no reader of its own; its window is a client of the local hub.
-import { createHash } from 'node:crypto';
-import { writeFile, unlink, readdir, lstat, stat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { writeFile, unlink, readdir, lstat, stat, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
@@ -923,8 +923,17 @@ export async function replaceRunSummary(repoPath: string, prUrl: string, summary
       const record = await tryReadRecord(path);
       if (record === undefined || record.prUrl !== prUrl || record.summary === masked) continue;
       const { summary: _old, ...rest } = record;
+      // Temp file + rename: a crash mid-write never leaves a truncated record (which readers would drop).
+      const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
       await assertStatePath(repoPath, path);
-      await writeFile(path, `${JSON.stringify(masked === undefined ? rest : { ...rest, summary: masked }, null, 2)}\n`);
+      await assertStatePath(repoPath, tmp);
+      try {
+        await writeFile(tmp, `${JSON.stringify(masked === undefined ? rest : { ...rest, summary: masked }, null, 2)}\n`);
+        await rename(tmp, path);
+      } catch (err) {
+        await unlink(tmp).catch(() => undefined);
+        throw err;
+      }
     }
   }
 }

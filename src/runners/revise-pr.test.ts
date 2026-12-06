@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { execa } from 'execa';
 import { WorktreeManager } from '../worktree/manager.js';
 import { revisionStagePick, runRevisePullRequest } from './revise-pr.js';
+import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { StagePick } from './model-pool-routing.js';
 import { conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
@@ -15,6 +16,7 @@ import { AgentError, ProviderLimitError } from '../core/errors.js';
 import { gateConfigChangedBlock } from '../context/gate-config.js';
 import { prBodyGapWarningBlock } from '../pipeline/conformance-gate.js';
 import type { GhRunner } from '../tasks/github.js';
+import type { RunResult } from '../core/types.js';
 import type { IsolatedSandboxProvider, ExecResult, SandboxConfig } from '../sandbox/provider.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput } from '../agents/provider.js';
 
@@ -3666,6 +3668,33 @@ describe('runRevisePullRequest — <pr_notes>', () => {
   it('keeps the previous notes when the round writes none', async () => {
     const body = await round(`${rest}\n\n${notes('old note')}`, 'done <promise>COMPLETE</promise>');
     expect(body).toContain('old note');
+  });
+
+  it("carries the round's summary to the card's run only after the push and the body edit succeed", async () => {
+    const TS = '2026-01-01T00:00:00.000Z';
+    const result: RunResult = { taskId: 'gh-42', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/wt', worktreePreserved: false, diff: '', finalText: 'x', usage: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0 }, costUsd: 0, cacheEfficiency: 0 };
+    await beginRun(repo, 'gh-42', TS).writeStages([{ name: 'implementer', result }], { prUrl: 'https://github.com/o/r/pull/7', summary: '- first' });
+    const cardSummary = async (): Promise<string | undefined> => (await readRun(runsRoot(repo), 'gh-42', TS)).summary;
+    const attempt = (fail: 'push' | 'edit' | undefined): Promise<unknown> => runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r',
+      gh: async (args) => {
+        if (args[0] === 'pr' && args[1] === 'edit' && args.includes('--body')) {
+          if (fail === 'edit') throw new Error('edit failed');
+          return '';
+        }
+        if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ body: rest });
+        return makeGh()(args);
+      },
+      _sandbox: makeSandbox(), _agent: agentSaying('done <pr_summary>- second</pr_summary> <promise>COMPLETE</promise>'), _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => { if (fail === 'push') throw new Error('push rejected'); return ''; },
+      _baseBranch: 'feature-branch', provider: 'claude',
+    }).catch(() => undefined);
+    await attempt('push');
+    expect(await cardSummary()).toBe('- first');
+    await attempt('edit');
+    expect(await cardSummary()).toBe('- first');
+    await attempt(undefined);
+    expect(await cardSummary()).toBe('- second');
   });
 });
 
