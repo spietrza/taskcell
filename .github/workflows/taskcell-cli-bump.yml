@@ -60,7 +60,12 @@ jobs:
             echo "closed unmerged before: $title"; exit 0
           fi
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git fetch -q --depth 1 "$remote" "$BRANCH:refs/remotes/bump" 2>/dev/null \
+          open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number -q '.[0].number')
+          # A branch with no open PR is left over from a merged or closed bump: start over from base
+          # (force-pushed below), or a hand commit on it would skip every later bump.
+          if [ -z "$open_pr" ]; then
+            echo "no open PR on $BRANCH: replacing any leftover branch"
+          elif git fetch -q --depth 1 "$remote" "$BRANCH:refs/remotes/bump" 2>/dev/null \
              && [ "$(git log -1 --format=%an bump)" != 'github-actions[bot]' ]; then
             # Hand fixes on the bot branch win: never force-push over them.
             # shortcut: checks the tip commit only, enough while a hand fix lands on top; walk the range if not.
