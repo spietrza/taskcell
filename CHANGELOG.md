@@ -1,5 +1,46 @@
 # Changelog
 
+## [1.17.8](https://github.com/spietrza/taskcell/compare/v1.17.7...v1.17.8) (2026-12-06)
+
+
+### Features
+
+* Agent stream: idle watchdog ends a silent session instead of waiting for the stage timeout (spietrza/taskcell[#1571](https://github.com/spietrza/taskcell/issues/1571)) ([#1579](https://github.com/spietrza/taskcell/issues/1579)) ([5d93c22](https://github.com/spietrza/taskcell/commit/5d93c224822fd95297a08d2d8ca2dc3b16ee6e24))
+* Codex adapter drops system prompts and session resume the pipeline relies on (spietrza/taskcell[#1587](https://github.com/spietrza/taskcell/issues/1587)) ([#1598](https://github.com/spietrza/taskcell/issues/1598)) ([48d866c](https://github.com/spietrza/taskcell/commit/48d866c3664b2a2ca7946073d90a83b2dc6ba55c))
+* eval: agentic cases run through the sandbox on fixture repos, scored by what the agent did (spietrza/taskcell[#730](https://github.com/spietrza/taskcell/issues/730)) ([#1581](https://github.com/spietrza/taskcell/issues/1581)) ([4326a89](https://github.com/spietrza/taskcell/commit/4326a89ad1fe04d455543a53088fd58f4daf51b0))
+* Factory PRs: a short human summary at the top of the PR body (spietrza/taskcell[#1592](https://github.com/spietrza/taskcell/issues/1592)) ([#1596](https://github.com/spietrza/taskcell/issues/1596)) ([425d86a](https://github.com/spietrza/taskcell/commit/425d86ae210917693ce1640224443bace9abb7aa))
+* Flows: a repo-committed `ref` imports repository TypeScript into the controller process (decide copy-back policy) (spietrza/taskcell[#1242](https://github.com/spietrza/taskcell/issues/1242)) ([#1547](https://github.com/spietrza/taskcell/issues/1547)) ([5d7b036](https://github.com/spietrza/taskcell/commit/5d7b0367d9582d966f78a74b29e158d3958ce62b))
+* Follow-ups: mobile Board review findings (spietrza/taskcell[#1569](https://github.com/spietrza/taskcell/issues/1569)) ([#1574](https://github.com/spietrza/taskcell/issues/1574)) ([c84784b](https://github.com/spietrza/taskcell/commit/c84784b3baea2e780b15b1bc992ef8dfc8742dc5))
+* Gate: moved tests are not test weakening, and the implementer can justify a removal in the run (spietrza/taskcell[#1570](https://github.com/spietrza/taskcell/issues/1570)) ([#1580](https://github.com/spietrza/taskcell/issues/1580)) ([85f10d3](https://github.com/spietrza/taskcell/commit/85f10d3c32cdee5e105abfcb757d85c9e9d5e574))
+* Gate: record per-step verify timings in the run summary and stats (spietrza/taskcell[#1573](https://github.com/spietrza/taskcell/issues/1573)) ([#1588](https://github.com/spietrza/taskcell/issues/1588)) ([220bd01](https://github.com/spietrza/taskcell/commit/220bd01dda9c1f0d3d153fe0d772981e444d59d9))
+* Gate: run cheap checks before verify, and reuse a verify result when the diff did not change (spietrza/taskcell[#1572](https://github.com/spietrza/taskcell/issues/1572)) ([#1582](https://github.com/spietrza/taskcell/issues/1582)) ([1ea1a04](https://github.com/spietrza/taskcell/commit/1ea1a04bb07484fc143c779660ec888fb92ffa56))
+* Hub: /events keeps streaming after sign-out, session revoke or team removal (spietrza/taskcell[#1585](https://github.com/spietrza/taskcell/issues/1585)) ([#1589](https://github.com/spietrza/taskcell/issues/1589)) ([b33bf64](https://github.com/spietrza/taskcell/commit/b33bf64f34073d37e9f7dd278e5ec6688f753915))
+* Hub: per-account plan usage rings in the top bar (spietrza/taskcell[#1434](https://github.com/spietrza/taskcell/issues/1434)) ([#1576](https://github.com/spietrza/taskcell/issues/1576)) ([9092325](https://github.com/spietrza/taskcell/commit/90923254cad10dfd98b0b4f00ab06574811a2488))
+* **hub:** Hub: show when a run moved onto an API-key account (paid fallback), and document it (spietrza/taskcell[#1410](https://github.com/spietrza/taskcell/issues/1410)) ([#1578](https://github.com/spietrza/taskcell/issues/1578)) ([d2a4d95](https://github.com/spietrza/taskcell/commit/d2a4d95f008165959f4331b5167f8767c441c7ec))
+* Jira as a task source (Jira Cloud) (spietrza/taskcell[#1433](https://github.com/spietrza/taskcell/issues/1433)) ([#1575](https://github.com/spietrza/taskcell/issues/1575)) ([fcfa566](https://github.com/spietrza/taskcell/commit/fcfa566a58163d3a9933d1759c61d0ececfd186e))
+* Landing: pass session id is an unexpiring bearer for the customer's Checkout; webhook window NaN; page-view log vs privacy text (spietrza/taskcell[#1243](https://github.com/spietrza/taskcell/issues/1243)) ([#1549](https://github.com/spietrza/taskcell/issues/1549)) ([da1cd2a](https://github.com/spietrza/taskcell/commit/da1cd2a2c1402dc899776bcd1a585b4bd7f3ecbc))
+* Reviewer read-only is not enforced: every adapter runs it with a full shell (spietrza/taskcell[#1586](https://github.com/spietrza/taskcell/issues/1586)) ([#1590](https://github.com/spietrza/taskcell/issues/1590)) ([b1830d3](https://github.com/spietrza/taskcell/commit/b1830d32246852c072ca40bddc997dc669d714e4))
+* Revise: secret scan before the in-run reviewer, shared with the first delivery (spietrza/taskcell[#1584](https://github.com/spietrza/taskcell/issues/1584)) ([#1595](https://github.com/spietrza/taskcell/issues/1595)) ([0ad4aa1](https://github.com/spietrza/taskcell/commit/0ad4aa170223dc7c56e69ce138f1af72bf606413))
+* Revise: verify repair resumes on the failed primary after an implementer fallback (spietrza/taskcell[#1583](https://github.com/spietrza/taskcell/issues/1583)) ([#1591](https://github.com/spietrza/taskcell/issues/1591)) ([c21172e](https://github.com/spietrza/taskcell/commit/c21172ed90f767488689c388380d1c2e781c4b16))
+* Scale review intensity by the difficulty probe (spietrza/taskcell[#1227](https://github.com/spietrza/taskcell/issues/1227)) ([#1548](https://github.com/spietrza/taskcell/issues/1548)) ([4124f45](https://github.com/spietrza/taskcell/commit/4124f451c8c19ed393c1ed224a5503f4fab5ac2b))
+
+
+### Code Refactoring
+
+* extract the Claude account pool out of credentials.ts (spietrza/taskcell[#1557](https://github.com/spietrza/taskcell/issues/1557)) ([#1566](https://github.com/spietrza/taskcell/issues/1566)) ([33612d0](https://github.com/spietrza/taskcell/commit/33612d051c64cd30e75fd37f00d571f342951f92))
+* extract the gate-and-review loop from executeIssueRun (spietrza/taskcell[#1555](https://github.com/spietrza/taskcell/issues/1555)) ([#1564](https://github.com/spietrza/taskcell/issues/1564)) ([10f1ba4](https://github.com/spietrza/taskcell/commit/10f1ba48d3670950e89c60f1eb24b480d107bd3e))
+* one provider-limit policy for issue runs and revise rounds (spietrza/taskcell[#1552](https://github.com/spietrza/taskcell/issues/1552)) ([#1563](https://github.com/spietrza/taskcell/issues/1563)) ([b73c62d](https://github.com/spietrza/taskcell/commit/b73c62dfc5cbcc4c1e11c30fccd759813f424a5e))
+* one run-environment module for provider choice, auth and sandbox (spietrza/taskcell[#1559](https://github.com/spietrza/taskcell/issues/1559)) ([#1567](https://github.com/spietrza/taskcell/issues/1567)) ([cdeeff1](https://github.com/spietrza/taskcell/commit/cdeeff180e63936db02fa635a7ebc0cd519f4b3c))
+* one run-funding module for the fallback chain and credential rotation (spietrza/taskcell[#1556](https://github.com/spietrza/taskcell/issues/1556)) ([#1565](https://github.com/spietrza/taskcell/issues/1565)) ([22267be](https://github.com/spietrza/taskcell/commit/22267beb72b38a8c1abbc43ecb0c193b649066d6))
+* one stage-attempt module for provider fallback, usage cap and stage input (spietrza/taskcell[#1554](https://github.com/spietrza/taskcell/issues/1554)) ([#1561](https://github.com/spietrza/taskcell/issues/1561)) ([9227f4c](https://github.com/spietrza/taskcell/commit/9227f4c7e5f7c098d3a61ae9d76ff424366bda57))
+* share credential-account write rules between hub and desktop (spietrza/taskcell[#1558](https://github.com/spietrza/taskcell/issues/1558)) ([#1568](https://github.com/spietrza/taskcell/issues/1568)) ([4e29b90](https://github.com/spietrza/taskcell/commit/4e29b906da91e830d9c780b68a33be9dc138f4b5))
+* share the two-pass review contract between GitHub and GitLab (spietrza/taskcell[#1553](https://github.com/spietrza/taskcell/issues/1553)) ([#1562](https://github.com/spietrza/taskcell/issues/1562)) ([03dd461](https://github.com/spietrza/taskcell/commit/03dd461c170fec2632adcb22c25e93656b411814))
+
+
+### Miscellaneous
+
+* release 1.17.8 ([#1600](https://github.com/spietrza/taskcell/issues/1600)) ([72f1a49](https://github.com/spietrza/taskcell/commit/72f1a49db6db1f80b1d63c14020ba9b4967fa0e3))
+
 ## [1.17.7](https://github.com/spietrza/taskcell/compare/v1.17.6...v1.17.7) (2026-12-04)
 
 
