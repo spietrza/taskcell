@@ -52,7 +52,7 @@ import { reviewRequestBody } from './review-body.js';
 import { checkTestWeakening, renderTestWeakeningFeedback, testWeakeningWarningBlock, withTestWeakeningBlock, type TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { extractPrNotesBlock, extractPrSummaryBlock, prNotesSection, prSummarySection, prSummaryText, withPrNotes, withPrSummary, withRederivedHead } from './pr-notes.js';
 import { repairUntilGreen, scanRepairRescan } from '../pipeline/repair-gate.js';
-import { beginRun, persistBaseMerge, replaceRunSummary } from '../core/run-store.js';
+import { beginRun, persistBaseMerge, replaceRunSummary, type OmitDiff } from '../core/run-store.js';
 import { appendStepSummary } from '../core/step-summary.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
 import type { StageOutcome } from '../pipeline/pipeline.js';
@@ -608,7 +608,12 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       exhausted,
     });
     // For paths where the secret scan never ran: keep the cost trace, keep the diff off disk.
-    const writeStagesWithoutDiff = (): Promise<void> => writer.writeStages(outcomes, { ...revisionStageMeta, omitDiff: 'not-scanned' });
+    // What the records were written with, so the step summary withholds the same stages (diffOmittedReason).
+    let omitDiff: OmitDiff | undefined;
+    const writeStagesWithoutDiff = (): Promise<void> => {
+      omitDiff = 'not-scanned';
+      return writer.writeStages(outcomes, { ...revisionStageMeta, omitDiff });
+    };
     // One block per revision in the Actions job's Summary tab (no GITHUB_STEP_SUMMARY ⇒ no-op).
     const stepSummary = (exit: StepSummaryExit, extra: Pick<StepSummary, 'error'> = {}): Promise<void> => {
       const model = outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result.model ?? effectiveModel;
@@ -621,6 +626,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         notes,
         exit,
         prUrl: pr.url,
+        ...(omitDiff !== undefined ? { omitDiff } : {}),
+        secretValues: session.credentials.secretValues(),
         ...extra,
       });
     };
@@ -905,6 +912,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // Repair cost merged into the implementer outcome by the gate reaches `taskcell stats` only if
       // the outcomes are persisted — the first delivery does this in runSourcedIssue. Persisted after
       // the scan so a blocked round leaves no `.diff` / `.bundle` on disk (the diff holds the secret).
+      if (block !== undefined) omitDiff = true;
       await writer.writeStages(outcomes, {
         ...revisionStageMeta,
         ...(roundSummaryText !== undefined ? { summary: roundSummaryText } : {}),

@@ -670,6 +670,18 @@ interface WriteRecordOptions {
  * `omitDiff`. Every path is checked with assertStatePath first: a repo-committed symlink under
  * `.taskcell` must not redirect these writes out of the checkout. Returns the written JSON path.
  */
+/**
+ * Why a stage's diff is withheld (and with it the transcript, the closing text and the timing's tool names and
+ * labels); undefined = published. The one rule the record, the metric line and the step summary share.
+ */
+export function diffOmittedReason(diff: string | undefined, omitDiff: OmitDiff | undefined, secretValues?: readonly string[]): RunRecord['diffOmitted'] {
+  if (omitDiff === 'not-scanned') return 'not-scanned';
+  if (omitDiff === true) return 'secret-blocked';
+  return diff !== undefined && diff !== '' && (scanForSecrets(diff).length > 0 || scanForInjectedSecrets(diff, secretValues ?? []).length > 0)
+    ? 'secret-scan'
+    : undefined;
+}
+
 async function writeRecord(repoPath: string, taskId: string, timestamp: string, result: RunResult, opts: WriteRecordOptions): Promise<string> {
   const root = runsRoot(repoPath);
   const taskDir = await ensureStateDir(repoPath, join(root, taskId));
@@ -686,13 +698,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   //    final diff only — a secret the implementer wrote and the simplifier removed passes the gate yet
   //    sits in the implementer's record, so every stage diff meets the same scans first: the patterns
   //    (which exempt test paths, isTestPath) and the exact-value check on injected credentials.
-  const diffOmitted: RunRecord['diffOmitted'] = opts.omitDiff === 'not-scanned'
-    ? 'not-scanned'
-    : opts.omitDiff === true
-      ? 'secret-blocked'
-      : diff !== undefined && diff !== '' && (scanForSecrets(diff).length > 0 || scanForInjectedSecrets(diff, opts.secretValues).length > 0)
-        ? 'secret-scan'
-        : undefined;
+  const diffOmitted = diffOmittedReason(diff, opts.omitDiff, opts.secretValues);
   // Free text is masked before it reaches disk (the record may leave the job as a CI artifact): injected
   // credentials by exact value, then token shapes. When the diff is withheld, so is the text: the
   // closing message tends to quote the change and the pattern pass is lossy (a fragment past a token's

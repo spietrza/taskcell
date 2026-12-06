@@ -120,4 +120,22 @@ describe('renderStepSummary timing', () => {
     expect(out).not.toContain('hunter2');
     expect(out).not.toContain('Bash');
   });
+
+  it('withholds labels by the record rule: an error exit whose records were written without a diff, or a stage diff the scan flags', () => {
+    const timed = { taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: '', modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'echo opaque-label-77', ms: 2000 }] };
+    const notScanned = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result: timed as never }], exit: 'error', error: 'boom', omitDiff: 'not-scanned' });
+    expect(notScanned).toContain('- implementer: model 1.0s · tool 2.0s (1 call); slowest: 2.0s');
+    expect(notScanned).not.toContain('opaque-label-77');
+    const secret = 'acme-opaque-key-5532719';
+    const scanHit = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result: { ...timed, diff: `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1 @@\n+const key = "${secret}";\n` } as never }], exit: 'error', secretValues: [secret] });
+    expect(scanHit).not.toContain('opaque-label-77');
+  });
+
+  it("masks the run's secret values in published labels", () => {
+    const secret = 'acme-opaque-key-5532719';
+    const result = { taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: '', modelMs: 1000, toolMs: 2000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: `curl -u ${secret} host`, ms: 2000 }] };
+    const out = renderStepSummary({ taskId: 't', flow: 'f', provider: 'p', outcomes: [{ name: 'implementer', result: result as never }], exit: 'completed', secretValues: [secret] });
+    expect(out).toContain('`Bash` 2.0s `curl -u');
+    expect(out).not.toContain(secret);
+  });
 });

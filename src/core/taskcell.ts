@@ -550,8 +550,9 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       ...(stopReason !== undefined ? { stopReason } : {}),
       ...(lastBlock !== undefined ? { lastBlock } : {}),
     };
-    // Stage-complete logs ONLY the flat stageMetric (no finalText/diff/transcript/prompt/secrets).
-    ctx.log.info(redactTiming(stageMetric(result, input.stageName, input)), 'stage complete');
+    // Stage-complete logs ONLY the flat stageMetric (no finalText/diff/transcript/prompt/secrets). It runs before the
+    // secret gate can withhold the stage, so its timing carries numbers only: no tool names or labels.
+    ctx.log.info(redactTiming(stageMetric(result, input.stageName, input), undefined, true), 'stage complete');
     return result;
   } finally {
     clearTimeout(timer);

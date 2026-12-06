@@ -1,6 +1,7 @@
 import { appendFile } from 'node:fs/promises';
 import { stageMetric } from './run-metric.js';
 import { describeTiming } from './run-trace.js';
+import { diffOmittedReason, type OmitDiff } from './run-store.js';
 import { redactForPublish } from './secret-scan.js';
 import { fallbackReviewNote, isReviewStage, outcomeFailureKind } from './primary-failure.js';
 import type { SummaryOutcome } from './run-summary.js';
@@ -26,6 +27,10 @@ export interface StepSummary {
   error?: string;
   /** Freeform lines rendered as `- Note: <line>` entries, e.g. ignored-feedback-author lines. */
   notes?: string[];
+  /** What the run's records were written with (`writeStages`' omitDiff): withheld stages show only their timing numbers. */
+  omitDiff?: OmitDiff;
+  /** The run's injected secret values, masked in tool labels as in the records. */
+  secretValues?: readonly string[];
 }
 
 /** Run-summary / PR-body notice for a stage that fell back because its credential was refused. Fixed wording. */
@@ -47,9 +52,12 @@ export function renderStepSummary(summary: StepSummary): string {
     if (line !== undefined) {
       // Agent-controlled text, redacted then folded onto one line (a blank line would end the span's paragraph):
       // inside a code span nothing renders as a link, and a backtick cannot end the span.
-      const code = (text: string): string => `\`${redactForPublish(text).replace(/\s+/g, ' ').trim().replace(/`/g, "'")}\``;
-      // A secret-blocked run publishes only the numbers: the call that wrote the secret may hold it verbatim.
-      const slow = (m.slowest ?? []).map((x) => summary.exit === 'secret-blocked'
+      const code = (text: string): string => `\`${redactForPublish(text, summary.secretValues).replace(/\s+/g, ' ').trim().replace(/`/g, "'")}\``;
+      // The record's rule (diffOmittedReason): a withheld stage publishes only the numbers, as the call that
+      // wrote a secret may hold it verbatim.
+      const omit = summary.exit === 'secret-blocked' ? true : summary.omitDiff;
+      const withheld = diffOmittedReason(result.diff, omit, summary.secretValues) !== undefined;
+      const slow = (m.slowest ?? []).map((x) => withheld
         ? seconds(x.ms)
         : `${code(x.tool)} ${seconds(x.ms)}${x.label !== '' ? ` ${code(x.label)}` : ''}`);
       timing.push(`- ${cell(name)}: ${line}${slow.length > 0 ? `; slowest: ${slow.join(', ')}` : ''}`);
