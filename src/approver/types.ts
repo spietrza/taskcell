@@ -12,6 +12,8 @@ export interface ApproverPolicy {
   reviewAuthors: string[];
   testGlobs: string[];
   pathRules: Record<string, string[]>;
+  /** Opt-in `existing-tests-modified` rule; see the policy schema. */
+  existingTestsModified?: { max: number; sourceGlobs: string[] };
   shape: { maxLines: number; maxFiles: number };
   ledger: { windowDays: number; maxLines: number };
   auditSample: { p: number };
@@ -69,6 +71,8 @@ export interface DiffFacts {
   paths: string[];
   testFilesDeleted: number;
   testCasesDelta: number;
+  /** Test files present at the merge base with removed or changed lines (pure additions and new files do not count). `null` = unknown: diff collection failed. */
+  existingTestsModified: number | null;
   exportsRemoved: number;
   newDependency: boolean;
   baseSha: string;
@@ -141,6 +145,8 @@ export interface DecisionRecord {
     lines: number;
     testFilesDeleted: number;
     testCasesDelta: number;
+    /** `null` = unknown (diff collection failed, or the approver was stopped); absent on records written before this signal existed, also unknown. */
+    existingTestsModified?: number | null;
     exportsRemoved: number;
     newDependency: boolean;
     paths: string[];

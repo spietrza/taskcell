@@ -78,3 +78,13 @@ test('the mode switch is closed, with the reason, when the hub refuses remote wr
   await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toHaveAttribute('title', 'the hub refuses remote writes'));
   expect(screen.getByRole('button', { name: 'Turn off' })).toBeDisabled();
 });
+
+test('the existing-tests-modified escalation shows under a readable name; the demo scorecard carries it', async () => {
+  const { handle } = await import('../../dev/mockBackend');
+  const demo = (await handle('read_approver_scorecard', { repoPath: '/repo', period: '90d' })) as ApproverScorecard;
+  expect(demo.topReasons.map((r) => r.reason)).toContain('existing-tests-modified');
+  mockRpc((cmd) => (cmd === 'read_approver_scorecard' ? demo : undefined));
+  render(<AutoMerge project="/repo" />);
+  expect(await screen.findByText(/Most often left for you: .*changed existing tests \(5\)/)).toBeInTheDocument();
+  expect(screen.queryByText(/existing-tests-modified/)).not.toBeInTheDocument();
+});

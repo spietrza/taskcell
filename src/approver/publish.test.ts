@@ -97,6 +97,21 @@ describe('publishCheckRun', () => {
     };
     await expect(publishCheckRun(gh, 'o/r', SHA, 7, decision, record)).rejects.toThrow(/403/);
   });
+
+  it('says existingTestsModified=unknown for an old record without the field and for a null count, and the number when known', async () => {
+    const summary = async (signals: object): Promise<string | undefined> => {
+      const calls: string[][] = [];
+      await publishCheckRun(async (args) => {
+        calls.push(args);
+        return args.includes('--method') ? '{}' : JSON.stringify({ check_runs: [] });
+      }, 'o/r', SHA, 7, decision, { ...record, signals: { ...record.signals, ...signals } });
+      return calls.find((a) => a.includes('POST'))?.find((a) => a.startsWith('output[summary]='));
+    };
+    expect(await summary({})).toContain(' existingTestsModified=unknown ');
+    expect(await summary({ existingTestsModified: null })).toContain(' existingTestsModified=unknown ');
+    expect(await summary({ existingTestsModified: 0 })).toContain(' existingTestsModified=0 ');
+    expect(await summary({ existingTestsModified: 2 })).toContain(' existingTestsModified=2 ');
+  });
 });
 
 describe('commentOnce under an App identity', () => {
@@ -141,5 +156,19 @@ describe('commentDecision', () => {
   it('ignores the marker when an untrusted commenter posted it', async () => {
     expect(await posted([{ author: { login: 'mallory' }, authorAssociation: 'NONE', body: marker }])).toBe(true);
     expect(await posted([{ body: marker }])).toBe(true);
+  });
+
+  it('says existingTestsModified=unknown for an old record without the field and for a null count, and the number when known', async () => {
+    const body = async (signals: object): Promise<string | undefined> => {
+      let sent: string | undefined;
+      await commentDecision(async (args) => {
+        if (args[1] === 'comment') sent = args[args.indexOf('--body') + 1];
+        return args[1] === 'view' ? JSON.stringify({ comments: [] }) : '';
+      }, 'o/r', 7, decision, { ...record, signals: { ...record.signals, ...signals } });
+      return sent;
+    };
+    expect(await body({})).toContain(' existingTestsModified=unknown,');
+    expect(await body({ existingTestsModified: null })).toContain(' existingTestsModified=unknown,');
+    expect(await body({ existingTestsModified: 3 })).toContain(' existingTestsModified=3,');
   });
 });

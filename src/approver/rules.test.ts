@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { approverPolicySchema } from './policy.js';
 import { decide, reviewValidity, auditSample } from './rules.js';
 import { cleanDiff, cleanFacts } from './facts.fixture.js';
-import type { ApproverPolicy } from './types.js';
+import type { ApproverPolicy, DiffFacts } from './types.js';
 
 const policy: ApproverPolicy = {
   schemaVersion: 1,
@@ -87,6 +89,19 @@ describe('decide — one rule at a time', () => {
   });
   it('test-cases-lost', () => {
     expect(decide(cleanFacts({ diff: cleanDiff({ testCasesDelta: -2 }) }), policy, 's').rulesFired).toContain('test-cases-lost');
+  });
+  it('existing-tests-modified: the shipped policy escalates a modified existing test next to source', () => {
+    const shipped = approverPolicySchema.parse(JSON.parse(readFileSync('.taskcell/approver.json', 'utf8'))) as ApproverPolicy;
+    const run = (diff: Partial<DiffFacts>): ReturnType<typeof decide> => decide(cleanFacts({ diff: cleanDiff(diff) }), { ...shipped, auditSample: { p: 0 } }, 's');
+    const src = run({ existingTestsModified: 1, paths: ['src/x/a.ts', 'src/x/a.test.ts'] });
+    expect(src.verdict).toBe('ESCALATE');
+    expect(src.rulesFired).toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 1, paths: ['src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 1, paths: ['README.md', 'src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 0, paths: ['src/x/a.ts'] })).toMatchObject({ verdict: 'APPROVE', rulesFired: [] });
+    // Unknown (diff collection failed) fails closed.
+    expect(run({ existingTestsModified: null, paths: ['src/x/a.ts'] }).rulesFired).toContain('existing-tests-modified');
+    expect(decide(cleanFacts({ diff: cleanDiff({ existingTestsModified: 1, paths: ['src/x/a.ts'] }) }), policy, 's').rulesFired).not.toContain('existing-tests-modified');
   });
   it('new-dependency', () => {
     expect(decide(cleanFacts({ diff: cleanDiff({ newDependency: true }) }), policy, 's').rulesFired).toContain('new-dependency');
