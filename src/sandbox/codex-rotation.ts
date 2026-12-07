@@ -130,7 +130,8 @@ const OPENAI_ISSUER = 'https://auth.openai.com';
 export type JwksFetcher = (fresh?: boolean) => Promise<unknown>;
 const fetchOpenAiJwksOnce: JwksFetcher = async () => {
   const res = await fetch(`${OPENAI_ISSUER}/.well-known/jwks.json`, { signal: AbortSignal.timeout(5000) });
-  if (!res.ok) throw new Error(`JWKS HTTP ${res.status}`);
+  // Exactly 200: `res.ok` would also accept a partial 206 or a bodiless 204.
+  if (res.status !== 200) throw new Error(`JWKS HTTP ${res.status}`);
   return res.json();
 };
 

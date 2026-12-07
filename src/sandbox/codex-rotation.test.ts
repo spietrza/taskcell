@@ -360,6 +360,18 @@ describe('createJwksFetcher', () => {
     expect(fetchJwks).toHaveBeenCalledWith(true);
     expect(onError).toHaveBeenCalledTimes(1);
   });
+  it('a non-200 response is retried and never cached, even with usable keys', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(good), { status: 206 }))
+      .mockResolvedValue(new Response(JSON.stringify(good), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      expect(await createJwksFetcher(undefined, opts)()).toEqual(good);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('concurrent callers share one in-flight fetch', async () => {
     const once = vi.fn().mockResolvedValue(good);
     const f = createJwksFetcher(once, opts);
