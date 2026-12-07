@@ -729,6 +729,18 @@ describe('createRun with a hub fallback chain', () => {
     expect(events).toContainEqual({ type: 'warning', message: 'fallback entry cursor skipped: no stored credential for it' });
   });
 
+  it('a skipped Codex write-back notice reaches the run log as a warning', async () => {
+    const repoPath = await plainRepo();
+    const events: RunEvent[] = [];
+    const codexWriteBack = vi.fn(async (): Promise<string | void> => 'Codex login not written back: re-login may be needed');
+    const credential = { source: 'instance' as const, env: { CODEX_AUTH_JSON: '{}' }, codexWriteBack };
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, provider: 'codex' }, (e) => events.push(e), credential);
+    const [, opts] = runGithubIssue.mock.calls.at(-1) ?? [];
+    await (opts as { codexWriteBack: (j: string) => Promise<void> }).codexWriteBack('{"x":1}');
+    expect(codexWriteBack).toHaveBeenCalledWith('{"x":1}');
+    expect(events).toContainEqual({ type: 'warning', message: 'Codex login not written back: re-login may be needed' });
+  });
+
   it('the run env carries only the keys of the chain entries it keeps', async () => {
     const repoPath = await plainRepo();
     const credential = { source: 'user' as const, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', CODEX_API_KEY: 'ck', ZAI_API_KEY: 'zk' } };

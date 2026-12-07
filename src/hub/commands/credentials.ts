@@ -162,7 +162,8 @@ export const commands = defineCommands<CredentialsCommands>({
     const names = ctx.user !== undefined && enabled ? await svc.store.names(USER_SCOPE(ctx.user)) : [];
     const accounts = ctx.user !== undefined && enabled ? await svc.accountViews(USER_SCOPE(ctx.user)) : [];
     const termsWarning = ctx.user !== undefined && enabled ? termsWarningFor(await svc.store.accounts(USER_SCOPE(ctx.user))) : undefined;
-    return { enabled, admin: (caller.owner || svc.isAdmin(ctx.user)), names, accounts, ...(termsWarning !== undefined ? { termsWarning } : {}) };
+    const writeBackIssue = ctx.user !== undefined ? svc.codexWriteBackIssue(USER_SCOPE(ctx.user)) : undefined;
+    return { enabled, admin: (caller.owner || svc.isAdmin(ctx.user)), names, accounts, ...(termsWarning !== undefined ? { termsWarning } : {}), ...(writeBackIssue !== undefined ? { writeBackIssue } : {}) };
   },
   account_usage: async ({ ctx, caller }) => {
     const svc = requireCredentials(ctx);

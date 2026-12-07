@@ -437,7 +437,14 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(params.allowFlowRefs === true ? { allowFlowRefs: true } : {}),
           ...(credential !== undefined ? { credentialSource: credential.source, providerEnv: authEnv } : {}),
           ...(credential?.accountName !== undefined ? { credentialName: credential.accountName } : {}),
-          ...(credential?.codexWriteBack !== undefined ? { codexWriteBack: credential.codexWriteBack } : {}),
+          ...(credential?.codexWriteBack !== undefined
+            ? {
+                codexWriteBack: async (authJson: string): Promise<void> => {
+                  const notice = await credential.codexWriteBack!(authJson);
+                  if (typeof notice === 'string') onEvent({ type: 'warning', message: notice });
+                },
+              }
+            : {}),
           ...(paid !== undefined ? { paidFallback: paid } : {}),
           ...(rotation !== undefined && credential?.accountId !== undefined
             ? {

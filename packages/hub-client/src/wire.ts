@@ -102,8 +102,8 @@ export interface RunCredential {
    * environment or a variable that is not a stored account. The name is shown in run records; never the value. */
   accountId?: string;
   accountName?: string;
-  /** Hub-only, in-process: hands the auth.json a direct-mode Codex run refreshed in its sandbox back to the stored credential that funded it. Checks the file itself. */
-  codexWriteBack?: (authJson: string) => Promise<void>;
+  /** Hub-only, in-process: hands the auth.json a direct-mode Codex run refreshed in its sandbox back to the stored credential that funded it. Checks the file itself. Resolves to a notice when the write-back was skipped and the user may need to sign in again (shown in the run log). */
+  codexWriteBack?: (authJson: string) => Promise<string | void>;
 }
 
 /** Hub-only, in-process (never serialised): rotation across a provider's stored accounts for ONE run, in list order. */

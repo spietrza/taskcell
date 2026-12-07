@@ -126,12 +126,44 @@ async function handBack(file: string, original: string, rotated: AuthJson): Prom
 
 const OPENAI_ISSUER = 'https://auth.openai.com';
 /** Fetches OpenAI's published signing keys (a JWKS document); injected in tests. */
-export type JwksFetcher = () => Promise<unknown>;
-const fetchOpenAiJwks: JwksFetcher = async () => {
+/** `fresh` bypasses any cache (a token named a key the cached set lacks). */
+export type JwksFetcher = (fresh?: boolean) => Promise<unknown>;
+const fetchOpenAiJwksOnce: JwksFetcher = async () => {
   const res = await fetch(`${OPENAI_ISSUER}/.well-known/jwks.json`, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`JWKS HTTP ${res.status}`);
   return res.json();
 };
+
+/** Waits between JWKS fetch attempts: a failed fetch is retried after each, then given up. */
+const JWKS_RETRY_DELAYS_MS = [250, 750];
+/** A fetched JWKS is reused for this long, so one outage does not block verification. */
+const JWKS_CACHE_MS = 60 * 60_000;
+
+/** A JWKS fetcher that retries `fetchOnce` with a short bounded backoff and caches a success for `ttlMs`. */
+export function createJwksFetcher(
+  fetchOnce: JwksFetcher = fetchOpenAiJwksOnce,
+  opts: { delaysMs?: readonly number[]; ttlMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): JwksFetcher & { reset: () => void } {
+  const { delaysMs = JWKS_RETRY_DELAYS_MS, ttlMs = JWKS_CACHE_MS, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now = Date.now } = opts;
+  let cached: { jwks: unknown; at: number } | undefined;
+  const fetcher = async (fresh?: boolean): Promise<unknown> => {
+    if (fresh !== true && cached !== undefined && now() - cached.at < ttlMs) return cached.jwks;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const jwks = await fetchOnce();
+        cached = { jwks, at: now() };
+        return jwks;
+      } catch (error) {
+        const delay = delaysMs[attempt];
+        if (delay === undefined) throw error;
+        await sleep(delay);
+      }
+    }
+  };
+  return Object.assign(fetcher, { reset: (): void => { cached = undefined; } });
+}
+/** The shared fetcher verifiedCodexAccountId uses by default. */
+export const openAiJwks = createJwksFetcher();
 
 const jwtSegment = (segment: string): Record<string, unknown> | undefined => {
   try {
@@ -154,6 +186,11 @@ const verifiedClaims = (token: string, keys: unknown): Record<string, unknown> |
   const claims = jwtSegment(p);
   return claims?.iss === OPENAI_ISSUER ? claims : undefined;
 };
+/** Whether `keys` holds the RSA key `token`'s header names. */
+const hasSigningKey = (token: string, keys: unknown): boolean => {
+  const kid = jwtSegment(token.split('.')[0] ?? '')?.kid;
+  return Array.isArray(keys) && keys.some((k: { kid?: unknown; kty?: unknown } | null) => k?.kid === kid && k?.kty === 'RSA');
+};
 const accountClaim = (claims: Record<string, unknown>): string | undefined => {
   const id = (claims['https://api.openai.com/auth'] as { chatgpt_account_id?: unknown } | undefined)?.chatgpt_account_id;
   return typeof id === 'string' && id !== '' ? id : undefined;
@@ -168,13 +205,23 @@ const accountClaim = (claims: Record<string, unknown>): string | undefined => {
  * failed, unknown kid, bad signature, wrong issuer or audience, no account claim, expired access token). The
  * id_token's expiry is not checked: an old but genuine token still names its account.
  */
-export async function verifiedCodexAccountId(file: string, fetchJwks: JwksFetcher = fetchOpenAiJwks, now: number = Date.now()): Promise<string | undefined> {
+export async function verifiedCodexAccountId(file: string, fetchJwks: JwksFetcher = openAiJwks, now: number = Date.now(), onFetchError?: (error: unknown) => void): Promise<string | undefined> {
   try {
     const tokens = parse(file)?.tokens;
     const idToken = tokens?.id_token;
     const accessToken = tokens?.access_token;
     if (!clean(idToken) || !clean(accessToken)) return undefined;
-    const keys = ((await fetchJwks()) as { keys?: unknown } | null)?.keys;
+    const keysFrom = async (fresh?: boolean): Promise<unknown> => {
+      try {
+        return ((await fetchJwks(fresh)) as { keys?: unknown } | null)?.keys;
+      } catch (error) {
+        onFetchError?.(error);
+        throw error;
+      }
+    };
+    let keys = await keysFrom();
+    // A key OpenAI added since the cached set was fetched: refresh once before refusing the token.
+    if (!hasSigningKey(idToken, keys) || !hasSigningKey(accessToken, keys)) keys = await keysFrom(true);
     const id = verifiedClaims(idToken, keys);
     if (id === undefined || !(Array.isArray(id.aud) ? id.aud : [id.aud]).includes(CODEX_CLIENT_ID)) return undefined;
     const account = accountClaim(id);

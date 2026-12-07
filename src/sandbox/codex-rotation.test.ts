@@ -3,7 +3,7 @@ import { mkdtemp, readFile, writeFile, stat, lstat, chmod, symlink, readdir, mkd
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { codexWriteBackDecision, reportRotation, verifiedCodexAccountId } from './codex-rotation.js';
+import { codexWriteBackDecision, reportRotation, verifiedCodexAccountId, createJwksFetcher } from './codex-rotation.js';
 import { CODEX_CLIENT_ID } from './llm-proxy-rewrite.mjs';
 
 const rotated = JSON.stringify({ tokens: { access_token: 'new-access', refresh_token: 'new-refresh', id_token: 'synthetic' }, last_refresh: '2026-01-01T00:00:00Z' });
@@ -294,3 +294,42 @@ describe('codexWriteBackDecision', () => {
   });
 });
 
+
+describe('createJwksFetcher', () => {
+  const opts = { delaysMs: [1, 2], sleep: async (): Promise<void> => {} };
+  it('retries a failed fetch, then succeeds', async () => {
+    const once = vi.fn().mockRejectedValueOnce(new Error('blip')).mockResolvedValue({ keys: [] });
+    expect(await createJwksFetcher(once, opts)()).toEqual({ keys: [] });
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+  it('gives up after the bounded retries', async () => {
+    const once = vi.fn().mockRejectedValue(new Error('down'));
+    await expect(createJwksFetcher(once, opts)()).rejects.toThrow('down');
+    expect(once).toHaveBeenCalledTimes(3);
+  });
+  it('reuses a cached JWKS until it expires', async () => {
+    let t = 0;
+    const once = vi.fn().mockResolvedValue({ keys: [] });
+    const f = createJwksFetcher(once, { ...opts, ttlMs: 100, now: () => t });
+    await f();
+    t = 50;
+    await f();
+    expect(once).toHaveBeenCalledTimes(1);
+    t = 200;
+    await f();
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+  it('a fresh fetch bypasses the cache', async () => {
+    const once = vi.fn().mockResolvedValue({ keys: [] });
+    const f = createJwksFetcher(once, opts);
+    await f();
+    await f(true);
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+  it('reports a fetch failure to the caller', async () => {
+    const onError = vi.fn();
+    const file = JSON.stringify({ tokens: { id_token: 'a', access_token: 'b' } });
+    expect(await verifiedCodexAccountId(file, async () => { throw new Error('x'); }, Date.now(), onError)).toBeUndefined();
+    expect(onError).toHaveBeenCalled();
+  });
+});

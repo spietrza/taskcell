@@ -44,7 +44,7 @@ export type CredentialDeps = ProviderChoice & {
   /** Hub: this run's account hit a limit that a stage fallback rescued — cool it until `until`. */
   onCredentialCooled?: (until: Date) => Promise<void>;
   /** Hub: hands the auth.json a direct-mode Codex run refreshed in its sandbox back to the stored credential (controller side, after the run). */
-  codexWriteBack?: (authJson: string) => Promise<void>;
+  codexWriteBack?: (authJson: string) => Promise<string | void>;
   /** Env the provider keys are read from (default process.env): a hub run's resolved credential env. */
   providerEnv?: NodeJS.ProcessEnv;
 };
@@ -201,7 +201,7 @@ const CODEX_AUTH_READ_TIMEOUT_MS = 10_000;
  * `home` is the run's login-shell $HOME (RunContext.home, the one Codex ran with): the `loginShell: false` exec swaps
  * $HOME for a fresh gate directory, so the default Codex home is spelled out from `home`, never read from $HOME.
  */
-async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, home: string | undefined): Promise<void> {
+async function writeBackCodexAuth(writeBack: ((authJson: string) => Promise<string | void>) | undefined, agents: SelectedAgents, sandbox: IsolatedSandboxProvider, home: string | undefined): Promise<void> {
   const codexHome = codexHomeIn(sandbox);
   if (writeBack === undefined || (home === undefined && codexHome === undefined) || agents.secrets.CODEX_AUTH_JSON === undefined || !codexStartedIn(sandbox)) return;
   // The Codex home pinned at the first stage (seed and launch used it too); else the fallback below.
