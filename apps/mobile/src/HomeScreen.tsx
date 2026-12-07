@@ -43,6 +43,9 @@ export function HomeScreen({ openItem }: {
     }
   };
 
+  // The open sheet acts on the row as last read, not the copy it was opened with.
+  const current = open && state.status === 'ready' ? state.rows.find((r) => r.id === open.id) : undefined;
+
   const message = (text: string, detail?: string): ReactNode => (
     <View style={styles.center}>
       <Text style={[styles.title, { color: theme.foreground }]}>{text}</Text>
@@ -58,8 +61,8 @@ export function HomeScreen({ openItem }: {
       {notice ? <Text style={[styles.notice, { color: theme.primary }]}>{notice}</Text> : null}
       {open ? (
         <ItemSheet
-          row={open}
-          gone={state.status === 'ready' && !state.rows.some((r) => r.id === open.id)}
+          row={current ?? open}
+          gone={state.status === 'ready' && current === undefined}
           onClose={() => setOpen(null)}
           onDone={(text) => {
             setOpen(null);

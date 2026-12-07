@@ -8,6 +8,7 @@ import { HomeScreen as Home } from './HomeScreen';
 import { HubProvider } from './hubContext';
 import { deniedNote, disablePush, enablePush, tappedItem } from './push';
 import { SessionProvider, useSession } from './session';
+import * as SecureStore from 'expo-secure-store';
 
 const mockStore = new Map<string, string>();
 jest.mock('expo-secure-store', () => ({
@@ -146,6 +147,20 @@ test('a still-open Settings turns the switch off and shows the note once permiss
   await act(async () => listeners.forEach((l) => l('active')));
   await waitFor(() => expect(screen.getByRole('switch').props.value).toBe(false));
   expect(screen.getByText('Notifications are turned off for Taskcell in iOS Settings.')).toBeTruthy();
+});
+
+test('a permission read that resolves after a toggle does not overwrite it', async () => {
+  await renderSettings();
+  await waitFor(() => expect(screen.getByRole('switch').props.value).toBe(true));
+  // The next read of the preference hangs, then answers with the value from before the toggle.
+  let release: () => void = () => undefined;
+  jest.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => new Promise((r) => (release = () => r(null))));
+  // Only this screen's listener: earlier tests' listeners would take the hanging read.
+  const listener = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+  await act(async () => listener('active'));
+  await fireEvent(screen.getByRole('switch'), 'valueChange', false);
+  await act(async () => release());
+  expect(screen.getByRole('switch').props.value).toBe(false);
 });
 
 test('on Android, Settings names Android settings when the permission is denied', async () => {

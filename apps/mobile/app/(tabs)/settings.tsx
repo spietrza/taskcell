@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { deniedNote, disablePush, enablePush, pushShown, setPushWanted } from '../../src/push';
 import { Placeholder } from '../../src/Placeholder';
@@ -11,31 +11,44 @@ export default function Settings(): ReactNode {
   const [error, setError] = useState<string | null>(null);
   const [notify, setNotify] = useState(false);
   const [pushNote, setPushNote] = useState<string | null>(null);
+  const readGen = useRef(0);
+  const toggling = useRef(false);
   // Read again whenever the app comes back: the permission may have changed in the system settings meanwhile.
   useEffect(() => {
-    const read = (): void =>
+    const read = (): void => {
+      if (toggling.current) return;
+      const gen = ++readGen.current;
       void pushShown().then(({ on, denied }) => {
+        // A toggle since this read started owns the switch now.
+        if (gen !== readGen.current || toggling.current) return;
         setNotify(on);
         setPushNote(denied ? deniedNote() : null);
       });
+    };
     read();
     const sub = AppState.addEventListener('change', (state) => state === 'active' && read());
     return () => sub.remove();
   }, []);
   const toggleNotify = async (on: boolean): Promise<void> => {
     if (!credentials) return;
-    setPushNote(null);
-    if (!on) {
-      setNotify(false);
-      await setPushWanted(false);
-      await disablePush(credentials);
-      return;
+    readGen.current++;
+    toggling.current = true;
+    try {
+      setPushNote(null);
+      if (!on) {
+        setNotify(false);
+        await setPushWanted(false);
+        await disablePush(credentials);
+        return;
+      }
+      const status = await enablePush(credentials);
+      setNotify(status === 'on');
+      await setPushWanted(status === 'on');
+      if (status === 'denied') setPushNote(deniedNote());
+      else if (status === 'failed') setPushNote('Could not turn notifications on. Try again.');
+    } finally {
+      toggling.current = false;
     }
-    const status = await enablePush(credentials);
-    setNotify(status === 'on');
-    await setPushWanted(status === 'on');
-    if (status === 'denied') setPushNote(deniedNote());
-    else if (status === 'failed') setPushNote('Could not turn notifications on. Try again.');
   };
   const confirmDisconnect = async (): Promise<void> => {
     setError(null);

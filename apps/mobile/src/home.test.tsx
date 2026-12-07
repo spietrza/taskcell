@@ -308,3 +308,12 @@ test('toRows lists a PR once when two projects share the repository, and keeps b
   const rows = toRows([item({ id: 'a', repoName: 'r', repoPath: '/r' }), item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt' }), item({ id: 'i', kind: 'issue', url: 'https://github.com/o/r/pull/1' })], NOW);
   expect(rows.map((r) => r.repoNames)).toEqual([['r', 'r-wt'], ['']]);
 });
+
+test('toRows keeps a shared PR\'s row id when the newest copy switches projects', () => {
+  const a = (t: string) => item({ id: 'a', repoName: 'r', repoPath: '/r', updatedAt: t });
+  const b = (t: string) => item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt', updatedAt: t });
+  const before = toRows([a('2026-07-06T10:00:00Z'), b('2026-07-06T09:00:00Z')], NOW);
+  const after = toRows([a('2026-07-06T09:00:00Z'), b('2026-07-06T10:00:00Z')], NOW);
+  expect(after[0]!.item.repoPath).toBe('/r-wt');
+  expect(after[0]!.id).toBe(before[0]!.id);
+});

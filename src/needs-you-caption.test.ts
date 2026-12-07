@@ -39,4 +39,12 @@ describe('dedupePrs', () => {
     const c = { kind: 'issue', url: 'u1', id: 'c' };
     expect(dedupePrs([a, b, c])).toEqual([a, c]);
   });
+
+  it('prefers a copy from a successful read, at the first copy\'s position', () => {
+    const stale = { kind: 'pr', url: 'u1', id: 'stale' };
+    const other = { kind: 'issue', url: 'u2', id: 'other' };
+    const ok = { kind: 'pr', url: 'u1', id: 'ok' };
+    expect(dedupePrs([stale, other, ok], (i) => i !== stale)).toEqual([ok, other]);
+    expect(dedupePrs([stale, other], (i) => i !== stale)).toEqual([stale, other]);
+  });
 });

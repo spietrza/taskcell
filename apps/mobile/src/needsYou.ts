@@ -45,7 +45,8 @@ export function toRows(items: readonly WaitingItem[], now: number = Date.now()):
       continue;
     }
     const row: Row = {
-      id: `${item.repoPath ?? ''}|${item.id}`,
+      // A PR keyed by its URL keeps its row (and an open sheet) when the newest copy switches projects.
+      id: prUrl ? `pr|${prUrl}` : `${item.repoPath ?? ''}|${item.id}`,
       kind: needsYouCaption(item),
       title: item.title,
       repo: item.repoSlug || item.repoName || '',
