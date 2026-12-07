@@ -1,6 +1,6 @@
 import { gateConfigPaths } from '../context/gate-config.js';
 import { createHash } from 'node:crypto';
-import { matchingPathRuleKeys } from './policy.js';
+import { matchGlob, matchingPathRuleKeys } from './policy.js';
 import type { ApproverFacts, ApproverPolicy, AuditSample, Decision, DiffFacts } from './types.js';
 import { readEnv } from '../core/env.js';
 
@@ -73,6 +73,9 @@ export function decide(facts: ApproverFacts, policy: ApproverPolicy, seedInput: 
   if (facts.diff.files > policy.shape.maxFiles) fire('size-files');
   if (facts.diff.testFilesDeleted > 0) fire('test-file-deleted');
   if (facts.diff.testCasesDelta < 0) fire('test-cases-lost');
+  const etm = policy.existingTestsModified;
+  if (etm !== undefined && facts.diff.existingTestsModified > etm.max
+    && facts.diff.paths.some((p) => etm.sourceGlobs.some((g) => matchGlob(g, p)) && !policy.testGlobs.some((g) => matchGlob(g, p)))) fire('existing-tests-modified');
   if (facts.diff.newDependency) fire('new-dependency');
   if (facts.diff.exportsRemoved > 0) fire('public-api-changed');
 

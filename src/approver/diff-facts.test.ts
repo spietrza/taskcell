@@ -136,6 +136,22 @@ describe('collectDiffFacts', () => {
     expect(await collect(head)).toMatchObject({ testFilesDeleted: 0, testCasesDelta: 1 });
   });
 
+  it('existingTestsModified: new test file and added-only lines do not count; changed lines do', async () => {
+    const added = await pushHead(async (cwd) => { await write(cwd, 'src/a.test.ts', `${TEST_FILE}it('c', () => {});\n`); await write(cwd, 'src/n.test.ts', TEST_FILE); });
+    expect(await collect(added)).toMatchObject({ existingTestsModified: 0 });
+    const changed = await pushHead(async (cwd) => { await write(cwd, 'src/a.test.ts', TEST_FILE.replace(/'a'/, "'renamed'")); });
+    expect(await collect(changed)).toMatchObject({ existingTestsModified: 1 });
+  });
+
+  it('existingTestsModified: a test file with a tab in its name is still found', async () => {
+    const name = 'src/t\tab.test.ts';
+    await write(work, name, TEST_FILE);
+    await commitAll(work, 'tab');
+    await git(work, ['push', '--quiet', origin, 'main']);
+    const head = await pushHead(async (cwd) => { await write(cwd, name, TEST_FILE.replace(/'a'/, "'renamed'")); });
+    expect(await collect(head)).toMatchObject({ existingTestsModified: 1 });
+  });
+
   it('counts removed exports in source files only, never in test files', async () => {
     const head = await pushHead(async (cwd) => {
       await write(cwd, 'src/a.ts', 'export const a = 1;\n');

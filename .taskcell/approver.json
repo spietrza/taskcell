@@ -8,6 +8,7 @@
   ],
   "reviewAuthors": ["github-actions"],
   "testGlobs": ["**/*.test.ts"],
+  "existingTestsModified": { "max": 0, "sourceGlobs": ["src/**", "apps/**", "packages/**", "scripts/**"] },
   "pathRules": {
     "ci-config": [".github/**", ".gitlab-ci.yml", ".gitlab/**"],
     "dependencies": ["**/package.json", "**/pnpm-lock.yaml", "**/Cargo.*", "apps/desktop/src-tauri/**"],
