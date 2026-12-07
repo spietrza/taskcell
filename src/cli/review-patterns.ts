@@ -130,7 +130,7 @@ export async function minePatterns(groups: Group[], minPrs: number, model: Lesso
   let plans: z.infer<typeof plansSchema>['patterns'] = [];
   if (groups.length > 0) {
     try {
-      const data = escapePromptTags(JSON.stringify(groups.map((g, i) => ({ id: i, kind: g.kind, titles: g.titles.slice(0, 5), prs: g.prs.size }))));
+      const data = escapePromptTags(JSON.stringify(groups.map((g, i) => ({ id: i, kind: g.kind, titles: g.titles.slice(0, 5).map((t) => redactForPublish(t)), prs: g.prs.size }))));
       const text = await model({ system: SYSTEM, prompt: `<groups>\n${data}\n</groups>` });
       plans = plansSchema.parse(JSON.parse(extractTag(text, 'patterns') ?? text)).patterns;
     } catch {

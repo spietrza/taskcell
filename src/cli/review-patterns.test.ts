@@ -91,6 +91,15 @@ describe('review-patterns command', () => {
     expect(out).not.toContain('a'.repeat(36));
   });
 
+  it('redacts tokens in titles before they reach the model', async () => {
+    const tok = `ghp_${'b'.repeat(36)}`;
+    const prs = [1, 2, 3].map((n) => pr(n, block(`Leaked ${tok} here`)));
+    const model = vi.fn(async (_r: { system: string; prompt: string }) => 'garbage');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await run(prs, {}, model);
+    expect(model.mock.calls[0]![0].prompt).not.toContain('b'.repeat(36));
+  });
+
   it('keeps a malformed model reply out of the warning', async () => {
     const prs = [1, 2, 3].map((n) => pr(n, block('Missing test')));
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
