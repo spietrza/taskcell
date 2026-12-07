@@ -133,8 +133,9 @@ export async function minePatterns(groups: Group[], minPrs: number, model: Lesso
       const data = escapePromptTags(JSON.stringify(groups.map((g, i) => ({ id: i, kind: g.kind, titles: g.titles.slice(0, 5), prs: g.prs.size }))));
       const text = await model({ system: SYSTEM, prompt: `<groups>\n${data}\n</groups>` });
       plans = plansSchema.parse(JSON.parse(extractTag(text, 'patterns') ?? text)).patterns;
-    } catch (error) {
-      console.error(`review-patterns: the model grouping pass failed (${error instanceof Error ? error.message : String(error)}); every group stands alone as guidance.`);
+    } catch {
+      // Fixed text: a parse error can quote the model's reply, which may echo untrusted review text.
+      console.error('review-patterns: the model grouping pass failed; every group stands alone as guidance.');
       plans = [];
     }
   }

@@ -84,6 +84,15 @@ describe('review-patterns command', () => {
     expect(err.mock.calls.some((c) => String(c[0]).includes('grouping pass failed'))).toBe(true);
   });
 
+  it('keeps a malformed model reply out of the warning', async () => {
+    const prs = [1, 2, 3].map((n) => pr(n, block('Missing test')));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const model = vi.fn(async () => '<patterns>{SECRET-ECHO</patterns>');
+    await run(prs, {}, model);
+    expect(err.mock.calls.some((c) => String(c[0]).includes('grouping pass failed'))).toBe(true);
+    expect(err.mock.calls.some((c) => String(c[0]).includes('SECRET-ECHO'))).toBe(false);
+  });
+
   it('--issue opens one issue without labels', async () => {
     const prs = [1, 2, 3].map((n) => pr(n, block('Missing test')));
     const { gh } = await run(prs, { issue: true });
