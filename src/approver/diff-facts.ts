@@ -172,16 +172,15 @@ async function countDependents(cwd: string, mergeBase: string, changed: string[]
   return dependents.size;
 }
 
-async function patchId(cwd: string, from: string, to: string): Promise<string | undefined> {
-  try {
-    const diff = await execa('git', ['diff', '--no-renames', '--full-index', from, to], { cwd });
-    if (diff.stdout.trim() === '') return undefined;
-    const pid = await execa('git', ['patch-id', '--stable'], { cwd, input: diff.stdout });
-    const first = pid.stdout.trim().split(/\s+/)[0];
-    return first === undefined || first === '' ? undefined : first;
-  } catch {
-    return undefined;
-  }
+/** `undefined` = a successful empty diff (nothing to identify); `null` = unknown: a git command failed. */
+async function patchId(cwd: string, from: string, to: string): Promise<string | undefined | null> {
+  const diff = await gitOk(cwd, ['diff', '--no-renames', '--full-index', from, to]);
+  if (diff.exitCode !== 0) return null;
+  if (diff.stdout.trim() === '') return undefined;
+  const pid = await gitOk(cwd, ['patch-id', '--stable'], diff.stdout);
+  if (pid.exitCode !== 0) return null;
+  const first = pid.stdout.trim().split(/\s+/)[0];
+  return first === undefined || first === '' ? null : first;
 }
 
 async function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean | undefined> {
@@ -282,7 +281,7 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   if (configDiff.exitCode !== 0) return { ...emptyDiffFacts(headSha, baseTip, mergeBase), headMoved };
   const configPaths = gateConfigPaths(diffFilesWithPatches(configDiff.stdout), await loadGateConfigExtraGlobs(repoPath, baseRefName));
   const headPatchId = await patchId(repoPath, mergeBase, headSha);
-  let reviewedPatchId: string | undefined;
+  let reviewedPatchId: string | undefined | null;
   let reviewedIsAncestor: boolean | undefined;
   let mergeTreeReviewedClean: boolean | undefined;
   let reviewedMergedTree: string | undefined;
@@ -298,15 +297,15 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   const headTreeResult = await gitOk(repoPath, ['rev-parse', `${headSha}^{tree}`]);
   const headTree = headTreeResult.exitCode === 0 ? headTreeResult.stdout.trim() : undefined;
   const mergeTreeHeadClean = await mergeTreeClean(repoPath, baseTip, headSha);
-  // A merge-tree error other than a conflict, or an unreadable manifest; a failed dependent scan is already `null`.
-  const factsUnknown = newDependency === null || mergeTreeHeadClean === undefined;
+  // A merge-tree error other than a conflict, an unreadable manifest, or a failed head-tree/patch-id command; a failed dependent scan is already `null`.
+  const factsUnknown = newDependency === null || mergeTreeHeadClean === undefined || headTreeResult.exitCode !== 0 || headPatchId === null || reviewedPatchId === null;
 
   return {
     gateConfigPaths: configPaths,
     files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency: newDependency ?? true, dependentsOfChanged,
     ...(factsUnknown ? { factsUnknown } : {}),
     baseSha: baseTip, headSha, mergeBase,
-    headPatchId, reviewedPatchId, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,
+    headPatchId: headPatchId ?? undefined, reviewedPatchId: reviewedPatchId ?? undefined, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,
     ...(headTree !== undefined ? { headTree } : {}),
     ...(reviewedMergedTree !== undefined ? { reviewedMergedTree } : {}),
     headMoved, gitFactsFailed: false,

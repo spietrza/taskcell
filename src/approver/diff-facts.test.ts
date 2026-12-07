@@ -11,11 +11,11 @@ import { cleanFacts } from './facts.fixture.js';
 import type { ApproverPolicy, DiffFacts } from './types.js';
 
 /** Makes one git subcommand exit 128 (an error, not a "no match"/conflict exit 1) so a failure can be injected after the fetch. */
-const gitFault = vi.hoisted(() => ({ subcommand: undefined as string | undefined }));
+const gitFault = vi.hoisted(() => ({ subcommand: undefined as string | undefined, only: undefined as ((args: readonly string[]) => boolean) | undefined }));
 vi.mock('execa', async (importOriginal) => {
   const real = await importOriginal<typeof import('execa')>();
   const execa = (file: string, args?: readonly string[], options?: Record<string, unknown>): unknown =>
-    file === 'git' && args?.[0] !== undefined && args[0] === gitFault.subcommand
+    file === 'git' && args?.[0] !== undefined && args[0] === gitFault.subcommand && (gitFault.only === undefined || gitFault.only(args))
       ? real.execa('sh', ['-c', 'exit 128'], options)
       : real.execa(file, args, options);
   return { ...real, execa: execa as typeof real.execa };
@@ -99,6 +99,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   gitFault.subcommand = undefined;
+  gitFault.only = undefined;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -144,6 +145,38 @@ describe('collectDiffFacts', () => {
     const diff = await collect(head, head);
     expect(diff).toMatchObject({ gitFactsFailed: false, mergeTreeHeadClean: undefined, factsUnknown: true });
     expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a failed head-tree rev-parse escalates with facts-unknown, including on the same-SHA review path', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    gitFault.subcommand = 'rev-parse';
+    gitFault.only = (args) => args.some((a) => a.endsWith('^{tree}'));
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, factsUnknown: true });
+    expect(diff.headTree).toBeUndefined();
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a failed patch-id command escalates with facts-unknown (head and reviewed)', async () => {
+    const reviewed = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 4;\n'); });
+    gitFault.subcommand = 'patch-id';
+    const diff = await collect(head, reviewed);
+    expect(diff).toMatchObject({ gitFactsFailed: false, factsUnknown: true, headPatchId: undefined, reviewedPatchId: undefined });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a failed patch-id diff escalates with facts-unknown; a successful empty diff does not', async () => {
+    await git(work, ['push', '--quiet', '--force', origin, 'main:refs/pull/1/head']); // head = base tip: an empty diff
+    const empty = await git(work, ['rev-parse', 'main']);
+    const emptyDiff = await collect(empty, empty);
+    expect(emptyDiff.headPatchId).toBeUndefined();
+    expect(emptyDiff.factsUnknown).toBeUndefined();
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    gitFault.subcommand = 'diff';
+    gitFault.only = (args) => args.includes('--full-index');
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, factsUnknown: true, headPatchId: undefined });
   });
 
   it('fails closed (git facts failed, unknown) when the PR head cannot be fetched', async () => {
