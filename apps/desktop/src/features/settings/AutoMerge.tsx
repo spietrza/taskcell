@@ -20,6 +20,11 @@ const MODES: { mode: ApproverMode; label: string; does: string }[] = [
   { mode: 'act', label: 'Act', does: 'Merges the factory pull requests it approves, without you. The rest still wait for you.' },
 ];
 
+/** Readable names for escalation rule ids in "Most often left for you"; an id with no entry is shown as is. */
+const REASON_WORDS: Record<string, string> = {
+  'existing-tests-modified': 'changed existing tests',
+};
+
 /** Text from the hub with `command` spans, shown as code rather than with literal backticks. */
 function InlineCode({ text }: { text: string }) {
   return <>{text.split('`').map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part))}</>;
@@ -99,7 +104,7 @@ export function AutoMerge({ project: repo }: { project: string }) {
             {data.status === 'ok' && (data.barMet ? ' The bar is met.' : ' The bar is not met.')}
           </p>
           {data.status === 'ok' && data.topReasons.length > 0 && (
-            <p className="text-xs text-muted-foreground">Most often left for you: {data.topReasons.map((r) => `${r.reason} (${r.count})`).join(', ')}</p>
+            <p className="text-xs text-muted-foreground">Most often left for you: {data.topReasons.map((r) => `${REASON_WORDS[r.reason] ?? r.reason} (${r.count})`).join(', ')}</p>
           )}
           <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Approver mode">
             {MODES.map(({ mode: m, label, does }) => (

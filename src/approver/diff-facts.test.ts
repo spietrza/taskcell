@@ -209,7 +209,7 @@ describe('collectDiffFacts', () => {
 
   it('fails closed when the PR head ref cannot be fetched', async () => {
     const facts = await collectDiffFacts({ repoPath: repo, prNumber: 999, baseRefName: 'main', apiHeadSha: 'abc', reviewedSha: null, policy });
-    expect(facts).toMatchObject({ gitFactsFailed: true, headSha: 'abc', files: 0, lines: 0, paths: [] });
+    expect(facts).toMatchObject({ gitFactsFailed: true, headSha: 'abc', files: 0, lines: 0, paths: [], existingTestsModified: null });
     expect(facts.baseSha).not.toBe('');
   });
 
@@ -222,7 +222,7 @@ describe('collectDiffFacts', () => {
 describe('emptyDiffFacts', () => {
   it('zeroes every signal and marks the facts failed', () => {
     expect(emptyDiffFacts('head', 'base', 'mb')).toMatchObject({
-      files: 0, lines: 0, paths: [], testFilesDeleted: 0, testCasesDelta: 0, exportsRemoved: 0,
+      files: 0, lines: 0, paths: [], testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: null, exportsRemoved: 0,
       newDependency: false, baseSha: 'base', headSha: 'head', mergeBase: 'mb', headMoved: false, gitFactsFailed: true,
     });
   });

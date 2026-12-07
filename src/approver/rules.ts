@@ -74,7 +74,8 @@ export function decide(facts: ApproverFacts, policy: ApproverPolicy, seedInput: 
   if (facts.diff.testFilesDeleted > 0) fire('test-file-deleted');
   if (facts.diff.testCasesDelta < 0) fire('test-cases-lost');
   const etm = policy.existingTestsModified;
-  if (etm !== undefined && facts.diff.existingTestsModified > etm.max
+  // Unknown (null) counts as over the limit: fail closed.
+  if (etm !== undefined && (facts.diff.existingTestsModified ?? Infinity) > etm.max
     && facts.diff.paths.some((p) => etm.sourceGlobs.some((g) => matchGlob(g, p)) && !policy.testGlobs.some((g) => matchGlob(g, p)))) fire('existing-tests-modified');
   if (facts.diff.newDependency) fire('new-dependency');
   if (facts.diff.exportsRemoved > 0) fire('public-api-changed');

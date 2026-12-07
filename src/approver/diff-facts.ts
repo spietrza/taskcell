@@ -20,7 +20,7 @@ export function emptyDiffFacts(headSha: string, baseSha = '', mergeBase = ''): D
     paths: [],
     testFilesDeleted: 0,
     testCasesDelta: 0,
-    existingTestsModified: 0,
+    existingTestsModified: null, // unknown, not "none modified": no diff was read
     exportsRemoved: 0,
     newDependency: false,
     baseSha,

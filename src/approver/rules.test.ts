@@ -99,6 +99,8 @@ describe('decide — one rule at a time', () => {
     expect(run({ existingTestsModified: 1, paths: ['src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
     expect(run({ existingTestsModified: 1, paths: ['README.md', 'src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
     expect(run({ existingTestsModified: 0, paths: ['src/x/a.ts'] })).toMatchObject({ verdict: 'APPROVE', rulesFired: [] });
+    // Unknown (diff collection failed) fails closed.
+    expect(run({ existingTestsModified: null, paths: ['src/x/a.ts'] }).rulesFired).toContain('existing-tests-modified');
     expect(decide(cleanFacts({ diff: cleanDiff({ existingTestsModified: 1, paths: ['src/x/a.ts'] }) }), policy, 's').rulesFired).not.toContain('existing-tests-modified');
   });
   it('new-dependency', () => {

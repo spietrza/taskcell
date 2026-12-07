@@ -99,7 +99,7 @@ describe('buildDecisionRecord', () => {
     expect(stopped).toMatchObject({
       headSha: null, baseSha: null, patchId: null, reviewedSha: null, checks: [],
       review: { verdict: null, sha: null },
-      signals: { files: 0, lines: 0, testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: 0, exportsRemoved: 0, newDependency: false, paths: [] },
+      signals: { files: 0, lines: 0, testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: null, exportsRemoved: 0, newDependency: false, paths: [] },
       ledger: {}, verdict: 'ESCALATE', rulesFired: ['stopped'], policyHash: 'none',
     });
   });
