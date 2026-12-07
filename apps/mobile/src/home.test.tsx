@@ -317,3 +317,13 @@ test('toRows keeps a shared PR\'s row id when the newest copy switches projects'
   expect(after[0]!.item.repoPath).toBe('/r-wt');
   expect(after[0]!.id).toBe(before[0]!.id);
 });
+
+test('toRows shows a shared PR from the project read that succeeded, not a newer cached copy', () => {
+  const cached = item({ id: 'a', repoName: 'r', repoPath: '/r', updatedAt: '2026-07-06T10:00:00Z', mergeBlocked: 'checks failing' });
+  const fresh = item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt', updatedAt: '2026-07-06T09:00:00Z' });
+  const [row] = toRows([cached, fresh], NOW, new Set(['/r']));
+  expect(row!.item.repoPath).toBe('/r-wt');
+  expect(row!.repoNames).toEqual(['r', 'r-wt']);
+  expect(toRows([cached, fresh], NOW)[0]!.item.repoPath).toBe('/r');
+});
+

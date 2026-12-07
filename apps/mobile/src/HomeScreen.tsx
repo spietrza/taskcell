@@ -19,7 +19,7 @@ export function HomeScreen({ openItem }: {
   const { credentials } = useHub();
   const { state, reload: load } = useHubQuery(async (client) => {
     const { items, failures } = await loadWaiting(client);
-    return { rows: toRows(items), failures };
+    return { rows: toRows(items, Date.now(), new Set(failures.map((f) => f.repoPath))), failures };
   });
   const [refreshing, setRefreshing] = useState(false);
 
