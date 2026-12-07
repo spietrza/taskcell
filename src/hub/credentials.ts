@@ -558,6 +558,10 @@ export interface CredentialService {
   store: ScopedCredentialStore;
   /** Instance credential names and any safe, value-free reason the store or legacy migration needs attention. */
   instanceStatus(): Promise<{ names: string[]; reason?: string; accounts: CredentialAccountView[]; termsWarning?: string }>;
+  /** Why the last Codex write-back for `scope` was skipped for want of OpenAI's signing keys (a re-login may be needed); undefined once a later one verifies. */
+  codexWriteBackIssue(scope: Scope): string | undefined;
+  /** Drops `scope`'s write-back warning once its CODEX_AUTH_JSON is replaced or deleted (a no-op for other names). */
+  clearCodexWriteBackIssue(scope: Scope, name: string): void;
   /** A scope's stored accounts as RPC-safe views (never a value), with the time a limited one cools until. */
   accountViews(scope: Scope): Promise<CredentialAccountView[]>;
   /** Rotation for one run: same scope, same provider, list order. Undefined unless the provider is claude and `first` is a stored account. */
@@ -586,6 +590,8 @@ export function createCredentialService(configDir: string, adminLogins: readonly
   const policyFile = join(configDir, 'credential-policy.json');
   let migrationIssue: string | undefined;
   let migrating: Promise<void> | undefined;
+  // Per scope: why the last Codex write-back was skipped for want of OpenAI's keys; cleared by the next verified one.
+  const writeBackIssue = new Map<Scope, string>();
   let instanceValues: Record<string, string> = {};
   // Credential cool-downs are hub-level (a credential serves every project): same file format as the model pool's.
   const cooldownFile = join(configDir, 'credential-cooldowns.json');
@@ -622,7 +628,7 @@ export function createCredentialService(configDir: string, adminLogins: readonly
       if (migrationIssue !== undefined) await service.migrateLegacy();
       try {
         instanceValues = await store.values('instance');
-        const reason = [migrationIssue ?? store.secretIssue, await store.legacyIssue(), await store.markerIssue()].filter((r) => r !== undefined).join('; ') || undefined;
+        const reason = [migrationIssue ?? store.secretIssue, await store.legacyIssue(), await store.markerIssue(), writeBackIssue.get('instance')].filter((r) => r !== undefined).join('; ') || undefined;
         const accounts = await service.accountViews('instance');
         const termsWarning = termsWarningFor(await store.accounts('instance'));
         return {
@@ -636,6 +642,10 @@ export function createCredentialService(configDir: string, adminLogins: readonly
         if (!(error instanceof CredentialStoreError)) console.error(`vanguard-hub: ${(error as Error).message}`);
         return { names: [], reason: shownReason(error, STORE_UNREADABLE), accounts: [] };
       }
+    },
+    codexWriteBackIssue: (scope) => writeBackIssue.get(scope),
+    clearCodexWriteBackIssue(scope, name) {
+      if (name === 'CODEX_AUTH_JSON') writeBackIssue.delete(scope);
     },
     async accountViews(scope) {
       return poolFor(scope, scope === 'instance' ? 'instance' : 'user').views();
@@ -668,10 +678,12 @@ export function createCredentialService(configDir: string, adminLogins: readonly
     },
     async putInstance(name, value) {
       await store.put('instance', name, value);
+      service.clearCodexWriteBackIssue('instance', name);
       instanceValues = { ...instanceValues, [name]: value };
     },
     async removeInstance(name) {
       await store.remove('instance', name);
+      service.clearCodexWriteBackIssue('instance', name);
       const { [name]: _removed, ...rest } = instanceValues;
       instanceValues = rest;
     },
@@ -772,11 +784,17 @@ export function createCredentialService(configDir: string, adminLogins: readonly
   // `funding` is the account of the credential the run was resolved with: a slot re-saved for another account while
   // the run was open never takes this run's tokens.
   const codexWriteBack = (scope: Scope, funding: string | undefined): NonNullable<RunCredential['codexWriteBack']> => async (file) => {
-    const accountId = await verifiedCodexAccountId(file);
+    let fetchFailed = false;
+    const accountId = await verifiedCodexAccountId(file, undefined, undefined, () => { fetchFailed = true; });
     if (accountId === undefined) {
-      console.warn("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
-      return;
+      const notice = fetchFailed
+        ? "the Codex login was not written back: OpenAI's signing keys could not be fetched after retries, so the refreshed tokens could not be verified. A re-login may be needed."
+        : "Codex login not written back: the run's id_token or access_token could not be verified.";
+      if (fetchFailed) writeBackIssue.set(scope, notice);
+      console.warn(`vanguard-hub: ${notice}`);
+      return fetchFailed ? notice : undefined;
     }
+    writeBackIssue.delete(scope);
     if (funding === undefined || accountId !== funding) {
       console.warn("vanguard-hub: Codex login not written back: the run's auth.json is not for the account that funded the run.");
       return;

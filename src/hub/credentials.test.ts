@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { BadRequestError, type SidecarDeps } from '../sidecar/sidecar.js';
 import { CREDENTIAL_NAMES, createCredentialService, termsWarningFor, migrateLegacyCredentials, parseCredentialInput, ScopedCredentialStore } from './credentials.js';
+import { openAiJwks } from '../sandbox/codex-rotation.js';
 import { createHubServer } from './server.js';
+import { dispatchRpc, makeCtx, tmpRepo } from './test-kit.js';
 import { localOnlyIdentity } from './auth.js';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -941,12 +943,14 @@ describe('Codex direct-mode write-back', () => {
     JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: idToken(signedFor), access_token: access, refresh_token: refresh }, last_refresh: lastRefresh });
   let warn: ReturnType<typeof vi.spyOn>;
   afterEach(() => vi.restoreAllMocks());
-  const setup = async (): Promise<{ run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined>; put: (v: string) => Promise<unknown> }> => {
+  const setup = async (): Promise<{ service: ReturnType<typeof createCredentialService>; run: () => ReturnType<ReturnType<typeof createCredentialService>['resolveForRun']>; stored: () => Promise<string | undefined>; put: (v: string) => Promise<unknown> }> => {
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    openAiJwks.reset();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1' }] }));
     const service = createCredentialService(await dir(), [], 'a'.repeat(43) + '=');
     await service.putInstance('CODEX_AUTH_JSON', auth('r1', '2026-01-01T00:00:00Z'));
     return {
+      service,
       run: () => service.resolveForRun(undefined, 'codex'),
       stored: async () => (await service.store.values('instance')).CODEX_AUTH_JSON,
       put: (v) => service.putInstance('CODEX_AUTH_JSON', v),
@@ -973,11 +977,90 @@ describe('Codex direct-mode write-back', () => {
     expect(await stored()).toBe(auth('r3', '2026-01-03T00:00:00Z'));
   });
   it('skips with one fixed line when the id_token cannot be verified (JWKS unreachable)', async () => {
-    const { run, stored } = await setup();
+    const { run, stored, service } = await setup();
     vi.mocked(globalThis.fetch).mockRejectedValue(new Error('offline'));
     await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
     expect(await stored()).toBe(auth('r1', '2026-01-01T00:00:00Z'));
-    expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's id_token or access_token could not be verified.");
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/signing keys could not be fetched.*re-login/));
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(3);
+    expect((await service.instanceStatus()).reason).toMatch(/re-login/);
+  }, 10_000);
+  it('retries the JWKS fetch, then writes back; exhausted retries return the notice and set the scoped status', async () => {
+    const { run, stored, service } = await setup();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const ok = fetchMock.getMockImplementation()!;
+    fetchMock.mockRejectedValueOnce(new Error('blip')).mockImplementation(ok);
+    expect(await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'))).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await stored()).toBe(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(service.codexWriteBackIssue('instance')).toBeUndefined();
+    // Cache hit: a second write-back reuses the keys, no request.
+    expect(await (await run()).codexWriteBack!(auth('r3', '2026-01-03T00:00:00Z'))).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Exhausted: bounded attempts, the notice, the status for that scope only.
+    openAiJwks.reset();
+    fetchMock.mockReset().mockRejectedValue(new Error('offline'));
+    const notice = await (await run()).codexWriteBack!(auth('r4', '2026-01-04T00:00:00Z'));
+    expect(notice).toMatch(/re-login/);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(service.codexWriteBackIssue('instance')).toMatch(/re-login/);
+    expect(service.codexWriteBackIssue('user:u1')).toBeUndefined();
+    expect(await stored()).toBe(auth('r3', '2026-01-03T00:00:00Z'));
+  }, 10_000);
+  describe('clears the re-login warning when the credential is replaced or deleted', () => {
+    const user = { id: 'u1', email: 'u1@x.test', name: 'U1' };
+    const unreachable = async (run: () => Promise<{ codexWriteBack?: (f: string) => Promise<unknown> }>): Promise<void> => {
+      openAiJwks.reset();
+      vi.mocked(globalThis.fetch).mockReset().mockRejectedValue(new Error('offline'));
+      await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    };
+    const scopes = async (): Promise<{ ctx: Awaited<ReturnType<typeof makeCtx>>['ctx']; service: ReturnType<typeof createCredentialService> }> => {
+      const { service } = await setup();
+      const { ctx } = await makeCtx(await tmpRepo());
+      ctx.userCredentials = service;
+      ctx.user = user;
+      await service.setPolicy('user-first');
+      await dispatchRpc(ctx, 'save_user_credential', { name: 'CODEX_AUTH_JSON', value: auth('r1', '2026-01-01T00:00:00Z') }, { user, owner: false });
+      return { ctx, service };
+    };
+    const issues = async (service: ReturnType<typeof createCredentialService>): Promise<void> => {
+      await unreachable(() => service.resolveForRun(undefined, 'codex'));
+      await unreachable(() => service.resolveForRun(user, 'codex'));
+      expect(service.codexWriteBackIssue('instance')).toMatch(/re-login/);
+      expect(service.codexWriteBackIssue('user:u1')).toMatch(/re-login/);
+    };
+    it.each([['save'], ['delete']])('instance: %s clears only the instance warning', async (op) => {
+      const { service } = await scopes();
+      await issues(service);
+      if (op === 'save') await service.putInstance('CODEX_AUTH_JSON', auth('r9', '2026-01-09T00:00:00Z'));
+      else await service.removeInstance('CODEX_AUTH_JSON');
+      expect(service.codexWriteBackIssue('instance')).toBeUndefined();
+      expect(service.codexWriteBackIssue('user:u1')).toMatch(/re-login/);
+    });
+    it.each([['save'], ['delete']])('personal: %s clears only that user\'s warning', async (op) => {
+      const { ctx, service } = await scopes();
+      await issues(service);
+      const as = { user, owner: false };
+      if (op === 'save') await dispatchRpc(ctx, 'save_user_credential', { name: 'CODEX_AUTH_JSON', value: auth('r9', '2026-01-09T00:00:00Z') }, as);
+      else await dispatchRpc(ctx, 'delete_user_credential', { name: 'CODEX_AUTH_JSON' }, as);
+      expect(service.codexWriteBackIssue('user:u1')).toBeUndefined();
+      expect(service.codexWriteBackIssue('instance')).toMatch(/re-login/);
+    });
+  });
+  it('a token signed by a key added after the cache was filled triggers one fresh fetch', async () => {
+    const { run, stored } = await setup();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const second = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const body = `${enc({ alg: 'RS256', kid: 'k2' })}.${enc({ iss: 'https://auth.openai.com', aud: ['https://api.openai.com/v1'], iat: Date.parse('2026-01-03T00:00:00Z') / 1000, exp: 4102444800, 'https://api.openai.com/auth': { chatgpt_account_id: 'acct' } })}`;
+    const idBody = `${enc({ alg: 'RS256', kid: 'k2' })}.${enc({ iss: 'https://auth.openai.com', aud: ['app_EMoamEEZ73f0CkXaXp7hrann'], 'https://api.openai.com/auth': { chatgpt_account_id: 'acct' } })}`;
+    const signed = (b: string): string => `${b}.${sign('RSA-SHA256', Buffer.from(b), second.privateKey).toString('base64url')}`;
+    fetchMock.mockImplementation(async () => Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1' }, { ...second.publicKey.export({ format: 'jwk' }), kid: 'k2' }] }));
+    const file = JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', id_token: signed(idBody), access_token: signed(body), refresh_token: 'r3' }, last_refresh: '2026-01-03T00:00:00Z' });
+    await (await run()).codexWriteBack!(file);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await stored()).toBe(file);
   });
   it('keeps the stored credential when the genuine id_token comes with a forged or foreign access token', async () => {
     const { run, stored } = await setup();

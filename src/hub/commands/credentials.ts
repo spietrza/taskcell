@@ -20,7 +20,7 @@ export interface CredentialsCommands {
   save_instance_credential: { args: { name: string; value: string }; result: void };
   delete_instance_credential: { args: { name: string }; result: void };
   /** HUB_ONLY: the signed-in user's OWN credentials (no RPC takes a user id). Write-only. */
-  user_credentials_status: { args: undefined; result: { enabled: boolean; admin: boolean; names: string[]; accounts: CredentialAccountView[]; termsWarning?: string } };
+  user_credentials_status: { args: undefined; result: { enabled: boolean; admin: boolean; names: string[]; accounts: CredentialAccountView[]; termsWarning?: string; writeBackIssue?: string } };
   /** HUB_ONLY: per-account plan usage for the top bar: the instance accounts (owner or admin only) and the caller's OWN accounts, with the usage cap (`TASKCELL_USAGE_CAP_PCT`) when set. Never a value. */
   account_usage: { args: undefined; result: { accounts: CredentialAccountView[]; capPct?: number } };
   /** HUB_ONLY: the signed-in user's OWN Claude accounts. A second enabled subscription token needs `acknowledgeTerms`, as on the instance (see docs/hub.md). */
@@ -162,7 +162,8 @@ export const commands = defineCommands<CredentialsCommands>({
     const names = ctx.user !== undefined && enabled ? await svc.store.names(USER_SCOPE(ctx.user)) : [];
     const accounts = ctx.user !== undefined && enabled ? await svc.accountViews(USER_SCOPE(ctx.user)) : [];
     const termsWarning = ctx.user !== undefined && enabled ? termsWarningFor(await svc.store.accounts(USER_SCOPE(ctx.user))) : undefined;
-    return { enabled, admin: (caller.owner || svc.isAdmin(ctx.user)), names, accounts, ...(termsWarning !== undefined ? { termsWarning } : {}) };
+    const writeBackIssue = ctx.user !== undefined ? svc.codexWriteBackIssue(USER_SCOPE(ctx.user)) : undefined;
+    return { enabled, admin: (caller.owner || svc.isAdmin(ctx.user)), names, accounts, ...(termsWarning !== undefined ? { termsWarning } : {}), ...(writeBackIssue !== undefined ? { writeBackIssue } : {}) };
   },
   account_usage: async ({ ctx, caller }) => {
     const svc = requireCredentials(ctx);
@@ -195,11 +196,15 @@ export const commands = defineCommands<CredentialsCommands>({
     if ((await svc.policy()) === 'off') throw new BadRequestError('per-user credentials are turned off on this hub');
     const { name, value } = parseCredentialInput(args);
     await svc.store.put(USER_SCOPE(user), name, value);
+    svc.clearCodexWriteBackIssue(USER_SCOPE(user), name);
     return null;
   },
   delete_user_credential: async ({ ctx, args }) => {
     const svc = requireCredentials(ctx);
-    await svc.store.remove(USER_SCOPE(requireUser(ctx)), parseCredentialName(args));
+    const scope = USER_SCOPE(requireUser(ctx));
+    const name = parseCredentialName(args);
+    await svc.store.remove(scope, name);
+    svc.clearCodexWriteBackIssue(scope, name);
     return null;
   },
 }, {
