@@ -78,6 +78,7 @@ describe('decide — one rule at a time', () => {
   it('facts-unknown: an uncomputed fact escalates instead of reading as 0', () => {
     expect(decide(cleanFacts({ diff: cleanDiff({ dependentsOfChanged: null }) }), policy, 's').rulesFired).toContain('facts-unknown');
     expect(decide(cleanFacts({ diff: cleanDiff({ existingTestsModified: null }) }), policy, 's').rulesFired).toContain('facts-unknown');
+    expect(decide(cleanFacts({ diff: cleanDiff({ factsUnknown: true, newDependency: true }) }), policy, 's').rulesFired).toEqual(expect.arrayContaining(['new-dependency', 'facts-unknown']));
     expect(decide(cleanFacts({ diff: cleanDiff({ gitFactsFailed: true }) }), policy, 's').rulesFired).toEqual(expect.arrayContaining(['git-facts-failed', 'facts-unknown']));
   });
   it('blast-radius: fires only above shape.maxDependents; omitted = no limit', () => {

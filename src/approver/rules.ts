@@ -70,7 +70,7 @@ export function decide(facts: ApproverFacts, policy: ApproverPolicy, seedInput: 
   }
 
   // Unknown is high risk: a fact that could not be computed is never read as 0. A wholesale git failure fires both this and git-facts-failed.
-  if (facts.diff.gitFactsFailed || facts.diff.existingTestsModified === null || facts.diff.dependentsOfChanged === null) fire('facts-unknown');
+  if (facts.diff.gitFactsFailed || facts.diff.factsUnknown === true || facts.diff.existingTestsModified === null || facts.diff.dependentsOfChanged === null) fire('facts-unknown');
   const maxDependents = policy.shape.maxDependents;
   if (maxDependents !== undefined && typeof facts.diff.dependentsOfChanged === 'number' && facts.diff.dependentsOfChanged > maxDependents) fire('blast-radius');
 

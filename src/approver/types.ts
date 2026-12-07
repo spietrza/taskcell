@@ -78,6 +78,8 @@ export interface DiffFacts {
   newDependency: boolean;
   /** Non-test source files at the merge base that directly import a changed non-test TS/JS file. `null` = unknown: git failed. Absent on facts predating the signal (not checked). */
   dependentsOfChanged?: number | null;
+  /** Some other fact could not be computed (empty/unparseable manifest, merge-tree error other than a conflict): `facts-unknown`. */
+  factsUnknown?: boolean;
   baseSha: string;
   headSha: string;
   mergeBase: string;

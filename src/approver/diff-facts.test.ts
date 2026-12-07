@@ -4,7 +4,22 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execa } from 'execa';
 import { collectDiffFacts, emptyDiffFacts } from './diff-facts.js';
+import { readFileSync } from 'node:fs';
+import { approverPolicySchema } from './policy.js';
+import { decide } from './rules.js';
+import { cleanFacts } from './facts.fixture.js';
 import type { ApproverPolicy, DiffFacts } from './types.js';
+
+/** Makes one git subcommand exit 128 (an error, not a "no match"/conflict exit 1) so a failure can be injected after the fetch. */
+const gitFault = vi.hoisted(() => ({ subcommand: undefined as string | undefined }));
+vi.mock('execa', async (importOriginal) => {
+  const real = await importOriginal<typeof import('execa')>();
+  const execa = (file: string, args?: readonly string[], options?: Record<string, unknown>): unknown =>
+    file === 'git' && args?.[0] !== undefined && args[0] === gitFault.subcommand
+      ? real.execa('sh', ['-c', 'exit 128'], options)
+      : real.execa(file, args, options);
+  return { ...real, execa: execa as typeof real.execa };
+});
 
 const policy: ApproverPolicy = {
   schemaVersion: 1,
@@ -70,6 +85,9 @@ beforeEach(async () => {
   await write(work, 'src/other.test.ts', "import { a } from './a.js';\nit('x', () => a);\n");
   await write(work, 'docs/a.md', "import { a } from '../src/a.js'\n");
   await write(work, 'src/unrelated.ts', "import { execa } from 'execa'; // mentions a.js only in a comment\n");
+  await write(work, 'src/fixture.ts', "export { a } from './a.test.js';\n"); // non-test importer of a test file: test files are never targets
+  await write(work, 'apps/desktop/src/A.tsx', 'export const A = 1;\n');
+  await write(work, 'apps/desktop/src/A.test.tsx', TEST_FILE);
   await commitAll(work, 'seed');
   await git(work, ['push', '--quiet', origin, 'main']);
 
@@ -80,6 +98,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  gitFault.subcommand = undefined;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -100,6 +119,31 @@ describe('collectDiffFacts', () => {
   it('counts no dependents when only a leaf or a test file changes', async () => {
     const head = await pushHead(async (cwd) => { await write(cwd, 'src/user.ts', 'export const u = 2;\n'); await write(cwd, 'src/a.test.ts', `${TEST_FILE}it('c', () => {});\n`); });
     expect((await collect(head, head)).dependentsOfChanged).toBe(0);
+  });
+
+  it('counts importers of a changed directory entry point (`dir/index.ts`) reached as `@/dir` or `./dir`', async () => {
+    await write(work, 'apps/desktop/src/ui/index.ts', 'export const Ui = 1;\n');
+    await write(work, 'apps/desktop/src/features/S.tsx', "import { Ui } from '@/ui';\nexport const S = Ui;\n");
+    await write(work, 'apps/desktop/src/main.ts', "import { Ui } from './ui';\nexport const M = Ui;\n");
+    await commitAll(work, 'ui'); await git(work, ['push', '--quiet', origin, 'main']);
+    const head = await pushHead(async (cwd) => { await write(cwd, 'apps/desktop/src/ui/index.ts', 'export const Ui = 2;\n'); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(2);
+  });
+
+  it('a dependent scan that fails after a successful fetch is unknown and escalates with facts-unknown', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
+    gitFault.subcommand = 'grep';
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, dependentsOfChanged: null });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a merge-tree error other than a conflict escalates with facts-unknown', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    gitFault.subcommand = 'merge-tree';
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, mergeTreeHeadClean: undefined, factsUnknown: true });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
   });
 
   it('fails closed (git facts failed, unknown) when the PR head cannot be fetched', async () => {
@@ -175,6 +219,18 @@ describe('collectDiffFacts', () => {
     expect(await collect(changed)).toMatchObject({ existingTestsModified: 1 });
   });
 
+  it('existing-tests-modified: collected under the shipped policy, a changed .test.tsx next to its component escalates', async () => {
+    const shipped = approverPolicySchema.parse(JSON.parse(readFileSync('.taskcell/approver.json', 'utf8'))) as ApproverPolicy;
+    const head = await pushHead(async (cwd) => {
+      await write(cwd, 'apps/desktop/src/A.tsx', 'export const A = 2;\n');
+      await write(cwd, 'apps/desktop/src/A.test.tsx', TEST_FILE.replace(/'a'/, "'renamed'"));
+    });
+    const diff = await collectDiffFacts({ repoPath: repo, prNumber: 1, baseRefName: 'main', apiHeadSha: head, reviewedSha: null, policy: shipped });
+    expect(diff).toMatchObject({ existingTestsModified: 1 });
+    const d = decide(cleanFacts({ diff }), { ...shipped, auditSample: { p: 0 } }, 's');
+    expect(d.rulesFired).toContain('existing-tests-modified');
+  });
+
   it('existingTestsModified: a test file with a tab in its name is still found', async () => {
     const name = 'src/t\tab.test.ts';
     await write(work, name, TEST_FILE);
@@ -209,9 +265,13 @@ describe('collectDiffFacts', () => {
     expect(await collect(bumped)).toMatchObject({ newDependency: false });
   });
 
-  it('fails closed to newDependency on an unparseable manifest', async () => {
-    const head = await pushHead(async (cwd) => { await write(cwd, 'package.json', '{ not json'); });
-    expect(await collect(head)).toMatchObject({ newDependency: true });
+  it('fails closed to newDependency and facts-unknown on an unparseable or empty manifest', async () => {
+    for (const text of ['{ not json', '']) {
+      const head = await pushHead(async (cwd) => { await write(cwd, 'package.json', text); });
+      const diff = await collect(head, head);
+      expect(diff).toMatchObject({ newDependency: true, factsUnknown: true, gitFactsFailed: false });
+      expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toEqual(expect.arrayContaining(['new-dependency', 'facts-unknown']));
+    }
   });
 
   it('computes the reviewed patch id and ancestry when the review is for an earlier commit', async () => {

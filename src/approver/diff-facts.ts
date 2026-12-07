@@ -110,18 +110,19 @@ function manifestDepKeys(pkg: unknown): Set<string> {
   return keys;
 }
 
-async function detectNewDependency(cwd: string, statuses: NameStatusEntry[], mergeBase: string, headSha: string): Promise<boolean> {
+/** `null` = unknown: an empty or unparseable manifest (the caller fails closed to both `new-dependency` and `facts-unknown`). */
+async function detectNewDependency(cwd: string, statuses: NameStatusEntry[], mergeBase: string, headSha: string): Promise<boolean | null> {
   const manifests = statuses.filter((s) => matchGlob('**/package.json', s.path));
   for (const m of manifests) {
-    const headText = m.status === 'D' ? '' : await showFile(cwd, headSha, m.path);
-    if (headText === '') continue;
-    const baseText = m.status === 'A' ? '' : await showFile(cwd, mergeBase, m.path);
+    if (m.status === 'D') continue;
+    const headText = await showFile(cwd, headSha, m.path);
+    const baseText = m.status === 'A' ? undefined : await showFile(cwd, mergeBase, m.path);
     try {
       const headKeys = manifestDepKeys(JSON.parse(headText));
-      const baseKeys = baseText === '' ? new Set<string>() : manifestDepKeys(JSON.parse(baseText));
+      const baseKeys = baseText === undefined ? new Set<string>() : manifestDepKeys(JSON.parse(baseText));
       for (const k of headKeys) if (!baseKeys.has(k)) return true;
     } catch {
-      return true; // unparseable manifest: fail closed
+      return null;
     }
   }
   return false;
@@ -141,11 +142,13 @@ function resolveSpecifier(file: string, spec: string): string | undefined {
 
 /**
  * Non-test TS/JS files at the merge base that directly import any changed non-test TS/JS file
- * (relative specifiers only; a `.js` import extension maps to its `.ts` source). `null` = unknown: git failed.
+ * (relative and `@/` specifiers; a `.js` import extension maps to its `.ts` source; a changed `dir/index.*`
+ * is also reached as `dir`). `null` = unknown: git failed.
  */
 async function countDependents(cwd: string, mergeBase: string, changed: string[], isTest: (p: string) => boolean): Promise<number | null> {
-  const targets = new Set(changed.filter((p) => SOURCE_RE.test(p) && !isTest(p)).map(stemOf));
-  if (targets.size === 0) return 0;
+  const stems = changed.filter((p) => SOURCE_RE.test(p) && !isTest(p)).map(stemOf);
+  if (stems.length === 0) return 0;
+  const targets = new Set([...stems, ...stems.filter((t) => posix.basename(t) === 'index').map((t) => posix.dirname(t))]);
   const names = [...new Set([...targets].map((t) => posix.basename(t)))];
   const grep = await gitOk(cwd, ['grep', '-l', '-z', '-F', ...names.flatMap((n) => ['-e', n]), mergeBase, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.mts', '*.cts']);
   if (grep.exitCode === 1) return 0;
@@ -157,10 +160,10 @@ async function countDependents(cwd: string, mergeBase: string, changed: string[]
     if (!SOURCE_RE.test(file) || isTest(file)) continue;
     const shown = await gitOk(cwd, ['show', `${mergeBase}:${file}`]);
     if (shown.exitCode !== 0) return null;
+    const self = stemOf(file);
     for (const m of shown.stdout.matchAll(SPECIFIER_RE)) {
-      const spec = m[1]!;
-      const resolved = resolveSpecifier(file, spec);
-      if (resolved !== undefined && resolved !== stemOf(file) && (targets.has(resolved) || targets.has(resolved.replace(/\/index$/, '')))) {
+      const resolved = resolveSpecifier(file, m[1]!);
+      if (resolved !== undefined && resolved !== self && `${resolved}/index` !== self && targets.has(resolved)) {
         dependents.add(file);
         break;
       }
@@ -256,7 +259,7 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   ).length;
 
   let testCasesDelta = 0;
-  let newDependency: boolean;
+  let newDependency: boolean | null;
   let exportsRemoved: number;
   try {
   for (const s of statuses) {
@@ -295,10 +298,13 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   const headTreeResult = await gitOk(repoPath, ['rev-parse', `${headSha}^{tree}`]);
   const headTree = headTreeResult.exitCode === 0 ? headTreeResult.stdout.trim() : undefined;
   const mergeTreeHeadClean = await mergeTreeClean(repoPath, baseTip, headSha);
+  // A merge-tree error other than a conflict, or an unreadable manifest; a failed dependent scan is already `null`.
+  const factsUnknown = newDependency === null || mergeTreeHeadClean === undefined;
 
   return {
     gateConfigPaths: configPaths,
-    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency, dependentsOfChanged,
+    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency: newDependency ?? true, dependentsOfChanged,
+    ...(factsUnknown ? { factsUnknown } : {}),
     baseSha: baseTip, headSha, mergeBase,
     headPatchId, reviewedPatchId, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,
     ...(headTree !== undefined ? { headTree } : {}),
