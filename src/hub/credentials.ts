@@ -560,6 +560,8 @@ export interface CredentialService {
   instanceStatus(): Promise<{ names: string[]; reason?: string; accounts: CredentialAccountView[]; termsWarning?: string }>;
   /** Why the last Codex write-back for `scope` was skipped for want of OpenAI's signing keys (a re-login may be needed); undefined once a later one verifies. */
   codexWriteBackIssue(scope: Scope): string | undefined;
+  /** Drops `scope`'s write-back warning once its CODEX_AUTH_JSON is replaced or deleted (a no-op for other names). */
+  clearCodexWriteBackIssue(scope: Scope, name: string): void;
   /** A scope's stored accounts as RPC-safe views (never a value), with the time a limited one cools until. */
   accountViews(scope: Scope): Promise<CredentialAccountView[]>;
   /** Rotation for one run: same scope, same provider, list order. Undefined unless the provider is claude and `first` is a stored account. */
@@ -642,6 +644,9 @@ export function createCredentialService(configDir: string, adminLogins: readonly
       }
     },
     codexWriteBackIssue: (scope) => writeBackIssue.get(scope),
+    clearCodexWriteBackIssue(scope, name) {
+      if (name === 'CODEX_AUTH_JSON') writeBackIssue.delete(scope);
+    },
     async accountViews(scope) {
       return poolFor(scope, scope === 'instance' ? 'instance' : 'user').views();
     },
@@ -673,10 +678,12 @@ export function createCredentialService(configDir: string, adminLogins: readonly
     },
     async putInstance(name, value) {
       await store.put('instance', name, value);
+      service.clearCodexWriteBackIssue('instance', name);
       instanceValues = { ...instanceValues, [name]: value };
     },
     async removeInstance(name) {
       await store.remove('instance', name);
+      service.clearCodexWriteBackIssue('instance', name);
       const { [name]: _removed, ...rest } = instanceValues;
       instanceValues = rest;
     },

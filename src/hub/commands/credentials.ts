@@ -196,11 +196,15 @@ export const commands = defineCommands<CredentialsCommands>({
     if ((await svc.policy()) === 'off') throw new BadRequestError('per-user credentials are turned off on this hub');
     const { name, value } = parseCredentialInput(args);
     await svc.store.put(USER_SCOPE(user), name, value);
+    svc.clearCodexWriteBackIssue(USER_SCOPE(user), name);
     return null;
   },
   delete_user_credential: async ({ ctx, args }) => {
     const svc = requireCredentials(ctx);
-    await svc.store.remove(USER_SCOPE(requireUser(ctx)), parseCredentialName(args));
+    const scope = USER_SCOPE(requireUser(ctx));
+    const name = parseCredentialName(args);
+    await svc.store.remove(scope, name);
+    svc.clearCodexWriteBackIssue(scope, name);
     return null;
   },
 }, {

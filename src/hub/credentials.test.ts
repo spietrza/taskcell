@@ -8,6 +8,7 @@ import { BadRequestError, type SidecarDeps } from '../sidecar/sidecar.js';
 import { CREDENTIAL_NAMES, createCredentialService, termsWarningFor, migrateLegacyCredentials, parseCredentialInput, ScopedCredentialStore } from './credentials.js';
 import { openAiJwks } from '../sandbox/codex-rotation.js';
 import { createHubServer } from './server.js';
+import { dispatchRpc, makeCtx, tmpRepo } from './test-kit.js';
 import { localOnlyIdentity } from './auth.js';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -1006,6 +1007,46 @@ describe('Codex direct-mode write-back', () => {
     expect(service.codexWriteBackIssue('user:u1')).toBeUndefined();
     expect(await stored()).toBe(auth('r3', '2026-01-03T00:00:00Z'));
   }, 10_000);
+  describe('clears the re-login warning when the credential is replaced or deleted', () => {
+    const user = { id: 'u1', email: 'u1@x.test', name: 'U1' };
+    const unreachable = async (run: () => Promise<{ codexWriteBack?: (f: string) => Promise<unknown> }>): Promise<void> => {
+      openAiJwks.reset();
+      vi.mocked(globalThis.fetch).mockReset().mockRejectedValue(new Error('offline'));
+      await (await run()).codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
+    };
+    const scopes = async (): Promise<{ ctx: Awaited<ReturnType<typeof makeCtx>>['ctx']; service: ReturnType<typeof createCredentialService> }> => {
+      const { service } = await setup();
+      const { ctx } = await makeCtx(await tmpRepo());
+      ctx.userCredentials = service;
+      ctx.user = user;
+      await service.setPolicy('user-first');
+      await dispatchRpc(ctx, 'save_user_credential', { name: 'CODEX_AUTH_JSON', value: auth('r1', '2026-01-01T00:00:00Z') }, { user, owner: false });
+      return { ctx, service };
+    };
+    const issues = async (service: ReturnType<typeof createCredentialService>): Promise<void> => {
+      await unreachable(() => service.resolveForRun(undefined, 'codex'));
+      await unreachable(() => service.resolveForRun(user, 'codex'));
+      expect(service.codexWriteBackIssue('instance')).toMatch(/re-login/);
+      expect(service.codexWriteBackIssue('user:u1')).toMatch(/re-login/);
+    };
+    it.each([['save'], ['delete']])('instance: %s clears only the instance warning', async (op) => {
+      const { service } = await scopes();
+      await issues(service);
+      if (op === 'save') await service.putInstance('CODEX_AUTH_JSON', auth('r9', '2026-01-09T00:00:00Z'));
+      else await service.removeInstance('CODEX_AUTH_JSON');
+      expect(service.codexWriteBackIssue('instance')).toBeUndefined();
+      expect(service.codexWriteBackIssue('user:u1')).toMatch(/re-login/);
+    });
+    it.each([['save'], ['delete']])('personal: %s clears only that user\'s warning', async (op) => {
+      const { ctx, service } = await scopes();
+      await issues(service);
+      const as = { user, owner: false };
+      if (op === 'save') await dispatchRpc(ctx, 'save_user_credential', { name: 'CODEX_AUTH_JSON', value: auth('r9', '2026-01-09T00:00:00Z') }, as);
+      else await dispatchRpc(ctx, 'delete_user_credential', { name: 'CODEX_AUTH_JSON' }, as);
+      expect(service.codexWriteBackIssue('user:u1')).toBeUndefined();
+      expect(service.codexWriteBackIssue('instance')).toMatch(/re-login/);
+    });
+  });
   it('a token signed by a key added after the cache was filled triggers one fresh fetch', async () => {
     const { run, stored } = await setup();
     const fetchMock = vi.mocked(globalThis.fetch);
