@@ -1,15 +1,14 @@
 import { execa } from 'execa';
 import { z } from 'zod';
 import { escapePromptTags } from '../context/escape.js';
-import { loadPolicy } from '../approver/policy.js';
-import { appBotLogin, readEnv } from '../core/env.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { extractFindings } from '../structured/findings.js';
 import type { Finding } from '../structured/findings.js';
 import { extractTag } from '../structured/extract.js';
-import { defaultGhRunner, githubDefaultBranch } from '../tasks/github.js';
+import { defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { LessonModel } from '../runners/pr-lesson.js';
+import { FACTORY_REVIEW_AUTHOR } from '../runners/pr-review.js';
 import { LESSON_MODEL_DEFAULT, sdkLessonModel } from './lessons.js';
 
 export interface ReviewPatternsCommand {
@@ -20,7 +19,7 @@ export interface ReviewPatternsCommand {
   days: number;
   minPrs: number;
   issue: boolean;
-  /** Logins whose reviews are read; default: github-actions and the configured App's bot. */
+  /** Logins whose reviews are read, exactly as GitHub reports them; default: [FACTORY_REVIEW_AUTHOR]. */
   reviewAuthors?: string[];
   model?: string;
 }
@@ -31,8 +30,6 @@ export interface ReviewPatternsDeps {
   now?: Date;
   /** The checkout's `origin` URL (default: `git remote get-url origin`). */
   originUrl?: (repoPath: string) => Promise<string>;
-  /** The policy's `reviewAuthors` for the repo (default: read from the base branch's approver.json). */
-  policyAuthors?: (repoPath: string, repoSlug: string, gh: GhRunner) => Promise<string[] | undefined>;
 }
 
 export interface PrFinding {
@@ -46,12 +43,6 @@ interface RawPr {
   comments?: { author?: { login?: string } | null; body?: string }[];
 }
 
-/** The logins that count as the factory reviewer: exact matches only (a lookalike user must not feed the report). */
-export function defaultReviewAuthors(): string[] {
-  const bot = appBotLogin(readEnv('TASKCELL_APP_SLUG'));
-  return ['github-actions', 'github-actions[bot]', ...(bot !== undefined ? [bot] : [])];
-}
-
 /** Findings of every `<findings>` block in the body; a body with no valid block yields none. */
 export function parseFindings(body: string): Finding[] {
   if (extractTag(body, 'findings') === undefined) return [];
@@ -62,17 +53,14 @@ export function parseFindings(body: string): Finding[] {
   }
 }
 
-/** `gh` reports an App as `app/x` or `x[bot]` depending on the call; compare the bare login. */
-const bareLogin = (login: string): string => login.toLowerCase().replace(/^app\//, '').replace(/\[bot\]$/, '');
-
-/** Findings from reviews and comments authored by one of `authors` (case-insensitive exact login). */
+/** Findings from reviews and comments authored by one of `authors`: exact login, so `name` and `name[bot]` stay distinct. */
 export function collectFindings(prs: RawPr[], authors: readonly string[]): PrFinding[] {
-  const allowed = new Set(authors.map(bareLogin));
+  const allowed = new Set(authors);
   const out: PrFinding[] = [];
   for (const pr of prs) {
     for (const item of [...(pr.reviews ?? []), ...(pr.comments ?? [])]) {
       const login = item.author?.login;
-      if (login === undefined || !allowed.has(bareLogin(login)) || item.body === undefined) continue;
+      if (login === undefined || !allowed.has(login) || item.body === undefined) continue;
       for (const finding of parseFindings(item.body)) out.push({ pr: pr.number, finding });
     }
   }
@@ -145,7 +133,8 @@ export async function minePatterns(groups: Group[], minPrs: number, model: Lesso
       const data = escapePromptTags(JSON.stringify(groups.map((g, i) => ({ id: i, kind: g.kind, titles: g.titles.slice(0, 5), prs: g.prs.size }))));
       const text = await model({ system: SYSTEM, prompt: `<groups>\n${data}\n</groups>` });
       plans = plansSchema.parse(JSON.parse(extractTag(text, 'patterns') ?? text)).patterns;
-    } catch {
+    } catch (error) {
+      console.error(`review-patterns: the model grouping pass failed (${error instanceof Error ? error.message : String(error)}); every group stands alone as guidance.`);
       plans = [];
     }
   }
@@ -176,8 +165,8 @@ function toPattern(members: Group[], name: string, suggestion: 'check' | 'guidan
   };
 }
 
-/** Collapse to one line and neutralise markup/mentions: finding text is untrusted. */
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').replace(/@/g, '@​').replace(/[<>]/g, '').trim();
+/** Collapse to one line, neutralise mentions and backslash-escape Markdown (links, images, emphasis, HTML): finding text and model names are untrusted. */
+const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim().replace(/[\\`*_{}[\]()<>#+\-.!|~:"]/g, '\\$&').replace(/@/g, '@​');
 
 export function renderReport(patterns: Pattern[], o: { repoSlug: string; days: number; minPrs: number; prCount: number }): string {
   const lines = [
@@ -211,15 +200,6 @@ export function githubSlugFromRemote(url: string): string | undefined {
   return /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url)?.[1];
 }
 
-/** The repo's configured factory reviewers: `reviewAuthors` of approver.json on the default branch; undefined when unreadable. */
-async function policyReviewAuthors(repoPath: string, repoSlug: string, gh: GhRunner): Promise<string[] | undefined> {
-  try {
-    return (await loadPolicy(repoPath, await githubDefaultBranch(repoSlug, gh)))?.policy.reviewAuthors;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function reviewPatternsCommand(cmd: ReviewPatternsCommand, deps: ReviewPatternsDeps = {}): Promise<void> {
   const gh = deps.gh ?? defaultGhRunner;
   let repoSlug = cmd.repoSlug;
@@ -227,7 +207,7 @@ export async function reviewPatternsCommand(cmd: ReviewPatternsCommand, deps: Re
     repoSlug = githubSlugFromRemote(await (deps.originUrl ?? defaultOriginUrl)(cmd.repoPath));
     if (repoSlug === undefined) throw new Error('review-patterns: origin is not a github.com remote; pass --github-repo <owner/repo>.');
   }
-  const authors = cmd.reviewAuthors ?? (await (deps.policyAuthors ?? policyReviewAuthors)(cmd.repoPath, repoSlug, gh)) ?? defaultReviewAuthors();
+  const authors = cmd.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR];
   const since = new Date((deps.now ?? new Date()).getTime() - cmd.days * 86_400_000).toISOString().slice(0, 10);
   const byNumber = new Map<number, RawPr>();
   for (const state of ['merged', 'closed']) {

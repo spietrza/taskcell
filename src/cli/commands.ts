@@ -203,7 +203,7 @@ export const COMMANDS = [
     days: str('<n>', 'Look at PRs merged or closed in the last N days (default: 30)'),
     'min-prs': str('<k>', 'Report only patterns seen on at least K different PRs (default: 3)'),
     issue: bool('Open one GitHub issue with the report (no labels)'),
-    'review-authors': str('<a,b>', 'Logins whose reviews are read (default: reviewAuthors of .taskcell/approver.json, else github-actions and the TASKCELL_APP_SLUG bot)'),
+    'review-author': multi('<login>', 'Login whose reviews are read, compared exactly as GitHub reports it (repeatable; default: github-actions)'),
   }, { 'github-repo': { help: 'GitHub repo slug (default: the --repo checkout\'s origin)' }, 'provider-model': { help: 'Model for the grouping pass (default: haiku)' } }),
   command('skills', 'list | check | add | remove | update the repo\'s pinned skills; see docs/skills.md.', ['repo', 'dry-run', 'base'], SKILLS_OWN, {
     base: { help: '(update --pr) Branch the PR targets' },
