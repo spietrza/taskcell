@@ -296,7 +296,7 @@ describe('codexWriteBackDecision', () => {
 
 
 describe('createJwksFetcher', () => {
-  const good = { keys: [{ kty: 'RSA', kid: 'k1', n: 'AQAB', e: 'AQAB' }] };
+  const good = jwks;
   const opts = { delaysMs: [1, 2], sleep: async (): Promise<void> => {} };
   it('retries a failed fetch, then succeeds', async () => {
     const once = vi.fn().mockRejectedValueOnce(new Error('blip')).mockResolvedValue(good);
@@ -337,6 +337,20 @@ describe('createJwksFetcher', () => {
     expect(once).toHaveBeenCalledTimes(3);
     // The forced refresh failed: the valid set is still served from the cache.
     expect(await f()).toEqual(good);
+  });
+  it('an RSA key with empty or undersized material is unusable: retried, never replaces the cache', async () => {
+    const malformed = { keys: [{ kty: 'RSA', kid: 'k1', n: '', e: '' }, { kty: 'RSA', kid: 'k2', n: 'AQAB', e: 'AQAB' }] };
+    const once = vi.fn().mockResolvedValue(good);
+    const f = createJwksFetcher(once, opts);
+    expect(await f()).toEqual(good);
+    once.mockReset().mockResolvedValue(malformed);
+    await expect(f(true)).rejects.toThrow(/no usable RSA key/);
+    expect(once).toHaveBeenCalledTimes(3);
+    expect(await f()).toEqual(good);
+    const onError = vi.fn();
+    const file = JSON.stringify({ tokens: { id_token: 'a', access_token: 'b' } });
+    expect(await verifiedCodexAccountId(file, async () => malformed, Date.now(), onError)).toBeUndefined();
+    expect(onError).toHaveBeenCalled();
   });
   it('concurrent callers share one in-flight fetch', async () => {
     const once = vi.fn().mockResolvedValue(good);

@@ -139,10 +139,22 @@ const JWKS_RETRY_DELAYS_MS = [250, 750];
 /** A fetched JWKS is reused for this long, so one outage does not block verification. */
 const JWKS_CACHE_MS = 60 * 60_000;
 
-/** The `keys` of `jwks`; throws unless it is a JWKS document with at least one usable RSA key (a `kid`, modulus and exponent). */
+/** Whether `k` is an RSA JWK with a `kid` whose key material imports as a real key (at least 2048 bits, non-zero exponent). */
+const usableRsaKey = (k: Record<string, unknown> | null): boolean => {
+  if (k?.kty !== 'RSA' || typeof k.kid !== 'string' || typeof k.n !== 'string' || typeof k.e !== 'string') return false;
+  try {
+    // Node imports an empty modulus as a 0-bit key, so check the parsed size, not just that it imports.
+    const details = createPublicKey({ key: k as JsonWebKey, format: 'jwk' }).asymmetricKeyDetails;
+    return (details?.modulusLength ?? 0) >= 2048 && (details?.publicExponent ?? 0n) > 0n;
+  } catch {
+    return false;
+  }
+};
+/** The usable RSA keys of `jwks`; throws when it has none, so an unusable set counts as a fetch failure. */
 const usableJwksKeys = (jwks: unknown): unknown[] => {
   const keys = (jwks as { keys?: unknown } | null)?.keys;
-  if (Array.isArray(keys) && keys.some((k: Record<string, unknown> | null) => k?.kty === 'RSA' && typeof k.kid === 'string' && typeof k.n === 'string' && typeof k.e === 'string')) return keys;
+  const usable = Array.isArray(keys) ? keys.filter(usableRsaKey) : [];
+  if (usable.length > 0) return usable;
   throw new Error('JWKS has no usable RSA key');
 };
 
