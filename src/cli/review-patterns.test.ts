@@ -84,6 +84,13 @@ describe('review-patterns command', () => {
     expect(err.mock.calls.some((c) => String(c[0]).includes('grouping pass failed'))).toBe(true);
   });
 
+  it('redacts a token in a finding title before escaping it', async () => {
+    const tok = `ghp_${'a'.repeat(36)}`;
+    const prs = [1, 2, 3].map((n) => pr(n, block(`Leaked ${tok} here`)));
+    const out = (await run(prs)).out;
+    expect(out).not.toContain('a'.repeat(36));
+  });
+
   it('keeps a malformed model reply out of the warning', async () => {
     const prs = [1, 2, 3].map((n) => pr(n, block('Missing test')));
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});

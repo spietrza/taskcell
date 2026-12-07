@@ -167,7 +167,8 @@ function toPattern(members: Group[], name: string, suggestion: 'check' | 'guidan
 }
 
 /** Collapse to one line, neutralise mentions and backslash-escape Markdown (links, images, emphasis, HTML): finding text and model names are untrusted. */
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim().replace(/[\\`*_{}[\]()<>#+\-.!|~:"]/g, '\\$&').replace(/@/g, '@​');
+// Redact before escaping: escaping splits tokens (ghp_ -> ghp\_) so the token patterns would miss them.
+const oneLine = (s: string): string => redactForPublish(s).replace(/\s+/g, ' ').trim().replace(/[\\`*_{}[\]()<>#+\-.!|~:"]/g, '\\$&').replace(/@/g, '@​');
 
 export function renderReport(patterns: Pattern[], o: { repoSlug: string; days: number; minPrs: number; prCount: number }): string {
   const lines = [
