@@ -34,3 +34,14 @@ export function agoWords(elapsedMs: number): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
+
+/** Drop a PR listed again under another registered project (a repository and its worktree): the first item per PR URL stays. */
+export function dedupePrs<T extends { kind: string; url: string }>(items: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((i) => {
+    if (i.kind !== 'pr' || !i.url) return true;
+    if (seen.has(i.url)) return false;
+    seen.add(i.url);
+    return true;
+  });
+}

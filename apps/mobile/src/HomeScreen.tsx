@@ -29,7 +29,7 @@ export function HomeScreen({ openItem }: {
   const opened = useRef<string | null>(null);
   useEffect(() => {
     if (!openItem || opened.current === openItem.key || state.status !== 'ready') return;
-    const row = state.rows.find((r) => r.item.id === openItem.id && (!openItem.repoName || r.item.repoName === openItem.repoName));
+    const row = state.rows.find((r) => r.item.id === openItem.id && (!openItem.repoName || r.repoNames.includes(openItem.repoName)));
     opened.current = openItem.key;
     if (row) setOpen(row);
   }, [openItem, state]);

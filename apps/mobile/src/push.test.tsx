@@ -1,12 +1,12 @@
 import type { Credentials } from './credentials';
 import type { ReactElement } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { Text } from 'react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { AppState, Platform, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import Settings from '../app/(tabs)/settings';
 import { HomeScreen as Home } from './HomeScreen';
 import { HubProvider } from './hubContext';
-import { disablePush, enablePush, tappedItem } from './push';
+import { deniedNote, disablePush, enablePush, tappedItem } from './push';
 import { SessionProvider, useSession } from './session';
 
 const mockStore = new Map<string, string>();
@@ -116,3 +116,60 @@ function HomeScreen({ credentials, fetchImpl, ...props }: { credentials: Credent
     </HubProvider>
   );
 }
+
+test('Settings shows the switch off when the OS permission is denied', async () => {
+  mockPermission = 'denied';
+  await renderSettings();
+  await waitFor(() => expect(mockRequest).toHaveBeenCalled());
+  await waitFor(() => expect(screen.getByRole('switch').props.value).toBe(false));
+});
+
+test('the denied note in Settings names iOS Settings', async () => {
+  await renderSettings();
+  await waitFor(() => expect(screen.getByRole('switch')).toBeTruthy());
+  mockPermission = 'denied';
+  await fireEvent(screen.getByRole('switch'), 'valueChange', true);
+  await waitFor(() => expect(screen.getByText('Notifications are turned off for Taskcell in iOS Settings.')).toBeTruthy());
+});
+
+test('the denied note names the platform settings', () => {
+  expect(deniedNote('ios')).toBe('Notifications are turned off for Taskcell in iOS Settings.');
+  expect(deniedNote('android')).toBe('Notifications are turned off for Taskcell in Android settings.');
+});
+
+test('a still-open Settings turns the switch off and shows the note once permission is revoked in the system settings', async () => {
+  await renderSettings();
+  await waitFor(() => expect(screen.getByRole('switch').props.value).toBe(true));
+  mockPermission = 'denied';
+  // The app comes back from the system settings: every AppState listener hears it.
+  const listeners = jest.mocked(AppState.addEventListener).mock.calls.map((c) => c[1]);
+  await act(async () => listeners.forEach((l) => l('active')));
+  await waitFor(() => expect(screen.getByRole('switch').props.value).toBe(false));
+  expect(screen.getByText('Notifications are turned off for Taskcell in iOS Settings.')).toBeTruthy();
+});
+
+test('on Android, Settings names Android settings when the permission is denied', async () => {
+  const prev = Platform.OS;
+  Platform.OS = 'android';
+  try {
+    mockPermission = 'denied';
+    await renderSettings();
+    expect(await screen.findByText('Notifications are turned off for Taskcell in Android settings.')).toBeTruthy();
+    expect(screen.queryByText(/iOS Settings/)).toBeNull();
+  } finally {
+    Platform.OS = prev;
+  }
+});
+
+test('a tapped notification for the second project sharing a PR still opens its sheet on Home', async () => {
+  const pr = { id: 'o/r#1', kind: 'pr', number: 1, repoSlug: 'o/r', title: 'Shared', url: 'https://github.com/o/r/pull/1', reason: 'x' };
+  const items = [{ ...pr, repoName: 'r', repoPath: '/r' }, { ...pr, repoName: 'r-wt', repoPath: '/r-wt' }];
+  const fetchImpl = (async (input: string) => (input.endsWith('/events') ? { ok: false, status: 404, body: null } : { status: 200, json: async () => ({ result: { items, failures: [] } }) })) as unknown as typeof fetch;
+  const METRICS = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
+  await render(
+    <SafeAreaProvider initialMetrics={METRICS}>
+      <HomeScreen credentials={{ url: 'http://hub.local:4317', token: 't', kind: 'owner' }} fetchImpl={fetchImpl} openItem={{ id: 'o/r#1', repoName: 'r-wt', key: 'n1' }} />
+    </SafeAreaProvider>,
+  );
+  expect(await screen.findByText('Open in GitHub')).toBeTruthy();
+});

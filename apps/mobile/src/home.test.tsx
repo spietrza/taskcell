@@ -298,3 +298,13 @@ test('a project whose folder is gone gets a short notice with no path', async ()
   expect(await screen.findByText("smoke's folder is missing. Remove the project under Projects on the hub's Home on the computer.")).toBeTruthy();
   expect(screen.queryByText(/repoPath|\/tmp/)).toBeNull();
 });
+
+test('toRows lists a PR once when two projects share the repository', () => {
+  const rows = toRows([item({ id: 'a', repoPath: '/repo' }), item({ id: 'b', repoPath: '/repo-wt' })], NOW);
+  expect(rows).toHaveLength(1);
+});
+
+test('toRows lists a PR once when two projects share the repository, and keeps both project names', () => {
+  const rows = toRows([item({ id: 'a', repoName: 'r', repoPath: '/r' }), item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt' }), item({ id: 'i', kind: 'issue', url: 'https://github.com/o/r/pull/1' })], NOW);
+  expect(rows.map((r) => r.repoNames)).toEqual([['r', 'r-wt'], ['']]);
+});

@@ -352,3 +352,20 @@ test('the connection-lost banner clears once the stream is live again', async ()
   opens.forEach((open) => open());
   await waitFor(() => expect(screen.queryByText(/Lost connection to the hub/)).toBeNull());
 });
+
+test('Home lists a PR once when two projects of the team share its repository', async () => {
+  const [p1, p2] = [projects[0]!, projects[1]!];
+  const pr = { id: 'o/r#9', kind: 'pr', number: 9, repoSlug: 'o/r', title: 'Shared PR', url: 'https://github.com/o/r/pull/9', reason: 'taskcell:needs-human-review' };
+  stubTeamHub([{ id: 'a', name: 'Alpha', members: [], repositories: [p1.path, p2.path] }], () => [p1, p2], {
+    list_needs_you_all: {
+      items: [
+        { ...pr, repoPath: p1.path, repoName: p1.name },
+        { ...pr, repoPath: p2.path, repoName: p2.name },
+      ],
+      failures: [],
+    },
+  });
+  render(<App />);
+  expect(await screen.findByText('Shared PR')).toBeInTheDocument();
+  expect(screen.getAllByText('Shared PR')).toHaveLength(1);
+});

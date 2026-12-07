@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import { disablePush, enablePush, pushWanted, setPushWanted } from '../../src/push';
+import { AppState, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { deniedNote, disablePush, enablePush, pushShown, setPushWanted } from '../../src/push';
 import { Placeholder } from '../../src/Placeholder';
 import { useSession } from '../../src/session';
 import { useTheme } from '../../src/useTheme';
@@ -11,7 +11,17 @@ export default function Settings(): ReactNode {
   const [error, setError] = useState<string | null>(null);
   const [notify, setNotify] = useState(false);
   const [pushNote, setPushNote] = useState<string | null>(null);
-  useEffect(() => void pushWanted().then(setNotify), []);
+  // Read again whenever the app comes back: the permission may have changed in the system settings meanwhile.
+  useEffect(() => {
+    const read = (): void =>
+      void pushShown().then(({ on, denied }) => {
+        setNotify(on);
+        setPushNote(denied ? deniedNote() : null);
+      });
+    read();
+    const sub = AppState.addEventListener('change', (state) => state === 'active' && read());
+    return () => sub.remove();
+  }, []);
   const toggleNotify = async (on: boolean): Promise<void> => {
     if (!credentials) return;
     setPushNote(null);
@@ -24,7 +34,7 @@ export default function Settings(): ReactNode {
     const status = await enablePush(credentials);
     setNotify(status === 'on');
     await setPushWanted(status === 'on');
-    if (status === 'denied') setPushNote('Notifications are turned off for Taskcell in iOS Settings.');
+    if (status === 'denied') setPushNote(deniedNote());
     else if (status === 'failed') setPushNote('Could not turn notifications on. Try again.');
   };
   const confirmDisconnect = async (): Promise<void> => {

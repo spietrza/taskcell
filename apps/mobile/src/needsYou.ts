@@ -16,6 +16,8 @@ export interface Row {
   url: string | null;
   /** True for a state that is broken, not just waiting (shown in red). */
   alert: boolean;
+  /** Every project the item is listed under (a repository and its worktree can share one PR), for a tapped notification to find it by. */
+  repoNames: string[];
   /** The hub's item, kept so the detail sheet can act on it (its `repoPath` is the hub's, never typed). */
   item: WaitingItem;
 }
@@ -30,12 +32,19 @@ export function ageOf(iso: string | undefined, now: number): string {
   return ms === -Infinity ? '' : agoWords(now - ms);
 }
 
-/** Hub items → rows, newest first (items with no time last, in the hub's order). */
+/** Hub items → rows, newest first (items with no time last, in the hub's order). A PR listed under two projects shows once. */
 export function toRows(items: readonly WaitingItem[], now: number = Date.now()): Row[] {
-  return items
-    .map((item, i) => ({ item, i, t: parseTime(item.updatedAt) }))
-    .sort((a, b) => (b.t === a.t ? a.i - b.i : b.t - a.t))
-    .map(({ item }) => ({
+  const byUrl = new Map<string, Row>();
+  const rows: Row[] = [];
+  const sorted = items.map((item, i) => ({ item, i, t: parseTime(item.updatedAt) })).sort((a, b) => (b.t === a.t ? a.i - b.i : b.t - a.t));
+  for (const { item } of sorted) {
+    const prUrl = item.kind === 'pr' && item.url ? item.url : null;
+    const seen = prUrl ? byUrl.get(prUrl) : undefined;
+    if (seen) {
+      seen.repoNames.push(item.repoName ?? '');
+      continue;
+    }
+    const row: Row = {
       id: `${item.repoPath ?? ''}|${item.id}`,
       kind: needsYouCaption(item),
       title: item.title,
@@ -43,8 +52,13 @@ export function toRows(items: readonly WaitingItem[], now: number = Date.now()):
       age: ageOf(item.updatedAt, now),
       url: /^https:\/\//.test(item.url) ? item.url : null,
       alert: needsYouAlert(item),
+      repoNames: [item.repoName ?? ''],
       item,
-    }));
+    };
+    if (prUrl) byUrl.set(prUrl, row);
+    rows.push(row);
+  }
+  return rows;
 }
 
 /** The same hub call the desktop Home makes: the waiting items of every repository, and the repositories that could not be read. */
