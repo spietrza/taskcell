@@ -118,6 +118,37 @@ describe('buildTrace', () => {
   });
 });
 
+describe('buildTrace long input', () => {
+  const labelOfCommand = (command: string): { label: string; ms: number } => {
+    const t0 = Date.now();
+    const r = buildTrace([{ ts: 10, line: use('a', command) }, { ts: 20, line: result('a') }], 0)!;
+    return { label: r.trace.events.find((e) => e.kind === 'tool')!.label ?? '', ms: Date.now() - t0 };
+  };
+
+  it('withholds a multi-megabyte UTF-8 Bash command quickly, without parsing it', () => {
+    // 3-byte chars: > 2 MB of UTF-8 yet < 2,000,000 UTF-16 units, so the line is still parsed; the leading cd/spaces/; is the quadratic shape.
+    const command = `cd ${' '.repeat(100_000)};${'€'.repeat(900_000)}`;
+    expect(Buffer.byteLength(command)).toBeGreaterThan(2_000_000);
+    expect(use('a', command).length).toBeLessThan(2_000_000);
+    const { label, ms } = labelOfCommand(command);
+    expect(label).toBe('[long input withheld]');
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('labels a just-under-cap cd + spaces + ; command quickly', () => {
+    const { ms } = labelOfCommand(`cd ${' '.repeat(99_000)};`);
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('still skips a leading cd … && and keeps the host of a very long URL', () => {
+    expect(labelOfCommand('cd /tmp && git status').label).toBe('git');
+    const url = `https://example.com/${'a'.repeat(200_000)}`;
+    const line = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'u', name: 'WebFetch', input: { url } }] } });
+    const r = buildTrace([{ ts: 10, line }, { ts: 20, line: result('u') }], 0)!;
+    expect(r.trace.events.find((e) => e.kind === 'tool')!.label).toBe('example.com');
+  });
+});
+
 describe('redactTiming', () => {
   const big = { modelMs: 123456789, toolMs: 987654321, toolCalls: 99999, toolErrors: 9999 };
   const bytes = (t: object): number => Buffer.byteLength(JSON.stringify(t));
