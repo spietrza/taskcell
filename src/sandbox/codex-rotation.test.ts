@@ -296,10 +296,11 @@ describe('codexWriteBackDecision', () => {
 
 
 describe('createJwksFetcher', () => {
+  const good = { keys: [{ kty: 'RSA', kid: 'k1', n: 'AQAB', e: 'AQAB' }] };
   const opts = { delaysMs: [1, 2], sleep: async (): Promise<void> => {} };
   it('retries a failed fetch, then succeeds', async () => {
-    const once = vi.fn().mockRejectedValueOnce(new Error('blip')).mockResolvedValue({ keys: [] });
-    expect(await createJwksFetcher(once, opts)()).toEqual({ keys: [] });
+    const once = vi.fn().mockRejectedValueOnce(new Error('blip')).mockResolvedValue(good);
+    expect(await createJwksFetcher(once, opts)()).toEqual(good);
     expect(once).toHaveBeenCalledTimes(2);
   });
   it('gives up after the bounded retries', async () => {
@@ -309,7 +310,7 @@ describe('createJwksFetcher', () => {
   });
   it('reuses a cached JWKS until it expires', async () => {
     let t = 0;
-    const once = vi.fn().mockResolvedValue({ keys: [] });
+    const once = vi.fn().mockResolvedValue(good);
     const f = createJwksFetcher(once, { ...opts, ttlMs: 100, now: () => t });
     await f();
     t = 50;
@@ -320,11 +321,34 @@ describe('createJwksFetcher', () => {
     expect(once).toHaveBeenCalledTimes(2);
   });
   it('a fresh fetch bypasses the cache', async () => {
-    const once = vi.fn().mockResolvedValue({ keys: [] });
+    const once = vi.fn().mockResolvedValue(good);
     const f = createJwksFetcher(once, opts);
     await f();
     await f(true);
     expect(once).toHaveBeenCalledTimes(2);
+  });
+  it('an unusable JWKS is retried and never cached', async () => {
+    const once = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({ keys: [] }).mockResolvedValue(good);
+    const f = createJwksFetcher(once, opts);
+    expect(await f()).toEqual(good);
+    expect(once).toHaveBeenCalledTimes(3);
+    once.mockReset().mockResolvedValue({});
+    await expect(f(true)).rejects.toThrow(/no usable RSA key/);
+    expect(once).toHaveBeenCalledTimes(3);
+    // The forced refresh failed: the valid set is still served from the cache.
+    expect(await f()).toEqual(good);
+  });
+  it('concurrent callers share one in-flight fetch', async () => {
+    const once = vi.fn().mockResolvedValue(good);
+    const f = createJwksFetcher(once, opts);
+    expect(await Promise.all([f(), f(), f(true)])).toEqual([good, good, good]);
+    expect(once).toHaveBeenCalledTimes(1);
+  });
+  it('an unusable JWKS reaches the caller as a fetch failure', async () => {
+    const onError = vi.fn();
+    const file = JSON.stringify({ tokens: { id_token: 'a', access_token: 'b' } });
+    expect(await verifiedCodexAccountId(file, async () => ({}), Date.now(), onError)).toBeUndefined();
+    expect(onError).toHaveBeenCalled();
   });
   it('reports a fetch failure to the caller', async () => {
     const onError = vi.fn();

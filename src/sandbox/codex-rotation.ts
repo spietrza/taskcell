@@ -139,18 +139,28 @@ const JWKS_RETRY_DELAYS_MS = [250, 750];
 /** A fetched JWKS is reused for this long, so one outage does not block verification. */
 const JWKS_CACHE_MS = 60 * 60_000;
 
-/** A JWKS fetcher that retries `fetchOnce` with a short bounded backoff and caches a success for `ttlMs`. */
+/** The `keys` of `jwks`; throws unless it is a JWKS document with at least one usable RSA key (a `kid`, modulus and exponent). */
+const usableJwksKeys = (jwks: unknown): unknown[] => {
+  const keys = (jwks as { keys?: unknown } | null)?.keys;
+  if (Array.isArray(keys) && keys.some((k: Record<string, unknown> | null) => k?.kty === 'RSA' && typeof k.kid === 'string' && typeof k.n === 'string' && typeof k.e === 'string')) return keys;
+  throw new Error('JWKS has no usable RSA key');
+};
+
+/** A JWKS fetcher that retries `fetchOnce` with a short bounded backoff and caches a success for `ttlMs`. A response
+ * without a usable key counts as a failure: it is retried and never cached, so it cannot replace a good set.
+ * Concurrent callers share one in-flight fetch. */
 export function createJwksFetcher(
   fetchOnce: JwksFetcher = fetchOpenAiJwksOnce,
   opts: { delaysMs?: readonly number[]; ttlMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
 ): JwksFetcher & { reset: () => void } {
   const { delaysMs = JWKS_RETRY_DELAYS_MS, ttlMs = JWKS_CACHE_MS, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now = Date.now } = opts;
   let cached: { jwks: unknown; at: number } | undefined;
-  const fetcher = async (fresh?: boolean): Promise<unknown> => {
-    if (fresh !== true && cached !== undefined && now() - cached.at < ttlMs) return cached.jwks;
+  let inflight: Promise<unknown> | undefined;
+  const load = async (): Promise<unknown> => {
     for (let attempt = 0; ; attempt++) {
       try {
         const jwks = await fetchOnce();
+        usableJwksKeys(jwks);
         cached = { jwks, at: now() };
         return jwks;
       } catch (error) {
@@ -160,7 +170,16 @@ export function createJwksFetcher(
       }
     }
   };
-  return Object.assign(fetcher, { reset: (): void => { cached = undefined; } });
+  const fetcher = async (fresh?: boolean): Promise<unknown> => {
+    if (fresh !== true && cached !== undefined && now() - cached.at < ttlMs) return cached.jwks;
+    if (inflight !== undefined) return inflight;
+    const pending = load().finally(() => {
+      if (inflight === pending) inflight = undefined;
+    });
+    inflight = pending;
+    return pending;
+  };
+  return Object.assign(fetcher, { reset: (): void => { cached = undefined; inflight = undefined; } });
 }
 /** The shared fetcher verifiedCodexAccountId uses by default. */
 export const openAiJwks = createJwksFetcher();
@@ -213,7 +232,8 @@ export async function verifiedCodexAccountId(file: string, fetchJwks: JwksFetche
     if (!clean(idToken) || !clean(accessToken)) return undefined;
     const keysFrom = async (fresh?: boolean): Promise<unknown> => {
       try {
-        return ((await fetchJwks(fresh)) as { keys?: unknown } | null)?.keys;
+        // An unusable set (no RSA key at all) is a fetch failure, not a verdict on the token.
+        return usableJwksKeys(await fetchJwks(fresh));
       } catch (error) {
         onFetchError?.(error);
         throw error;
