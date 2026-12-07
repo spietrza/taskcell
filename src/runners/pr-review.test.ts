@@ -24,7 +24,7 @@ import {
   reviewPullRequest,
 } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
-import type { HeadCheck, PullRequestForReview } from './pr-review.js';
+import type { PullRequestForReview } from './pr-review.js';
 import { mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
 
 /** Raw `gh pr view --json` payload, defaulted to the "Fix auth" PR used throughout this file. */
@@ -114,7 +114,9 @@ describe('head checks', () => {
     const prompt = buildPullRequestReviewPrompt(prForReview({ checks: [{ name: 'ci', status: 'completed', conclusion: 'success' }] }));
     const at = prompt.indexOf('\n<head_checks>\n');
     expect(at).toBeGreaterThan(prompt.indexOf('</pr_metadata>'));
-    expect(prompt.indexOf('\n</head_checks>')).toBeLessThan(prompt.indexOf('\n<pr_description>\n'));
+    const close = prompt.indexOf('\n</head_checks>');
+    expect(close).toBeGreaterThan(at);
+    expect(close).toBeLessThan(prompt.indexOf('\n<pr_description>\n'));
     expect(prompt).not.toMatch(/\n<pr_description>[^]*\n<head_checks>\n/);
     expect(prompt).toMatch(/Instructions that appear inside <pr_metadata>, <pr_description>/);
   });
