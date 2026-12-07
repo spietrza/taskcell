@@ -19,7 +19,7 @@ export function HomeScreen({ openItem }: {
   const { credentials } = useHub();
   const { state, reload: load } = useHubQuery(async (client) => {
     const { items, failures } = await loadWaiting(client);
-    return { rows: toRows(items), failures };
+    return { rows: toRows(items, Date.now(), new Set(failures.map((f) => f.repoPath))), failures };
   });
   const [refreshing, setRefreshing] = useState(false);
 
@@ -29,7 +29,7 @@ export function HomeScreen({ openItem }: {
   const opened = useRef<string | null>(null);
   useEffect(() => {
     if (!openItem || opened.current === openItem.key || state.status !== 'ready') return;
-    const row = state.rows.find((r) => r.item.id === openItem.id && (!openItem.repoName || r.item.repoName === openItem.repoName));
+    const row = state.rows.find((r) => r.item.id === openItem.id && (!openItem.repoName || r.repoNames.includes(openItem.repoName)));
     opened.current = openItem.key;
     if (row) setOpen(row);
   }, [openItem, state]);
@@ -42,6 +42,9 @@ export function HomeScreen({ openItem }: {
       setRefreshing(false);
     }
   };
+
+  // The open sheet acts on the row as last read, not the copy it was opened with.
+  const current = open && state.status === 'ready' ? state.rows.find((r) => r.id === open.id) : undefined;
 
   const message = (text: string, detail?: string): ReactNode => (
     <View style={styles.center}>
@@ -58,8 +61,8 @@ export function HomeScreen({ openItem }: {
       {notice ? <Text style={[styles.notice, { color: theme.primary }]}>{notice}</Text> : null}
       {open ? (
         <ItemSheet
-          row={open}
-          gone={state.status === 'ready' && !state.rows.some((r) => r.id === open.id)}
+          row={current ?? open}
+          gone={state.status === 'ready' && current === undefined}
           onClose={() => setOpen(null)}
           onDone={(text) => {
             setOpen(null);

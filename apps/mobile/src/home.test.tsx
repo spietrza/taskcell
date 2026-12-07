@@ -298,3 +298,39 @@ test('a project whose folder is gone gets a short notice with no path', async ()
   expect(await screen.findByText("smoke's folder is missing. Remove the project under Projects on the hub's Home on the computer.")).toBeTruthy();
   expect(screen.queryByText(/repoPath|\/tmp/)).toBeNull();
 });
+
+test('toRows lists a PR once when two projects share the repository', () => {
+  const rows = toRows([item({ id: 'a', repoPath: '/repo' }), item({ id: 'b', repoPath: '/repo-wt' })], NOW);
+  expect(rows).toHaveLength(1);
+});
+
+test('toRows lists a PR once when two projects share the repository, and keeps both project names', () => {
+  const rows = toRows([item({ id: 'a', repoName: 'r', repoPath: '/r' }), item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt' }), item({ id: 'i', kind: 'issue', url: 'https://github.com/o/r/pull/1' })], NOW);
+  expect(rows.map((r) => r.repoNames)).toEqual([['r', 'r-wt'], ['']]);
+});
+
+test('toRows keeps a shared PR\'s row id when the newest copy switches projects', () => {
+  const a = (t: string) => item({ id: 'a', repoName: 'r', repoPath: '/r', updatedAt: t });
+  const b = (t: string) => item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt', updatedAt: t });
+  const before = toRows([a('2026-07-06T10:00:00Z'), b('2026-07-06T09:00:00Z')], NOW);
+  const after = toRows([a('2026-07-06T09:00:00Z'), b('2026-07-06T10:00:00Z')], NOW);
+  expect(after[0]!.item.repoPath).toBe('/r-wt');
+  expect(after[0]!.id).toBe(before[0]!.id);
+});
+
+test('toRows shows a shared PR from the project read that succeeded, not a newer cached copy', () => {
+  const cached = item({ id: 'a', repoName: 'r', repoPath: '/r', updatedAt: '2026-07-06T10:00:00Z', mergeBlocked: 'checks failing' });
+  const fresh = item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt', updatedAt: '2026-07-06T09:00:00Z' });
+  const [row] = toRows([cached, fresh], NOW, new Set(['/r']));
+  expect(row!.item.repoPath).toBe('/r-wt');
+  expect(row!.repoNames).toEqual(['r', 'r-wt']);
+  expect(toRows([cached, fresh], NOW)[0]!.item.repoPath).toBe('/r');
+});
+
+test('toRows orders a swapped-in PR copy by its own time', () => {
+  const cached = item({ id: 'a', repoName: 'r', repoPath: '/r', updatedAt: '2026-07-06T10:00:00Z' });
+  const other = item({ id: 'i', kind: 'issue', url: 'https://github.com/o/r/issues/2', repoPath: '/r-wt', updatedAt: '2026-07-06T09:30:00Z' });
+  const fresh = item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt', updatedAt: '2026-07-06T09:00:00Z' });
+  expect(toRows([cached, other, fresh], NOW, new Set(['/r'])).map((r) => r.item.id)).toEqual(['i', 'a']);
+});
+

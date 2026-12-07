@@ -33,3 +33,23 @@ export function agoWords(elapsedMs: number): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
+
+/**
+ * Drop a PR listed again under another registered project (a repository and its worktree): one item per PR URL stays,
+ * at the URL's first position. That item is the first copy `fresh` accepts (a successful read), else the first copy.
+ */
+export function dedupePrs<T extends { kind: string; url: string }>(items: readonly T[], fresh: (item: T) => boolean = () => true): T[] {
+  const pick = new Map<string, T>();
+  for (const i of items) {
+    if (i.kind !== 'pr' || !i.url) continue;
+    const cur = pick.get(i.url);
+    if (cur === undefined || (!fresh(cur) && fresh(i))) pick.set(i.url, i);
+  }
+  const placed = new Set<string>();
+  return items.flatMap((i) => {
+    if (i.kind !== 'pr' || !i.url) return [i];
+    if (placed.has(i.url)) return [];
+    placed.add(i.url);
+    return [pick.get(i.url) ?? i];
+  });
+}

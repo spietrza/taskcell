@@ -18,6 +18,7 @@ import { Onboarding } from './features/onboarding/Onboarding';
 import { StarterTaskDialog } from './features/onboarding/StarterTaskDialog';
 import { loadOnboarding, saveOnboarding, showOnFirstRun, type OnboardingStored } from './features/onboarding/steps';
 import { factoryGateOf, useCallerCapabilities } from './hooks';
+import { dedupePrs } from '../../../packages/hub-client/src/needs-you-caption';
 import { listProjects, cloneProject, listNeedsYouAll } from './ipc';
 import { loadTeamId, resolveTeam, saveTeamId, teamProjects } from './teams';
 import type { FactoryState, LocalWorkerState, RepoReadFailure, Team } from './wire';
@@ -450,7 +451,10 @@ export default function App() {
     const repos = repoKey.split('\n');
     return hub().liveRead(() => listNeedsYouAll(scopeId), {
       onData: (l) => {
-        setNeeds({ items: inRepos(l.items, repos), failures: inRepos(l.failures, repos) });
+        const failures = inRepos(l.failures, repos);
+        // A failed read returns the project's last-known items; prefer a fresh copy of a PR listed twice.
+        const failed = new Set(failures.map((f) => f.repoPath));
+        setNeeds({ items: dedupePrs(inRepos(l.items, repos), (i) => !failed.has(i.repoPath)), failures });
         setNeedsError(null);
       },
       onError: setNeedsError,

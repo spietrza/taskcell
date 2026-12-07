@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest';
-import { agoWords, needsYouAlert, needsYouCaption, type NeedsYouCaptionInput } from './needs-you-caption.js';
+import { agoWords, dedupePrs, needsYouAlert, needsYouCaption, type NeedsYouCaptionInput } from './needs-you-caption.js';
 
 describe('needsYouCaption', () => {
   test.each<[NeedsYouCaptionInput, string, boolean]>([
@@ -29,5 +29,22 @@ describe('agoWords', () => {
     expect(agoWords(60_000)).toBe('1m ago');
     expect(agoWords(3_600_000)).toBe('1h ago');
     expect(agoWords(86_400_000)).toBe('1d ago');
+  });
+});
+
+describe('dedupePrs', () => {
+  it('keeps the first PR per URL and leaves other kinds alone', () => {
+    const a = { kind: 'pr', url: 'u1', id: 'a' };
+    const b = { kind: 'pr', url: 'u1', id: 'b' };
+    const c = { kind: 'issue', url: 'u1', id: 'c' };
+    expect(dedupePrs([a, b, c])).toEqual([a, c]);
+  });
+
+  it('prefers a copy from a successful read, at the first copy\'s position', () => {
+    const stale = { kind: 'pr', url: 'u1', id: 'stale' };
+    const other = { kind: 'issue', url: 'u2', id: 'other' };
+    const ok = { kind: 'pr', url: 'u1', id: 'ok' };
+    expect(dedupePrs([stale, other, ok], (i) => i !== stale)).toEqual([ok, other]);
+    expect(dedupePrs([stale, other], (i) => i !== stale)).toEqual([stale, other]);
   });
 });

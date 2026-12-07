@@ -3,6 +3,7 @@
 // without push. The token is kept in the keychain only so Disconnect can name it; it is never logged or shown.
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import type { Credentials } from './credentials';
 import { hubClient } from './hub';
 
@@ -18,6 +19,12 @@ export const pushWanted = async (): Promise<boolean> => (await SecureStore.getIt
 export async function setPushWanted(wanted: boolean): Promise<void> {
   if (wanted) await SecureStore.deleteItemAsync(OFF_KEY).catch(() => undefined);
   else await SecureStore.setItemAsync(OFF_KEY, '1', KEYCHAIN).catch(() => undefined);
+}
+
+/** What Settings shows: the switch is on only while wanted and the OS has not denied notifications; `denied` asks for the note. */
+export async function pushShown(): Promise<{ on: boolean; denied: boolean }> {
+  const denied = (await Notifications.getPermissionsAsync().catch(() => null))?.status === 'denied';
+  return { on: !denied && (await pushWanted()), denied };
 }
 
 /** Show notifications that arrive while the app is open. */
@@ -60,3 +67,7 @@ export function tappedItem(response: Notifications.NotificationResponse | null |
   if (typeof data?.id !== 'string') return null;
   return { id: data.id, repoName: typeof data.repoName === 'string' ? data.repoName : '', key: response!.notification.request.identifier };
 }
+
+/** The note shown when the OS has denied notifications, naming that platform's settings. */
+export const deniedNote = (os: string = Platform.OS): string =>
+  `Notifications are turned off for Taskcell in ${os === 'android' ? 'Android settings' : 'iOS Settings'}.`;

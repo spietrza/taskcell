@@ -16,6 +16,8 @@ export interface Row {
   url: string | null;
   /** True for a state that is broken, not just waiting (shown in red). */
   alert: boolean;
+  /** Every project the item is listed under (a repository and its worktree can share one PR), for a tapped notification to find it by. */
+  repoNames: string[];
   /** The hub's item, kept so the detail sheet can act on it (its `repoPath` is the hub's, never typed). */
   item: WaitingItem;
 }
@@ -30,21 +32,46 @@ export function ageOf(iso: string | undefined, now: number): string {
   return ms === -Infinity ? '' : agoWords(now - ms);
 }
 
-/** Hub items → rows, newest first (items with no time last, in the hub's order). */
-export function toRows(items: readonly WaitingItem[], now: number = Date.now()): Row[] {
-  return items
-    .map((item, i) => ({ item, i, t: parseTime(item.updatedAt) }))
-    .sort((a, b) => (b.t === a.t ? a.i - b.i : b.t - a.t))
-    .map(({ item }) => ({
-      id: `${item.repoPath ?? ''}|${item.id}`,
-      kind: needsYouCaption(item),
-      title: item.title,
-      repo: item.repoSlug || item.repoName || '',
-      age: ageOf(item.updatedAt, now),
-      url: /^https:\/\//.test(item.url) ? item.url : null,
-      alert: needsYouAlert(item),
-      item,
-    }));
+const rowOf = (item: WaitingItem, prUrl: string | null, now: number, repoNames: string[]): Row => ({
+  // A PR keyed by its URL keeps its row (and an open sheet) when the newest copy switches projects.
+  id: prUrl ? `pr|${prUrl}` : `${item.repoPath ?? ''}|${item.id}`,
+  kind: needsYouCaption(item),
+  title: item.title,
+  repo: item.repoSlug || item.repoName || '',
+  age: ageOf(item.updatedAt, now),
+  url: /^https:\/\//.test(item.url) ? item.url : null,
+  alert: needsYouAlert(item),
+  repoNames,
+  item,
+});
+
+/**
+ * Hub items → rows, newest first (items with no time last, in the hub's order). A PR listed under two projects shows once,
+ * as the newest copy from a project read that succeeded (`failed`: paths whose read failed and returned last-known items).
+ */
+export function toRows(items: readonly WaitingItem[], now: number = Date.now(), failed: ReadonlySet<string> = new Set()): Row[] {
+  const byUrl = new Map<string, Row>();
+  const rows: Row[] = [];
+  const stale = (item: WaitingItem): boolean => failed.has(item.repoPath ?? '');
+  const sorted = items.map((item, i) => ({ item, i, t: parseTime(item.updatedAt) })).sort((a, b) => (b.t === a.t ? a.i - b.i : b.t - a.t));
+  for (const { item } of sorted) {
+    const prUrl = item.kind === 'pr' && item.url ? item.url : null;
+    const seen = prUrl ? byUrl.get(prUrl) : undefined;
+    if (seen) {
+      seen.repoNames.push(item.repoName ?? '');
+      if (stale(seen.item) && !stale(item)) Object.assign(seen, rowOf(item, prUrl, now, seen.repoNames));
+      continue;
+    }
+    const row = rowOf(item, prUrl, now, [item.repoName ?? '']);
+    if (prUrl) byUrl.set(prUrl, row);
+    rows.push(row);
+  }
+  // A swapped-in copy carries its own time: re-sort by what is shown (stable, so ties keep the hub's order).
+  return rows.sort((a, b) => {
+    const ta = parseTime(a.item.updatedAt);
+    const tb = parseTime(b.item.updatedAt);
+    return ta === tb ? 0 : tb - ta;
+  });
 }
 
 /** The same hub call the desktop Home makes: the waiting items of every repository, and the repositories that could not be read. */
