@@ -327,3 +327,10 @@ test('toRows shows a shared PR from the project read that succeeded, not a newer
   expect(toRows([cached, fresh], NOW)[0]!.item.repoPath).toBe('/r');
 });
 
+test('toRows orders a swapped-in PR copy by its own time', () => {
+  const cached = item({ id: 'a', repoName: 'r', repoPath: '/r', updatedAt: '2026-07-06T10:00:00Z' });
+  const other = item({ id: 'i', kind: 'issue', url: 'https://github.com/o/r/issues/2', repoPath: '/r-wt', updatedAt: '2026-07-06T09:30:00Z' });
+  const fresh = item({ id: 'a', repoName: 'r-wt', repoPath: '/r-wt', updatedAt: '2026-07-06T09:00:00Z' });
+  expect(toRows([cached, other, fresh], NOW, new Set(['/r'])).map((r) => r.item.id)).toEqual(['i', 'a']);
+});
+

@@ -66,7 +66,12 @@ export function toRows(items: readonly WaitingItem[], now: number = Date.now(), 
     if (prUrl) byUrl.set(prUrl, row);
     rows.push(row);
   }
-  return rows;
+  // A swapped-in copy carries its own time: re-sort by what is shown (stable, so ties keep the hub's order).
+  return rows.sort((a, b) => {
+    const ta = parseTime(a.item.updatedAt);
+    const tb = parseTime(b.item.updatedAt);
+    return ta === tb ? 0 : tb - ta;
+  });
 }
 
 /** The same hub call the desktop Home makes: the waiting items of every repository, and the repositories that could not be read. */
