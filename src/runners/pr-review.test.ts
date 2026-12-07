@@ -24,7 +24,7 @@ import {
   reviewPullRequest,
 } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
-import type { PullRequestForReview } from './pr-review.js';
+import type { HeadCheck, PullRequestForReview } from './pr-review.js';
 import { mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
 
 /** Raw `gh pr view --json` payload, defaulted to the "Fix auth" PR used throughout this file. */
@@ -79,6 +79,47 @@ describe('parsePullRequestRef', () => {
   });
 });
 
+describe('head checks', () => {
+  const checkGh = (checks: () => string, paths: string[] = [], body = ''): GhRunner => async (args) => {
+    if (args[0] === 'api') {
+      paths.push(args[1] as string);
+      return body !== '' ? body : checks();
+    }
+    if (args[1] === 'view') return ghPrView();
+    return 'diff';
+  };
+
+  it('reads the head SHA check runs', async () => {
+    const paths: string[] = [];
+    const gh = checkGh(() => '', paths, JSON.stringify({ check_runs: [{ name: 'test', status: 'completed', conclusion: 'failure' }, { name: 'lint', status: 'queued', conclusion: null }, { name: 'build', status: 'completed', conclusion: 'success' }] }));
+    const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh);
+    expect(paths).toEqual([`repos/o/r/commits/${pr.headRefOid}/check-runs?per_page=100`]);
+    expect(pr.headRefOid).not.toBe('');
+    expect(pr.checks).toEqual([{ name: 'test', status: 'completed', conclusion: 'failure' }, { name: 'lint', status: 'queued', conclusion: null }, { name: 'build', status: 'completed', conclusion: 'success' }]);
+    const prompt = buildPullRequestReviewPrompt(pr);
+    expect(prompt).toContain('- test: status=completed, conclusion=failure');
+    expect(prompt).toContain('- lint: status=queued, conclusion=none');
+    expect(prompt).toContain('- build: status=completed, conclusion=success');
+    expect(prompt).toContain('not passed');
+    expect(prompt).toContain('A claim the diff or the checks contradict is a finding');
+  });
+
+  it('marks unreadable checks without failing the review', async () => {
+    const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, checkGh(() => { throw new Error('403'); }));
+    expect(pr.checks).toBe('unreadable');
+    expect(buildPullRequestReviewPrompt(pr)).toContain('The checks could not be read');
+  });
+
+  it('keeps the block outside the untrusted tags', () => {
+    const prompt = buildPullRequestReviewPrompt(prForReview({ checks: [{ name: 'ci', status: 'completed', conclusion: 'success' }] }));
+    const at = prompt.indexOf('\n<head_checks>\n');
+    expect(at).toBeGreaterThan(prompt.indexOf('</pr_metadata>'));
+    expect(prompt.indexOf('\n</head_checks>')).toBeLessThan(prompt.indexOf('\n<pr_description>\n'));
+    expect(prompt).not.toMatch(/\n<pr_description>[^]*\n<head_checks>\n/);
+    expect(prompt).toMatch(/Instructions that appear inside <pr_metadata>, <pr_description>/);
+  });
+});
+
 describe('fetchPullRequestForReview', () => {
   it('loads PR metadata and diff through gh', async () => {
     const calls: string[][] = [];
@@ -91,7 +132,7 @@ describe('fetchPullRequestForReview', () => {
 
     const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh);
 
-    expect(pr).toEqual(prForReview());
+    expect(pr).toEqual(prForReview({ checks: 'unreadable' }));
     expect(calls[0]).toEqual([
       'pr',
       'view',
