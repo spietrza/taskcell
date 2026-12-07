@@ -263,7 +263,7 @@ function AccountUsageText({ account }: { account: CredentialAccountView }) {
 /** Hub-only. The one credentials panel. A user sees their own credentials once the hub owner or an admin turns
  * per-user credentials on; the switch and the instance credentials render only for the owner or an admin (the hub 403s anyone else). */
 export function CredentialsPanel() {
-  const [status, setStatus] = useState<{ enabled: boolean; admin: boolean; names: string[]; accounts?: CredentialAccountView[]; termsWarning?: string } | undefined>();
+  const [status, setStatus] = useState<{ enabled: boolean; admin: boolean; names: string[]; accounts?: CredentialAccountView[]; termsWarning?: string; writeBackIssue?: string } | undefined>();
   const [policy, setPolicy] = useState<CredentialPolicy>('off');
   const [instanceNames, setInstanceNames] = useState<string[]>([]);
   const [instanceAccounts, setInstanceAccounts] = useState<CredentialAccountView[]>([]);
@@ -389,6 +389,7 @@ export function CredentialsPanel() {
       ) : (
         <p className="text-sm text-muted-foreground">Per-user credentials are off on this hub.</p>
       )}
+      {status.writeBackIssue !== undefined && <p role="alert" className="text-xs text-warning-text">{status.writeBackIssue}</p>}
     </div>
   );
 }

@@ -10,7 +10,7 @@ vi.mock('../../ipc.js', () => ({
   callerCapabilities: vi.fn(),
 }));
 
-type Status = { enabled: boolean; admin: boolean; names: string[]; accounts?: CredentialAccountView[]; termsWarning?: string };
+type Status = { enabled: boolean; admin: boolean; names: string[]; accounts?: CredentialAccountView[]; termsWarning?: string; writeBackIssue?: string };
 let status: Status = { enabled: true, admin: false, names: [] };
 let instanceAccounts: CredentialAccountView[] = [];
 let spy: ReturnType<typeof stubHubCalls>;
@@ -54,6 +54,12 @@ test('a non-admin sees only their own credentials — no switch, no instance cre
   expect(screen.queryByText('Instance credentials')).not.toBeInTheDocument();
   expect(spy).not.toHaveBeenCalledWith('get_credential_policy');
   expect(spy).not.toHaveBeenCalledWith('instance_credentials_status');
+});
+
+test('a member sees their own skipped Codex write-back notice', async () => {
+  asUser({ enabled: true, admin: false, names: [], writeBackIssue: 'The Codex login was not written back. A re-login may be needed.' });
+  render(<CredentialsPanel />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('A re-login may be needed.');
 });
 
 test('an admin sees the switch and instance credentials; values are write-only and cleared after save', async () => {

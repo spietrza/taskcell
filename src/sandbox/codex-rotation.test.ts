@@ -3,7 +3,7 @@ import { mkdtemp, readFile, writeFile, stat, lstat, chmod, symlink, readdir, mkd
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { codexWriteBackDecision, reportRotation, verifiedCodexAccountId } from './codex-rotation.js';
+import { codexWriteBackDecision, reportRotation, verifiedCodexAccountId, createJwksFetcher } from './codex-rotation.js';
 import { CODEX_CLIENT_ID } from './llm-proxy-rewrite.mjs';
 
 const rotated = JSON.stringify({ tokens: { access_token: 'new-access', refresh_token: 'new-refresh', id_token: 'synthetic' }, last_refresh: '2026-01-01T00:00:00Z' });
@@ -294,3 +294,100 @@ describe('codexWriteBackDecision', () => {
   });
 });
 
+
+describe('createJwksFetcher', () => {
+  const good = jwks;
+  const opts = { delaysMs: [1, 2], sleep: async (): Promise<void> => {} };
+  it('retries a failed fetch, then succeeds', async () => {
+    const once = vi.fn().mockRejectedValueOnce(new Error('blip')).mockResolvedValue(good);
+    expect(await createJwksFetcher(once, opts)()).toEqual(good);
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+  it('gives up after the bounded retries', async () => {
+    const once = vi.fn().mockRejectedValue(new Error('down'));
+    await expect(createJwksFetcher(once, opts)()).rejects.toThrow('down');
+    expect(once).toHaveBeenCalledTimes(3);
+  });
+  it('reuses a cached JWKS until it expires', async () => {
+    let t = 0;
+    const once = vi.fn().mockResolvedValue(good);
+    const f = createJwksFetcher(once, { ...opts, ttlMs: 100, now: () => t });
+    await f();
+    t = 50;
+    await f();
+    expect(once).toHaveBeenCalledTimes(1);
+    t = 200;
+    await f();
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+  it('a fresh fetch bypasses the cache', async () => {
+    const once = vi.fn().mockResolvedValue(good);
+    const f = createJwksFetcher(once, opts);
+    await f();
+    await f(true);
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+  it('an unusable JWKS is retried and never cached', async () => {
+    const once = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({ keys: [] }).mockResolvedValue(good);
+    const f = createJwksFetcher(once, opts);
+    expect(await f()).toEqual(good);
+    expect(once).toHaveBeenCalledTimes(3);
+    once.mockReset().mockResolvedValue({});
+    await expect(f(true)).rejects.toThrow(/no usable RSA key/);
+    expect(once).toHaveBeenCalledTimes(3);
+    // The forced refresh failed: the valid set is still served from the cache.
+    expect(await f()).toEqual(good);
+  });
+  it('an RSA key with empty or undersized material is unusable: retried, never replaces the cache', async () => {
+    const malformed = { keys: [{ kty: 'RSA', kid: 'k1', n: '', e: '' }, { kty: 'RSA', kid: 'k2', n: 'AQAB', e: 'AQAB' }] };
+    const once = vi.fn().mockResolvedValue(good);
+    const f = createJwksFetcher(once, opts);
+    expect(await f()).toEqual(good);
+    once.mockReset().mockResolvedValue(malformed);
+    await expect(f(true)).rejects.toThrow(/no usable RSA key/);
+    expect(once).toHaveBeenCalledTimes(3);
+    expect(await f()).toEqual(good);
+    const onError = vi.fn();
+    const file = JSON.stringify({ tokens: { id_token: 'a', access_token: 'b' } });
+    expect(await verifiedCodexAccountId(file, async () => malformed, Date.now(), onError)).toBeUndefined();
+    expect(onError).toHaveBeenCalled();
+  });
+  it('a usable sibling does not hide a malformed key for the token: the notice still fires', async () => {
+    const onError = vi.fn();
+    const mixed = { keys: [{ kty: 'RSA', kid: 'k1', n: '', e: '' }, { ...jwks.keys[0], kid: 'other' }] };
+    const fetchJwks = vi.fn(async () => mixed);
+    expect(await verifiedCodexAccountId(JSON.stringify({ tokens: { id_token: idToken(), access_token: accessToken() } }), fetchJwks, Date.now(), onError)).toBeUndefined();
+    expect(fetchJwks).toHaveBeenCalledWith(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+  it('a non-200 response is retried and never cached, even with usable keys', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(good), { status: 206 }))
+      .mockResolvedValue(new Response(JSON.stringify(good), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      expect(await createJwksFetcher(undefined, opts)()).toEqual(good);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('concurrent callers share one in-flight fetch', async () => {
+    const once = vi.fn().mockResolvedValue(good);
+    const f = createJwksFetcher(once, opts);
+    expect(await Promise.all([f(), f(), f(true)])).toEqual([good, good, good]);
+    expect(once).toHaveBeenCalledTimes(1);
+  });
+  it('an unusable JWKS reaches the caller as a fetch failure', async () => {
+    const onError = vi.fn();
+    const file = JSON.stringify({ tokens: { id_token: 'a', access_token: 'b' } });
+    expect(await verifiedCodexAccountId(file, async () => ({}), Date.now(), onError)).toBeUndefined();
+    expect(onError).toHaveBeenCalled();
+  });
+  it('reports a fetch failure to the caller', async () => {
+    const onError = vi.fn();
+    const file = JSON.stringify({ tokens: { id_token: 'a', access_token: 'b' } });
+    expect(await verifiedCodexAccountId(file, async () => { throw new Error('x'); }, Date.now(), onError)).toBeUndefined();
+    expect(onError).toHaveBeenCalled();
+  });
+});

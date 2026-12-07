@@ -102,8 +102,8 @@ export interface RunCredential {
    * environment or a variable that is not a stored account. The name is shown in run records; never the value. */
   accountId?: string;
   accountName?: string;
-  /** Hub-only, in-process: hands the auth.json a direct-mode Codex run refreshed in its sandbox back to the stored credential that funded it. Checks the file itself. */
-  codexWriteBack?: (authJson: string) => Promise<void>;
+  /** Hub-only, in-process: hands the auth.json a direct-mode Codex run refreshed in its sandbox back to the stored credential that funded it. Checks the file itself. Resolves to a notice when the write-back was skipped and the user may need to sign in again (shown in the run log). */
+  codexWriteBack?: (authJson: string) => Promise<string | void>;
 }
 
 /** Hub-only, in-process (never serialised): rotation across a provider's stored accounts for ONE run, in list order. */
@@ -1596,7 +1596,7 @@ export interface Commands {
   save_instance_credential: { args: { name: string; value: string }; result: void };
   delete_instance_credential: { args: { name: string }; result: void };
   /** HUB_ONLY: the signed-in user's OWN credentials (no RPC takes a user id). Write-only. */
-  user_credentials_status: { args: undefined; result: { enabled: boolean; admin: boolean; names: string[]; accounts: CredentialAccountView[]; termsWarning?: string } };
+  user_credentials_status: { args: undefined; result: { enabled: boolean; admin: boolean; names: string[]; accounts: CredentialAccountView[]; termsWarning?: string; writeBackIssue?: string } };
   /** HUB_ONLY: per-account plan usage for the top bar: the instance accounts (owner or admin only) and the caller's OWN accounts, with the usage cap (`TASKCELL_USAGE_CAP_PCT`) when set. Never a value. */
   account_usage: { args: undefined; result: { accounts: CredentialAccountView[]; capPct?: number } };
   /** HUB_ONLY: the signed-in user's OWN Claude accounts. A second enabled subscription token needs `acknowledgeTerms`, as on the instance (see docs/hub.md). */
