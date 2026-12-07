@@ -388,7 +388,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       onEvent({ type: 'stage-start', name: SANDBOX_STAGE, index: 0, of: 1 });
       try {
         // The hub's difference, explicit: always egress, and --llm-proxy only where it can hold `auth` (decided above).
-        ctx = await startRunSandbox({ choice, egress: true, llmProxy, env: authEnv }, auth);
+        ctx = await startRunSandbox({ choice, egress: true, llmProxy, env: authEnv, repoPath }, auth);
       } catch (error) {
         // The controller is armed from beginRun() on, and the `finally` below only covers the region
         // after the context exists: a throw while provisioning must disarm it too, so no stale armed

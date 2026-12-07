@@ -5,6 +5,7 @@ import { customEgressHosts, llmProxyNeedsNoPrimarySidecar, providerSecrets } fro
 import type { ProviderChoice } from '../agents/registry.js';
 import { startSandboxContext } from '../sandbox/sandbox-context.js';
 import type { SandboxContext } from '../sandbox/sandbox-context.js';
+import { projectEgressHosts, recordEgressUse } from '../core/egress-hosts.js';
 import type { PreflightCheck } from '../cli/preflight.js';
 
 /** What a command asks of its run environment: the provider choice, the sandbox posture, and the one per-command difference. */
@@ -15,6 +16,8 @@ export interface RunEnvRequest {
   /** Review/research commands: under --llm-proxy a choice needing no primary sidecar (Codex-only) starts none instead of being refused. */
   reviewOnly?: boolean;
   env?: NodeJS.ProcessEnv;
+  /** The project this run belongs to: its owner-approved egress hosts widen the sandbox allowlist for this project only, and their use is recorded when the sandbox closes. */
+  repoPath?: string;
 }
 
 export interface RunEnvironment {
@@ -99,14 +102,31 @@ export function checkRunEnvironment(req: RunEnvRequest): PreflightCheck[] {
 export async function startRunSandbox(req: RunEnvRequest, auth: AgentAuth | undefined): Promise<SandboxContext> {
   const env = req.env ?? process.env;
   const extraEgressHosts = customEgressHosts(req.choice);
-  return await startSandboxContext({
+  const projectHosts = req.repoPath !== undefined && (req.egress || req.llmProxy) ? await projectEgressHosts(req.repoPath) : [];
+  const sandbox = await startSandboxContext({
     egress: req.egress,
     llmProxy: req.llmProxy,
     ...(req.reviewOnly === true ? { skipPrimarySidecar: req.llmProxy && llmProxyNeedsNoPrimarySidecar(req.choice, env) } : {}),
     ...(auth !== undefined ? { auth } : {}),
     ...(req.choice.provider !== undefined ? { provider: req.choice.provider } : {}),
     ...(extraEgressHosts.length > 0 ? { extraEgressHosts } : {}),
+    ...(projectHosts.length > 0 ? { projectEgressHosts: projectHosts } : {}),
   });
+  const { repoPath } = req;
+  if (repoPath === undefined || sandbox.egressReport === undefined || projectHosts.length === 0) return sandbox;
+  // Stamp the project hosts the run used, so the hub can tell which are unused. Best-effort: never blocks teardown.
+  const destroy = sandbox.destroy;
+  return {
+    ...sandbox,
+    destroy: async (): Promise<void> => {
+      try {
+        await recordEgressUse(repoPath, await sandbox.egressReport!());
+      } catch {
+        /* usage is an audit aid */
+      }
+      await destroy();
+    },
+  };
 }
 
 /** Resolve auth, start the sandbox (egress enclave / llm-proxy sidecar as requested) and return it with its teardown. */

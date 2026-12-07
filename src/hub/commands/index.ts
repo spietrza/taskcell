@@ -8,6 +8,7 @@ import { commands as cliVersions, type CliVersionsCommands } from './cli-version
 import { commands as complete, type CompleteCommands } from './complete.js';
 import { commands as credentials, type CredentialsCommands } from './credentials.js';
 import { commands as drafts, type DraftsCommands } from './drafts.js';
+import { commands as egress, type EgressCommands } from './egress.js';
 import { commands as enableFactory, type EnableFactoryCommands } from './enable-factory.js';
 import { commands as fleet, type FleetCommands } from './fleet.js';
 import { commands as flows, type FlowsCommands } from './flows.js';
@@ -39,6 +40,7 @@ export interface Commands extends
   CompleteCommands,
   CredentialsCommands,
   DraftsCommands,
+  EgressCommands,
   EnableFactoryCommands,
   FleetCommands,
   FlowsCommands,
@@ -67,6 +69,7 @@ export const COMMAND_NAMES = [
   'add_team_member',
   'add_team_repository',
   'agent_cli_versions',
+  'allow_egress_host',
   'api_active_run',
   'api_cancel',
   'api_cancel_complete',
@@ -124,6 +127,7 @@ export const COMMAND_NAMES = [
   'list_branches',
   'list_chat_models',
   'list_drafts',
+  'list_egress_hosts',
   'list_lessons',
   'list_needs_you',
   'list_needs_you_all',
@@ -158,6 +162,7 @@ export const COMMAND_NAMES = [
   'read_session',
   'read_settings_history',
   'register_push_token',
+  'remove_egress_host',
   'remove_project',
   'remove_skill_pr',
   'remove_team_member',
@@ -205,6 +210,7 @@ export const HUB_COMMANDS: { readonly [K in keyof Commands]: CommandHandler } = 
   ...complete.handlers,
   ...credentials.handlers,
   ...drafts.handlers,
+  ...egress.handlers,
   ...enableFactory.handlers,
   ...fleet.handlers,
   ...flows.handlers,
@@ -236,6 +242,7 @@ export const HUB_POLICY: { readonly [K in keyof Commands]: CommandPolicy } = {
   ...complete.policy,
   ...credentials.policy,
   ...drafts.policy,
+  ...egress.policy,
   ...enableFactory.policy,
   ...fleet.policy,
   ...flows.policy,
@@ -267,6 +274,7 @@ export const HUB_AUDITED: { readonly [K in keyof Commands]?: AuditSpec } = {
   ...complete.audit,
   ...credentials.audit,
   ...drafts.audit,
+  ...egress.audit,
   ...enableFactory.audit,
   ...fleet.audit,
   ...flows.audit,

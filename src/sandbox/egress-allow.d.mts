@@ -36,5 +36,16 @@ export interface ConnectTarget {
   addresses?: ReadonlyArray<{ address: string; family: number }>;
 }
 
+/** Refused targets (`host:port` + count) and allowed hostnames a proxy saw; bounded, hostname and port only. */
+export interface EgressLogSnapshot {
+  refused: Array<{ host: string; port: number; count: number }>;
+  used: string[];
+}
+export declare function createEgressLog(): {
+  refuse(target: string): void;
+  allow(target: string): void;
+  snapshot(): EgressLogSnapshot;
+};
+
 /** `net.connect` options that dial only the checked addresses (lookup hook), or a trusted host by name. */
 export declare function connectOptions(dest: ConnectTarget): import('node:net').TcpNetConnectOpts;

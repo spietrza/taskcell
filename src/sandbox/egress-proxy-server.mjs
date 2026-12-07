@@ -6,8 +6,8 @@
 // `docker cp`'s next to this file — the SAME module egress-proxy.ts uses, so the two never drift.
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
-import { writeSync } from 'node:fs';
-import { resolveConnectTarget, connectOptions } from './egress-allow.mjs';
+import { writeFileSync, writeSync } from 'node:fs';
+import { createEgressLog, resolveConnectTarget, connectOptions } from './egress-allow.mjs';
 
 // Synchronous stdout: `docker logs` reads a pipe, and async console.log buffers can be dropped by
 // process.exit — the crash evidence is the point, so it must flush before death (PR #353 review).
@@ -31,6 +31,22 @@ const TRUSTED = (process.env.TRUSTED ?? '')
   .map((s) => s.trim().toLowerCase())
   .filter((s) => s !== '');
 const PORT = Number(process.env.PORT ?? '8080');
+// What the proxy refused and let through, for the host to read at run end (`docker exec cat`): host:port and counts only.
+const REPORT_FILE = '/tmp/egress-report.json';
+const egressLog = createEgressLog();
+let reportTimer;
+const scheduleReport = () => {
+  if (reportTimer !== undefined) return;
+  reportTimer = setTimeout(() => {
+    reportTimer = undefined;
+    try {
+      writeFileSync(REPORT_FILE, JSON.stringify(egressLog.snapshot()));
+    } catch {
+      /* best-effort: the report is an audit aid, never a reason to drop a tunnel */
+    }
+  }, 100);
+  reportTimer.unref();
+};
 
 // The proxy must not die silently mid-run (dogfood #352: a dead proxy bricks every remaining
 // stage with ConnectionRefused). It runs as container PID 1 under `--restart on-failure`, so the
@@ -63,9 +79,13 @@ createServer((_req, res) => res.writeHead(405).end('This proxy only supports HTT
     // Port 443 only and no private/loopback/link-local addresses, except for TRUSTED custom endpoints.
     resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED).then((dest) => {
       if (dest === undefined) {
+        egressLog.refuse(req.url ?? '');
+        scheduleReport();
         clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
         return;
       }
+      egressLog.allow(req.url ?? '');
+      scheduleReport();
       if (clientSocket.destroyed) return;
       const upstream = connect(connectOptions(dest), () => {
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');

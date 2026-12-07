@@ -47,6 +47,8 @@ export interface AppConfig {
   baseBranches?: string[];
   /** Ordered providers/models a run moves to on a provider limit, after `provider` (the Engine). Absent = the team default; `[]` = none (src/hub/fallback-chain.ts). */
   fallbackChain?: FallbackEntry[];
+  /** Days without a run using one of the project's own egress hosts before the hub flags it as unused; unset = 30. */
+  egressUnusedDays?: number;
   /** Opaque pass-through — deliberately `unknown`, NOT a typed array/shape. A typed field would
    * silently strip unknown entry keys on every settings save. Round-trip byte-for-byte. */
   customProviders?: unknown;

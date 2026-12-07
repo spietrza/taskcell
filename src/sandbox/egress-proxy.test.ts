@@ -292,3 +292,33 @@ describe('startEgressProxy', () => {
     expect(await connectVia(denying.port, `127.0.0.1:${upstreamPort}`)).toBe(403);
   });
 });
+
+describe('egress refusal log', () => {
+  it('records refused targets as host:port with a count, and allowed hostnames', async () => {
+    const { createEgressLog } = await import('./egress-allow.mjs');
+    const log = createEgressLog();
+    log.refuse('Docs.Example.com:443');
+    log.refuse('docs.example.com:443');
+    log.refuse('docs.example.com:8080');
+    log.refuse('bad host/path?q=1:443');
+    log.allow('github.com:443');
+    expect(log.snapshot()).toEqual({
+      refused: [{ host: 'docs.example.com', port: 443, count: 2 }, { host: 'docs.example.com', port: 8080, count: 1 }],
+      used: ['github.com'],
+    });
+  });
+
+  it('the host proxy reports a refused CONNECT', async () => {
+    const proxy = await startEgressProxy({ allowlist: ['github.com'] });
+    try {
+      await new Promise<void>((resolve) => {
+        const req = request({ host: '127.0.0.1', port: proxy.port, method: 'CONNECT', path: 'blocked.example.org:443' });
+        req.on('connect', (res) => { res.destroy(); resolve(); });
+        req.end();
+      });
+      expect(proxy.report().refused).toEqual([{ host: 'blocked.example.org', port: 443, count: 1 }]);
+    } finally {
+      await proxy.close();
+    }
+  });
+});

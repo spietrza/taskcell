@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { SandboxError } from '../core/errors.js';
+import { parseEgressReport } from '../core/egress-hosts.js';
+import type { EgressReport } from '../wire.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-proxy.js';
 import { ownerLabelArgs } from './limits.js';
 import { startSidecar, defaultDocker } from './sidecar.js';
@@ -18,6 +20,8 @@ export interface EgressEnclave {
   network: string;
   /** Proxy URL reachable from inside the internal network (by container name). */
   proxyUrl: string;
+  /** What the proxy refused (`host:port` + count) and let through so far; empty when it cannot be read. */
+  report: () => Promise<EgressReport>;
   destroy: () => Promise<void>;
 }
 
@@ -67,7 +71,11 @@ export async function startEgressEnclave(
       cmd: ['node', '/tmp/egress-proxy.mjs'],
       alsoDestroy: async () => { await docker(['network', 'rm', network]); },
     });
-    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, destroy: sidecar.destroy };
+    const report = async (): Promise<EgressReport> => {
+      const read = await docker(['exec', proxy, 'cat', '/tmp/egress-report.json']).catch(() => undefined);
+      return parseEgressReport(read !== undefined && read.exitCode === 0 ? read.stdout : '');
+    };
+    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, report, destroy: sidecar.destroy };
   } catch (cause) {
     // startSidecar's teardown already removed the proxy container and (via alsoDestroy) the network.
     throw new SandboxError(`Failed to start egress enclave ${id}`, { cause });

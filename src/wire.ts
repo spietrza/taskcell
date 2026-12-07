@@ -540,6 +540,8 @@ export interface RunRecord {
   primaryAuthRefused?: string;
   /** The stage's own provider failed (any cause) and the fallback ran it: the failed provider's name. */
   primaryFailed?: string;
+  /** Hosts the egress proxy refused up to this stage's write (cumulative over the run). */
+  refusedHosts?: EgressRefusal[];
   /** Under the LLM proxy with several subscription tokens: the credential (1-based) the run ended on and the sidecar's last switch line; never a value. */
   llmCredential?: { index: number; of: number; note?: string };
   /** Which kind of credential funded the run (hub per-user credentials); never the value. Absent on CLI/CI runs. */
@@ -635,7 +637,38 @@ export interface RepoReadFailure extends RepoStamp {
   kind?: 'missing-repo';
 }
 
+/** A host the sandbox's egress proxy refused: `host:port` only (never a path, query or header), with how often. */
+export interface EgressRefusal {
+  host: string;
+  port: number;
+  count: number;
+}
+
+/** What an egress proxy saw during a run: the targets it refused and the hostnames it let through. */
+export interface EgressReport {
+  refused: EgressRefusal[];
+  used: string[];
+}
+
+/** One host on a project's own egress extension, as the hub shows it. */
+export interface ProjectEgressHost {
+  host: string;
+  addedAt: string;
+  addedBy: string;
+  /** When a run last tunnelled to it; absent = never since it was added. */
+  lastUsed?: string;
+  /** No run used it within `unusedDays`: flagged for a human to remove, never removed automatically. */
+  unused: boolean;
+}
+
+export interface ProjectEgressHosts {
+  hosts: ProjectEgressHost[];
+  unusedDays: number;
+}
+
 export interface RunSummary {
+  /** Hosts the egress proxy refused during the run (`host:port` and a count). */
+  refusedHosts?: EgressRefusal[];
   taskId: string;
   timestamp: string;
   stages: string[];
@@ -882,7 +915,9 @@ export type AuditAction =
   | 'project-watch'
   | 'project-unwatch'
   | 'push-register'
-  | 'push-unregister';
+  | 'push-unregister'
+  | 'egress-allow'
+  | 'egress-remove';
 export type AuditOutcome = 'ok' | 'refused' | 'failed';
 
 /** One saved change to a repository's settings, as the Line screen's history shows it: no actor, subject or chain fields. */

@@ -11,6 +11,7 @@ import { ExternalLink, hostName } from '../../components/ExternalLink';
 import type { RunDetail as RunDetailT } from '../../taskcell-output';
 import { cn } from '@/ui';
 import { estLabel, estTitle } from '../../cost';
+import { EgressRefusals } from './EgressRefusals';
 import { fallbackLine } from './stage-meta';
 import { fmtDuration, stageLabel, stagesFromRecords, withGateSteps, type PaneStage, type StagePhase } from './runStages';
 
@@ -63,6 +64,7 @@ export function RunDetail({ detail, project, prLink = true, steps, flow, flowUna
   const credentialName = detail.stages.find((s) => s.record.credentialName !== undefined)?.record.credentialName;
   const paidFallback = detail.stages.find((s) => s.record.paidFallback !== undefined)?.record.paidFallback;
   const reviewer = detail.stages.find((s) => s.record.stage === 'reviewer' && s.record.primaryFailed !== undefined)?.record;
+  const refusedHosts = detail.stages.map((s) => s.record.refusedHosts ?? []).sort((a, b) => b.length - a.length)[0] ?? [];
   const diffStages = detail.stages.filter((s) => s.diff || s.record.diffOmitted);
   const transcriptStages = detail.stages.filter((s) => s.transcript);
 
@@ -108,6 +110,7 @@ export function RunDetail({ detail, project, prLink = true, steps, flow, flowUna
             Moved to paid usage: {paidFallback}, subscription accounts were cooling
           </div>
         )}
+        <EgressRefusals project={project} refused={refusedHosts} />
         <RunSummaryBlock summary={detail.summary} />
         {((prLink && detail.prUrl !== undefined) || detail.ciUrl !== undefined) && (
           <div className="flex flex-wrap gap-3">

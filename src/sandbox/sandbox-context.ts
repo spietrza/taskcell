@@ -9,6 +9,7 @@ import { llmProxyAuth } from '../agents/auth.js';
 import type { LlmProxyDep } from './llm-proxy.js';
 import type { Upstream } from './llm-proxy-rewrite.mjs';
 import type { AgentAuth } from '../agents/auth.js';
+import type { EgressReport } from '../wire.js';
 
 /**
  * The sandbox-side wiring shared by `taskcell run` and `taskcell watch`: the egress enclave's proxy
@@ -30,6 +31,8 @@ export interface SandboxContext {
    * be true while `llmProxy` is absent (every credential routes to a per-provider sidecar the caller starts).
    */
   proxyMode: boolean;
+  /** What the egress proxy refused and let through so far (absent when no enclave was created). */
+  egressReport?: () => Promise<EgressReport>;
   destroy: () => Promise<void>;
 }
 
@@ -55,6 +58,8 @@ export interface SandboxContextOptions {
   skipPrimarySidecar?: boolean;
   /** Extra egress-enclave allowlist hosts (S6 custom endpoints), computed at dispatch. */
   extraEgressHosts?: string[];
+  /** The project's own egress extension (an owner's "Allow for this project"): allowlisted like the defaults, so the 443-only and public-address rules still apply. */
+  projectEgressHosts?: string[];
 }
 
 /**
@@ -96,10 +101,11 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
   // Custom-provider hosts (S6) extend the allowlist here, at enclave creation — the list is baked
   // into the proxy container's env at start, so it cannot be widened later in the run.
   const extras = opts.extraEgressHosts ?? [];
-  const baseAllowlist = opts.llmProxy ? llmProxyEgressAllowlist() : DEFAULT_EGRESS_ALLOWLIST;
+  const project = opts.projectEgressHosts ?? [];
+  const baseAllowlist = [...(opts.llmProxy ? llmProxyEgressAllowlist() : DEFAULT_EGRESS_ALLOWLIST), ...project];
   const enclave = await startEgressEnclave(
     // Customs are explicitly configured endpoints: exempt them from the 443/public-address rule.
-    extras.length > 0 || opts.llmProxy ? { allowlist: [...baseAllowlist, ...extras], ...(extras.length > 0 ? { trusted: extras } : {}) } : {},
+    extras.length > 0 || project.length > 0 || opts.llmProxy ? { allowlist: [...baseAllowlist, ...extras], ...(extras.length > 0 ? { trusted: extras } : {}) } : {},
   );
   console.log('egress: sandbox confined to an internal network; only the allowlist proxy can reach out.');
   // Hardened: this note only runs on the --egress/--llm-proxy path, the same signal the runners
@@ -107,12 +113,12 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
   logRootfsNote(resolveSandboxProfile(process.env).note);
 
   if (!opts.llmProxy) {
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressReport: enclave.report, destroy: enclave.destroy };
   }
 
   if (opts.auth === undefined) {
     // skipPrimarySidecar: the caller starts the per-provider sidecars (Codex's); nothing to hold here.
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, egressReport: enclave.report, destroy: enclave.destroy };
   }
   const upstream: Upstream = providerUpstream(opts.provider);
   const auth = llmProxyAuth(opts.auth);
@@ -132,6 +138,7 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
     network: enclave.network,
     llmProxy: { url: llmProxy.url, nonce: llmProxy.nonce, host: llmProxy.host },
     proxyMode: true,
+    egressReport: enclave.report,
     // Destroy the llm-proxy before the enclave (it lives on the enclave's network).
     destroy: async (): Promise<void> => {
       await llmProxy.destroy();

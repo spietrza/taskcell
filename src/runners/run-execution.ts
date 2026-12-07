@@ -1,3 +1,4 @@
+import type { EgressRefusal } from '../wire.js';
 import { loadGateConfig } from '../context/gate-config.js';
 import { clearStageMarker, writeStageMarker } from '../core/run-stage-marker.js';
 import { reviewVerdictLine, reviewVerdictOf } from '../pipeline/review-verdict.js';
@@ -281,11 +282,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.paidFallback !== undefined ? { paidFallback: deps.paidFallback } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
+    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; refusedHosts?: EgressRefusal[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
       ...runMeta,
       ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       ...(reviewTier !== undefined ? { reviewTier } : {}),
       lessonIds: [...lessonIds],
+      ...await deps.sandboxContext?.egressReport?.().then((r) => (r.refused.length > 0 ? { refusedHosts: r.refused } : {}), () => ({})),
       skills: skillsRecord,
       maxRepairIterations: deps.maxRepairIterations ?? MAX_REPAIR_ITERATIONS,
       ...(routing.pooled || labelModel !== undefined || Object.keys(recordedPicks).length > 0 ? { modelPicks: stagePicks(outcomes, recordedPicks, agents.agent.name, labelModel) } : {}),

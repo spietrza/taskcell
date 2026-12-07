@@ -29,7 +29,7 @@ export async function runCommand(cmd: RunCommand): Promise<void> {
     console.log(`gc-before: reaped ${reaped.length} stale container(s), pruned worktrees.`);
   }
 
-  const { auth, sandbox: ctx, close } = await openRunEnvironment({ choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true });
+  const { auth, sandbox: ctx, close } = await openRunEnvironment({ choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true, repoPath: cmd.repoPath });
 
   // The runners rebuild the choice from cmd fields, so the loaded customs must ride ON cmd —
   // pickRunOptions copies field-by-field and would otherwise strip them before selectAgents.

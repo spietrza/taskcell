@@ -3,9 +3,10 @@ import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { ChatgptProxyDep, LlmProxyDep, ProviderProxyDeps } from './llm-proxy.js';
 import { SandboxError } from '../core/errors.js';
+import type { EgressReport } from '../wire.js';
 // Single source of the allow semantics + default allowlist: the same plain-ESM `.mjs` the sidecar
 // imports (see egress-allow.mjs). Re-exported below so existing import sites keep working.
-import { isAllowed, DEFAULT_EGRESS_ALLOWLIST, resolveConnectTarget, connectOptions } from './egress-allow.mjs';
+import { isAllowed, DEFAULT_EGRESS_ALLOWLIST, createEgressLog, resolveConnectTarget, connectOptions } from './egress-allow.mjs';
 import { UPSTREAMS, buildCodexAuthJson, CODEX_REFRESH_PATH, CODEX_REVOKE_PATH } from './llm-proxy-rewrite.mjs';
 
 export { isAllowed, DEFAULT_EGRESS_ALLOWLIST };
@@ -14,6 +15,8 @@ export interface EgressProxy {
   port: number;
   /** Proxy URL as seen from inside the sandbox (the host is reachable as host.docker.internal). */
   url: string;
+  /** The targets refused (`host:port` + count) and hostnames let through so far. */
+  report: () => EgressReport;
   close: () => Promise<void>;
 }
 
@@ -126,6 +129,7 @@ export async function startEgressProxy(
   opts: { allowlist?: readonly string[]; trusted?: readonly string[]; port?: number } = {},
 ): Promise<EgressProxy> {
   const allowlist = opts.allowlist ?? DEFAULT_EGRESS_ALLOWLIST;
+  const egressLog = createEgressLog();
   const trusted = (opts.trusted ?? []).map((h) => h.toLowerCase());
   const server = createServer((_req, res) => {
     res.writeHead(405).end('This proxy only supports HTTPS CONNECT.');
@@ -136,9 +140,11 @@ export async function startEgressProxy(
     // Same rule as the enclave sidecar: port 443, public addresses, unless the host is trusted.
     resolveConnectTarget(req.url ?? '', allowlist, trusted).then((dest) => {
       if (dest === undefined) {
+        egressLog.refuse(req.url ?? '');
         clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
         return;
       }
+      egressLog.allow(req.url ?? '');
       if (clientSocket.destroyed) return;
       const upstream = connect(connectOptions(dest), () => {
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -156,6 +162,7 @@ export async function startEgressProxy(
   return {
     port,
     url: `http://host.docker.internal:${port}`,
+    report: () => egressLog.snapshot(),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }

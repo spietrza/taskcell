@@ -110,6 +110,42 @@ export async function resolveConnectTarget(target, allowlist, trusted = [], reso
   return { host, port, addresses };
 }
 
+/** Distinct targets the egress log keeps: the untrusted cell chooses what it connects to, so the log is bounded. */
+const MAX_LOGGED = 200;
+const LOGGABLE_HOST = /^[a-z0-9.:-]{1,253}$/;
+
+/**
+ * What a proxy saw: refused CONNECT targets (`host:port` and a count — never a path, query or header, which a
+ * CONNECT does not carry and this never records) and the hostnames it let through. Shared by the host proxy and
+ * the sidecar, which writes `snapshot()` where the host can read it.
+ */
+export function createEgressLog() {
+  const refused = new Map();
+  const used = new Set();
+  const key = (target) => {
+    const { host: raw, port } = parseConnectTarget(target);
+    const host = normalizeHost(raw);
+    return LOGGABLE_HOST.test(host) && Number.isInteger(port) && port >= 1 && port <= 65535 ? { host, port } : undefined;
+  };
+  return {
+    refuse(target) {
+      const k = key(target);
+      if (k === undefined) return;
+      const id = `${k.host}:${k.port}`;
+      const held = refused.get(id);
+      if (held !== undefined) held.count += 1;
+      else if (refused.size < MAX_LOGGED) refused.set(id, { ...k, count: 1 });
+    },
+    allow(target) {
+      const k = key(target);
+      if (k !== undefined && used.size < MAX_LOGGED) used.add(k.host);
+    },
+    snapshot() {
+      return { refused: [...refused.values()].map((r) => ({ ...r })), used: [...used] };
+    },
+  };
+}
+
 /**
  * `net.connect` options for a resolved target: a checked target dials its checked addresses only
  * (the lookup hook never queries DNS again, and happy-eyeballs can try each); a trusted one by name.

@@ -34,7 +34,7 @@ export async function watchCommand(cmd: WatchCommand): Promise<void> {
   cmd = choice.customProviders !== undefined ? { ...cmd, customProviders: choice.customProviders } : cmd;
 
   // Before preflight, whose llm-auth check would otherwise report a missing Claude key.
-  const request = { choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true };
+  const request = { choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true, repoPath: cmd.repoPath };
   refuseLlmProxyWithoutPrimarySidecar(request);
   const report = await runPreflight(cmd);
   for (const line of formatPreflightReport(report)) console.log(line);

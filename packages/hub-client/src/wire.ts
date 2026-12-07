@@ -541,6 +541,8 @@ export interface RunRecord {
   primaryAuthRefused?: string;
   /** The stage's own provider failed (any cause) and the fallback ran it: the failed provider's name. */
   primaryFailed?: string;
+  /** Hosts the egress proxy refused up to this stage's write (cumulative over the run). */
+  refusedHosts?: EgressRefusal[];
   /** Under the LLM proxy with several subscription tokens: the credential (1-based) the run ended on and the sidecar's last switch line; never a value. */
   llmCredential?: { index: number; of: number; note?: string };
   /** Which kind of credential funded the run (hub per-user credentials); never the value. Absent on CLI/CI runs. */
@@ -636,7 +638,38 @@ export interface RepoReadFailure extends RepoStamp {
   kind?: 'missing-repo';
 }
 
+/** A host the sandbox's egress proxy refused: `host:port` only (never a path, query or header), with how often. */
+export interface EgressRefusal {
+  host: string;
+  port: number;
+  count: number;
+}
+
+/** What an egress proxy saw during a run: the targets it refused and the hostnames it let through. */
+export interface EgressReport {
+  refused: EgressRefusal[];
+  used: string[];
+}
+
+/** One host on a project's own egress extension, as the hub shows it. */
+export interface ProjectEgressHost {
+  host: string;
+  addedAt: string;
+  addedBy: string;
+  /** When a run last tunnelled to it; absent = never since it was added. */
+  lastUsed?: string;
+  /** No run used it within `unusedDays`: flagged for a human to remove, never removed automatically. */
+  unused: boolean;
+}
+
+export interface ProjectEgressHosts {
+  hosts: ProjectEgressHost[];
+  unusedDays: number;
+}
+
 export interface RunSummary {
+  /** Hosts the egress proxy refused during the run (`host:port` and a count). */
+  refusedHosts?: EgressRefusal[];
   taskId: string;
   timestamp: string;
   stages: string[];
@@ -883,7 +916,9 @@ export type AuditAction =
   | 'project-watch'
   | 'project-unwatch'
   | 'push-register'
-  | 'push-unregister';
+  | 'push-unregister'
+  | 'egress-allow'
+  | 'egress-remove';
 export type AuditOutcome = 'ok' | 'refused' | 'failed';
 
 /** One saved change to a repository's settings, as the Line screen's history shows it: no actor, subject or chain fields. */
@@ -1611,6 +1646,12 @@ export interface Commands {
   delete_draft: { args: { repoPath: string; id: string }; result: void };
   write_draft_asset: { args: { repoPath: string; id: string; name: string; bytes: number[] }; result: string };
   clear_draft_assets: { args: { repoPath: string; id: string }; result: void };
+  /** HUB_ONLY, read-only: the repository's own egress hosts (the owner-approved extension of the default allowlist), each flagged unused when no run used it for `egressUnusedDays` (app.json, default 30). */
+  list_egress_hosts: { args: { repoPath: string }; result: ProjectEgressHosts };
+  /** HUB_ONLY, owner-only (403 otherwise): allow a hostname (no wildcard, credentials or private IP) for this repository's next runs and no other repository's. Audited. */
+  allow_egress_host: { args: { repoPath: string; host: string }; result: void };
+  /** HUB_ONLY, owner-only (403 otherwise): remove a host from the repository's egress extension. Audited. Nothing is ever removed automatically. */
+  remove_egress_host: { args: { repoPath: string; host: string }; result: void };
   /** Which code host the project's `origin` is on (`github`, `gitlab`, `other`, or `none` without a remote): the dialog offers GitLab CI only for `gitlab`. */
   enable_factory_host: { args: { repoPath: string }; result: { host: FactoryHost } };
   /** Read-only checklist for a self-hosted `taskcell watch` worker: compose snippet, command, credential names and whether run records show it working. Starts nothing. */
@@ -1808,6 +1849,7 @@ export const COMMAND_NAMES = [
   'add_team_member',
   'add_team_repository',
   'agent_cli_versions',
+  'allow_egress_host',
   'api_active_run',
   'api_cancel',
   'api_cancel_complete',
@@ -1865,6 +1907,7 @@ export const COMMAND_NAMES = [
   'list_branches',
   'list_chat_models',
   'list_drafts',
+  'list_egress_hosts',
   'list_lessons',
   'list_needs_you',
   'list_needs_you_all',
@@ -1899,6 +1942,7 @@ export const COMMAND_NAMES = [
   'read_session',
   'read_settings_history',
   'register_push_token',
+  'remove_egress_host',
   'remove_project',
   'remove_skill_pr',
   'remove_team_member',
@@ -1941,6 +1985,7 @@ export const WRITE_COMMAND_NAMES: readonly (typeof COMMAND_NAMES)[number][] = [
   'add_skill_pr',
   'add_team_member',
   'add_team_repository',
+  'allow_egress_host',
   'api_cancel',
   'api_cancel_complete',
   'api_create_run',
@@ -1974,6 +2019,7 @@ export const WRITE_COMMAND_NAMES: readonly (typeof COMMAND_NAMES)[number][] = [
   'migrate_labels',
   'pull_checkout',
   'register_push_token',
+  'remove_egress_host',
   'remove_project',
   'remove_skill_pr',
   'remove_team_member',

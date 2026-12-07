@@ -26,7 +26,7 @@ import { workflowPaths } from './taskcell.js';
 import type { DecisionProbeResult } from './decision-probe.js';
 import type { BaseMergeEvent } from './conflict-stats.js';
 import { isReviewStage } from './primary-failure.js';
-import type { Finding, Proof, RunDetail, RunRecord, RunSummary, StageDetail, VisualProof } from '../wire.js';
+import type { EgressRefusal, Finding, Proof, RunDetail, RunRecord, RunSummary, StageDetail, VisualProof } from '../wire.js';
 
 export { readTextNoSymlink };
 
@@ -260,6 +260,8 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
       const ranOn = moved !== undefined && (moved.pick === 'skip-limit' || moved.pick === 'fallback')
         ? { entry: `${moved.provider}/${moved.model ?? ''}`, pick: moved.pick, ...(moved.skipped !== undefined && moved.skipped.length > 0 ? { skipped: moved.skipped.map((k) => (k.until !== undefined ? `${k.entry} until ${k.until}` : k.entry)) } : {}) }
         : undefined;
+      // Cumulative per stage write: the record that saw the most refusals is the run's total.
+      const refusedHosts = records.map((r) => r.refusedHosts ?? []).sort((a, b) => b.reduce((n, h) => n + h.count, 0) - a.reduce((n, h) => n + h.count, 0))[0] ?? [];
       const reviewer = records.find((r) => isReviewStage(r.stage) && r.primaryFailed !== undefined);
       const reviewFallback = reviewer?.primaryFailed === undefined ? undefined : { provider: reviewer.primaryFailed, auth: reviewer.primaryAuthRefused !== undefined };
       // shortcut: only a proof stamped with the run's own timestamp counts (not readRunDetail's fallback for older runs).
@@ -287,6 +289,7 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
         ...(asked !== undefined ? { asked } : {}),
         ...(ranOn !== undefined ? { ranOn } : {}),
         ...(reviewFallback !== undefined ? { reviewFallback } : {}),
+        ...(refusedHosts.length > 0 ? { refusedHosts } : {}),
       });
     }
   }
@@ -558,6 +561,8 @@ export interface RunSkills {
 export type OmitDiff = boolean | 'not-scanned';
 
 export interface WriteStagesOptions {
+  /** Hosts the egress proxy refused so far this run (host:port and count), recorded on every stage. */
+  refusedHosts?: readonly EgressRefusal[];
   /** The PR opened for this run, if any. */
   prUrl?: string;
   /** The run's `## Summary` bullets (latest round), recorded on every stage; masked like the rest of the record. */
@@ -660,6 +665,7 @@ interface WriteRecordOptions {
   primaryAuthRefused?: string;
   /** The stage's own provider failed (any cause) and the fallback ran it: the failed provider's name. */
   primaryFailed?: string;
+  refusedHosts?: readonly EgressRefusal[];
 }
 
 /**
@@ -747,6 +753,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.modelPick !== undefined ? { modelPick: opts.modelPick } : {}),
     ...(opts.primaryAuthRefused !== undefined ? { primaryAuthRefused: opts.primaryAuthRefused } : {}),
     ...(opts.primaryFailed !== undefined ? { primaryFailed: opts.primaryFailed } : {}),
+    ...(opts.refusedHosts !== undefined && opts.refusedHosts.length > 0 ? { refusedHosts: [...opts.refusedHosts] } : {}),
   };
   const suffix = opts.label !== undefined ? `-${opts.label}` : '';
   const base = join(taskDir, `${sanitizeTimestamp(timestamp)}${suffix}`);
@@ -861,6 +868,7 @@ export function beginRun(
           ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
           ...(opts.paidFallback !== undefined ? { paidFallback: opts.paidFallback } : {}),
           ...(opts.reviewTier !== undefined ? { reviewTier: opts.reviewTier } : {}),
+          ...(opts.refusedHosts !== undefined ? { refusedHosts: opts.refusedHosts } : {}),
           ...(runOpts.startedBy !== undefined ? { startedBy: runOpts.startedBy } : {}),
           ...(opts.lessonIds !== undefined ? { lessonIds: opts.lessonIds } : {}),
           ...(opts.skills !== undefined ? { skills: opts.skills } : {}),
@@ -872,7 +880,7 @@ export function beginRun(
       }
       const first = outcomes[0];
       if (first === undefined) return;
-      const { summary: _summary, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { summary: _summary, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, refusedHosts: _refusedHosts, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,
