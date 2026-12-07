@@ -24,9 +24,10 @@
     ],
     "gate-config": ["vitest.config.ts", "eslint.config.js", "tsconfig*.json"],
     "agent-instructions": ["skills/**", "CLAUDE.md", "AGENTS.md"],
-    "release-config": ["release-please-config.json", ".release-please-manifest.json"]
+    "release-config": ["release-please-config.json", ".release-please-manifest.json"],
+    "irreversible": ["**/*migration*", "**/migrations/**", "**/schema.*", "**/*.sql", "src/hub-wire.ts", "packages/hub-client/src/hub-wire.ts", "packages/hub-client/src/wire.ts", "src/wire.ts", "release-please-config.json", ".release-please-manifest.json"]
   },
-  "shape": { "maxLines": 150, "maxFiles": 5 },
+  "shape": { "maxLines": 150, "maxFiles": 5, "maxDependents": 15 },
   "ledger": { "windowDays": 7, "maxLines": 300 },
   "auditSample": { "p": 0.1 }
 }

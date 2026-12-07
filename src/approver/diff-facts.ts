@@ -1,4 +1,5 @@
 import { diffFilesWithPatches, gateConfigPaths, loadGateConfigExtraGlobs } from '../context/gate-config.js';
+import { posix } from 'node:path';
 import { execa } from 'execa';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
 import { matchGlob } from './policy.js';
@@ -23,6 +24,7 @@ export function emptyDiffFacts(headSha: string, baseSha = '', mergeBase = ''): D
     existingTestsModified: null, // unknown, not "none modified": no diff was read
     exportsRemoved: 0,
     newDependency: false,
+    dependentsOfChanged: null,
     baseSha,
     headSha,
     mergeBase,
@@ -76,9 +78,11 @@ function countTestCases(text: string): number {
   return [...text.matchAll(TEST_CASE_RE)].length;
 }
 
+/** A blob that should exist but cannot be read throws: the caller fails closed instead of reading it as empty. */
 async function showFile(cwd: string, sha: string, path: string): Promise<string> {
   const r = await gitOk(cwd, ['show', `${sha}:${path}`]);
-  return r.exitCode === 0 ? r.stdout : '';
+  if (r.exitCode !== 0) throw new Error(`git show ${sha}:${path} failed`);
+  return r.stdout;
 }
 
 function countExportsRemoved(diff: string, testGlobs: string[]): number {
@@ -121,6 +125,48 @@ async function detectNewDependency(cwd: string, statuses: NameStatusEntry[], mer
     }
   }
   return false;
+}
+
+const SOURCE_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const SPECIFIER_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g;
+const stemOf = (path: string): string => path.replace(SOURCE_RE, '');
+
+/** Stem a relative or `@/` specifier points at (`@/*` maps to the importing file's own `src/`, as in apps/desktop/tsconfig.json); other bare specifiers are packages. */
+function resolveSpecifier(file: string, spec: string): string | undefined {
+  if (spec.startsWith('.')) return stemOf(posix.join(posix.dirname(file), spec));
+  if (!spec.startsWith('@/')) return undefined;
+  const at = file.startsWith('src/') ? 0 : file.indexOf('/src/') + 1;
+  return at < 0 || (at === 0 && !file.startsWith('src/')) ? undefined : stemOf(posix.join(file.slice(0, at), 'src', spec.slice(2)));
+}
+
+/**
+ * Non-test TS/JS files at the merge base that directly import any changed non-test TS/JS file
+ * (relative specifiers only; a `.js` import extension maps to its `.ts` source). `null` = unknown: git failed.
+ */
+async function countDependents(cwd: string, mergeBase: string, changed: string[], isTest: (p: string) => boolean): Promise<number | null> {
+  const targets = new Set(changed.filter((p) => SOURCE_RE.test(p) && !isTest(p)).map(stemOf));
+  if (targets.size === 0) return 0;
+  const names = [...new Set([...targets].map((t) => posix.basename(t)))];
+  const grep = await gitOk(cwd, ['grep', '-l', '-z', '-F', ...names.flatMap((n) => ['-e', n]), mergeBase, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.mts', '*.cts']);
+  if (grep.exitCode === 1) return 0;
+  if (grep.exitCode !== 0) return null;
+  const prefix = `${mergeBase}:`;
+  const dependents = new Set<string>();
+  for (const hit of grep.stdout.split('\0').filter((e) => e !== '')) {
+    const file = hit.startsWith(prefix) ? hit.slice(prefix.length) : hit;
+    if (!SOURCE_RE.test(file) || isTest(file)) continue;
+    const shown = await gitOk(cwd, ['show', `${mergeBase}:${file}`]);
+    if (shown.exitCode !== 0) return null;
+    for (const m of shown.stdout.matchAll(SPECIFIER_RE)) {
+      const spec = m[1]!;
+      const resolved = resolveSpecifier(file, spec);
+      if (resolved !== undefined && resolved !== stemOf(file) && (targets.has(resolved) || targets.has(resolved.replace(/\/index$/, '')))) {
+        dependents.add(file);
+        break;
+      }
+    }
+  }
+  return dependents.size;
 }
 
 async function patchId(cwd: string, from: string, to: string): Promise<string | undefined> {
@@ -210,6 +256,9 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   ).length;
 
   let testCasesDelta = 0;
+  let newDependency: boolean;
+  let exportsRemoved: number;
+  try {
   for (const s of statuses) {
     if (!isTest(s.path)) continue;
     const before = s.status === 'A' ? 0 : countTestCases(await showFile(repoPath, mergeBase, s.path));
@@ -218,8 +267,13 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   }
 
   const tsDiff = await gitOk(repoPath, ['diff', '--no-renames', '-U0', mergeBase, headSha, '--', '*.ts']);
-  const exportsRemoved = countExportsRemoved(tsDiff.stdout, policy.testGlobs);
-  const newDependency = await detectNewDependency(repoPath, statuses, mergeBase, headSha);
+  if (tsDiff.exitCode !== 0) throw new Error('git diff failed');
+  exportsRemoved = countExportsRemoved(tsDiff.stdout, policy.testGlobs);
+  newDependency = await detectNewDependency(repoPath, statuses, mergeBase, headSha);
+  } catch {
+    return { ...emptyDiffFacts(headSha, baseTip, mergeBase), headMoved };
+  }
+  const dependentsOfChanged = await countDependents(repoPath, mergeBase, statuses.map((s) => s.path), isTest);
 
   const configDiff = await gitOk(repoPath, ['diff', '--no-renames', mergeBase, headSha]);
   if (configDiff.exitCode !== 0) return { ...emptyDiffFacts(headSha, baseTip, mergeBase), headMoved };
@@ -244,7 +298,7 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
 
   return {
     gateConfigPaths: configPaths,
-    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency,
+    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency, dependentsOfChanged,
     baseSha: baseTip, headSha, mergeBase,
     headPatchId, reviewedPatchId, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,
     ...(headTree !== undefined ? { headTree } : {}),

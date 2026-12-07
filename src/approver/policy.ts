@@ -22,7 +22,7 @@ export const approverPolicySchema = z.object({
   /** Opt-in rule `existing-tests-modified`: fires when more than `max` test files that exist at the merge base have removed or changed lines AND a changed path matches `sourceGlobs` (and is not a test). Absent = rule off. */
   existingTestsModified: z.object({ max: z.number().int().min(0).default(0), sourceGlobs: z.array(z.string()).min(1) }).optional(),
   pathRules: z.record(z.string(), z.array(z.string())),
-  shape: z.object({ maxLines: z.number().int().positive(), maxFiles: z.number().int().positive() }),
+  shape: z.object({ maxLines: z.number().int().positive(), maxFiles: z.number().int().positive(), maxDependents: z.number().int().min(0).optional() }),
   ledger: z.object({ windowDays: z.number().int().positive(), maxLines: z.number().int().positive() }),
   auditSample: z.object({ p: z.number().min(0).max(1) }),
   /** Act mode: off by default; `taskcell approve --mode act` only acts when this is true on the base branch. */

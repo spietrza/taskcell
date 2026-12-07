@@ -66,6 +66,10 @@ beforeEach(async () => {
   await write(work, 'package.json', JSON.stringify({ name: 'x', dependencies: { execa: '^10.0.0' } }, null, 2));
   await write(work, 'src/a.ts', 'export const a = 1;\nexport const b = 2;\n');
   await write(work, 'src/a.test.ts', TEST_FILE);
+  await write(work, 'src/user.ts', "import { a } from './a.js';\nexport const u = a;\n");
+  await write(work, 'src/other.test.ts', "import { a } from './a.js';\nit('x', () => a);\n");
+  await write(work, 'docs/a.md', "import { a } from '../src/a.js'\n");
+  await write(work, 'src/unrelated.ts', "import { execa } from 'execa'; // mentions a.js only in a comment\n");
   await commitAll(work, 'seed');
   await git(work, ['push', '--quiet', origin, 'main']);
 
@@ -80,6 +84,34 @@ afterEach(async () => {
 });
 
 describe('collectDiffFacts', () => {
+  it('counts direct non-test TS importers of a changed file; test importers and non-TS files are ignored', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(1);
+  });
+
+  it('counts a direct importer that is itself changed, and an `@/` alias importer', async () => {
+    await write(work, 'apps/desktop/src/x/c.ts', "import { a } from '@/lib/a';\n");
+    await write(work, 'apps/desktop/src/lib/a.ts', 'export const a = 1;\n');
+    await git(work, ['add', '-A']); await git(work, ['commit', '--quiet', '-m', 'alias']); await git(work, ['push', '--quiet', origin, 'main']); await git(repo, ['pull', '--quiet', 'origin', 'main']);
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); await write(cwd, 'src/user.ts', "import { a } from './a.js';\nexport const u = a + 1;\n"); await write(cwd, 'apps/desktop/src/lib/a.ts', 'export const a = 2;\n'); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(2);
+  });
+
+  it('counts no dependents when only a leaf or a test file changes', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/user.ts', 'export const u = 2;\n'); await write(cwd, 'src/a.test.ts', `${TEST_FILE}it('c', () => {});\n`); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(0);
+  });
+
+  it('fails closed (git facts failed, unknown) when the PR head cannot be fetched', async () => {
+    await rm(origin, { recursive: true, force: true });
+    const facts = await collect('deadbeef');
+    expect(facts).toMatchObject({ gitFactsFailed: true, dependentsOfChanged: null, existingTestsModified: null });
+  });
+
+  it('has unknown dependents when the diff facts could not be computed', () => {
+    expect(emptyDiffFacts('h').dependentsOfChanged).toBeNull();
+  });
+
   it('diffs against the remote base even outside CI, where a local base that is ahead would otherwise win', async () => {
     vi.stubEnv('CI', '');
     try {

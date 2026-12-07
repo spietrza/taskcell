@@ -14,7 +14,8 @@ export interface ApproverPolicy {
   pathRules: Record<string, string[]>;
   /** Opt-in `existing-tests-modified` rule; see the policy schema. */
   existingTestsModified?: { max: number; sourceGlobs: string[] };
-  shape: { maxLines: number; maxFiles: number };
+  /** `maxDependents`: blast-radius limit on `dependentsOfChanged`; omitted = no limit. */
+  shape: { maxLines: number; maxFiles: number; maxDependents?: number };
   ledger: { windowDays: number; maxLines: number };
   auditSample: { p: number };
   /** Act mode (merge APPROVEd factory PRs); off unless the base branch's policy turns it on. */
@@ -75,6 +76,8 @@ export interface DiffFacts {
   existingTestsModified: number | null;
   exportsRemoved: number;
   newDependency: boolean;
+  /** Non-test source files at the merge base that directly import a changed non-test TS/JS file. `null` = unknown: git failed. Absent on facts predating the signal (not checked). */
+  dependentsOfChanged?: number | null;
   baseSha: string;
   headSha: string;
   mergeBase: string;
@@ -149,6 +152,8 @@ export interface DecisionRecord {
     existingTestsModified?: number | null;
     exportsRemoved: number;
     newDependency: boolean;
+    /** `null` = unknown; absent on records written before this signal existed. */
+    dependentsOfChanged?: number | null;
     paths: string[];
   };
   ledger: Record<string, number>;

@@ -70,11 +70,16 @@ export function shadowSafeGhRunner(gh: GhRunner): GhRunner {
   };
 }
 
+/** A fired rule as a list item; names the one-way-door rule in words so a human sees why. */
+function ruleLine(rule: string): string {
+  return rule === 'path:irreversible' ? `- ${rule} (irreversible change)` : `- ${rule}`;
+}
+
 function summaryBody(decision: Decision, record: DecisionRecord): string {
   return [
     `Verdict: ${decision.verdict}`,
-    decision.rulesFired.length === 0 ? '(no rules fired)' : decision.rulesFired.map((r) => `- ${r}`).join('\n'),
-    `Signals: files=${record.signals.files} lines=${record.signals.lines} testFilesDeleted=${record.signals.testFilesDeleted} testCasesDelta=${record.signals.testCasesDelta} existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'} exportsRemoved=${record.signals.exportsRemoved} newDependency=${record.signals.newDependency}`,
+    decision.rulesFired.length === 0 ? '(no rules fired)' : decision.rulesFired.map(ruleLine).join('\n'),
+    `Signals: files=${record.signals.files} lines=${record.signals.lines} testFilesDeleted=${record.signals.testFilesDeleted} testCasesDelta=${record.signals.testCasesDelta} existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'} exportsRemoved=${record.signals.exportsRemoved} newDependency=${record.signals.newDependency} dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'}`,
     `Audit: p=${decision.auditSample.p} hit=${decision.auditSample.hit}`,
     `Policy: ${record.policyHash}`,
   ].join('\n');
@@ -134,9 +139,9 @@ function commentBody(decision: Decision, record: DecisionRecord): string {
     '',
     `Verdict: **${decision.verdict}**`,
     '',
-    decision.rulesFired.length === 0 ? 'No rules fired.' : decision.rulesFired.map((r) => `- ${r}`).join('\n'),
+    decision.rulesFired.length === 0 ? 'No rules fired.' : decision.rulesFired.map(ruleLine).join('\n'),
     '',
-    `Signals: files=${record.signals.files}, lines=${record.signals.lines}, testFilesDeleted=${record.signals.testFilesDeleted}, testCasesDelta=${record.signals.testCasesDelta}, existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'}, exportsRemoved=${record.signals.exportsRemoved}, newDependency=${record.signals.newDependency}`,
+    `Signals: files=${record.signals.files}, lines=${record.signals.lines}, testFilesDeleted=${record.signals.testFilesDeleted}, testCasesDelta=${record.signals.testCasesDelta}, existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'}, exportsRemoved=${record.signals.exportsRemoved}, newDependency=${record.signals.newDependency}, dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'}`,
     '',
     enforcing ? '_Enforce mode — the `vanguard/approver` check carries this verdict; nothing was merged, approved or labelled._' : '_Shadow mode — nothing was merged, approved or labelled._',
     '',
