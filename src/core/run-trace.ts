@@ -66,7 +66,13 @@ const COMMAND_WORD = /^[A-Za-z][A-Za-z0-9._-]*$/;
  * word may be a credential no secret pattern recognises. Leading `KEY=value` assignments and a `cd … &&` are skipped.
  */
 function commandLabel(command: string): string {
-  const words = command.replace(/^\s*cd\s+[^;&|]*&&/, '').trim().split(/\s+/);
+  // Linear scan (a single regex for the `cd … &&` prefix backtracks quadratically on a long run of spaces).
+  let rest = command;
+  if (/^\s*cd\s/.test(command)) {
+    const end = command.search(/[;&|]/);
+    if (end >= 0 && command.startsWith('&&', end)) rest = command.slice(end + 2);
+  }
+  const words = rest.trim().split(/\s+/);
   let i = 0;
   while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i++;
   const first = words[i] ?? '';
@@ -88,7 +94,9 @@ function urlHost(url: string): string {
  */
 function labelOf(input: Record<string, unknown> | undefined): string {
   if (input === undefined || input === null || typeof input !== 'object') return '';
-  if (typeof input.command === 'string') return commandLabel(input.command);
+  // Capped before any parsing, so the label work is bounded whatever the input size.
+  const capped = (v: string, label: (s: string) => string): string => (v.length > LABEL_INPUT_MAX ? LONG_LABEL : label(v));
+  if (typeof input.command === 'string') return capped(input.command, commandLabel);
   if (typeof input.url === 'string') return urlHost(input.url);
   for (const key of ['file_path', 'path']) {
     const v = input[key];
@@ -104,6 +112,9 @@ function labelOf(input: Record<string, unknown> | undefined): string {
  */
 const MASK_SCAN_MAX = 4000;
 export const LONG_LABEL = '[long input withheld]';
+
+/** Longest tool input a label is derived from; larger input is withheld whole (LONG_LABEL) before any parsing, bounding the work. */
+const LABEL_INPUT_MAX = 100_000;
 
 /** Largest JSON-encoded size (bytes) of a clipped label, so three of them stay well inside the metric line's ~1 KB budget. */
 const LABEL_JSON_MAX = 280;
