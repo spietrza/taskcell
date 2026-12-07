@@ -474,6 +474,12 @@ export interface AgentUsage {
   cacheReadInputTokens: number;
 }
 
+/** One destination the sandbox's egress proxy refused: `host:port` (never a path, query or userinfo) and how many times. */
+export interface EgressRefusedHost {
+  target: string;
+  count: number;
+}
+
 export interface RunRecord {
   taskId: string;
   completed: boolean;
@@ -482,6 +488,8 @@ export interface RunRecord {
   sessionId?: string;
   /** The run's `## Summary` bullets (secret-redacted); the latest round's. */
   summary?: string;
+  /** Destinations the egress proxy refused during the run (`host:port` only, with counts); absent when none. */
+  egressRefused?: EgressRefusedHost[];
   worktreePath: string;
   worktreePreserved: boolean;
   finalText: string;
@@ -800,6 +808,8 @@ export interface RunDetail {
   visualProof?: VisualProof;
   /** The run's PR summary bullets (plain text / markdown); absent when the run wrote none. */
   summary?: string;
+  /** Destinations the run's egress proxy refused (from its stage records); absent when none. */
+  egressRefused?: EgressRefusedHost[];
   /** Addresses in the Git host, computed by the server; each absent when unknown. */
   prUrl?: string;
   /** The pull/merge request's diff page ("Files changed" / "Changes"). */

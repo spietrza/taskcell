@@ -21,6 +21,8 @@ import { generateGuidedReview } from './guided-review.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
 import { proxyCredential } from '../sandbox/llm-proxy.js';
 import type { ProxyCredential } from '../sandbox/llm-proxy.js';
+import { runRefusals } from '../sandbox/egress-refusals.js';
+import type { EgressRefusal } from '../sandbox/egress-refusals.js';
 import type { RunSkills } from '../core/run-store.js';
 import type { SecretBlock } from '../core/secret-scan.js';
 import { redactForPublish } from '../core/secret-scan.js';
@@ -204,12 +206,18 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   ctx.ruleFiles = ctx.gateConfig.ruleFiles;
   if (ctx.gateConfig.ruleFilesFallback !== undefined) ctx.ruleFilesFallback = ctx.gateConfig.ruleFilesFallback;
   let outcomes: StageOutcome[] = [];
+  // The enclave proxy is shared by every run a `watch` worker serves: this run reports only what is refused from here on.
+  const refusalBase = await deps.sandboxContext?.refusals?.().catch(() => undefined);
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
   // On Actions each run leaves one block in the job's Summary tab, built from the same outcomes as
   // the run record + metrics.jsonl so the two never disagree. No GITHUB_STEP_SUMMARY ⇒ no-op.
-  const stepSummary = (exit: StepSummaryExit, extra: Pick<StepSummary, 'prUrl' | 'error'> = {}): Promise<void> => {
+  const stepSummary = async (exit: StepSummaryExit, extra: Pick<StepSummary, 'prUrl' | 'error'> = {}): Promise<void> => {
     const model = outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result.model ?? labelModel ?? deps.providerModel;
+    // The proxy is read fresh here (every exit path, errors included): the summary lists what was refused up to this moment.
+    const refusals = await runRefusals(deps.sandboxContext, refusalBase);
+    if (refusals.egressRefused !== undefined) console.log(`egress: refused ${refusals.egressRefused.map((r) => `${r.target} (${r.count}x)`).join(', ')} — not on the allowlist`);
     return appendStepSummary(process.env.GITHUB_STEP_SUMMARY, {
+      ...refusals,
       taskId: task.id,
       flow: flow ?? 'default',
       provider: agents.agent.name,
@@ -281,8 +289,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.paidFallback !== undefined ? { paidFallback: deps.paidFallback } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential }> => ({
+    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[] }> => ({
       ...runMeta,
+      ...await runRefusals(deps.sandboxContext, refusalBase),
       ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       ...(reviewTier !== undefined ? { reviewTier } : {}),
       lessonIds: [...lessonIds],

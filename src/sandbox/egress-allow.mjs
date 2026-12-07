@@ -123,3 +123,58 @@ export function connectOptions(dest) {
     lookup: (_hostname, opts, cb) => (opts?.all ? cb(null, addrs) : cb(null, addrs[0].address, addrs[0].family)),
   };
 }
+
+/** Most distinct refused destinations one proxy remembers; a new one beyond that evicts the least recently refused, so later runs still see their hosts. */
+export const MAX_REFUSED = 50;
+
+/**
+ * `host:port` of a refused destination, or undefined when it is not a plain hostname/IP. `target` is a CONNECT
+ * authority (`host:port`, default port 443) or, with `httpUrl`, an absolute proxy-request URL (default port 80).
+ * Only host and port survive: never a path, query, userinfo or header, and nothing outside [a-z0-9.:_-] is kept.
+ */
+export function refusedTarget(target, httpUrl = false) {
+  let host;
+  let port;
+  if (httpUrl) {
+    let url;
+    try {
+      url = new URL(target);
+    } catch {
+      return undefined;
+    }
+    if (url.protocol !== 'http:') return undefined;
+    host = normalizeHost(url.hostname);
+    port = url.port === '' ? 80 : Number(url.port);
+  } else {
+    const parsed = parseConnectTarget(target);
+    host = normalizeHost(parsed.host);
+    port = parsed.port;
+  }
+  if (host === '' || host.length > 255 || !/^[a-z0-9._:-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  return `${host.includes(':') ? `[${host}]` : host}:${port}`;
+}
+
+/** Counts refused destinations (see `refusedTarget`); `snapshot()` lists them most-refused first. */
+export function createRefusalLog() {
+  const counts = new Map();
+  return {
+    record(target, httpUrl = false) {
+      const key = refusedTarget(target, httpUrl);
+      if (key === undefined) return false;
+      const count = (counts.get(key) ?? 0) + 1;
+      counts.delete(key);
+      if (counts.size >= MAX_REFUSED) counts.delete(counts.keys().next().value);
+      counts.set(key, count);
+      return true;
+    },
+    snapshot() {
+      return [...counts].map(([target, count]) => ({ target, count })).sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
+    },
+  };
+}
+
+/** Where the sidecar proxy keeps its refusal snapshot (JSON `{pending, refusals:[{target,count}]}`; `pending` = CONNECTs whose DNS check is still running), read by `docker exec cat`. */
+export const REFUSAL_FILE = '/tmp/egress-refused.json';
+
+/** Env var that moves the snapshot file (tests; the container uses the default). */
+export const REFUSAL_FILE_ENV = 'EGRESS_REFUSAL_FILE';

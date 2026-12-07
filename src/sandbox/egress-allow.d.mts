@@ -38,3 +38,27 @@ export interface ConnectTarget {
 
 /** `net.connect` options that dial only the checked addresses (lookup hook), or a trusted host by name. */
 export declare function connectOptions(dest: ConnectTarget): import('node:net').TcpNetConnectOpts;
+
+/** Most distinct refused destinations one proxy remembers. */
+export declare const MAX_REFUSED: number;
+
+/** `host:port` of a refused CONNECT authority (or, with `httpUrl`, an absolute http URL); undefined when unusable. Never a path, query or userinfo. */
+export declare function refusedTarget(target: string, httpUrl?: boolean): string | undefined;
+
+/** One refused destination and how often it was refused. */
+export interface RefusedTarget {
+  target: string;
+  count: number;
+}
+
+/** Counts refused destinations; `record` returns whether it was kept. */
+export declare function createRefusalLog(): {
+  record(target: string, httpUrl?: boolean): boolean;
+  snapshot(): RefusedTarget[];
+};
+
+/** Where the sidecar proxy keeps its refusal snapshot. */
+export declare const REFUSAL_FILE: string;
+
+/** Env var that moves the snapshot file (tests). */
+export declare const REFUSAL_FILE_ENV: string;

@@ -6,8 +6,8 @@
 // `docker cp`'s next to this file — the SAME module egress-proxy.ts uses, so the two never drift.
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
-import { writeSync } from 'node:fs';
-import { resolveConnectTarget, connectOptions } from './egress-allow.mjs';
+import { writeSync, writeFileSync, renameSync } from 'node:fs';
+import { resolveConnectTarget, connectOptions, createRefusalLog, REFUSAL_FILE, REFUSAL_FILE_ENV } from './egress-allow.mjs';
 
 // Synchronous stdout: `docker logs` reads a pipe, and async console.log buffers can be dropped by
 // process.exit — the crash evidence is the point, so it must flush before death (PR #353 review).
@@ -41,7 +41,29 @@ process.on('uncaughtException', (err) => {
   process.exit(1);
 });
 
-createServer((_req, res) => res.writeHead(405).end('This proxy only supports HTTPS CONNECT.'))
+// Refused destinations (host:port only), rewritten synchronously on every refusal: the host reads the file
+// after the run's last command, so nothing is buffered that a quick exit could lose. Bounded (MAX_REFUSED
+// entries), so the untrusted cell cannot grow it.
+const refused = createRefusalLog();
+const FILE = process.env[REFUSAL_FILE_ENV] ?? REFUSAL_FILE;
+// CONNECTs still resolving DNS: their refusal is not decided yet, so the host waits for this to reach 0 before it trusts the snapshot.
+let pending = 0;
+const flush = () => {
+  try {
+    writeFileSync(`${FILE}.tmp`, JSON.stringify({ pending, refusals: refused.snapshot() }));
+    renameSync(`${FILE}.tmp`, FILE);
+  } catch {
+    /* the snapshot is best-effort; never fail a request over it */
+  }
+};
+const refuse = (target, httpUrl = false) => {
+  if (refused.record(target, httpUrl)) flush();
+};
+
+createServer((req, res) => {
+  refuse(req.url ?? '', true);
+  res.writeHead(405).end('This proxy only supports HTTPS CONNECT.');
+})
   .on('error', (err) => {
     // A listen-time failure (EADDRINUSE, EACCES) MUST be fatal-nonzero: swallowing it ends the
     // process with exit 0, which --restart on-failure reads as success — the port-closed brick
@@ -61,7 +83,12 @@ createServer((_req, res) => res.writeHead(405).end('This proxy only supports HTT
     // (dogfood #352, second failure). Absorb socket errors before the first write can happen.
     clientSocket.on('error', () => clientSocket.destroy());
     // Port 443 only and no private/loopback/link-local addresses, except for TRUSTED custom endpoints.
+    pending++;
+    flush();
     resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED).then((dest) => {
+      pending--;
+      if (dest === undefined) refused.record(req.url ?? '');
+      flush();
       if (dest === undefined) {
         clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
         return;
@@ -75,7 +102,7 @@ createServer((_req, res) => res.writeHead(405).end('This proxy only supports HTT
       });
       upstream.on('error', () => clientSocket.destroy());
       clientSocket.on('error', () => upstream.destroy());
-    }, () => clientSocket.destroy());
+    }, () => { pending--; flush(); clientSocket.destroy(); });
   })
   .listen(PORT, function () {
     // The ACTUALLY-bound port (PORT=0 ⇒ ephemeral), so the banner is truthful for tests/debugging.

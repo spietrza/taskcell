@@ -131,6 +131,7 @@ const REVIEWER_TRANSCRIPT = lines(
 export const runDetail: RunDetail = {
   taskId: 'task-001',
   timestamp: minsAgo(5),
+  egressRefused: [{ target: 'registry.yarnpkg.com:443', count: 2 }],
   stages: [
     {
       record: { ...baseRecord, stage: 'planner', turns: 4, costUsd: 0.04 },

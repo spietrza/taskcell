@@ -5,7 +5,8 @@ import type { ChatgptProxyDep, LlmProxyDep, ProviderProxyDeps } from './llm-prox
 import { SandboxError } from '../core/errors.js';
 // Single source of the allow semantics + default allowlist: the same plain-ESM `.mjs` the sidecar
 // imports (see egress-allow.mjs). Re-exported below so existing import sites keep working.
-import { isAllowed, DEFAULT_EGRESS_ALLOWLIST, resolveConnectTarget, connectOptions } from './egress-allow.mjs';
+import { isAllowed, DEFAULT_EGRESS_ALLOWLIST, resolveConnectTarget, connectOptions, createRefusalLog } from './egress-allow.mjs';
+import type { EgressRefusal } from './egress-refusals.js';
 import { UPSTREAMS, buildCodexAuthJson, CODEX_REFRESH_PATH, CODEX_REVOKE_PATH } from './llm-proxy-rewrite.mjs';
 
 export { isAllowed, DEFAULT_EGRESS_ALLOWLIST };
@@ -14,6 +15,8 @@ export interface EgressProxy {
   port: number;
   /** Proxy URL as seen from inside the sandbox (the host is reachable as host.docker.internal). */
   url: string;
+  /** Destinations refused so far (`host:port` only) with counts. */
+  refusals: () => EgressRefusal[];
   close: () => Promise<void>;
 }
 
@@ -127,7 +130,10 @@ export async function startEgressProxy(
 ): Promise<EgressProxy> {
   const allowlist = opts.allowlist ?? DEFAULT_EGRESS_ALLOWLIST;
   const trusted = (opts.trusted ?? []).map((h) => h.toLowerCase());
-  const server = createServer((_req, res) => {
+  const refused = createRefusalLog();
+  const server = createServer((req, res) => {
+    // Plain HTTP is never forwarded; an absolute-URI request names the destination worth reporting.
+    refused.record(req.url ?? '', true);
     res.writeHead(405).end('This proxy only supports HTTPS CONNECT.');
   });
 
@@ -136,6 +142,7 @@ export async function startEgressProxy(
     // Same rule as the enclave sidecar: port 443, public addresses, unless the host is trusted.
     resolveConnectTarget(req.url ?? '', allowlist, trusted).then((dest) => {
       if (dest === undefined) {
+        refused.record(req.url ?? '');
         clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
         return;
       }
@@ -156,6 +163,7 @@ export async function startEgressProxy(
   return {
     port,
     url: `http://host.docker.internal:${port}`,
+    refusals: () => refused.snapshot(),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }

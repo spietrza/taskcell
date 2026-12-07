@@ -164,7 +164,7 @@ const detail = (taskId: string, timestamp: string, diff: string, verdict: 'pass'
 export const demoRunDetails: Record<string, RunDetail> = {
   'DEMO-101': detail('DEMO-101', T101, CART_DIFF, 'pass', true, 'Plan: 1. Round the cart total once. 2. Add a regression test. 3. Open a PR.', [0.05, 0.3, 0.07]),
   'DEMO-102': detail('DEMO-102', T102, SEARCH_DIFF, 'changes', true, 'Plan: 1. Compare names in lower case. 2. Add a test. 3. Open a PR.', [0.05, 0.25, 0.07]),
-  'DEMO-099': detail('DEMO-099', T099, ORDERS_DIFF, 'changes', false, 'Plan: 1. Add page and size to orderHistory. 2. Test the first and last page. 3. Open a PR.', [0.05, 0.26, 0]),
+  'DEMO-099': { ...detail('DEMO-099', T099, ORDERS_DIFF, 'changes', false, 'Plan: 1. Add page and size to orderHistory. 2. Test the first and last page. 3. Open a PR.', [0.05, 0.26, 0]), egressRefused: [{ target: 'registry.yarnpkg.com:443', count: 4 }] },
   'DEMO-097': detail('DEMO-097', T097, STOCK_DIFF, 'pass', true, 'Plan: 1. Show the stock count under the price. 2. Add a test. 3. Open a PR.', [0.04, 0.17, 0.06]),
 };
 

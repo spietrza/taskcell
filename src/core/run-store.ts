@@ -26,7 +26,7 @@ import { workflowPaths } from './taskcell.js';
 import type { DecisionProbeResult } from './decision-probe.js';
 import type { BaseMergeEvent } from './conflict-stats.js';
 import { isReviewStage } from './primary-failure.js';
-import type { Finding, Proof, RunDetail, RunRecord, RunSummary, StageDetail, VisualProof } from '../wire.js';
+import type { EgressRefusedHost, Finding, Proof, RunDetail, RunRecord, RunSummary, StageDetail, VisualProof } from '../wire.js';
 
 export { readTextNoSymlink };
 
@@ -527,11 +527,13 @@ export async function readRunRecords(root: string, taskId: string, timestamp: st
   const diffUrl = diffUrlFor(prUrl);
   const ciUrl = httpsUrl(stages.find((s) => s.record.ciUrl !== undefined)?.record.ciUrl);
   const summary = stages.find((s) => s.record.summary !== undefined)?.record.summary;
+  const egressRefused = stages.find((s) => s.record.egressRefused !== undefined)?.record.egressRefused;
   return {
     taskId,
     timestamp,
     stages,
     ...(summary !== undefined ? { summary } : {}),
+    ...(egressRefused !== undefined ? { egressRefused } : {}),
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(diffUrl !== undefined ? { diffUrl } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
@@ -562,6 +564,8 @@ export interface WriteStagesOptions {
   prUrl?: string;
   /** The run's `## Summary` bullets (latest round), recorded on every stage; masked like the rest of the record. */
   summary?: string;
+  /** Destinations the egress proxy refused during the run, recorded on every stage. */
+  egressRefused?: readonly EgressRefusedHost[];
   /** Flow and provider names of the run, recorded on the exported trace (see otlp-sink). */
   flow?: string;
   provider?: string;
@@ -639,6 +643,7 @@ interface WriteRecordOptions {
   label?: string;
   prUrl?: string;
   summary?: string;
+  egressRefused?: readonly EgressRefusedHost[];
   requestedModel?: string;
   omitDiff?: OmitDiff;
   imageDigest?: string;
@@ -729,6 +734,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.label !== undefined ? { stage: opts.label } : {}),
     ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
     ...(opts.summary !== undefined ? { summary: redactForPublish(opts.summary, opts.secretValues) } : {}),
+    ...(opts.egressRefused !== undefined && opts.egressRefused.length > 0 ? { egressRefused: opts.egressRefused.map(({ target, count }) => ({ target, count })) } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
     ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
     ...(opts.llmCredential !== undefined ? { llmCredential: { ...opts.llmCredential, ...(opts.llmCredential.note !== undefined ? { note: redactForPublish(opts.llmCredential.note, opts.secretValues) } : {}) } } : {}),
@@ -849,6 +855,7 @@ export function beginRun(
           label: outcome.name,
           ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
           ...(opts.summary !== undefined ? { summary: opts.summary } : {}),
+          ...(opts.egressRefused !== undefined ? { egressRefused: opts.egressRefused } : {}),
           ...(outcome.model !== undefined ? { requestedModel: outcome.model } : {}),
           ...(opts.omitDiff ? { omitDiff: opts.omitDiff } : {}),
           ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
@@ -872,7 +879,7 @@ export function beginRun(
       }
       const first = outcomes[0];
       if (first === undefined) return;
-      const { summary: _summary, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { summary: _summary, egressRefused: _egressRefused, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,

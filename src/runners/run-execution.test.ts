@@ -22,6 +22,10 @@ import type { PipelineStage } from '../pipeline/pipeline.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
 import { readCooldowns } from '../core/model-pool.js';
 import { withPrimaryFallback } from '../pipeline/pipeline.js';
+import { request } from 'node:http';
+import { startEgressProxy } from '../sandbox/egress-proxy.js';
+import { listRuns, readRun, runsRoot } from '../core/run-store.js';
+import type { SandboxContext } from '../sandbox/sandbox-context.js';
 
 // Execution against fakes only: a fake Tracker, a fake ReviewHost, a fake sandbox session and a scripted agent. No module is mocked.
 
@@ -888,5 +892,60 @@ describe('executeIssueRun: <pr_notes>', () => {
     expect(body).toContain('withheld');
     expect(err.mock.calls.some((c) => String(c[0]).includes('<pr_notes>'))).toBe(true);
     err.mockRestore();
+  });
+});
+
+describe('egress refusals on the run', () => {
+  const connectRefused = (port: number, target: string): Promise<void> => new Promise((resolve, reject) => {
+    const req = request({ port, method: 'CONNECT', path: target });
+    req.on('connect', (_res, socket) => { socket.destroy(); resolve(); });
+    req.on('error', reject);
+    req.end();
+  });
+  const httpRefused = (port: number, url: string): Promise<void> => new Promise((resolve, reject) => {
+    const req = request({ port, method: 'GET', path: url, headers: { 'x-secret': 'h' } }, (res) => { res.resume(); res.on('end', resolve); });
+    req.on('error', reject);
+    req.end();
+  });
+
+  it('records this run\'s CONNECT and HTTP refusals only (not an earlier run\'s on the shared proxy), in the record and the job summary', async () => {
+    const proxy = await startEgressProxy({ allowlist: ['ok.example'] });
+    const summaryFile = join(await mkdtemp(join(tmpdir(), 'run-exec-summary-')), 'summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summaryFile);
+    try {
+      // An earlier run served by the same worker.
+      await connectRefused(proxy.port, 'old.example:443');
+      await connectRefused(proxy.port, 'both.example:443');
+      let reads = 0;
+      const sandboxContext = {
+        proxyMode: false,
+        destroy: async () => {},
+        // The run reads the proxy once at its start (the baseline), then whenever it writes records or the summary; the agent's traffic happens in between.
+        refusals: async () => {
+          if (++reads === 2) {
+            await connectRefused(proxy.port, 'evil.example:443');
+            await httpRefused(proxy.port, 'http://user:pw@plain.example/secret/path?token=1');
+            await connectRefused(proxy.port, 'both.example:443');
+          }
+          return proxy.refusals();
+        },
+      } satisfies SandboxContext;
+      const f = fakes();
+      await dirtyTree(f);
+      await run(f, { sandboxContext }, [], { stages: STAGES, agent: scriptedAgent().agent });
+      const root = runsRoot(repo);
+      const latest = (await listRuns(root)).filter((r) => r.taskId === 'gl-1').sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0]!;
+      const detail = await readRun(root, latest.taskId, latest.timestamp);
+      const want = [{ target: 'both.example:443', count: 1 }, { target: 'evil.example:443', count: 1 }, { target: 'plain.example:80', count: 1 }];
+      expect([...(detail.egressRefused ?? [])].sort((a, b) => a.target.localeCompare(b.target))).toEqual(want);
+      const summary = await readFile(summaryFile, 'utf8');
+      expect(summary).toContain('Egress refused (not on the allowlist)');
+      expect(summary).toContain('evil.example:443 (1x)');
+      expect(summary).toContain('plain.example:80 (1x)');
+      expect(summary).not.toMatch(/old\.example|secret|token|pw/);
+    } finally {
+      vi.unstubAllEnvs();
+      await proxy.close();
+    }
   });
 });

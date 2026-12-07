@@ -114,6 +114,14 @@ test('marks a run that moved onto an API-key account, and shows nothing otherwis
   expect(screen.queryByText(/paid usage/)).toBeNull();
 });
 
+test('lists the hosts the egress proxy refused, and nothing otherwise', () => {
+  const { unmount } = render(<RunDetail detail={{ taskId: 'task-1', timestamp: 't', stages: [stage()], egressRefused: [{ target: 'evil.example:443', count: 3 }, { target: 'cdn.example:80', count: 1 }] }} project="/repo" />);
+  expect(screen.getByRole('note')).toHaveTextContent('Egress refused (not on the allowlist): evil.example:443 (3x), cdn.example:80 (1x)');
+  unmount();
+  render(<RunDetail detail={{ taskId: 'task-1', timestamp: 't', stages: [stage()] }} project="/repo" />);
+  expect(screen.queryByText(/Egress refused/)).toBeNull();
+});
+
 test('shows the flow line when the run has a flow, and none without', () => {
   const detail: RunDetailT = { taskId: 'task-1', timestamp: 't', stages: [stage()] };
   const { unmount } = render(<RunDetail detail={detail} project="/repo" flow="plan" />);
