@@ -352,6 +352,14 @@ describe('createJwksFetcher', () => {
     expect(await verifiedCodexAccountId(file, async () => malformed, Date.now(), onError)).toBeUndefined();
     expect(onError).toHaveBeenCalled();
   });
+  it('a usable sibling does not hide a malformed key for the token: the notice still fires', async () => {
+    const onError = vi.fn();
+    const mixed = { keys: [{ kty: 'RSA', kid: 'k1', n: '', e: '' }, { ...jwks.keys[0], kid: 'other' }] };
+    const fetchJwks = vi.fn(async () => mixed);
+    expect(await verifiedCodexAccountId(JSON.stringify({ tokens: { id_token: idToken(), access_token: accessToken() } }), fetchJwks, Date.now(), onError)).toBeUndefined();
+    expect(fetchJwks).toHaveBeenCalledWith(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
   it('concurrent callers share one in-flight fetch', async () => {
     const once = vi.fn().mockResolvedValue(good);
     const f = createJwksFetcher(once, opts);

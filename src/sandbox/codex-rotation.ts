@@ -254,6 +254,12 @@ export async function verifiedCodexAccountId(file: string, fetchJwks: JwksFetche
     let keys = await keysFrom();
     // A key OpenAI added since the cached set was fetched: refresh once before refusing the token.
     if (!hasSigningKey(idToken, keys) || !hasSigningKey(accessToken, keys)) keys = await keysFrom(true);
+    // Still no usable key for a token after the refresh (unknown kid, or malformed material for it): report it like a
+    // fetch failure, so a skipped write-back always reaches the re-login notice.
+    if (!hasSigningKey(idToken, keys) || !hasSigningKey(accessToken, keys)) {
+      onFetchError?.(new Error('JWKS has no usable key for the refreshed tokens'));
+      return undefined;
+    }
     const id = verifiedClaims(idToken, keys);
     if (id === undefined || !(Array.isArray(id.aud) ? id.aud : [id.aud]).includes(CODEX_CLIENT_ID)) return undefined;
     const account = accountClaim(id);
