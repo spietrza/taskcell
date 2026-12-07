@@ -319,6 +319,22 @@ exports[`--help output > review-mr help is unchanged 1`] = `
     --help                                                    Print help for this command"
 `;
 
+exports[`--help output > review-patterns help is unchanged 1`] = `
+"taskcell review-patterns [options]
+
+  Mine the factory's own PR reviews for findings repeated on several PRs and print a Markdown report of proposed rules (read-only).
+
+  Options:
+    --repo <path>           Repo checkout to work in (default: cwd)
+    --github-repo <o/r>     GitHub repo slug (default: the --repo checkout's origin)
+    --provider-model <m>    Model for the grouping pass (default: haiku)
+    --days <n>              Look at PRs merged or closed in the last N days (default: 30)
+    --min-prs <k>           Report only patterns seen on at least K different PRs (default: 3)
+    --issue                 Open one GitHub issue with the report (no labels)
+    --review-authors <a,b>  Logins whose reviews are read (default: reviewAuthors of .taskcell/approver.json, else github-actions and the TASKCELL_APP_SLUG bot)
+    --help                  Print help for this command"
+`;
+
 exports[`--help output > review-pr help is unchanged 1`] = `
 "taskcell review-pr <PR ref> [options]
 
@@ -496,6 +512,7 @@ Commands:
   metrics             metrics push: append this checkout's metrics.jsonl lines to the orphan metrics branch and push (idempotent).
   approve             Compute a deterministic APPROVE/ESCALATE decision for a factory PR; shadow mode (default) never merges.
   lessons             record: distil 0-3 lessons from a closed factory PR or MR; list | dismiss <id>: show or dismiss live lessons.
+  review-patterns     Mine the factory's own PR reviews for findings repeated on several PRs and print a Markdown report of proposed rules (read-only).
   skills              list | check | add | remove | update the repo's pinned skills; see docs/skills.md.
   audit               verify | export the hash-chained audit streams (hub, run-events, metrics, decisions, lessons); see docs/audit.md.
   history             One issue's history over the audit streams (trigger, runs, reviews, approver, merge).
@@ -919,6 +936,20 @@ taskcell lessons record|list|dismiss <id> [options]
     --feedback-authors <a,b>  Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --mr <n>                  (record) GitLab MR number, with --gitlab-project
     --help                    Print help for this command
+
+taskcell review-patterns [options]
+
+  Mine the factory's own PR reviews for findings repeated on several PRs and print a Markdown report of proposed rules (read-only).
+
+  Options:
+    --repo <path>           Repo checkout to work in (default: cwd)
+    --github-repo <o/r>     GitHub repo slug (default: the --repo checkout's origin)
+    --provider-model <m>    Model for the grouping pass (default: haiku)
+    --days <n>              Look at PRs merged or closed in the last N days (default: 30)
+    --min-prs <k>           Report only patterns seen on at least K different PRs (default: 3)
+    --issue                 Open one GitHub issue with the report (no labels)
+    --review-authors <a,b>  Logins whose reviews are read (default: reviewAuthors of .taskcell/approver.json, else github-actions and the TASKCELL_APP_SLUG bot)
+    --help                  Print help for this command
 
 taskcell skills list|check|add <git-url>[#ref]|remove <name>|update [name] [options]
 

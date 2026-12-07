@@ -36,11 +36,11 @@ export interface LessonsDeps {
 }
 
 /** The real model: the same no-tools agent-SDK completion the desktop chat uses (subscription auth). */
-async function sdkLessonModel(model: string): Promise<LessonModel> {
+export async function sdkLessonModel(model: string, extraOptions: Record<string, unknown> = {}): Promise<LessonModel> {
   const [{ runComplete }, { query }] = await Promise.all([import('../api/complete.js'), import('@anthropic-ai/claude-agent-sdk')]);
   return async ({ system, prompt }) => {
     const res = await runComplete({ system, model, messages: [{ role: 'user', content: prompt }] }, {
-      query: (params) => query(params as Parameters<typeof query>[0]),
+      query: (params) => query({ ...params, options: { ...params.options, ...extraOptions } } as Parameters<typeof query>[0]),
     });
     if (res.error !== undefined) throw new Error(`lesson model call failed: ${res.error.message}`);
     return res.text ?? '';

@@ -11,6 +11,7 @@ import type { StageOnlyKey, RunOnlyKey } from './flags.js';
 import type { RunOptions } from '../runners/source-adapter.js';
 import type { AblationStage } from '../evals/ablation.js';
 import type { LessonsCommand } from './lessons.js';
+import type { ReviewPatternsCommand } from './review-patterns.js';
 import { parserFor } from './parsers.js';
 
 /** Watch's flags; `doctor` derives its command from this, so no field list is written twice. */
@@ -335,6 +336,7 @@ type CommandKind =
   | { kind: 'skills'; action: 'remove'; dir: string; name: string }
   | { kind: 'skills'; action: 'update'; dir: string; repo: string; name?: string; baseBranch?: string; dryRun: boolean; pr: boolean; force: boolean }
   | LessonsCommand
+  | ReviewPatternsCommand
   | {
       kind: 'eval';
       json: boolean;
