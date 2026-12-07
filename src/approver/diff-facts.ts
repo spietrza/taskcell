@@ -20,6 +20,7 @@ export function emptyDiffFacts(headSha: string, baseSha = '', mergeBase = ''): D
     paths: [],
     testFilesDeleted: 0,
     testCasesDelta: 0,
+    existingTestsModified: null, // unknown, not "none modified": no diff was read
     exportsRemoved: 0,
     newDependency: false,
     baseSha,
@@ -35,19 +36,24 @@ export function emptyDiffFacts(headSha: string, baseSha = '', mergeBase = ''): D
   };
 }
 
-function parseNumstat(out: string): { files: number; lines: number; paths: string[] } {
+function parseNumstat(out: string): { files: number; lines: number; paths: string[]; removed: Map<string, number> } {
   const entries = out.split('\0').filter((e) => e !== '');
   let lines = 0;
   const paths: string[] = [];
+  const removedByPath = new Map<string, number>();
   for (const entry of entries) {
-    const parts = entry.split('\t');
-    const added = parts[0];
-    const removed = parts[1];
-    const path = parts[2] ?? '';
+    // added \t removed \t path: the path may itself contain tabs, so keep everything after the second delimiter.
+    const first = entry.indexOf('\t');
+    const second = first === -1 ? -1 : entry.indexOf('\t', first + 1);
+    const added = first === -1 ? entry : entry.slice(0, first);
+    const removed = second === -1 ? undefined : entry.slice(first + 1, second);
+    const path = second === -1 ? '' : entry.slice(second + 1);
     paths.push(path);
-    lines += (added === '-' ? 0 : Number(added ?? 0)) + (removed === '-' ? 0 : Number(removed ?? 0));
+    const removedLines = removed === '-' ? 0 : Number(removed ?? 0);
+    lines += (added === '-' ? 0 : Number(added)) + removedLines;
+    removedByPath.set(path, removed === '-' ? 1 : removedLines); // binary: no line counts, treat as changed
   }
-  return { files: entries.length, lines, paths };
+  return { files: entries.length, lines, paths, removed: removedByPath };
 }
 
 interface NameStatusEntry {
@@ -193,14 +199,19 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   const nameStatus = await gitOk(repoPath, ['diff', '--name-status', '--no-renames', '-z', mergeBase, headSha]);
   if (numstat.exitCode !== 0 || nameStatus.exitCode !== 0) return { ...emptyDiffFacts(headSha, baseTip, mergeBase), headMoved };
 
-  const { files, lines, paths } = parseNumstat(numstat.stdout);
+  const { files, lines, paths, removed: removedByPath } = parseNumstat(numstat.stdout);
   const statuses = parseNameStatus(nameStatus.stdout);
 
-  const testFilesDeleted = statuses.filter((s) => s.status === 'D' && policy.testGlobs.some((g) => matchGlob(g, s.path))).length;
+  const isTest = (path: string): boolean => policy.testGlobs.some((g) => matchGlob(g, path));
+  const testFilesDeleted = statuses.filter((s) => s.status === 'D' && isTest(s.path)).length;
+
+  const existingTestsModified = statuses.filter(
+    (s) => s.status !== 'A' && isTest(s.path) && (s.status !== 'M' || (removedByPath.get(s.path) ?? 0) > 0),
+  ).length;
 
   let testCasesDelta = 0;
   for (const s of statuses) {
-    if (!policy.testGlobs.some((g) => matchGlob(g, s.path))) continue;
+    if (!isTest(s.path)) continue;
     const before = s.status === 'A' ? 0 : countTestCases(await showFile(repoPath, mergeBase, s.path));
     const after = s.status === 'D' ? 0 : countTestCases(await showFile(repoPath, headSha, s.path));
     testCasesDelta += after - before;
@@ -233,7 +244,7 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
 
   return {
     gateConfigPaths: configPaths,
-    files, lines, paths, testFilesDeleted, testCasesDelta, exportsRemoved, newDependency,
+    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency,
     baseSha: baseTip, headSha, mergeBase,
     headPatchId, reviewedPatchId, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,
     ...(headTree !== undefined ? { headTree } : {}),

@@ -74,7 +74,7 @@ describe('buildDecisionRecord', () => {
       reviewedSha: 'head',
       checks: [{ name: 'build', appId: 15368, conclusion: 'success' }],
       review: { verdict: 'clean', sha: 'head' },
-      signals: { files: 2, lines: 12, testFilesDeleted: 0, testCasesDelta: 1, exportsRemoved: 0, newDependency: false, paths: ['src/a.ts', 'src/a.test.ts'] },
+      signals: { files: 2, lines: 12, testFilesDeleted: 0, testCasesDelta: 1, existingTestsModified: 0, exportsRemoved: 0, newDependency: false, paths: ['src/a.ts', 'src/a.test.ts'] },
       ledger: { 'src/approver': 40 },
       auditSample: { p: 0.1, seed: 'o/r:1:head:sha256:abc', hit: false },
       rulesFired: [],
@@ -99,7 +99,7 @@ describe('buildDecisionRecord', () => {
     expect(stopped).toMatchObject({
       headSha: null, baseSha: null, patchId: null, reviewedSha: null, checks: [],
       review: { verdict: null, sha: null },
-      signals: { files: 0, lines: 0, testFilesDeleted: 0, testCasesDelta: 0, exportsRemoved: 0, newDependency: false, paths: [] },
+      signals: { files: 0, lines: 0, testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: null, exportsRemoved: 0, newDependency: false, paths: [] },
       ledger: {}, verdict: 'ESCALATE', rulesFired: ['stopped'], policyHash: 'none',
     });
   });
