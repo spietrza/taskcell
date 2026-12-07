@@ -10,6 +10,7 @@ import { parseStatsCommand } from './stats.parse.js';
 import { parseApproveCommand } from './approve.parse.js';
 import { parseMetricsCommand } from './metrics.parse.js';
 import { parseLessonsCommand } from './lessons.parse.js';
+import { parseReviewPatternsCommand } from './review-patterns.parse.js';
 import { parseSkillsCommand } from './skills.parse.js';
 import { parseAuditCommand } from './audit.parse.js';
 import { parseHistoryCommand } from './history.parse.js';
@@ -44,6 +45,7 @@ export const PARSERS: Record<CommandName, Parser> = {
   approve: parser(false, parseApproveCommand),
   metrics: parser(false, parseMetricsCommand),
   lessons: parser(false, parseLessonsCommand),
+  'review-patterns': parser(false, parseReviewPatternsCommand),
   skills: parser(false, parseSkillsCommand),
   audit: parser(false, parseAuditCommand),
   history: parser(false, parseHistoryCommand),

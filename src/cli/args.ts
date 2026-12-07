@@ -11,6 +11,7 @@ import type { StageOnlyKey, RunOnlyKey } from './flags.js';
 import type { RunOptions } from '../runners/source-adapter.js';
 import type { AblationStage } from '../evals/ablation.js';
 import type { LessonsCommand } from './lessons.js';
+import type { ReviewPatternsCommand } from './review-patterns.js';
 import { parserFor } from './parsers.js';
 
 /** Watch's flags; `doctor` derives its command from this, so no field list is written twice. */
@@ -335,6 +336,7 @@ type CommandKind =
   | { kind: 'skills'; action: 'remove'; dir: string; name: string }
   | { kind: 'skills'; action: 'update'; dir: string; repo: string; name?: string; baseBranch?: string; dryRun: boolean; pr: boolean; force: boolean }
   | LessonsCommand
+  | ReviewPatternsCommand
   | {
       kind: 'eval';
       json: boolean;
@@ -419,6 +421,7 @@ function parseCommand(argv: string[], cwd: string, cap: { pct?: string }): Comma
   let values: Record<string, string | boolean | undefined>;
   let allowedHosts: string[] | undefined;
   let adminGithubLogins: string[] | undefined;
+  let reviewAuthors: string[] | undefined;
   let skills: string[] = [];
   let positionals: string[];
   try {
@@ -427,9 +430,10 @@ function parseCommand(argv: string[], cwd: string, cap: { pct?: string }): Comma
       allowPositionals: true,
       options: Object.fromEntries(Object.entries(decl.options).map(([key, o]) => [key, { type: o.type, ...(o.multiple === true ? { multiple: true } : {}) }])),
     });
-    const { 'allowed-host': hosts, 'admin-github-login': admins, skill, ...singleValues } = parsed.values as Record<string, string | boolean | string[] | undefined>;
+    const { 'allowed-host': hosts, 'admin-github-login': admins, 'review-author': authors, skill, ...singleValues } = parsed.values as Record<string, string | boolean | string[] | undefined>;
     allowedHosts = hosts as string[] | undefined;
     adminGithubLogins = admins as string[] | undefined;
+    reviewAuthors = authors as string[] | undefined;
     skills = parseNamedSkills(skill) ?? [];
     values = singleValues as Record<string, string | boolean | undefined>;
     positionals = parsed.positionals;
@@ -580,7 +584,7 @@ function parseCommand(argv: string[], cwd: string, cap: { pct?: string }): Comma
   });
 
   return entry.parse({
-    name: decl.name, decl, values, positionals, cwd, repoPath, allowedHosts, adminGithubLogins, skills,
+    name: decl.name, decl, values, positionals, cwd, repoPath, allowedHosts, adminGithubLogins, reviewAuthors, skills,
     provider, reviewProvider, fallbackProvider, fallbackModel, builtinProvider, flowRaw, commitAuthor,
     maxTurns, maxRepairIterations, proxyMode, runOptions,
   });
