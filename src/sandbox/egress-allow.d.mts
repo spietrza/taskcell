@@ -39,7 +39,7 @@ export interface ConnectTarget {
 /** `net.connect` options that dial only the checked addresses (lookup hook), or a trusted host by name. */
 export declare function connectOptions(dest: ConnectTarget): import('node:net').TcpNetConnectOpts;
 
-/** Most distinct refused destinations one proxy remembers. */
+/** Most distinct refused destinations one run's log remembers. */
 export declare const MAX_REFUSED: number;
 
 /** `host:port` of a refused CONNECT authority (or, with `httpUrl`, an absolute http URL); undefined when unusable. Never a path, query or userinfo. */

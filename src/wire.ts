@@ -489,7 +489,7 @@ export interface RunRecord {
   summary?: string;
   /** Destinations the egress proxy refused during the run (`host:port` only, with counts); absent when none. */
   egressRefused?: EgressRefusedHost[];
-  /** The proxy could not give a complete refused-host list (a request still had no verdict, or it could not be read). */
+  /** The proxy could not give a complete refused-host list (a request still had no verdict, a cap evicted hosts or the run's log, an entry was malformed, or it could not be read). */
   egressRefusedIncomplete?: true;
   worktreePath: string;
   worktreePreserved: boolean;

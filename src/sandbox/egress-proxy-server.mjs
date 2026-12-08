@@ -47,8 +47,9 @@ process.on('uncaughtException', (err) => {
 const refused = createRunRefusals();
 // How long a snapshot request waits for earlier connections to get their verdict before it answers incomplete.
 const SNAPSHOT_WAIT_MS = Number(process.env.SNAPSHOT_WAIT_MS ?? '15000');
-// Connections (CONNECT and plain HTTP alike) whose first request has no verdict yet, by accept order. A snapshot
-// request is accepted after everything the cell sent before it, so it waits for every lower number to settle:
+// Connections (CONNECT and plain HTTP alike) whose first request has no verdict yet, numbered in the order their
+// first request bytes arrived (not accept order: a snapshot socket may connect before a cell socket that sends first).
+// A snapshot request waits for every lower number to settle:
 // a refusal still in flight when the run's last command exits is not lost. A connection counts only once its first
 // request bytes arrive (an idle, pre-opened socket never holds a snapshot back), and a CONNECT whose target is still
 // resolving stays undecided until its verdict, even when the client closes the socket meanwhile.
@@ -57,6 +58,7 @@ const DECIDED = Symbol('decided');
 const RESOLVING = Symbol('resolving');
 let accepted = 0;
 const undecided = new Set();
+const sequence = (socket) => (socket[SEQ] ??= ++accepted);
 const decide = (socket) => {
   socket[DECIDED] = true;
   socket[RESOLVING] = false;
@@ -85,7 +87,7 @@ createServer((req, res) => {
   const run = proxyRunKey(req.headers['proxy-authorization']);
   decide(req.socket);
   if (req.url === SNAPSHOT_PATH && isLoopback(req.socket.remoteAddress)) {
-    waitSettled(req.socket[SEQ]).then((complete) => {
+    waitSettled(sequence(req.socket)).then((complete) => {
       // A run whose log evicted a destination gets its retained list marked incomplete.
       const truncated = run !== undefined && refused.truncated(run);
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ complete: complete && !truncated, refusals: run === undefined ? [] : refused.snapshot(run) }));
@@ -100,9 +102,8 @@ createServer((req, res) => {
   res.writeHead(405, CLOSE).end('This proxy only supports HTTPS CONNECT.');
 })
   .on('connection', (socket) => {
-    socket[SEQ] = ++accepted;
     socket.once('data', () => {
-      if (!socket[DECIDED]) undecided.add(socket[SEQ]);
+      if (!socket[DECIDED]) undecided.add(sequence(socket));
     });
     socket.once('close', () => {
       if (!socket[RESOLVING]) decide(socket);
@@ -130,7 +131,7 @@ createServer((req, res) => {
     const run = proxyRunKey(req.headers['proxy-authorization']);
     clientSocket[RESOLVING] = true;
     // The 'data' that carried this request may not have been seen yet: it must count as undecided until the verdict.
-    if (!clientSocket[DECIDED]) undecided.add(clientSocket[SEQ]);
+    if (!clientSocket[DECIDED]) undecided.add(sequence(clientSocket));
     resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED).then((dest) => {
       if (dest === undefined && run !== undefined) refused.record(run, req.url ?? '');
       decide(clientSocket);

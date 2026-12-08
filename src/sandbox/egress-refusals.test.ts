@@ -2,7 +2,8 @@ import { test, expect } from 'vitest';
 import { request } from 'node:http';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startEgressProxy } from './egress-proxy.js';
 import { startEgressEnclave } from './egress-network.js';
 import { MAX_RUNS, SNAPSHOT_PATH, createRefusalLog, createRunRefusals, proxyRunKey, refusedTarget } from './egress-allow.mjs';
@@ -37,6 +38,37 @@ test('the refusal log counts and bounds distinct targets', () => {
   expect(log.snapshot().length).toBe(50);
   expect(log.truncated()).toBe(true);
   expect(createRefusalLog().truncated()).toBe(false);
+});
+
+test('the snapshot cutoff follows request arrival, not accept order: a socket opened before a CONNECT still waits for it', async () => {
+  const slowDns = join(dirname(fileURLToPath(import.meta.url)), 'slow-dns.fixture.mjs');
+  const { port, wiring, stop } = await localEgressEnclave({ ALLOW: 'nx.invalid', NODE_OPTIONS: `--import=${slowDns}` });
+  const { connect } = await import('node:net');
+  const early = connect(port, '127.0.0.1');
+  early.on('error', () => {});
+  try {
+    const run = scopeToRun(wiring);
+    const auth = proxyAuthOf(run.proxyUrl!);
+    await new Promise((r) => early.once('connect', r));
+    // The cell's CONNECT reaches the proxy (its verdict needs a DNS lookup) after the early socket was accepted.
+    const cell = connect(port, '127.0.0.1');
+    cell.on('error', () => {});
+    await new Promise((r) => cell.once('connect', r));
+    await new Promise<void>((r) => cell.write(`CONNECT nx.invalid:443 HTTP/1.1\r\nProxy-Authorization: ${auth}\r\n\r\n`, () => r()));
+    await new Promise((r) => setTimeout(r, 100));
+    // Only now (the CONNECT's DNS lookup still running) does the early socket send a snapshot request: it must wait for the CONNECT's verdict.
+    let reply = '';
+    early.on('data', (d: Buffer) => { reply += d.toString(); });
+    const done = new Promise((r) => early.once('end', r));
+    early.write(`GET ${SNAPSHOT_PATH} HTTP/1.1\r\nHost: x\r\nProxy-Authorization: ${auth}\r\nConnection: close\r\n\r\n`);
+    await done;
+    expect(reply).toContain('"complete":true');
+    expect(reply).toContain('nx.invalid:443');
+    cell.destroy();
+  } finally {
+    early.destroy();
+    await stop();
+  }
 });
 
 test('a run whose whole log was evicted reads as incomplete, also after it refuses again', () => {
@@ -266,6 +298,9 @@ test('the enclave reader drops malformed entries and refuses an incomplete answe
   };
   const enclave = await startEgressEnclave({ allowlist: ['a.example'], docker });
   const run = { runId: 'r1', tag: 't1' };
+  // The malformed entries are dropped, the valid one kept, and the answer is no longer complete.
+  await expect(enclave.refusals(run)).rejects.toMatchObject({ partial: [{ target: 'evil.example:443', count: 2 }] });
+  answer = { complete: true, refusals: [{ target: 'evil.example:443', count: 2 }] };
   expect(await enclave.refusals(run)).toEqual([{ target: 'evil.example:443', count: 2 }]);
   expect(calls.find((c) => c[0] === 'exec')?.at(-1)).toBe(`Basic ${Buffer.from('r1:t1').toString('base64')}`);
   answer = { complete: false, refusals: [] };

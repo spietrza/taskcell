@@ -89,7 +89,7 @@ export async function startEgressEnclave(
       if (read.exitCode !== 0) throw new SandboxError(`Cannot read the egress proxy's refused hosts: ${read.stderr.trim() || `exit ${read.exitCode}`}`);
       const snap = parseSnapshot(read.stdout);
       // The retained list rides on the error, so it is still shown (labelled incomplete) rather than dropped.
-      if (!snap.complete) throw Object.assign(new SandboxError('The egress proxy gave an incomplete refused-host list (requests still without a verdict, or more distinct hosts than it keeps).'), { partial: snap.refusals });
+      if (!snap.complete) throw Object.assign(new SandboxError('The egress proxy gave an incomplete refused-host list (requests still without a verdict, more hosts or runs than it keeps, or malformed entries).'), { partial: snap.refusals });
       return snap.refusals;
     };
     return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, destroy: sidecar.destroy };
@@ -108,7 +108,8 @@ function parseSnapshot(text: string): { complete: boolean; refusals: EgressRefus
       const { target, count } = (e ?? {}) as { target?: unknown; count?: unknown };
       return typeof target === 'string' && refusedTarget(target) === target && typeof count === 'number' && Number.isInteger(count) && count > 0 ? [{ target, count }] : [];
     });
-    return { complete: complete === true, refusals: list };
+    // A dropped entry is a known loss: the kept ones still count, but the list is not complete.
+    return { complete: complete === true && list.length === refusals.length, refusals: list };
   } catch {
     return { complete: false, refusals: [] };
   }
