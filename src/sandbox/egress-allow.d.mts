@@ -52,7 +52,7 @@ export interface RefusedTarget {
 }
 
 /** Counts refused destinations; `record` returns whether it was kept. */
-export declare function createRefusalLog(): {
+export declare function createRefusalLog(startTruncated?: boolean): {
   record(target: string, httpUrl?: boolean): boolean;
   snapshot(): RefusedTarget[];
   /** Whether a destination was evicted (the log hit MAX_REFUSED), so the snapshot is not the whole list. */

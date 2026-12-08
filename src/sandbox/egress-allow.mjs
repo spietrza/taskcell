@@ -127,6 +127,9 @@ export function connectOptions(dest) {
 /** Most distinct refused destinations one log (one run) remembers; a new one beyond that evicts the least recently refused. */
 export const MAX_REFUSED = 50;
 
+/** Most evicted run keys remembered, so a run whose whole log was evicted still reads as incomplete. */
+const MAX_EVICTED_RUNS = 1024;
+
 /** Most runs one proxy keeps refusals for; a new run beyond that evicts the least recently active one. */
 export const MAX_RUNS = 64;
 
@@ -158,9 +161,9 @@ export function refusedTarget(target, httpUrl = false) {
 }
 
 /** Counts refused destinations (see `refusedTarget`); `snapshot()` lists them most-refused first; `truncated()` once one was evicted. */
-export function createRefusalLog() {
+export function createRefusalLog(startTruncated = false) {
   const counts = new Map();
-  let truncated = false;
+  let truncated = startTruncated;
   return {
     record(target, httpUrl = false) {
       const key = refusedTarget(target, httpUrl);
@@ -200,11 +203,19 @@ export function proxyRunKey(header) {
 /** One refusal log per run (see `proxyRunKey`), at most MAX_RUNS runs: runs sharing one proxy never see each other's refusals. */
 export function createRunRefusals() {
   const runs = new Map();
+  // Keys of recently evicted run logs (bounded, oldest dropped first): such a run's list is known to be incomplete,
+  // whether it is read now (empty) or keeps refusing into a new log.
+  const evicted = new Set();
   return {
     record(run, target, httpUrl = false) {
-      const log = runs.get(run) ?? createRefusalLog();
+      const log = runs.get(run) ?? createRefusalLog(evicted.delete(run));
       runs.delete(run);
-      if (runs.size >= MAX_RUNS) runs.delete(runs.keys().next().value);
+      if (runs.size >= MAX_RUNS) {
+        const oldest = runs.keys().next().value;
+        runs.delete(oldest);
+        evicted.add(oldest);
+        if (evicted.size > MAX_EVICTED_RUNS) evicted.delete(evicted.values().next().value);
+      }
       runs.set(run, log);
       return log.record(target, httpUrl);
     },
@@ -212,7 +223,7 @@ export function createRunRefusals() {
       return runs.get(run)?.snapshot() ?? [];
     },
     truncated(run) {
-      return runs.get(run)?.truncated() ?? false;
+      return runs.get(run)?.truncated() ?? evicted.has(run);
     },
   };
 }

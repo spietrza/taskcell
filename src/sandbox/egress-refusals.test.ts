@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startEgressProxy } from './egress-proxy.js';
 import { startEgressEnclave } from './egress-network.js';
-import { SNAPSHOT_PATH, createRefusalLog, createRunRefusals, proxyRunKey, refusedTarget } from './egress-allow.mjs';
+import { MAX_RUNS, SNAPSHOT_PATH, createRefusalLog, createRunRefusals, proxyRunKey, refusedTarget } from './egress-allow.mjs';
 import { runRefusals, scopeToRun } from './egress-refusals.js';
 import { localEgressEnclave, noisyHttpUrl, proxyAuthOf, rawProxyRequest } from './egress-sidecar.fixture.js';
 import { registerInjectedSecretValue, forgetInjectedSecretValue } from '../core/secret-scan.js';
@@ -37,6 +37,18 @@ test('the refusal log counts and bounds distinct targets', () => {
   expect(log.snapshot().length).toBe(50);
   expect(log.truncated()).toBe(true);
   expect(createRefusalLog().truncated()).toBe(false);
+});
+
+test('a run whose whole log was evicted reads as incomplete, also after it refuses again', () => {
+  const runs = createRunRefusals();
+  runs.record('victim:t', 'a.example:443');
+  for (let i = 0; i < MAX_RUNS; i++) runs.record(`r${i}:t`, 'x.example:443');
+  expect(runs.snapshot('victim:t')).toEqual([]);
+  expect(runs.truncated('victim:t')).toBe(true);
+  runs.record('victim:t', 'b.example:443');
+  expect(runs.snapshot('victim:t')).toEqual([{ target: 'b.example:443', count: 1 }]);
+  expect(runs.truncated('victim:t')).toBe(true);
+  expect(runs.truncated('never-seen:t')).toBe(false);
 });
 
 test('a run whose log hit the cap gets its kept hosts back, labelled incomplete', async () => {
