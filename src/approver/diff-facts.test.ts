@@ -116,8 +116,8 @@ describe('collectDiffFacts', () => {
       await write(cwd, 'src/gen.ts', '// GENERATED — do not edit\n// @ts-ignore\n');
       await write(cwd, 'docs/x.md', '// eslint-disable\n');
     });
-    // old.ts: its line changed text so it is a new line (1), café.ts (1), swallow.ts (1)
-    expect((await collect(head, head)).suppressionsAdded).toBe(3);
+    // old.ts: same directive, only the code next to it changed (0); café.ts (1), swallow.ts (1)
+    expect((await collect(head, head)).suppressionsAdded).toBe(2);
     expect(decide(cleanFacts({ diff: await collect(head, head) }), policy, 's').rulesFired).toContain('suppressions-added');
     const same = await pushHead(async (cwd) => { await write(cwd, 'src/user.ts', 'export const u = 2;\n'); });
     expect((await collect(same, same)).suppressionsAdded).toBe(0);

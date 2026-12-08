@@ -19,7 +19,8 @@ const PY_LINE_PATTERNS = [/#\s*type:\s*ignore/, /#\s*noqa/, /#\s*pylint:\s*disab
 export const isScannedPath = (path: string): boolean => JS_RE.test(path) || PY_RE.test(path);
 
 export function isGeneratedFile(path: string, text: string): boolean {
-  return GENERATED_PATH_RE.test(path) || GENERATED_HEADER_RE.test(text.split('\n', 5).join('\n'));
+  // Strings are blanked first: the marker counts only in a header comment, not in an early string literal.
+  return GENERATED_PATH_RE.test(path) || GENERATED_HEADER_RE.test(blankStrings(text.split('\n', 5).join('\n'), PY_RE.test(path)));
 }
 
 /**
@@ -59,8 +60,9 @@ export function blankStrings(text: string, python: boolean, blankComments = fals
 }
 
 /**
- * One key per source line that carries a check suppression (the trimmed line, or the normalised empty
- * catch text when only that matches). `as any` / `: any` are not looked for in test files (mocks use them).
+ * One key per suppression: the directive text itself (`@ts-ignore`, `as any`, …) or `catch` for an empty catch, so
+ * editing code next to an existing directive, or the comment inside an empty catch, does not make it new.
+ * `as any` / `: any` are not looked for in test files (mocks use them).
  */
 export function suppressionKeys(path: string, text: string, isTest: (path: string) => boolean): string[] {
   const js = JS_RE.test(path);
@@ -71,20 +73,28 @@ export function suppressionKeys(path: string, text: string, isTest: (path: strin
   const typePatterns = TS_RE.test(path) && !isTest(path) ? TS_LINE_PATTERNS : [];
   const cleaned = blankStrings(text, py);
   const codeOnly = typePatterns.length > 0 ? blankStrings(text, py, true).split('\n') : [];
-  const lines = cleaned.split('\n');
-  const keys = new Map<number, string>();
-  lines.forEach((l, n) => {
-    if (patterns.some((p) => p.test(l)) || typePatterns.some((p) => p.test(codeOnly[n] ?? ''))) keys.set(n, l.trim());
+  const keys: string[] = [];
+  const lineHasKey = new Set<number>();
+  cleaned.split('\n').forEach((l, n) => {
+    const hits = [
+      ...patterns.map((p) => p.exec(l)?.[0]),
+      ...typePatterns.map((p) => p.exec(codeOnly[n] ?? '')?.[0]),
+    ].filter((h): h is string => h !== undefined);
+    for (const h of hits) keys.push(h.replace(/\s+/g, ' '));
+    if (hits.length > 0) lineHasKey.add(n);
   });
   if (js) {
-    const starts = new Map<number, string[]>();
+    // Matches come in source order, so a running cursor finds each one's line in linear time.
+    let line = 0;
+    let pos = 0;
     for (const m of cleaned.matchAll(EMPTY_CATCH_RE)) {
-      const n = cleaned.slice(0, m.index).split('\n').length - 1;
-      starts.set(n, [...(starts.get(n) ?? []), m[0].replace(/\s+/g, ' ')]);
+      for (; pos < m.index; pos += 1) if (cleaned[pos] === '\n') line += 1;
+      // One suppression per line: a catch next to a directive, or a second catch, adds nothing.
+      if (!lineHasKey.has(line)) keys.push('catch');
+      lineHasKey.add(line);
     }
-    for (const [n, found] of starts) if (!keys.has(n)) keys.set(n, `catch:${found.join('|')}`);
   }
-  return [...keys.values()];
+  return keys;
 }
 
 /** Suppressions in `head` beyond those in `base` (multiset of keys): a moved line nets out, a duplicate added next to a moved one still counts. */
