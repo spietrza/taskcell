@@ -9,7 +9,7 @@ const GENERATED_PATH_RE = /(?:^|\/)(?:generated|__generated__|gen)\/|\.(?:genera
 const GENERATED_HEADER_RE = /@generated|do not edit|^\s*(?:\/\/|#|\/\*+)\s*GENERATED\b/im;
 // Run on comment-blanked code, so a catch holding only comments is blank inside. No two `\s*` touch, so text the PR
 // author controls cannot make it backtrack.
-const EMPTY_CATCH_RE = /\bcatch(?:\s*\([^)]*\))?\s*\{\s*\}/g;
+const EMPTY_CATCH_RE = /\bcatch(?:\s*\([^()]*\))?\s*\{\s*\}/g;
 
 const JS_LINE_PATTERNS = [/eslint-disable/, /@ts-(?:ignore|expect-error|nocheck)/, /ast-grep-ignore/];
 const TS_LINE_PATTERNS = [/\bas\s+any\b/, /:\s*any\b/];
@@ -60,11 +60,12 @@ export function blankStrings(text: string, python: boolean, blankComments = fals
 }
 
 /**
- * One key per suppression: the directive text itself (`@ts-ignore`, `as any`, …) or `catch` for an empty catch, so
- * editing code next to an existing directive, or the comment inside an empty catch, does not make it new.
+ * Every suppression with its source line. A comment directive's key is the directive with its form and rule list up to the
+ * end of its comment (`eslint-disable-next-line no-console`), so narrowing or broadening it is a new suppression while
+ * editing the code beside it is not; `as any` / `: any` key on the match, an empty catch on `catch`.
  * `as any` / `: any` are not looked for in test files (mocks use them).
  */
-export function suppressionKeys(path: string, text: string, isTest: (path: string) => boolean): string[] {
+export function suppressionHits(path: string, text: string, isTest: (path: string) => boolean): Array<{ line: number; key: string }> {
   const js = JS_RE.test(path);
   const py = PY_RE.test(path);
   if ((!js && !py) || isGeneratedFile(path, text)) return [];
@@ -74,15 +75,16 @@ export function suppressionKeys(path: string, text: string, isTest: (path: strin
   const cleaned = blankStrings(text, py);
   const code = js ? blankStrings(text, py, true) : '';
   const codeOnly = code.split('\n');
-  const keys: string[] = [];
-  const lineHasKey = new Set<number>();
-  cleaned.split('\n').forEach((l, n) => {
-    const hits = [
-      ...patterns.map((p) => p.exec(l)?.[0]),
-      ...typePatterns.map((p) => p.exec(codeOnly[n] ?? '')?.[0]),
-    ].filter((h): h is string => h !== undefined);
-    for (const h of hits) keys.push(h.replace(/\s+/g, ' '));
-    if (hits.length > 0) lineHasKey.add(n);
+  const hits: Array<{ line: number; key: string }> = [];
+  cleaned.split('\n').forEach((l, line) => {
+    for (const p of patterns) {
+      const m = p.exec(l);
+      if (m) hits.push({ line, key: l.slice(m.index).split('*/')[0]!.replace(/\s+/g, ' ').trim() });
+    }
+    for (const p of typePatterns) {
+      const m = p.exec(codeOnly[line] ?? '');
+      if (m) hits.push({ line, key: m[0].replace(/\s+/g, ' ') });
+    }
   });
   if (js) {
     // Matches come in source order, so a running cursor finds each one's line in linear time.
@@ -90,24 +92,27 @@ export function suppressionKeys(path: string, text: string, isTest: (path: strin
     let pos = 0;
     for (const m of code.matchAll(EMPTY_CATCH_RE)) {
       for (; pos < m.index; pos += 1) if (code[pos] === '\n') line += 1;
-      // One suppression per line: a catch next to a directive, or a second catch, adds nothing.
-      if (!lineHasKey.has(line)) keys.push('catch');
-      lineHasKey.add(line);
+      hits.push({ line, key: 'catch' });
     }
   }
-  return keys;
+  return hits;
 }
 
-/** Suppressions in `head` beyond those in `base` (multiset of keys): a moved line nets out, a duplicate added next to a moved one still counts. */
+/**
+ * Lines in `head` carrying a suppression that `base` does not have (multiset of keys, so a moved line nets out and a
+ * duplicate added next to a moved one still counts). A line counts once however many suppressions it adds.
+ */
 export function countSuppressionsAdded(path: string, base: string, head: string, isTest: (path: string) => boolean, excludeGlobs: readonly string[]): number {
-  if (excludeGlobs.some((g) => matchGlob(g, path))) return 0;
+  if (isSuppressionExcluded(path, excludeGlobs)) return 0;
   const remaining = new Map<string, number>();
-  for (const k of suppressionKeys(path, base, isTest)) remaining.set(k, (remaining.get(k) ?? 0) + 1);
-  let added = 0;
-  for (const k of suppressionKeys(path, head, isTest)) {
-    const left = remaining.get(k) ?? 0;
-    if (left > 0) remaining.set(k, left - 1);
-    else added += 1;
+  for (const { key } of suppressionHits(path, base, isTest)) remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  const addedLines = new Set<number>();
+  for (const { line, key } of suppressionHits(path, head, isTest)) {
+    const left = remaining.get(key) ?? 0;
+    if (left > 0) remaining.set(key, left - 1);
+    else addedLines.add(line);
   }
-  return added;
+  return addedLines.size;
 }
+
+export const isSuppressionExcluded = (path: string, excludeGlobs: readonly string[]): boolean => excludeGlobs.some((g) => matchGlob(g, path));

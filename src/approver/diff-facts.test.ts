@@ -123,6 +123,17 @@ describe('collectDiffFacts', () => {
     expect((await collect(same, same)).suppressionsAdded).toBe(0);
   });
 
+  it('an excluded path is not read, so its unreadable blob does not make suppressionsAdded unknown', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', '// @ts-ignore\n'); });
+    gitFault.subcommand = 'show'; gitFault.only = (args) => args.join(' ').includes(':src/a.ts');
+    policy.suppressions = { max: 0, excludeGlobs: ['src/a.ts'] };
+    try {
+      expect(await collect(head, head)).toMatchObject({ suppressionsAdded: 0 });
+    } finally {
+      delete policy.suppressions;
+    }
+  });
+
   it('suppressionsAdded is unknown when a blob cannot be read, never 0', async () => {
     const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', '// @ts-ignore\n'); });
     gitFault.subcommand = 'show'; gitFault.only = (args) => args.join(' ').includes(':src/a.ts');

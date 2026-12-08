@@ -113,6 +113,20 @@ describe('suppression scanner hardening', () => {
     count('a.ts', [`catch${' '.repeat(50_000)}x`, ...Array.from({ length: 2000 }, () => '// catch { /*')]);
     expect(Date.now() - started).toBeLessThan(1000);
   });
+  it('counts a broadened eslint directive as new', () => {
+    expect(count('a.ts', ['/* eslint-disable */'], ['/* eslint-disable no-console */'])).toBe(1);
+  });
+  it('counts a line once however many suppressions it adds', () => {
+    expect(count('a.ts', ['const x = y as any; // eslint-disable-line'])).toBe(1);
+  });
+  it('counts a new empty catch next to an unchanged directive', () => {
+    expect(count('a.ts', ['try { (x as any)(); } catch {}'], ['try { (x as any)(); } catch (e) { report(e); }'])).toBe(1);
+  });
+  it('finishes fast on many nested catch( calls', () => {
+    const started = Date.now();
+    count('a.ts', ['.catch('.repeat(30_000)]);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
   it('finishes fast on a catch full of comments that is not empty', () => {
     const many = Array.from({ length: 40 }, () => '/* a */ // b   ').join('\n');
     const started = Date.now();

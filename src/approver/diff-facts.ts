@@ -3,7 +3,7 @@ import { posix } from 'node:path';
 import { execa } from 'execa';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
 import { matchGlob } from './policy.js';
-import { countSuppressionsAdded, isScannedPath } from './suppressions.js';
+import { countSuppressionsAdded, isScannedPath, isSuppressionExcluded } from './suppressions.js';
 import type { ApproverPolicy, DiffFacts } from './types.js';
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -286,11 +286,13 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   // Whole files at both ends (paths from the NUL-separated name-status, so quoted names are exact); an unreadable blob is unknown, never 0.
   let suppressionsAdded: number | null = 0;
   try {
+    const excludeGlobs = policy.suppressions?.excludeGlobs ?? [];
     for (const s of statuses) {
-      if (s.status === 'D' || !isScannedPath(s.path)) continue;
+      // Excluded paths are skipped before reading, so an unreadable excluded blob cannot make the fact unknown.
+      if (s.status === 'D' || !isScannedPath(s.path) || isSuppressionExcluded(s.path, excludeGlobs)) continue;
       const head = await showFile(repoPath, headSha, s.path);
       const base = s.status === 'A' ? '' : await showFile(repoPath, mergeBase, s.path);
-      suppressionsAdded += countSuppressionsAdded(s.path, base, head, isTest, policy.suppressions?.excludeGlobs ?? []);
+      suppressionsAdded += countSuppressionsAdded(s.path, base, head, isTest, excludeGlobs);
     }
   } catch {
     suppressionsAdded = null;
