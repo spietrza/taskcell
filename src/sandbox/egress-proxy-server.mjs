@@ -7,7 +7,7 @@
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { writeSync } from 'node:fs';
-import { resolveConnectTarget, connectOptions } from './egress-allow.mjs';
+import { resolveConnectTarget, connectOptions, createRunRefusals, proxyRunKey, SNAPSHOT_PATH } from './egress-allow.mjs';
 
 // Synchronous stdout: `docker logs` reads a pipe, and async console.log buffers can be dropped by
 // process.exit — the crash evidence is the point, so it must flush before death (PR #353 review).
@@ -41,7 +41,74 @@ process.on('uncaughtException', (err) => {
   process.exit(1);
 });
 
-createServer((_req, res) => res.writeHead(405).end('This proxy only supports HTTPS CONNECT.'))
+// Refused destinations (host:port only) per run: a run's proxy URL carries its credential (see proxyRunKey), so
+// runs sharing this proxy (a `watch` worker) never see each other's. Held in memory only, bounded (MAX_RUNS runs of
+// MAX_REFUSED entries), so the untrusted cell cannot grow it; the host asks for a run's list on SNAPSHOT_PATH.
+const refused = createRunRefusals();
+// How long a snapshot request waits for earlier connections to get their verdict before it answers incomplete.
+const SNAPSHOT_WAIT_MS = Number(process.env.SNAPSHOT_WAIT_MS ?? '15000');
+// Connections (CONNECT and plain HTTP alike) whose first request has no verdict yet, numbered in the order their
+// first request bytes arrived (not accept order: a snapshot socket may connect before a cell socket that sends first).
+// A snapshot request waits for every lower number to settle:
+// a refusal still in flight when the run's last command exits is not lost. A connection counts only once its first
+// request bytes arrive (an idle, pre-opened socket never holds a snapshot back), and a CONNECT whose target is still
+// resolving stays undecided until its verdict, even when the client closes the socket meanwhile.
+const SEQ = Symbol('seq');
+const DECIDED = Symbol('decided');
+const RESOLVING = Symbol('resolving');
+let accepted = 0;
+const undecided = new Set();
+const sequence = (socket) => (socket[SEQ] ??= ++accepted);
+const decide = (socket) => {
+  socket[DECIDED] = true;
+  socket[RESOLVING] = false;
+  undecided.delete(socket[SEQ]);
+};
+const settledBefore = (seq) => [...undecided].every((s) => s >= seq);
+const waitSettled = async (seq) => {
+  const deadline = Date.now() + SNAPSHOT_WAIT_MS;
+  while (!settledBefore(seq)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return true;
+};
+// The sandbox reaches this proxy over the enclave network, never over its loopback: only `docker exec` asks here.
+const isLoopback = (addr) => addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+// A refused request without a run credential is asked for one (407 + Proxy-Authenticate: Basic): a client that sends
+// its proxy credential only when challenged (libcurl `anyauth`, e.g. git) retries with it, and the refusal is then
+// counted for its run.
+const AUTH_CHALLENGE = 'Basic realm="taskcell-egress"';
+// Plain HTTP is never forwarded, so every answer closes the connection: one request per socket keeps the snapshot
+// barrier (per connection) exact, since a keep-alive socket's later request would carry no verdict tracking.
+const CLOSE = { connection: 'close' };
+
+createServer((req, res) => {
+  const run = proxyRunKey(req.headers['proxy-authorization']);
+  decide(req.socket);
+  if (req.url === SNAPSHOT_PATH && isLoopback(req.socket.remoteAddress)) {
+    waitSettled(sequence(req.socket)).then((complete) => {
+      // A run whose log evicted a destination gets its retained list marked incomplete.
+      const truncated = run !== undefined && refused.truncated(run);
+      res.writeHead(200, { ...CLOSE, 'content-type': 'application/json' }).end(JSON.stringify({ complete: complete && !truncated, refusals: run === undefined ? [] : refused.snapshot(run) }));
+    });
+    return;
+  }
+  if (run === undefined) {
+    res.writeHead(407, { ...CLOSE, 'proxy-authenticate': AUTH_CHALLENGE }).end();
+    return;
+  }
+  refused.record(run, req.url ?? '', true);
+  res.writeHead(405, CLOSE).end('This proxy only supports HTTPS CONNECT.');
+})
+  .on('connection', (socket) => {
+    socket.once('data', () => {
+      if (!socket[DECIDED]) undecided.add(sequence(socket));
+    });
+    socket.once('close', () => {
+      if (!socket[RESOLVING]) decide(socket);
+    });
+  })
   .on('error', (err) => {
     // A listen-time failure (EADDRINUSE, EACCES) MUST be fatal-nonzero: swallowing it ends the
     // process with exit 0, which --restart on-failure reads as success — the port-closed brick
@@ -61,9 +128,17 @@ createServer((_req, res) => res.writeHead(405).end('This proxy only supports HTT
     // (dogfood #352, second failure). Absorb socket errors before the first write can happen.
     clientSocket.on('error', () => clientSocket.destroy());
     // Port 443 only and no private/loopback/link-local addresses, except for TRUSTED custom endpoints.
+    const run = proxyRunKey(req.headers['proxy-authorization']);
+    clientSocket[RESOLVING] = true;
+    // The 'data' that carried this request may not have been seen yet: it must count as undecided until the verdict.
+    if (!clientSocket[DECIDED]) undecided.add(sequence(clientSocket));
     resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED).then((dest) => {
+      if (dest === undefined && run !== undefined) refused.record(run, req.url ?? '');
+      decide(clientSocket);
       if (dest === undefined) {
-        clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+        clientSocket.end(run === undefined
+          ? `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: ${AUTH_CHALLENGE}\r\nContent-Length: 0\r\n\r\n`
+          : 'HTTP/1.1 403 Forbidden\r\n\r\n');
         return;
       }
       if (clientSocket.destroyed) return;
@@ -75,7 +150,7 @@ createServer((_req, res) => res.writeHead(405).end('This proxy only supports HTT
       });
       upstream.on('error', () => clientSocket.destroy());
       clientSocket.on('error', () => upstream.destroy());
-    }, () => clientSocket.destroy());
+    }, () => { decide(clientSocket); clientSocket.destroy(); });
   })
   .listen(PORT, function () {
     // The ACTUALLY-bound port (PORT=0 ⇒ ephemeral), so the banner is truthful for tests/debugging.

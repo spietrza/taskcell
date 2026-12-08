@@ -123,3 +123,114 @@ export function connectOptions(dest) {
     lookup: (_hostname, opts, cb) => (opts?.all ? cb(null, addrs) : cb(null, addrs[0].address, addrs[0].family)),
   };
 }
+
+/** Most distinct refused destinations one log (one run) remembers; a new one beyond that evicts the least recently refused. */
+export const MAX_REFUSED = 50;
+
+/** Most evicted run keys remembered, so a run whose whole log was evicted still reads as incomplete. */
+const MAX_EVICTED_RUNS = 1024;
+
+/** Most runs one proxy keeps refusals for; a new run beyond that evicts the least recently active one. */
+export const MAX_RUNS = 64;
+
+/**
+ * `host:port` of a refused destination, or undefined when it is not a plain hostname/IP. `target` is a CONNECT
+ * authority (`host:port`, default port 443) or, with `httpUrl`, an absolute proxy-request URL (default port 80).
+ * Only host and port survive: never a path, query, userinfo or header, and nothing outside [a-z0-9.:_-] is kept.
+ */
+export function refusedTarget(target, httpUrl = false) {
+  let host;
+  let port;
+  if (httpUrl) {
+    let url;
+    try {
+      url = new URL(target);
+    } catch {
+      return undefined;
+    }
+    if (url.protocol !== 'http:') return undefined;
+    host = normalizeHost(url.hostname);
+    port = url.port === '' ? 80 : Number(url.port);
+  } else {
+    const parsed = parseConnectTarget(target);
+    host = normalizeHost(parsed.host);
+    port = parsed.port;
+  }
+  if (host === '' || host.length > 255 || !/^[a-z0-9._:-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  return `${host.includes(':') ? `[${host}]` : host}:${port}`;
+}
+
+/** Counts refused destinations (see `refusedTarget`); `snapshot()` lists them most-refused first; `truncated()` once one was evicted or could not be recorded. */
+export function createRefusalLog(startTruncated = false) {
+  const counts = new Map();
+  let truncated = startTruncated;
+  return {
+    record(target, httpUrl = false) {
+      const key = refusedTarget(target, httpUrl);
+      if (key === undefined) {
+        // A refusal that cannot be shown as host:port is still a known omission: the list is not complete.
+        truncated = true;
+        return false;
+      }
+      const count = (counts.get(key) ?? 0) + 1;
+      counts.delete(key);
+      if (counts.size >= MAX_REFUSED) {
+        counts.delete(counts.keys().next().value);
+        truncated = true;
+      }
+      counts.set(key, count);
+      return true;
+    },
+    snapshot() {
+      return [...counts].map(([target, count]) => ({ target, count })).sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
+    },
+    truncated() {
+      return truncated;
+    },
+  };
+}
+
+const RUN_PART = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * The run a proxied request belongs to: `id:tag` from its `Proxy-Authorization: Basic` header (a run's proxy URL
+ * carries the run id as its username and the run tag as its password), or undefined when absent or malformed.
+ */
+export function proxyRunKey(header) {
+  if (typeof header !== 'string') return undefined;
+  const m = /^Basic ([A-Za-z0-9+/=]{1,256})$/i.exec(header.trim());
+  if (m === null) return undefined;
+  const [id, tag, ...rest] = Buffer.from(m[1], 'base64').toString('utf8').split(':');
+  return rest.length === 0 && id !== undefined && tag !== undefined && RUN_PART.test(id) && RUN_PART.test(tag) ? `${id}:${tag}` : undefined;
+}
+
+/** One refusal log per run (see `proxyRunKey`), at most MAX_RUNS runs: runs sharing one proxy never see each other's refusals. */
+export function createRunRefusals() {
+  const runs = new Map();
+  // Keys of recently evicted run logs (bounded, oldest dropped first): such a run's list is known to be incomplete,
+  // whether it is read now (empty) or keeps refusing into a new log.
+  const evicted = new Set();
+  return {
+    record(run, target, httpUrl = false) {
+      const log = runs.get(run) ?? createRefusalLog(evicted.delete(run));
+      runs.delete(run);
+      if (runs.size >= MAX_RUNS) {
+        const oldest = runs.keys().next().value;
+        runs.delete(oldest);
+        evicted.add(oldest);
+        if (evicted.size > MAX_EVICTED_RUNS) evicted.delete(evicted.values().next().value);
+      }
+      runs.set(run, log);
+      return log.record(target, httpUrl);
+    },
+    snapshot(run) {
+      return runs.get(run)?.snapshot() ?? [];
+    },
+    truncated(run) {
+      return runs.get(run)?.truncated() ?? evicted.has(run);
+    },
+  };
+}
+
+/** Path of a run's refusal snapshot request, answered only on the proxy's loopback (the host asks via `docker exec`). */
+export const SNAPSHOT_PATH = '/taskcell/egress-refusals';

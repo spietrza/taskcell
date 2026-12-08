@@ -2,6 +2,7 @@ import { startEgressEnclave } from './egress-network.js';
 import { claudeCliKeyEnv, providerUpstream, requiresApiKey } from '../agents/registry.js';
 import { CliUsageError } from '../core/errors.js';
 import { startLlmProxy } from './llm-proxy.js';
+import type { EgressRefusal, RunProxyCredential } from './egress-refusals.js';
 import { llmProxyEgressAllowlist } from './egress-proxy.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-allow.mjs';
 import { resolveSandboxProfile } from './limits.js';
@@ -30,6 +31,10 @@ export interface SandboxContext {
    * be true while `llmProxy` is absent (every credential routes to a per-provider sidecar the caller starts).
    */
   proxyMode: boolean;
+  /** Destinations the egress proxy refused for one run's credential (absent without an enclave); see `scopeToRun`. */
+  egressRefusals?: (run: RunProxyCredential) => Promise<EgressRefusal[]>;
+  /** This run's refused destinations: set by `scopeToRun`, which also puts the run's credential on `proxyUrl`. */
+  runRefusals?: () => Promise<EgressRefusal[]>;
   destroy: () => Promise<void>;
 }
 
@@ -107,12 +112,12 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
   logRootfsNote(resolveSandboxProfile(process.env).note);
 
   if (!opts.llmProxy) {
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressRefusals: enclave.refusals, destroy: enclave.destroy };
   }
 
   if (opts.auth === undefined) {
     // skipPrimarySidecar: the caller starts the per-provider sidecars (Codex's); nothing to hold here.
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, egressRefusals: enclave.refusals, destroy: enclave.destroy };
   }
   const upstream: Upstream = providerUpstream(opts.provider);
   const auth = llmProxyAuth(opts.auth);
@@ -132,6 +137,7 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
     network: enclave.network,
     llmProxy: { url: llmProxy.url, nonce: llmProxy.nonce, host: llmProxy.host },
     proxyMode: true,
+    egressRefusals: enclave.refusals,
     // Destroy the llm-proxy before the enclave (it lives on the enclave's network).
     destroy: async (): Promise<void> => {
       await llmProxy.destroy();

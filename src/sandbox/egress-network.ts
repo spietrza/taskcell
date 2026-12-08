@@ -2,11 +2,22 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { SandboxError } from '../core/errors.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-proxy.js';
+import { SNAPSHOT_PATH, refusedTarget } from './egress-allow.mjs';
+import type { EgressRefusal, RunProxyCredential } from './egress-refusals.js';
 import { ownerLabelArgs } from './limits.js';
 import { startSidecar, defaultDocker } from './sidecar.js';
 import type { DockerRunner } from './sidecar.js';
 
 const PROXY_PORT = 8080;
+// Run inside the proxy container (`docker exec … node -e`): asks the proxy on its loopback for one run's refusals.
+// argv[1] is the snapshot path, argv[2] the run's Proxy-Authorization value; PORT is the container's own env.
+const SNAPSHOT_CLIENT = [
+  "const r = require('node:http').get({ host: '127.0.0.1', port: process.env.PORT, path: process.argv[1], headers: { 'proxy-authorization': process.argv[2] } }, (res) => {",
+  "  let body = ''; res.on('data', (c) => { body += c; });",
+  "  res.on('end', () => { process.stdout.write(body); process.exitCode = res.statusCode === 200 ? 0 : 1; });",
+  '});',
+  "r.on('error', (e) => { process.stderr.write(String(e)); process.exitCode = 1; });",
+].join('\n');
 // Resolves to dist/sandbox/egress-proxy-server.mjs (built) or src/... (tsx) — next to this module.
 const PROXY_SCRIPT = fileURLToPath(new URL('./egress-proxy-server.mjs', import.meta.url));
 // Shared allow logic the server imports via a relative `./egress-allow.mjs`; cp'd into the SAME
@@ -18,6 +29,11 @@ export interface EgressEnclave {
   network: string;
   /** Proxy URL reachable from inside the internal network (by container name). */
   proxyUrl: string;
+  /**
+   * The destinations the proxy refused so far for one run (`host:port` only) with counts. Waits for every request the
+   * proxy had accepted to get its verdict; throws when it cannot read a complete list.
+   */
+  refusals: (run: RunProxyCredential) => Promise<EgressRefusal[]>;
   destroy: () => Promise<void>;
 }
 
@@ -67,9 +83,34 @@ export async function startEgressEnclave(
       cmd: ['node', '/tmp/egress-proxy.mjs'],
       alsoDestroy: async () => { await docker(['network', 'rm', network]); },
     });
-    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, destroy: sidecar.destroy };
+    const refusals = async (run: RunProxyCredential): Promise<EgressRefusal[]> => {
+      const auth = `Basic ${Buffer.from(`${run.runId}:${run.tag}`).toString('base64')}`;
+      const read = await docker(['exec', proxy, 'node', '-e', SNAPSHOT_CLIENT, SNAPSHOT_PATH, auth]);
+      if (read.exitCode !== 0) throw new SandboxError(`Cannot read the egress proxy's refused hosts: ${read.stderr.trim() || `exit ${read.exitCode}`}`);
+      const snap = parseSnapshot(read.stdout);
+      // The retained list rides on the error, so it is still shown (labelled incomplete) rather than dropped.
+      if (!snap.complete) throw Object.assign(new SandboxError('The egress proxy gave an incomplete refused-host list (requests still without a verdict, more hosts or runs than it keeps, or malformed entries).'), { partial: snap.refusals });
+      return snap.refusals;
+    };
+    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, destroy: sidecar.destroy };
   } catch (cause) {
     // startSidecar's teardown already removed the proxy container and (via alsoDestroy) the network.
     throw new SandboxError(`Failed to start egress enclave ${id}`, { cause });
+  }
+}
+
+/** The proxy's snapshot answer, validated: only well-formed `host:port` targets with positive integer counts; anything unparsable is incomplete. */
+function parseSnapshot(text: string): { complete: boolean; refusals: EgressRefusal[] } {
+  try {
+    const { complete, refusals } = JSON.parse(text) as { complete?: unknown; refusals?: unknown };
+    if (!Array.isArray(refusals)) return { complete: false, refusals: [] };
+    const list = refusals.flatMap((e: unknown) => {
+      const { target, count } = (e ?? {}) as { target?: unknown; count?: unknown };
+      return typeof target === 'string' && refusedTarget(target) === target && typeof count === 'number' && Number.isInteger(count) && count > 0 ? [{ target, count }] : [];
+    });
+    // A dropped entry is a known loss: the kept ones still count, but the list is not complete.
+    return { complete: complete === true && list.length === refusals.length, refusals: list };
+  } catch {
+    return { complete: false, refusals: [] };
   }
 }

@@ -22,6 +22,10 @@ import type { PipelineStage } from '../pipeline/pipeline.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
 import { readCooldowns } from '../core/model-pool.js';
 import { withPrimaryFallback } from '../pipeline/pipeline.js';
+import { listRuns, readRun, runsRoot } from '../core/run-store.js';
+import { scopeToRun } from '../sandbox/egress-refusals.js';
+import { localEgressEnclave, noisyHttpUrl, proxyAuthOf, rawProxyRequest } from '../sandbox/egress-sidecar.fixture.js';
+import { registerInjectedSecretValue, forgetInjectedSecretValue } from '../core/secret-scan.js';
 
 // Execution against fakes only: a fake Tracker, a fake ReviewHost, a fake sandbox session and a scripted agent. No module is mocked.
 
@@ -143,7 +147,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
     exhausted,
   });
   const ctx = {
-    taskId: 'gl-1',
+    taskId: f.tracker.taskId(task),
     sandbox: { exec: f.exec, exists: async () => true, copyFileOut: async (_from: string, to: string) => { await mkdir(to, { recursive: true }); } },
     worktreePath: worktree,
     branch: 'feat/gl-1',
@@ -888,5 +892,140 @@ describe('executeIssueRun: <pr_notes>', () => {
     expect(body).toContain('withheld');
     expect(err.mock.calls.some((c) => String(c[0]).includes('<pr_notes>'))).toBe(true);
     err.mockRestore();
+  });
+});
+
+describe('egress refusals on the run (real sidecar proxy, enclave reader and per-run scoping)', () => {
+  const SECRET = 'zq7k3m9p2x8v4w6t1r5n';
+  const latestDetail = async (taskId: string): Promise<Awaited<ReturnType<typeof readRun>>> => {
+    const root = runsRoot(repo);
+    const latest = (await listRuns(root)).filter((r) => r.taskId === taskId).sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0]!;
+    return readRun(root, latest.taskId, latest.timestamp);
+  };
+  const sorted = <T extends { target: string }>(xs: readonly T[] | undefined): T[] => [...(xs ?? [])].sort((a, b) => a.target.localeCompare(b.target));
+
+  it('records CONNECT and HTTP refusals (the last one still in flight), masked, in the record, the console and the job summary', async () => {
+    const egress = await localEgressEnclave();
+    const summaryFile = join(await mkdtemp(join(tmpdir(), 'run-exec-summary-')), 'summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summaryFile);
+    registerInjectedSecretValue(SECRET);
+    try {
+      const sandboxContext = scopeToRun(egress.wiring);
+      const auth = proxyAuthOf(sandboxContext.proxyUrl!);
+      // The agent's traffic, through the run's own proxy URL; the last request is not waited for.
+      const agent = scriptedAgent(() => ({})).agent;
+      const run0 = agent.run.bind(agent);
+      agent.run = async function* (input) {
+        await rawProxyRequest(egress.port, 'CONNECT evil.example:443', auth);
+        await rawProxyRequest(egress.port, `CONNECT ${SECRET}.leak.example:443`, auth);
+        await rawProxyRequest(egress.port, `GET ${noisyHttpUrl('plain.example')}`, auth, false);
+        return yield* run0(input);
+      };
+      const f = fakes();
+      await dirtyTree(f);
+      await run(f, { sandboxContext }, [], { stages: STAGES.slice(0, 1), agent });
+      const detail = await latestDetail('gl-1');
+      expect(sorted(detail.egressRefused).map((r) => r.target)).toEqual([expect.stringMatching(/\.leak\.example:443$/), 'evil.example:443', 'plain.example:80']);
+      const summary = await readFile(summaryFile, 'utf8');
+      expect(summary).toContain('evil.example:443 (1x)');
+      expect(summary).toContain('plain.example:80 (1x)');
+      const printed = vi.mocked(console.log).mock.calls.flat().join('\n');
+      expect(printed).toContain('egress: refused');
+      for (const out of [JSON.stringify(detail), summary, printed]) {
+        expect(out).not.toContain(SECRET);
+        expect(out).not.toMatch(/secret\/path|token=1|pw1/);
+      }
+    } finally {
+      forgetInjectedSecretValue(SECRET);
+      vi.unstubAllEnvs();
+      await egress.stop();
+    }
+  });
+
+  it('the job summary shows the same refusal snapshot as the record the exit wrote (one proxy read per exit)', async () => {
+    const summaryFile = join(await mkdtemp(join(tmpdir(), 'run-exec-summary-')), 'summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summaryFile);
+    try {
+      // The first read is incomplete; a second read would be complete. Both outputs must carry the first.
+      let reads = 0;
+      const runRefusals = async (): Promise<Array<{ target: string; count: number }>> => {
+        if (++reads === 1) throw Object.assign(new Error('still deciding'), { partial: [{ target: 'early.example:443', count: 1 }] });
+        return [{ target: 'early.example:443', count: 1 }, { target: 'late.example:443', count: 1 }];
+      };
+      const f = fakes();
+      await dirtyTree(f);
+      await run(f, { sandboxContext: { proxyMode: false, runRefusals } }, [], { stages: STAGES.slice(0, 1), agent: scriptedAgent(() => ({})).agent });
+      expect(reads).toBe(1);
+      const detail = await latestDetail('gl-1');
+      expect(detail.egressRefused).toEqual([{ target: 'early.example:443', count: 1 }]);
+      expect(detail.egressRefusedIncomplete).toBe(true);
+      const summary = await readFile(summaryFile, 'utf8');
+      expect(summary).toContain('the list may be incomplete');
+      expect(summary).toContain('early.example:443 (1x)');
+      expect(summary).not.toContain('late.example');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('two runs a watch worker serves at once on one proxy each report only their own refusals', async () => {
+    const egress = await localEgressEnclave();
+    try {
+      // Both runs are inside their implementer stage before either sends: no ordering separates their traffic.
+      let arrived = 0;
+      let release!: () => void;
+      const together = new Promise<void>((r) => { release = r; });
+      const agentFor = (host: string, ctx: { proxyUrl?: string }): AgentProvider => {
+        const agent = scriptedAgent(() => ({})).agent;
+        const run0 = agent.run.bind(agent);
+        agent.run = async function* (input) {
+          if (++arrived === 2) release();
+          await together;
+          await rawProxyRequest(egress.port, `CONNECT ${host}:443`, proxyAuthOf(ctx.proxyUrl!));
+          return yield* run0(input);
+        };
+        return agent;
+      };
+      const ctxA = scopeToRun(egress.wiring);
+      const ctxB = scopeToRun(egress.wiring);
+      const fA = fakes();
+      const fB = fakes();
+      fA.tracker.taskId = () => 'watch-a';
+      fB.tracker.taskId = () => 'watch-b';
+      await Promise.all([
+        run(fA, { sandboxContext: ctxA }, [], { stages: STAGES.slice(0, 1), agent: agentFor('a-only.example', ctxA) }),
+        run(fB, { sandboxContext: ctxB }, [], { stages: STAGES.slice(0, 1), agent: agentFor('b-only.example', ctxB) }),
+      ]);
+      expect((await latestDetail('watch-a')).egressRefused).toEqual([{ target: 'a-only.example:443', count: 1 }]);
+      expect((await latestDetail('watch-b')).egressRefused).toEqual([{ target: 'b-only.example:443', count: 1 }]);
+    } finally {
+      await egress.stop();
+    }
+  });
+
+  it('refusals of a red baseline verify reach the hub run detail', async () => {
+    const egress = await localEgressEnclave();
+    try {
+      const sandboxContext = scopeToRun(egress.wiring);
+      const f = fakes();
+      f.tracker.taskId = () => 'base-red-egress';
+      // The baseline verify (a pnpm command in the sandbox) hits a host off the allowlist.
+      f.exec.mockImplementation(async (cmd: string) => {
+        if (!String(cmd).startsWith('pnpm ')) return { exitCode: 0, stdout: '', stderr: '' };
+        await rawProxyRequest(egress.port, 'CONNECT registry.blocked.example:443', proxyAuthOf(sandboxContext.proxyUrl!));
+        return { exitCode: 1, stdout: 'boom', stderr: '' };
+      });
+      const result = await run(f, { sandboxContext, verifyCmd: 'pnpm install --frozen-lockfile && pnpm test' });
+      expect(result.baseRed).toBe(true);
+      const detail = await latestDetail('base-red-egress');
+      expect(detail.egressRefused).toEqual([{ target: 'registry.blocked.example:443', count: 1 }]);
+      expect(detail.proof?.passed).toBe(false);
+      // The synthetic baseline record carries the refusals only: no run_complete metric line, so stats are unchanged.
+      const metrics = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).split('\n').filter((l) => l.includes('"base-red-egress"'));
+      expect(metrics.some((l) => l.includes('"evt":"base_red"'))).toBe(true);
+      expect(metrics.some((l) => l.includes('"evt":"run_complete"'))).toBe(false);
+    } finally {
+      await egress.stop();
+    }
   });
 });

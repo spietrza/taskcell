@@ -38,3 +38,39 @@ export interface ConnectTarget {
 
 /** `net.connect` options that dial only the checked addresses (lookup hook), or a trusted host by name. */
 export declare function connectOptions(dest: ConnectTarget): import('node:net').TcpNetConnectOpts;
+
+/** Most distinct refused destinations one run's log remembers. */
+export declare const MAX_REFUSED: number;
+
+/** `host:port` of a refused CONNECT authority (or, with `httpUrl`, an absolute http URL); undefined when unusable. Never a path, query or userinfo. */
+export declare function refusedTarget(target: string, httpUrl?: boolean): string | undefined;
+
+/** One refused destination and how often it was refused. */
+export interface RefusedTarget {
+  target: string;
+  count: number;
+}
+
+/** Counts refused destinations; `record` returns whether it was kept. */
+export declare function createRefusalLog(startTruncated?: boolean): {
+  record(target: string, httpUrl?: boolean): boolean;
+  snapshot(): RefusedTarget[];
+  /** Whether a destination was evicted (the log hit MAX_REFUSED), so the snapshot is not the whole list. */
+  truncated(): boolean;
+};
+
+/** Most runs one proxy keeps refusals for. */
+export declare const MAX_RUNS: number;
+
+/** The `id:tag` run key of a `Proxy-Authorization: Basic` header; undefined when absent or malformed. */
+export declare function proxyRunKey(header: string | undefined): string | undefined;
+
+/** One refusal log per run key; `record` returns whether it was kept. */
+export declare function createRunRefusals(): {
+  record(run: string, target: string, httpUrl?: boolean): boolean;
+  snapshot(run: string): RefusedTarget[];
+  truncated(run: string): boolean;
+};
+
+/** Path of a run's refusal snapshot request, answered only on the proxy's loopback. */
+export declare const SNAPSHOT_PATH: string;

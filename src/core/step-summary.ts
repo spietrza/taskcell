@@ -27,6 +27,10 @@ export interface StepSummary {
   error?: string;
   /** Freeform lines rendered as `- Note: <line>` entries, e.g. ignored-feedback-author lines. */
   notes?: string[];
+  /** Destinations the egress proxy refused during the run (`host:port`, count). */
+  egressRefused?: ReadonlyArray<{ target: string; count: number }>;
+  /** Why the refused-host list may be incomplete (the proxy could not give a complete one); the line then says so. */
+  egressRefusedIncomplete?: string;
   /** What the run's records were written with (`writeStages`' omitDiff): withheld stages show only their timing numbers. */
   omitDiff?: OmitDiff;
   /** The run's injected secret values, masked in tool labels as in the records. */
@@ -77,6 +81,7 @@ export function renderStepSummary(summary: StepSummary): string {
     ...summary.outcomes.filter((o) => o.primaryAuthRefused !== undefined && !(isReviewStage(o.name) && o.primaryFailed !== undefined)).map((o) => `- Notice: ${authFallbackNotice(o.primaryAuthRefused!, o.providerName)}`),
     // The same line the review comment opens with and the ::warning:: carries (run-execution.ts).
     ...summary.outcomes.filter((o) => isReviewStage(o.name) && o.primaryFailed !== undefined).map((o) => `- Notice: ${fallbackReviewNote({ provider: o.primaryFailed!, kind: outcomeFailureKind(o) }, o.providerName)}`),
+    ...egressRefusedLine(summary),
     ...(summary.notes ?? []).map((note) => `- Note: ${redactForPublish(note)}`),
     // The job summary is public on a public repo, and a thrown agent error embeds raw CLI output.
     summary.error !== undefined ? `- Error: ${redactForPublish(summary.error)}` : undefined,
@@ -104,4 +109,13 @@ export async function appendStepSummary(path: string | undefined, summary: StepS
   } catch (error) {
     console.warn(`taskcell: could not append the job summary to ${path}: ${String(error)}`);
   }
+}
+
+/** The `- Egress refused` line: the refused `host:port` list, and a warning when the list may be incomplete (never a plain empty list). */
+function egressRefusedLine(summary: StepSummary): string[] {
+  const hosts = (summary.egressRefused ?? []).map((r) => `${cell(redactForPublish(r.target, summary.secretValues))} (${r.count}x)`).join(', ');
+  if (summary.egressRefusedIncomplete !== undefined) {
+    return [`- Egress refused (not on the allowlist; the list may be incomplete: ${cell(redactForPublish(summary.egressRefusedIncomplete, summary.secretValues))}): ${hosts !== '' ? hosts : 'none read'}`];
+  }
+  return hosts !== '' ? [`- Egress refused (not on the allowlist): ${hosts}`] : [];
 }

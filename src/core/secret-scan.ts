@@ -394,6 +394,19 @@ export function redactInjectedSecrets(text: string, secretValues: readonly strin
 }
 
 /**
+ * Like redactInjectedSecrets, for text the source lowercased (a hostname): every encoded variant of every plausible
+ * value (judged on its original spelling) is matched in its lowercase form. Assumes `text` is already lowercase.
+ */
+export function redactInjectedSecretsLowercased(text: string, secretValues: readonly string[]): string {
+  // Base64 padding never survives into a hostname, so the variants are matched without it.
+  const variants = [...new Set(injectedSecretVariants(secretValues).map((v) => v.toLowerCase().replace(/=+$/, '')))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length);
+  for (const variant of variants) {
+    text = text.split(variant).join(INJECTED_REDACTION);
+  }
+  return text;
+}
+
+/**
  * Mask agent text before it leaves the host (an issue/PR/MR comment, a run record that may become a CI
  * artifact): exact values of the credentials Taskcell injected first — the patterns cannot recognize an
  * opaque token such as the Codex refresh_token — then the pattern mask. `secretValues` defaults to a
