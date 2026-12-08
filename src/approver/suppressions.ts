@@ -14,7 +14,7 @@ const EMPTY_CATCH_RE = /\bcatch(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*\{\s*\}
 // Longest directive key read from a multi-line block comment.
 const KEY_MAX = 2048;
 const JS_LINE_PATTERNS = [/eslint-disable/, /@ts-(?:ignore|expect-error|nocheck)/, /ast-grep-ignore/];
-const TS_LINE_PATTERNS = [/\bas\s+any\b/, /:\s*any\b/];
+const TS_LINE_PATTERNS = [/\bas\s+any\b/g, /:\s*any\b/g];
 const PY_LINE_PATTERNS = [/#\s*type:\s*ignore/, /#\s*noqa/, /#\s*pylint:\s*disable/, /ast-grep-ignore/];
 
 /** Only JS/TS and Python files are scanned. */
@@ -87,15 +87,16 @@ export function suppressionHits(path: string, text: string, isTest: (path: strin
       if (!m) continue;
       // A block comment's rule list can go on over later lines: read the key through its `*/` with one indexOf,
       // capped so a file of unclosed comments stays linear.
-      const open = py ? -1 : l.lastIndexOf('/*', m.index);
-      const inBlock = open !== -1 && !l.slice(open, m.index).includes('*/');
       const from = lineStart + m.index;
+      // In a block comment when the comment-blanked code has the directive blanked and no `//` opens it on this line;
+      // the opener may be on an earlier line.
+      const lineComment = l.lastIndexOf('//', m.index);
+      const inBlock = js && code[from] === ' ' && (lineComment === -1 || l.slice(lineComment, m.index).includes('*/'));
       const window = inBlock ? cleaned.slice(from, from + KEY_MAX) : l.slice(m.index);
       hits.push({ line, text, key: window.split('*/')[0]!.replace(/\s+/g, ' ').trim() });
     }
     for (const p of typePatterns) {
-      const m = p.exec(codeOnly[line] ?? '');
-      if (m) hits.push({ line, text, key: m[0].replace(/\s+/g, ' ') });
+      for (const m of (codeOnly[line] ?? '').matchAll(p)) hits.push({ line, text, key: m[0].replace(/\s+/g, ' ') });
     }
     lineStart += l.length + 1;
   });

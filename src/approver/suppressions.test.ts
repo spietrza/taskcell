@@ -141,6 +141,12 @@ describe('suppression scanner hardening', () => {
     count('a.ts', Array.from({ length: 20_000 }, () => '/* eslint-disable no-x'));
     expect(Date.now() - started).toBeLessThan(1000);
   });
+  it('counts a second any added on a line that already had one', () => {
+    expect(count('a.ts', ['function f(a: any, b: any) {}'], ['function f(a: any, b: unknown) {}'])).toBe(1);
+  });
+  it('reads a block eslint-disable whose opener is on an earlier line', () => {
+    expect(count('a.ts', ['/*', '  eslint-disable no-console,', '  no-debugger', '*/'], ['/*', '  eslint-disable no-console,', '*/'])).toBe(1);
+  });
   it('finishes fast on a catch full of comments that is not empty', () => {
     const many = Array.from({ length: 40 }, () => '/* a */ // b   ').join('\n');
     const started = Date.now();
