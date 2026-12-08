@@ -124,8 +124,11 @@ export function connectOptions(dest) {
   };
 }
 
-/** Most distinct refused destinations one proxy remembers; a new one beyond that evicts the least recently refused, so later runs still see their hosts. */
+/** Most distinct refused destinations one log (one run) remembers; a new one beyond that evicts the least recently refused. */
 export const MAX_REFUSED = 50;
+
+/** Most runs one proxy keeps refusals for; a new run beyond that evicts the least recently active one. */
+export const MAX_RUNS = 64;
 
 /**
  * `host:port` of a refused destination, or undefined when it is not a plain hostname/IP. `target` is a CONNECT
@@ -173,8 +176,36 @@ export function createRefusalLog() {
   };
 }
 
-/** Where the sidecar proxy keeps its refusal snapshot (JSON `{pending, refusals:[{target,count}]}`; `pending` = CONNECTs whose DNS check is still running), read by `docker exec cat`. */
-export const REFUSAL_FILE = '/tmp/egress-refused.json';
+const RUN_PART = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** Env var that moves the snapshot file (tests; the container uses the default). */
-export const REFUSAL_FILE_ENV = 'EGRESS_REFUSAL_FILE';
+/**
+ * The run a proxied request belongs to: `id:tag` from its `Proxy-Authorization: Basic` header (a run's proxy URL
+ * carries the run id as its username and the run tag as its password), or undefined when absent or malformed.
+ */
+export function proxyRunKey(header) {
+  if (typeof header !== 'string') return undefined;
+  const m = /^Basic ([A-Za-z0-9+/=]{1,256})$/i.exec(header.trim());
+  if (m === null) return undefined;
+  const [id, tag, ...rest] = Buffer.from(m[1], 'base64').toString('utf8').split(':');
+  return rest.length === 0 && id !== undefined && tag !== undefined && RUN_PART.test(id) && RUN_PART.test(tag) ? `${id}:${tag}` : undefined;
+}
+
+/** One refusal log per run (see `proxyRunKey`), at most MAX_RUNS runs: runs sharing one proxy never see each other's refusals. */
+export function createRunRefusals() {
+  const runs = new Map();
+  return {
+    record(run, target, httpUrl = false) {
+      const log = runs.get(run) ?? createRefusalLog();
+      runs.delete(run);
+      if (runs.size >= MAX_RUNS) runs.delete(runs.keys().next().value);
+      runs.set(run, log);
+      return log.record(target, httpUrl);
+    },
+    snapshot(run) {
+      return runs.get(run)?.snapshot() ?? [];
+    },
+  };
+}
+
+/** Path of a run's refusal snapshot request, answered only on the proxy's loopback (the host asks via `docker exec`). */
+export const SNAPSHOT_PATH = '/taskcell/egress-refusals';

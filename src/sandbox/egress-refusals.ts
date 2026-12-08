@@ -1,29 +1,46 @@
+import { randomBytes } from 'node:crypto';
+import { redactForPublish } from '../core/secret-scan.js';
 import type { RefusedTarget } from './egress-allow.mjs';
+import type { SandboxWiring } from './sandbox-context.js';
 
 /** One destination the egress proxy refused (`host:port`, never a path or query) and how often. */
 export type EgressRefusal = RefusedTarget;
 
-/** The refusals recorded since `base` (a snapshot taken at the run's start): a shared proxy serves several runs, each reports only its own. */
-export function refusalsSince(now: readonly EgressRefusal[], base: readonly EgressRefusal[] = []): EgressRefusal[] {
-  const before = new Map(base.map((r) => [r.target, r.count]));
-  return now.flatMap((r) => {
-    const was = before.get(r.target) ?? 0;
-    // A count below the baseline means the proxy evicted the host and saw it again: all of it is new.
-    const count = r.count >= was ? r.count - was : r.count;
-    return count > 0 ? [{ target: r.target, count }] : [];
-  });
+/** What a run's proxy URL carries: its username is the run id and its password is the run tag. */
+export interface RunProxyCredential {
+  runId: string;
+  tag: string;
 }
 
 /**
- * `{ egressRefused }` for a run's records: the destinations refused since `base`, read fresh from the proxy (the last
- * refusal is on disk before the command that triggered it returns, so this is the complete final snapshot). Empty
- * when there is no enclave, nothing was refused, or the proxy cannot be read.
+ * The wiring for one run: its own proxy credential on the proxy URL, so the shared enclave proxy (one per `watch`
+ * worker, serving runs concurrently) counts this run's refusals apart from every other run's, and `runRefusals`
+ * reads only those. Unchanged without an enclave.
+ */
+export function scopeToRun(ctx: SandboxWiring): SandboxWiring {
+  const { proxyUrl, egressRefusals } = ctx;
+  if (proxyUrl === undefined || egressRefusals === undefined) return ctx;
+  const run: RunProxyCredential = { runId: randomBytes(6).toString('hex'), tag: randomBytes(16).toString('hex') };
+  const url = new URL(proxyUrl);
+  url.username = run.runId;
+  url.password = run.tag;
+  return { ...ctx, proxyUrl: url.href.replace(/\/$/, ''), runRefusals: () => egressRefusals(run) };
+}
+
+/**
+ * `{ egressRefused }` for a run's records and summary: the destinations refused for this run, read fresh from the
+ * proxy, each masked with `redactForPublish` (the cell picks the hostname, and can put an injected credential in it).
+ * `{ unavailable }` with the reason when the proxy cannot give a complete list; `{}` without an enclave or refusals.
  */
 export async function runRefusals(
-  ctx: { refusals?: () => Promise<EgressRefusal[]> } | undefined,
-  base: readonly EgressRefusal[] | undefined,
-): Promise<{ egressRefused?: EgressRefusal[] }> {
-  const refused = ctx?.refusals === undefined ? [] : refusalsSince(await ctx.refusals().catch(() => []), base);
-  if (refused.length === 0) return {};
-  return { egressRefused: refused };
+  ctx: Pick<SandboxWiring, 'runRefusals'> | undefined,
+  secretValues: readonly string[],
+): Promise<{ egressRefused?: EgressRefusal[]; unavailable?: string }> {
+  if (ctx?.runRefusals === undefined) return {};
+  try {
+    const refused = (await ctx.runRefusals()).map(({ target, count }) => ({ target: redactForPublish(target, secretValues), count }));
+    return refused.length > 0 ? { egressRefused: refused } : {};
+  } catch (err) {
+    return { unavailable: redactForPublish(err instanceof Error ? err.message : String(err), secretValues) };
+  }
 }

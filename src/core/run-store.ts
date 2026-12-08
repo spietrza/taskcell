@@ -564,7 +564,7 @@ export interface WriteStagesOptions {
   prUrl?: string;
   /** The run's `## Summary` bullets (latest round), recorded on every stage; masked like the rest of the record. */
   summary?: string;
-  /** Destinations the egress proxy refused during the run, recorded on every stage. */
+  /** Destinations the egress proxy refused during the run, recorded on every stage; masked like the rest of the record. */
   egressRefused?: readonly EgressRefusedHost[];
   /** Flow and provider names of the run, recorded on the exported trace (see otlp-sink). */
   flow?: string;
@@ -734,7 +734,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.label !== undefined ? { stage: opts.label } : {}),
     ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
     ...(opts.summary !== undefined ? { summary: redactForPublish(opts.summary, opts.secretValues) } : {}),
-    ...(opts.egressRefused !== undefined && opts.egressRefused.length > 0 ? { egressRefused: opts.egressRefused.map(({ target, count }) => ({ target, count })) } : {}),
+    ...(opts.egressRefused !== undefined && opts.egressRefused.length > 0 ? { egressRefused: opts.egressRefused.map(({ target, count }) => ({ target: redactForPublish(target, opts.secretValues), count })) } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
     ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
     ...(opts.llmCredential !== undefined ? { llmCredential: { ...opts.llmCredential, ...(opts.llmCredential.note !== undefined ? { note: redactForPublish(opts.llmCredential.note, opts.secretValues) } : {}) } } : {}),

@@ -2,15 +2,22 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { SandboxError } from '../core/errors.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-proxy.js';
-import { REFUSAL_FILE, refusedTarget } from './egress-allow.mjs';
-import type { EgressRefusal } from './egress-refusals.js';
+import { SNAPSHOT_PATH, refusedTarget } from './egress-allow.mjs';
+import type { EgressRefusal, RunProxyCredential } from './egress-refusals.js';
 import { ownerLabelArgs } from './limits.js';
 import { startSidecar, defaultDocker } from './sidecar.js';
 import type { DockerRunner } from './sidecar.js';
 
 const PROXY_PORT = 8080;
-const SNAPSHOT_ATTEMPTS = 20;
-const SNAPSHOT_RETRY_MS = 250;
+// Run inside the proxy container (`docker exec … node -e`): asks the proxy on its loopback for one run's refusals.
+// argv[1] is the snapshot path, argv[2] the run's Proxy-Authorization value; PORT is the container's own env.
+const SNAPSHOT_CLIENT = [
+  "const r = require('node:http').get({ host: '127.0.0.1', port: process.env.PORT, path: process.argv[1], headers: { 'proxy-authorization': process.argv[2] } }, (res) => {",
+  "  let body = ''; res.on('data', (c) => { body += c; });",
+  "  res.on('end', () => { process.stdout.write(body); process.exitCode = res.statusCode === 200 ? 0 : 1; });",
+  '});',
+  "r.on('error', (e) => { process.stderr.write(String(e)); process.exitCode = 1; });",
+].join('\n');
 // Resolves to dist/sandbox/egress-proxy-server.mjs (built) or src/... (tsx) — next to this module.
 const PROXY_SCRIPT = fileURLToPath(new URL('./egress-proxy-server.mjs', import.meta.url));
 // Shared allow logic the server imports via a relative `./egress-allow.mjs`; cp'd into the SAME
@@ -22,8 +29,11 @@ export interface EgressEnclave {
   network: string;
   /** Proxy URL reachable from inside the internal network (by container name). */
   proxyUrl: string;
-  /** The destinations the proxy refused so far (`host:port` only) with counts; empty when none or unreadable. */
-  refusals: () => Promise<EgressRefusal[]>;
+  /**
+   * The destinations the proxy refused so far for one run (`host:port` only) with counts. Waits for every request the
+   * proxy had accepted to get its verdict; throws when it cannot read a complete list.
+   */
+  refusals: (run: RunProxyCredential) => Promise<EgressRefusal[]>;
   destroy: () => Promise<void>;
 }
 
@@ -73,17 +83,13 @@ export async function startEgressEnclave(
       cmd: ['node', '/tmp/egress-proxy.mjs'],
       alsoDestroy: async () => { await docker(['network', 'rm', network]); },
     });
-    // A CONNECT still resolving DNS has no verdict yet: wait (bounded) for the proxy to settle before trusting the snapshot.
-    const refusals = async (): Promise<EgressRefusal[]> => {
-      let last: EgressRefusal[] = [];
-      for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt++) {
-        const read = await docker(['exec', proxy, 'cat', REFUSAL_FILE]);
-        const snap = read.exitCode === 0 ? parseSnapshot(read.stdout) : { pending: 0, refusals: [] };
-        last = snap.refusals;
-        if (snap.pending === 0) break;
-        await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_RETRY_MS));
-      }
-      return last;
+    const refusals = async (run: RunProxyCredential): Promise<EgressRefusal[]> => {
+      const auth = `Basic ${Buffer.from(`${run.runId}:${run.tag}`).toString('base64')}`;
+      const read = await docker(['exec', proxy, 'node', '-e', SNAPSHOT_CLIENT, SNAPSHOT_PATH, auth]);
+      if (read.exitCode !== 0) throw new SandboxError(`Cannot read the egress proxy's refused hosts: ${read.stderr.trim() || `exit ${read.exitCode}`}`);
+      const snap = parseSnapshot(read.stdout);
+      if (!snap.complete) throw new SandboxError('The egress proxy still had requests without a verdict: the refused-host list would be incomplete.');
+      return snap.refusals;
     };
     return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, destroy: sidecar.destroy };
   } catch (cause) {
@@ -92,17 +98,17 @@ export async function startEgressEnclave(
   }
 }
 
-/** The proxy's snapshot file, validated: only well-formed `host:port` targets with positive integer counts. */
-function parseSnapshot(text: string): { pending: number; refusals: EgressRefusal[] } {
+/** The proxy's snapshot answer, validated: only well-formed `host:port` targets with positive integer counts; anything unparsable is incomplete. */
+function parseSnapshot(text: string): { complete: boolean; refusals: EgressRefusal[] } {
   try {
-    const { pending, refusals } = JSON.parse(text) as { pending?: unknown; refusals?: unknown };
-    if (!Array.isArray(refusals)) return { pending: 0, refusals: [] };
+    const { complete, refusals } = JSON.parse(text) as { complete?: unknown; refusals?: unknown };
+    if (!Array.isArray(refusals)) return { complete: false, refusals: [] };
     const list = refusals.flatMap((e: unknown) => {
       const { target, count } = (e ?? {}) as { target?: unknown; count?: unknown };
       return typeof target === 'string' && refusedTarget(target) === target && typeof count === 'number' && Number.isInteger(count) && count > 0 ? [{ target, count }] : [];
     });
-    return { pending: typeof pending === 'number' ? pending : 0, refusals: list };
+    return { complete: complete === true, refusals: list };
   } catch {
-    return { pending: 0, refusals: [] };
+    return { complete: false, refusals: [] };
   }
 }

@@ -1,16 +1,14 @@
-import { test, expect, vi } from 'vitest';
-import { execa } from 'execa';
+import { test, expect } from 'vitest';
 import { request } from 'node:http';
-import { connect } from 'node:net';
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { startEgressProxy } from './egress-proxy.js';
 import { startEgressEnclave } from './egress-network.js';
-import { REFUSAL_FILE, REFUSAL_FILE_ENV, createRefusalLog, refusedTarget } from './egress-allow.mjs';
-import { refusalsSince, runRefusals } from './egress-refusals.js';
+import { SNAPSHOT_PATH, createRefusalLog, createRunRefusals, proxyRunKey, refusedTarget } from './egress-allow.mjs';
+import { runRefusals, scopeToRun } from './egress-refusals.js';
+import { localEgressEnclave, noisyHttpUrl, proxyAuthOf, rawProxyRequest } from './egress-sidecar.fixture.js';
+import { registerInjectedSecretValue, forgetInjectedSecretValue } from '../core/secret-scan.js';
 import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { DockerRunner } from './sidecar.js';
 import type { RunResult } from '../core/types.js';
@@ -19,7 +17,7 @@ test('refusedTarget keeps host:port only', () => {
   expect(refusedTarget('Evil.Example:8443')).toBe('evil.example:8443');
   expect(refusedTarget('evil.example')).toBe('evil.example:443');
   expect(refusedTarget('[fd00::1]:443')).toBe('[fd00::1]:443');
-  expect(refusedTarget('http://user:pw@evil.example/path?q=secret#x', true)).toBe('evil.example:80');
+  expect(refusedTarget(noisyHttpUrl('evil.example'), true)).toBe('evil.example:80');
   expect(refusedTarget('http://evil.example:8080/a', true)).toBe('evil.example:8080');
   expect(refusedTarget('/relative', true)).toBeUndefined();
   expect(refusedTarget('bad host:443')).toBeUndefined();
@@ -49,7 +47,7 @@ test('the in-process proxy records refused CONNECT and plain HTTP as host:port',
       req.end();
     });
     await new Promise<void>((resolve, reject) => {
-      const req = request({ port: proxy.port, method: 'GET', path: 'http://user:pw@plain.example/secret/path?token=1', headers: { 'x-secret': 'h' } }, (res) => { res.resume(); res.on('end', resolve); });
+      const req = request({ port: proxy.port, method: 'GET', path: noisyHttpUrl('plain.example'), headers: { 'x-secret': 'h' } }, (res) => { res.resume(); res.on('end', resolve); });
       req.on('error', reject);
       req.end();
     });
@@ -60,98 +58,137 @@ test('the in-process proxy records refused CONNECT and plain HTTP as host:port',
   }
 });
 
-async function sidecar(env: Record<string, string>, file: string): Promise<{ port: number; stop: () => Promise<void> }> {
-  const server = execa('node', [join(dirname(fileURLToPath(import.meta.url)), 'egress-proxy-server.mjs')], { env: { PORT: '0', [REFUSAL_FILE_ENV]: file, ...env }, reject: false });
-  const port = await new Promise<number>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('no banner')), 10_000);
-    let buf = '';
-    server.stdout?.on('data', (c: Buffer) => {
-      buf += String(c);
-      const m = /egress proxy on (\d+);/.exec(buf);
-      if (m?.[1] !== undefined) { clearTimeout(t); resolve(Number(m[1])); }
-    });
-  });
-  return { port, stop: async () => { server.kill(); await server.catch(() => {}); } };
-}
+test('a run key is the id:tag of a Basic proxy credential; the run logs stay apart', () => {
+  const basic = (v: string): string => `Basic ${Buffer.from(v).toString('base64')}`;
+  expect(proxyRunKey(basic('abc:def'))).toBe('abc:def');
+  expect(proxyRunKey(basic('abc'))).toBeUndefined();
+  expect(proxyRunKey(basic('a:b:c'))).toBeUndefined();
+  expect(proxyRunKey(basic('a b:c'))).toBeUndefined();
+  expect(proxyRunKey(undefined)).toBeUndefined();
+  const runs = createRunRefusals();
+  runs.record('r1:t', 'a.example:443');
+  runs.record('r2:t', 'b.example:443');
+  expect(runs.snapshot('r1:t')).toEqual([{ target: 'a.example:443', count: 1 }]);
+  expect(runs.snapshot('r3:t')).toEqual([]);
+});
 
-test('the sidecar proxy has the refusal snapshot on disk by the time the 403 is read', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'egress-snap-'));
-  const file = join(dir, 'refused.json');
-  const { port, stop } = await sidecar({ ALLOW: 'a.example' }, file);
+test('a run whose own log evicted a host still counts it when refused again (no subtraction of totals)', () => {
+  const runs = createRunRefusals();
+  runs.record('r:t', 'first.example:443');
+  for (let i = 0; i < 60; i++) runs.record('r:t', `h${i}.example:443`);
+  runs.record('r:t', 'first.example:443');
+  expect(runs.snapshot('r:t')).toContainEqual({ target: 'first.example:443', count: 1 });
+});
+
+test('through the sidecar and the enclave reader, CONNECT and HTTP refusals are kept per run (two runs on one proxy)', async () => {
+  const { port, wiring, stop } = await localEgressEnclave();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const s = connect(port, '127.0.0.1', () => s.write('CONNECT evil.example:443 HTTP/1.1\r\n\r\n'));
-      s.on('data', () => { s.destroy(); resolve(); });
-      s.on('error', reject);
-    });
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ pending: 0, refusals: [{ target: 'evil.example:443', count: 1 }] });
+    const a = scopeToRun(wiring);
+    const b = scopeToRun(wiring);
+    expect(a.proxyUrl).not.toBe(b.proxyUrl);
+    // Interleaved, like two concurrent watch runs.
+    await rawProxyRequest(port, 'CONNECT evil.example:443', proxyAuthOf(a.proxyUrl!));
+    await rawProxyRequest(port, 'CONNECT other.example:443', proxyAuthOf(b.proxyUrl!));
+    await rawProxyRequest(port, `GET ${noisyHttpUrl('plain.example')}`, proxyAuthOf(a.proxyUrl!));
+    await rawProxyRequest(port, 'CONNECT evil.example:443', proxyAuthOf(a.proxyUrl!));
+    // No credential: attributed to no run.
+    await rawProxyRequest(port, 'CONNECT anon.example:443', undefined);
+    expect(await runRefusals(a, [])).toEqual({ egressRefused: [{ target: 'evil.example:443', count: 2 }, { target: 'plain.example:80', count: 1 }] });
+    expect(await runRefusals(b, [])).toEqual({ egressRefused: [{ target: 'other.example:443', count: 1 }] });
   } finally {
     await stop();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
-test('a CONNECT whose DNS check is still running is marked pending, then settles into the snapshot', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'egress-snap-'));
-  const file = join(dir, 'refused.json');
-  // An allowlisted name that cannot resolve: the refusal is only decided after the lookup.
-  const { port, stop } = await sidecar({ ALLOW: 'nx.invalid' }, file);
+test('the final snapshot waits for requests still in flight when the command exits', async () => {
+  // An allowlisted name that cannot resolve: its verdict comes only after a DNS lookup.
+  const { port, wiring, stop } = await localEgressEnclave({ ALLOW: 'nx.invalid' });
   try {
-    const s = connect(port, '127.0.0.1', () => s.write('CONNECT nx.invalid:443 HTTP/1.1\r\n\r\n'));
-    s.on('error', () => {});
-    // The command "exits" right after sending: the snapshot read below must not claim to be final while the lookup is pending.
-    const states: Array<{ pending: number; refusals: unknown[] }> = [];
-    for (let i = 0; i < 200; i++) {
-      try { states.push(JSON.parse(readFileSync(file, 'utf8'))); } catch { /* not written yet */ }
-      if (states.at(-1)?.pending === 0 && states.at(-1)?.refusals.length === 1) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    s.destroy();
-    expect(states.at(-1)).toEqual({ pending: 0, refusals: [{ target: 'nx.invalid:443', count: 1 }] });
-    // Whenever pending was 0 before the verdict, the list was empty: a reader that waits for pending === 0 never sees a partial list.
-    for (const st of states) if (st.pending > 0) expect(st.refusals).toEqual([]);
+    const run = scopeToRun(wiring);
+    const auth = proxyAuthOf(run.proxyUrl!);
+    // Neither request waits for its answer: the snapshot is asked for right after the bytes are sent.
+    await rawProxyRequest(port, 'CONNECT nx.invalid:443', auth, false);
+    await rawProxyRequest(port, `GET ${noisyHttpUrl('late.example')}`, auth, false);
+    // A CONNECT whose bytes are still arriving when the snapshot is asked for: the answer waits for its verdict.
+    const { connect } = await import('node:net');
+    const slow = connect(port, '127.0.0.1');
+    slow.on('error', () => {});
+    await new Promise((r) => slow.once('connect', r));
+    slow.write(`CONNECT slow.example:443 HTTP/1.1\r\nProxy-Authorization: ${auth}\r\n`);
+    const snapshot = runRefusals(run, []);
+    setTimeout(() => slow.end('\r\n'), 500);
+    expect(await snapshot).toEqual({ egressRefused: [{ target: 'late.example:80', count: 1 }, { target: 'nx.invalid:443', count: 1 }, { target: 'slow.example:443', count: 1 }] });
+    slow.destroy();
   } finally {
     await stop();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
-test('the enclave reads the proxy snapshot over docker exec and drops malformed entries', async () => {
+test('a request that never gets a verdict makes the snapshot fail visibly instead of returning a stale list', async () => {
+  const { port, wiring, stop } = await localEgressEnclave({ SNAPSHOT_WAIT_MS: '300' });
+  const { connect } = await import('node:net');
+  const idle = connect(port, '127.0.0.1');
+  try {
+    await new Promise((r) => idle.once('connect', r));
+    const run = scopeToRun(wiring);
+    await rawProxyRequest(port, 'CONNECT evil.example:443', proxyAuthOf(run.proxyUrl!));
+    const got = await runRefusals(run, []);
+    expect(got.egressRefused).toBeUndefined();
+    expect(got.unavailable).toMatch(/without a verdict/);
+  } finally {
+    idle.destroy();
+    await stop();
+  }
+});
+
+test('the snapshot path is not served to the cell (only the proxy\'s loopback asks there)', async () => {
+  const { port, wiring, stop } = await localEgressEnclave();
+  try {
+    const run = scopeToRun(wiring);
+    // An absolute URL naming the path is an ordinary refused HTTP request, never a snapshot.
+    await rawProxyRequest(port, `GET http://127.0.0.1:${port}${SNAPSHOT_PATH}`, proxyAuthOf(run.proxyUrl!));
+    expect((await runRefusals(run, [])).egressRefused).toEqual([{ target: `127.0.0.1:${port}`, count: 1 }]);
+  } finally {
+    await stop();
+  }
+});
+
+test('the enclave reader drops malformed entries and refuses an incomplete answer', async () => {
+  let answer: unknown = { complete: true, refusals: [{ target: 'evil.example:443', count: 2 }, { target: 'x/y?z:443', count: 1 }, { target: 'a.example:443', count: 0 }] };
   const calls: string[][] = [];
   const docker: DockerRunner = async (args) => {
     calls.push(args);
-    if (args[0] === 'exec') return { exitCode: 0, stdout: JSON.stringify({ pending: 0, refusals: [{ target: 'evil.example:443', count: 2 }, { target: 'x/y?z:443', count: 1 }, { target: 'a.example:443', count: 0 }] }), stderr: '' };
-    return { exitCode: 0, stdout: '', stderr: '' };
+    return { exitCode: 0, stdout: args[0] === 'exec' ? JSON.stringify(answer) : '', stderr: '' };
   };
   const enclave = await startEgressEnclave({ allowlist: ['a.example'], docker });
-  expect(await enclave.refusals()).toEqual([{ target: 'evil.example:443', count: 2 }]);
-  expect(calls.find((c) => c[0] === 'exec')?.slice(-2)).toEqual(['cat', REFUSAL_FILE]);
+  const run = { runId: 'r1', tag: 't1' };
+  expect(await enclave.refusals(run)).toEqual([{ target: 'evil.example:443', count: 2 }]);
+  expect(calls.find((c) => c[0] === 'exec')?.at(-1)).toBe(`Basic ${Buffer.from('r1:t1').toString('base64')}`);
+  answer = { complete: false, refusals: [] };
+  await expect(enclave.refusals(run)).rejects.toThrow(/without a verdict/);
 });
 
-test('a run reports only refusals since its start (a watch worker shares one proxy)', async () => {
-  const total = [{ target: 'a.example:443', count: 5 }, { target: 'b.example:443', count: 1 }];
-  const run1Base = [{ target: 'a.example:443', count: 3 }];
-  expect(refusalsSince(total, run1Base)).toEqual([{ target: 'a.example:443', count: 2 }, { target: 'b.example:443', count: 1 }]);
-  expect(refusalsSince(total, total)).toEqual([]);
-  // Evicted by the proxy and refused again: the lower count is all new.
-  expect(refusalsSince([{ target: 'a.example:443', count: 1 }], [{ target: 'a.example:443', count: 3 }])).toEqual([{ target: 'a.example:443', count: 1 }]);
-  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-  try {
-    expect(await runRefusals({ refusals: async () => total }, total)).toEqual({});
-    expect(await runRefusals({ refusals: async () => total }, run1Base)).toEqual({ egressRefused: [{ target: 'a.example:443', count: 2 }, { target: 'b.example:443', count: 1 }] });
-    expect(await runRefusals(undefined, undefined)).toEqual({});
-    expect(await runRefusals({ refusals: async () => { throw new Error('gone'); } }, undefined)).toEqual({});
-  } finally {
-    log.mockRestore();
-  }
+test('refused hosts are masked with redactForPublish: a credential in a hostname never reaches the result', async () => {
+  const secret = 'zq7k3m9p2x8v4w6t1r5n';
+  const got = await runRefusals({ runRefusals: async () => [{ target: `${secret}.evil.example:443`, count: 1 }] }, [secret]);
+  expect(JSON.stringify(got)).not.toContain(secret);
+  expect(got.egressRefused?.[0]?.target).toMatch(/\.evil\.example:443$/);
+  expect(await runRefusals(undefined, [])).toEqual({});
+  expect(await runRefusals({ runRefusals: async () => { throw new Error('gone'); } }, [])).toEqual({ unavailable: 'gone' });
 });
 
-test('refused hosts written with the run come back on the run detail', async () => {
+test('refused hosts written with the run come back on the run detail, masked', async () => {
   const repo = await mkdtemp(join(tmpdir(), 'refused-'));
   const result = { taskId: 't1', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/w', worktreePreserved: false, finalText: 'ok' } as RunResult;
   const ts = '2026-12-07T10:00:00.000Z';
-  await beginRun(repo, 't1', ts).writeStages([{ name: 'implement', result }], { egressRefused: [{ target: 'evil.example:443', count: 2 }] });
+  const secret = 'zq7k3m9p2x8v4w6t1r5n';
+  registerInjectedSecretValue(secret);
+  try {
+    await beginRun(repo, 't1', ts).writeStages([{ name: 'implement', result }], { egressRefused: [{ target: 'evil.example:443', count: 2 }, { target: `${secret}.x.example:443`, count: 1 }] });
+  } finally {
+    forgetInjectedSecretValue(secret);
+  }
   const detail = await readRun(runsRoot(repo), 't1', ts);
-  expect(detail.egressRefused).toEqual([{ target: 'evil.example:443', count: 2 }]);
-  expect(detail.stages[0]?.record.egressRefused).toEqual([{ target: 'evil.example:443', count: 2 }]);
+  expect(detail.egressRefused?.[0]).toEqual({ target: 'evil.example:443', count: 2 });
+  expect(JSON.stringify(detail)).not.toContain(secret);
 });

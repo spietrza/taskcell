@@ -79,7 +79,7 @@ export function renderStepSummary(summary: StepSummary): string {
     ...summary.outcomes.filter((o) => o.primaryAuthRefused !== undefined && !(isReviewStage(o.name) && o.primaryFailed !== undefined)).map((o) => `- Notice: ${authFallbackNotice(o.primaryAuthRefused!, o.providerName)}`),
     // The same line the review comment opens with and the ::warning:: carries (run-execution.ts).
     ...summary.outcomes.filter((o) => isReviewStage(o.name) && o.primaryFailed !== undefined).map((o) => `- Notice: ${fallbackReviewNote({ provider: o.primaryFailed!, kind: outcomeFailureKind(o) }, o.providerName)}`),
-    ...(summary.egressRefused !== undefined && summary.egressRefused.length > 0 ? [`- Egress refused (not on the allowlist): ${summary.egressRefused.map((r) => `${cell(r.target)} (${r.count}x)`).join(', ')}`] : []),
+    ...(summary.egressRefused !== undefined && summary.egressRefused.length > 0 ? [`- Egress refused (not on the allowlist): ${summary.egressRefused.map((r) => `${cell(redactForPublish(r.target, summary.secretValues))} (${r.count}x)`).join(', ')}`] : []),
     ...(summary.notes ?? []).map((note) => `- Note: ${redactForPublish(note)}`),
     // The job summary is public on a public repo, and a thrown agent error embeds raw CLI output.
     summary.error !== undefined ? `- Error: ${redactForPublish(summary.error)}` : undefined,

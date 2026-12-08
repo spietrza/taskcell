@@ -57,8 +57,17 @@ export declare function createRefusalLog(): {
   snapshot(): RefusedTarget[];
 };
 
-/** Where the sidecar proxy keeps its refusal snapshot. */
-export declare const REFUSAL_FILE: string;
+/** Most runs one proxy keeps refusals for. */
+export declare const MAX_RUNS: number;
 
-/** Env var that moves the snapshot file (tests). */
-export declare const REFUSAL_FILE_ENV: string;
+/** The `id:tag` run key of a `Proxy-Authorization: Basic` header; undefined when absent or malformed. */
+export declare function proxyRunKey(header: string | undefined): string | undefined;
+
+/** One refusal log per run key; `record` returns whether it was kept. */
+export declare function createRunRefusals(): {
+  record(run: string, target: string, httpUrl?: boolean): boolean;
+  snapshot(run: string): RefusedTarget[];
+};
+
+/** Path of a run's refusal snapshot request, answered only on the proxy's loopback. */
+export declare const SNAPSHOT_PATH: string;
