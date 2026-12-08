@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execa } from 'execa';
 import { collectDiffFacts, emptyDiffFacts } from './diff-facts.js';
+import { readFileSync } from 'node:fs';
+import { approverPolicySchema } from './policy.js';
+import { decide } from './rules.js';
+import { cleanFacts } from './facts.fixture.js';
 import type { ApproverPolicy, DiffFacts } from './types.js';
 
 const policy: ApproverPolicy = {
@@ -66,6 +70,8 @@ beforeEach(async () => {
   await write(work, 'package.json', JSON.stringify({ name: 'x', dependencies: { execa: '^10.0.0' } }, null, 2));
   await write(work, 'src/a.ts', 'export const a = 1;\nexport const b = 2;\n');
   await write(work, 'src/a.test.ts', TEST_FILE);
+  await write(work, 'apps/desktop/src/A.tsx', 'export const A = 1;\n');
+  await write(work, 'apps/desktop/src/A.test.tsx', TEST_FILE);
   await commitAll(work, 'seed');
   await git(work, ['push', '--quiet', origin, 'main']);
 
@@ -136,6 +142,34 @@ describe('collectDiffFacts', () => {
     expect(await collect(head)).toMatchObject({ testFilesDeleted: 0, testCasesDelta: 1 });
   });
 
+  it('existingTestsModified: new test file and added-only lines do not count; changed lines do', async () => {
+    const added = await pushHead(async (cwd) => { await write(cwd, 'src/a.test.ts', `${TEST_FILE}it('c', () => {});\n`); await write(cwd, 'src/n.test.ts', TEST_FILE); });
+    expect(await collect(added)).toMatchObject({ existingTestsModified: 0 });
+    const changed = await pushHead(async (cwd) => { await write(cwd, 'src/a.test.ts', TEST_FILE.replace(/'a'/, "'renamed'")); });
+    expect(await collect(changed)).toMatchObject({ existingTestsModified: 1 });
+  });
+
+  it('existing-tests-modified: collected under the shipped policy, a changed .test.tsx next to its component escalates', async () => {
+    const shipped = approverPolicySchema.parse(JSON.parse(readFileSync('.taskcell/approver.json', 'utf8'))) as ApproverPolicy;
+    const head = await pushHead(async (cwd) => {
+      await write(cwd, 'apps/desktop/src/A.tsx', 'export const A = 2;\n');
+      await write(cwd, 'apps/desktop/src/A.test.tsx', TEST_FILE.replace(/'a'/, "'renamed'"));
+    });
+    const diff = await collectDiffFacts({ repoPath: repo, prNumber: 1, baseRefName: 'main', apiHeadSha: head, reviewedSha: null, policy: shipped });
+    expect(diff).toMatchObject({ existingTestsModified: 1 });
+    const d = decide(cleanFacts({ diff }), { ...shipped, auditSample: { p: 0 } }, 's');
+    expect(d.rulesFired).toContain('existing-tests-modified');
+  });
+
+  it('existingTestsModified: a test file with a tab in its name is still found', async () => {
+    const name = 'src/t\tab.test.ts';
+    await write(work, name, TEST_FILE);
+    await commitAll(work, 'tab');
+    await git(work, ['push', '--quiet', origin, 'main']);
+    const head = await pushHead(async (cwd) => { await write(cwd, name, TEST_FILE.replace(/'a'/, "'renamed'")); });
+    expect(await collect(head)).toMatchObject({ existingTestsModified: 1 });
+  });
+
   it('counts removed exports in source files only, never in test files', async () => {
     const head = await pushHead(async (cwd) => {
       await write(cwd, 'src/a.ts', 'export const a = 1;\n');
@@ -193,7 +227,7 @@ describe('collectDiffFacts', () => {
 
   it('fails closed when the PR head ref cannot be fetched', async () => {
     const facts = await collectDiffFacts({ repoPath: repo, prNumber: 999, baseRefName: 'main', apiHeadSha: 'abc', reviewedSha: null, policy });
-    expect(facts).toMatchObject({ gitFactsFailed: true, headSha: 'abc', files: 0, lines: 0, paths: [] });
+    expect(facts).toMatchObject({ gitFactsFailed: true, headSha: 'abc', files: 0, lines: 0, paths: [], existingTestsModified: null });
     expect(facts.baseSha).not.toBe('');
   });
 
@@ -206,7 +240,7 @@ describe('collectDiffFacts', () => {
 describe('emptyDiffFacts', () => {
   it('zeroes every signal and marks the facts failed', () => {
     expect(emptyDiffFacts('head', 'base', 'mb')).toMatchObject({
-      files: 0, lines: 0, paths: [], testFilesDeleted: 0, testCasesDelta: 0, exportsRemoved: 0,
+      files: 0, lines: 0, paths: [], testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: null, exportsRemoved: 0,
       newDependency: false, baseSha: 'base', headSha: 'head', mergeBase: 'mb', headMoved: false, gitFactsFailed: true,
     });
   });

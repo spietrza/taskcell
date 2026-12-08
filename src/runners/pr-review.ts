@@ -260,7 +260,7 @@ const MAIN_LOOP_REVIEW_RE = /^## (?:Taskcell|Vanguard) Review\s+Reviewed by\b/;
 const MAX_SINCE_DIFF_CHARS = 100_000;
 // The identity the external review posts as in CI (the approver's default reviewAuthors). Exact login only: any
 // `[bot]` App could plant a "previous review" whose marker picks the since-diff baseline and so downgrades real findings.
-const FACTORY_REVIEW_AUTHOR = 'github-actions';
+export const FACTORY_REVIEW_AUTHOR = 'github-actions';
 
 /** The previous factory review (last one with a head-SHA marker), the Revision Summaries since, and the diff since its head. */
 async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPullRequestView, gh: GhRunner, log?: (line: string) => void): Promise<ReReviewContext | undefined> {

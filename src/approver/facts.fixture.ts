@@ -7,7 +7,7 @@ import type { ApproverFacts, DiffFacts } from './types.js';
 export function cleanDiff(overrides: Partial<DiffFacts> = {}): DiffFacts {
   return {
     files: 1, lines: 10, paths: ['src/foo.ts'],
-    testFilesDeleted: 0, testCasesDelta: 0, exportsRemoved: 0, newDependency: false,
+    testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: 0, exportsRemoved: 0, newDependency: false,
     baseSha: 'base', headSha: 'head', mergeBase: 'base',
     headPatchId: 'p1', reviewedPatchId: undefined, reviewedIsAncestor: true,
     mergeTreeHeadClean: true, mergeTreeReviewedClean: undefined,

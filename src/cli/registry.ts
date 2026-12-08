@@ -73,6 +73,7 @@ export const RUNNERS: { readonly [K in RunnableKind]: (command: RunnableCommand[
   approve: async (c) => (await import('./approve.js')).approveCommand(c),
   stats: (c) => stats.statsCommand(c),
   lessons: async (c) => (await import('./lessons.js')).lessonsCommand(c),
+  'review-patterns': async (c) => (await import('./review-patterns.js')).reviewPatternsCommand(c),
   skills: async (c) => {
     process.exitCode = await (await import('./skills.js')).skillsCommand(c);
   },

@@ -7,7 +7,8 @@
     { "name": "dependency-review", "appId": 15368 }
   ],
   "reviewAuthors": ["github-actions"],
-  "testGlobs": ["**/*.test.ts"],
+  "testGlobs": ["**/*.test.ts", "**/*.test.tsx"],
+  "existingTestsModified": { "max": 0, "sourceGlobs": ["src/**", "apps/**", "packages/**", "scripts/**"] },
   "pathRules": {
     "ci-config": [".github/**", ".gitlab-ci.yml", ".gitlab/**"],
     "dependencies": ["**/package.json", "**/pnpm-lock.yaml", "**/Cargo.*", "apps/desktop/src-tauri/**"],

@@ -78,10 +78,13 @@ const commandHandlers = {
     hint: 'Run `taskcell metrics push` from your CI workflow (it writes the taskcell-metrics branch) and CI runs will show up here.',
     costKind: 'unknown' as const, runs: 0, totalCostUsd: 0, unknownEntries: 0, byModel: [], byStage: [],
   }),
+  // A shadow-mode scorecard with data, so the demo shows the escalation reasons (existing-tests-modified among them).
   read_approver_scorecard: (args: unknown) => ({
-    status: 'no-data' as const, period: (args as { period?: '90d' } | undefined)?.period ?? '90d',
-    hint: 'No approver decisions on the metrics branch yet.', mode: 'off' as const, policyFound: false, actOffered: false, threshold: 30,
-    judged: 0, approves: 0, escalates: 0, approvesRight: 0, approvesWrong: 0, approvesPending: 0, barMet: false, byRiskClass: [], topReasons: [],
+    status: 'ok' as const, period: (args as { period?: '90d' } | undefined)?.period ?? '90d',
+    mode: 'shadow' as const, policyFound: true, actOffered: false, threshold: 30,
+    judged: 24, approves: 6, escalates: 18, approvesRight: 5, approvesWrong: 0, approvesPending: 1, barMet: false,
+    byRiskClass: [{ riskClass: 'general', approveTotal: 6, approveCorrect: 5, streak: 5 }],
+    topReasons: [{ reason: 'size-lines', count: 9 }, { reason: 'existing-tests-modified', count: 5 }, { reason: 'path:ci-config', count: 4 }],
   }),
   read_approver_decisions: () => ({ decisions: [], mode: 'shadow' }),
   set_approver_mode: (args: { mode?: 'off' | 'shadow' | 'act' } | undefined) => ({ branch: 'taskcell/approver-mode', prUrl: 'https://github.com/acme/widgets/pull/1', mode: args?.mode ?? 'off' }),

@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { approverPolicySchema } from './policy.js';
 import { decide, reviewValidity, auditSample } from './rules.js';
+import { emptyDiffFacts } from './diff-facts.js';
 import { cleanDiff, cleanFacts } from './facts.fixture.js';
-import type { ApproverPolicy } from './types.js';
+import type { ApproverPolicy, DiffFacts } from './types.js';
 
 const policy: ApproverPolicy = {
   schemaVersion: 1,
@@ -14,6 +17,12 @@ const policy: ApproverPolicy = {
   shape: { maxLines: 150, maxFiles: 5 },
   ledger: { windowDays: 7, maxLines: 300 },
   auditSample: { p: 0.1 },
+};
+
+// The shipped policy with the audit sample off, so verdicts are deterministic.
+const shippedNoAudit: ApproverPolicy = {
+  ...(approverPolicySchema.parse(JSON.parse(readFileSync('.taskcell/approver.json', 'utf8'))) as ApproverPolicy),
+  auditSample: { p: 0 },
 };
 
 describe('decide — baseline', () => {
@@ -70,6 +79,14 @@ describe('decide — one rule at a time', () => {
     const facts = cleanFacts({ diff: cleanDiff({ gitFactsFailed: true }) });
     expect(decide(facts, policy, 's').rulesFired).toContain('git-facts-failed');
   });
+  it('git-facts-failed: the real failure state (no paths, null count) escalates as git-facts-failed only', () => {
+    const diff = emptyDiffFacts('head');
+    expect(diff).toMatchObject({ paths: [], existingTestsModified: null, gitFactsFailed: true });
+    const d = decide(cleanFacts({ diff }), shippedNoAudit, 's');
+    expect(d.verdict).toBe('ESCALATE');
+    expect(d.rulesFired).toContain('git-facts-failed');
+    expect(d.rulesFired).not.toContain('existing-tests-modified');
+  });
   it.each([['ci-config', '.github/workflows/x.yml'], ['review-pipeline', 'src/approver/rules.ts']])('path:%s', (key, path) => {
     const facts = cleanFacts({ diff: cleanDiff({ paths: [path] }) });
     expect(decide(facts, policy, 's').rulesFired).toContain(`path:${key}`);
@@ -87,6 +104,20 @@ describe('decide — one rule at a time', () => {
   });
   it('test-cases-lost', () => {
     expect(decide(cleanFacts({ diff: cleanDiff({ testCasesDelta: -2 }) }), policy, 's').rulesFired).toContain('test-cases-lost');
+  });
+  it('existing-tests-modified: the shipped policy escalates a modified existing test next to source', () => {
+    const run = (diff: Partial<DiffFacts>): ReturnType<typeof decide> => decide(cleanFacts({ diff: cleanDiff(diff) }), shippedNoAudit, 's');
+    const src = run({ existingTestsModified: 1, paths: ['src/x/a.ts', 'src/x/a.test.ts'] });
+    expect(src.verdict).toBe('ESCALATE');
+    expect(src.rulesFired).toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 1, paths: ['apps/desktop/src/A.tsx', 'apps/desktop/src/A.test.tsx'] }).rulesFired).toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 1, paths: ['apps/desktop/src/A.test.tsx'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 1, paths: ['src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 1, paths: ['README.md', 'src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 0, paths: ['src/x/a.ts'] })).toMatchObject({ verdict: 'APPROVE', rulesFired: [] });
+    // Unknown (diff collection failed) fails closed.
+    expect(run({ existingTestsModified: null, paths: ['src/x/a.ts'] }).rulesFired).toContain('existing-tests-modified');
+    expect(decide(cleanFacts({ diff: cleanDiff({ existingTestsModified: 1, paths: ['src/x/a.ts'] }) }), policy, 's').rulesFired).not.toContain('existing-tests-modified');
   });
   it('new-dependency', () => {
     expect(decide(cleanFacts({ diff: cleanDiff({ newDependency: true }) }), policy, 's').rulesFired).toContain('new-dependency');

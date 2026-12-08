@@ -174,6 +174,8 @@ export interface ParseCtx {
   repoPath: string;
   allowedHosts: string[] | undefined;
   adminGithubLogins: string[] | undefined;
+  /** Repeatable `--review-author` (review-patterns). */
+  reviewAuthors: string[] | undefined;
   skills: string[];
   provider: string | undefined;
   reviewProvider: ProviderName | undefined;

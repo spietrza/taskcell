@@ -477,3 +477,5 @@ Each command declares its own options and parses strictly against them: an optio
 | `hub` | `--admin-github-login <login>` | GitHub login granted admin access (repeatable). |
 | `run`, `watch`, `doctor` | `--pnpm-store` | Mount a persistent pnpm store, one per repo (see [above](#persistent-pnpm-store-opt-in)). |
 | `doctor` | `--fix` | Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check. |
+
+**Review patterns.** `taskcell review-patterns [--github-repo <o/r>] [--days N] [--min-prs K] [--issue] [--review-author <login>]...` prints a Markdown report of review findings that repeat on at least K PRs (default 3) in the last N days (default 30), each with a suggestion: a deterministic check or review guidance. Read-only; `--issue` opens one unlabelled issue. See [autonomous-loop.md](autonomous-loop.md#repeated-review-findings).
