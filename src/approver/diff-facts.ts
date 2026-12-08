@@ -10,7 +10,8 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 async function gitOk(cwd: string, args: string[], input?: string): Promise<{ stdout: string; exitCode: number }> {
   const r = await execa('git', args, { cwd, reject: false, ...(input !== undefined ? { input } : {}) });
-  return { stdout: r.stdout, exitCode: r.exitCode ?? 1 };
+  // A signal-killed git has no exit code; -1 keeps it apart from git's "no match"/conflict exit 1.
+  return { stdout: r.stdout, exitCode: r.exitCode ?? -1 };
 }
 
 /** The decision's facts when the git plumbing could not run far enough to compute them (fails closed). */

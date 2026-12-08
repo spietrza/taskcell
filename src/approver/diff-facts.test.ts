@@ -11,12 +11,12 @@ import { cleanFacts } from './facts.fixture.js';
 import type { ApproverPolicy, DiffFacts } from './types.js';
 
 /** Makes one git subcommand exit 128 (an error, not a "no match"/conflict exit 1) so a failure can be injected after the fetch. */
-const gitFault = vi.hoisted(() => ({ subcommand: undefined as string | undefined, only: undefined as ((args: readonly string[]) => boolean) | undefined }));
+const gitFault = vi.hoisted(() => ({ subcommand: undefined as string | undefined, only: undefined as ((args: readonly string[]) => boolean) | undefined, signal: false }));
 vi.mock('execa', async (importOriginal) => {
   const real = await importOriginal<typeof import('execa')>();
   const execa = (file: string, args?: readonly string[], options?: Record<string, unknown>): unknown =>
     file === 'git' && args?.[0] !== undefined && args[0] === gitFault.subcommand && (gitFault.only === undefined || gitFault.only(args))
-      ? real.execa('sh', ['-c', 'exit 128'], options)
+      ? real.execa('sh', ['-c', gitFault.signal ? 'kill -TERM $$' : 'exit 128'], options)
       : real.execa(file, args, options);
   return { ...real, execa: execa as typeof real.execa };
 });
@@ -100,6 +100,7 @@ beforeEach(async () => {
 afterEach(async () => {
   gitFault.subcommand = undefined;
   gitFault.only = undefined;
+  gitFault.signal = false;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -134,6 +135,15 @@ describe('collectDiffFacts', () => {
   it('a dependent scan that fails after a successful fetch is unknown and escalates with facts-unknown', async () => {
     const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
     gitFault.subcommand = 'grep';
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, dependentsOfChanged: null });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a dependent scan killed by a signal is unknown, not zero dependents', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
+    gitFault.subcommand = 'grep';
+    gitFault.signal = true;
     const diff = await collect(head, head);
     expect(diff).toMatchObject({ gitFactsFailed: false, dependentsOfChanged: null });
     expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
