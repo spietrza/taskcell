@@ -84,7 +84,7 @@ const commandHandlers = {
     mode: 'shadow' as const, policyFound: true, actOffered: false, threshold: 30,
     judged: 24, approves: 6, escalates: 18, approvesRight: 5, approvesWrong: 0, approvesPending: 1, barMet: false,
     byRiskClass: [{ riskClass: 'general', approveTotal: 6, approveCorrect: 5, streak: 5 }],
-    topReasons: [{ reason: 'size-lines', count: 9 }, { reason: 'existing-tests-modified', count: 5 }, { reason: 'path:ci-config', count: 4 }, { reason: 'blast-radius', count: 3 }, { reason: 'path:irreversible', count: 2 }, { reason: 'facts-unknown', count: 1 }],
+    topReasons: [{ reason: 'size-lines', count: 9 }, { reason: 'existing-tests-modified', count: 5 }, { reason: 'path:ci-config', count: 4 }, { reason: 'blast-radius', count: 3 }, { reason: 'suppressions-added', count: 2 }, { reason: 'path:irreversible', count: 2 }, { reason: 'facts-unknown', count: 1 }],
   }),
   read_approver_decisions: () => ({ decisions: [], mode: 'shadow' }),
   set_approver_mode: (args: { mode?: 'off' | 'shadow' | 'act' } | undefined) => ({ branch: 'taskcell/approver-mode', prUrl: 'https://github.com/acme/widgets/pull/1', mode: args?.mode ?? 'off' }),

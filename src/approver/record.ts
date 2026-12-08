@@ -41,7 +41,7 @@ export function buildDecisionRecord(input: BuildDecisionRecordInput): DecisionRe
       reviewedSha: null,
       checks: [],
       review: { verdict: null, sha: null },
-      signals: { files: 0, lines: 0, testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: null, exportsRemoved: 0, newDependency: false, dependentsOfChanged: null, paths: [] },
+      signals: { files: 0, lines: 0, testFilesDeleted: 0, testCasesDelta: 0, existingTestsModified: null, exportsRemoved: 0, newDependency: false, dependentsOfChanged: null, suppressionsAdded: null, paths: [] },
       ledger: {},
     };
   }
@@ -62,6 +62,7 @@ export function buildDecisionRecord(input: BuildDecisionRecordInput): DecisionRe
       exportsRemoved: facts.diff.exportsRemoved,
       newDependency: facts.diff.newDependency,
       ...(facts.diff.dependentsOfChanged !== undefined ? { dependentsOfChanged: facts.diff.dependentsOfChanged } : {}),
+      ...(facts.diff.suppressionsAdded !== undefined ? { suppressionsAdded: facts.diff.suppressionsAdded } : {}),
       paths: facts.diff.paths,
     },
     ledger: facts.ledger,
