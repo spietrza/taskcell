@@ -9,7 +9,7 @@ const GENERATED_PATH_RE = /(?:^|\/)(?:generated|__generated__|gen)\/|\.(?:genera
 const GENERATED_HEADER_RE = /@generated|do not edit|^\s*(?:\/\/|#|\/\*+)\s*GENERATED\b/im;
 // Run on comment-blanked code, so a catch holding only comments is blank inside. No two `\s*` touch, so text the PR
 // author controls cannot make it backtrack.
-const EMPTY_CATCH_RE = /\bcatch(?:\s*\([^()]*\))?\s*\{\s*\}/g;
+const EMPTY_CATCH_RE = /\bcatch(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*\{\s*\}/g;
 
 const JS_LINE_PATTERNS = [/eslint-disable/, /@ts-(?:ignore|expect-error|nocheck)/, /ast-grep-ignore/];
 const TS_LINE_PATTERNS = [/\bas\s+any\b/, /:\s*any\b/];
@@ -65,7 +65,7 @@ export function blankStrings(text: string, python: boolean, blankComments = fals
  * editing the code beside it is not; `as any` / `: any` key on the match, an empty catch on `catch`.
  * `as any` / `: any` are not looked for in test files (mocks use them).
  */
-export function suppressionHits(path: string, text: string, isTest: (path: string) => boolean): Array<{ line: number; key: string }> {
+export function suppressionHits(path: string, text: string, isTest: (path: string) => boolean): Array<{ line: number; key: string; text: string }> {
   const js = JS_RE.test(path);
   const py = PY_RE.test(path);
   if ((!js && !py) || isGeneratedFile(path, text)) return [];
@@ -75,15 +75,22 @@ export function suppressionHits(path: string, text: string, isTest: (path: strin
   const cleaned = blankStrings(text, py);
   const code = js ? blankStrings(text, py, true) : '';
   const codeOnly = code.split('\n');
-  const hits: Array<{ line: number; key: string }> = [];
-  cleaned.split('\n').forEach((l, line) => {
+  const hits: Array<{ line: number; key: string; text: string }> = [];
+  const lines = cleaned.split('\n');
+  lines.forEach((l, line) => {
+    const text = l.trim();
     for (const p of patterns) {
       const m = p.exec(l);
-      if (m) hits.push({ line, key: l.slice(m.index).split('*/')[0]!.replace(/\s+/g, ' ').trim() });
+      if (!m) continue;
+      // A block comment's rule list can go on over later lines: read the key through its `*/`.
+      let tail = l.slice(m.index);
+      const inBlock = !py && l.lastIndexOf('/*', m.index) !== -1;
+      for (let next = line + 1; inBlock && !tail.includes('*/') && next < lines.length; next += 1) tail += `\n${lines[next]}`;
+      hits.push({ line, text, key: tail.split('*/')[0]!.replace(/\s+/g, ' ').trim() });
     }
     for (const p of typePatterns) {
       const m = p.exec(codeOnly[line] ?? '');
-      if (m) hits.push({ line, key: m[0].replace(/\s+/g, ' ') });
+      if (m) hits.push({ line, text, key: m[0].replace(/\s+/g, ' ') });
     }
   });
   if (js) {
@@ -92,7 +99,7 @@ export function suppressionHits(path: string, text: string, isTest: (path: strin
     let pos = 0;
     for (const m of code.matchAll(EMPTY_CATCH_RE)) {
       for (; pos < m.index; pos += 1) if (code[pos] === '\n') line += 1;
-      hits.push({ line, key: 'catch' });
+      hits.push({ line, key: 'catch', text: lines[line]!.trim() });
     }
   }
   return hits;
@@ -104,14 +111,26 @@ export function suppressionHits(path: string, text: string, isTest: (path: strin
  */
 export function countSuppressionsAdded(path: string, base: string, head: string, isTest: (path: string) => boolean, excludeGlobs: readonly string[]): number {
   if (isSuppressionExcluded(path, excludeGlobs)) return 0;
-  const remaining = new Map<string, number>();
-  for (const { key } of suppressionHits(path, base, isTest)) remaining.set(key, (remaining.get(key) ?? 0) + 1);
-  const addedLines = new Set<number>();
-  for (const { line, key } of suppressionHits(path, head, isTest)) {
-    const left = remaining.get(key) ?? 0;
-    if (left > 0) remaining.set(key, left - 1);
-    else addedLines.add(line);
+  const take = (bag: Map<string, number>, k: string): boolean => {
+    const left = bag.get(k) ?? 0;
+    if (left > 0) bag.set(k, left - 1);
+    return left > 0;
+  };
+  const exact = new Map<string, number>();
+  const byKey = new Map<string, number>();
+  for (const { key, text } of suppressionHits(path, base, isTest)) {
+    exact.set(`${key}\0${text}`, (exact.get(`${key}\0${text}`) ?? 0) + 1);
+    byKey.set(key, (byKey.get(key) ?? 0) + 1);
   }
+  const headHits = suppressionHits(path, head, isTest);
+  // Unchanged lines claim their base suppression first, so a new line above one cannot take its match.
+  const unmatched = headHits.filter(({ key, text }) => {
+    if (!take(exact, `${key}\0${text}`)) return true;
+    take(byKey, key);
+    return false;
+  });
+  const addedLines = new Set<number>();
+  for (const { line, key } of unmatched) if (!take(byKey, key)) addedLines.add(line);
   return addedLines.size;
 }
 

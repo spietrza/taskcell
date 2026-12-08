@@ -127,6 +127,15 @@ describe('suppression scanner hardening', () => {
     count('a.ts', ['.catch('.repeat(30_000)]);
     expect(Date.now() - started).toBeLessThan(1000);
   });
+  it('counts a rule added on a continuation line of a block eslint-disable', () => {
+    expect(count('a.ts', ['/* eslint-disable no-console,', '   no-debugger */'], ['/* eslint-disable no-console,', '   */'])).toBe(1);
+  });
+  it('does not let a new line above an unchanged one take its base match', () => {
+    expect(count('a.ts', ['let added: any = value as any;', 'let old: any;'], ['let old: any;'])).toBe(1);
+  });
+  it('counts an empty catch with a destructuring default', () => {
+    expect(count('a.ts', ['try { f(); } catch ({ message = fallback() }) {}'])).toBe(1);
+  });
   it('finishes fast on a catch full of comments that is not empty', () => {
     const many = Array.from({ length: 40 }, () => '/* a */ // b   ').join('\n');
     const started = Date.now();
