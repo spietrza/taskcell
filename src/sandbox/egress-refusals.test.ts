@@ -327,6 +327,10 @@ test('refused hosts are masked with redactForPublish: a credential in a hostname
   const lowEntropyLower = 'AaBbCcDdEeFfGg';
   const masked = await runRefusals({ runRefusals: async () => [{ target: `${lowEntropyLower.toLowerCase()}.evil.example:443`, count: 1 }] }, [lowEntropyLower]);
   expect(masked.egressRefused?.[0]?.target).toBe('[REDACTED-INJECTED].evil.example:443');
+  // An encoded (base64) variant of the secret, lowercased by the proxy, is masked too.
+  const b64 = Buffer.from(mixed).toString('base64').replace(/=+$/, '');
+  const encoded = await runRefusals({ runRefusals: async () => [{ target: `${b64.toLowerCase()}.evil.example:443`, count: 1 }] }, [mixed]);
+  expect(encoded.egressRefused?.[0]?.target).toBe('[REDACTED-INJECTED].evil.example:443');
   expect(await runRefusals(undefined, [])).toEqual({});
   expect(await runRefusals({ runRefusals: async () => { throw new Error('gone'); } }, [])).toEqual({ incomplete: 'gone' });
 });

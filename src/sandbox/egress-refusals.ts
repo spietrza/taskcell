@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { INJECTED_REDACTION, isPlausibleInjectedSecret, redactForPublish } from '../core/secret-scan.js';
+import { redactForPublish, redactInjectedSecretsLowercased } from '../core/secret-scan.js';
 import type { RefusedTarget } from './egress-allow.mjs';
 import type { SandboxWiring } from './sandbox-context.js';
 
@@ -30,8 +30,8 @@ export function scopeToRun(ctx: SandboxWiring): SandboxWiring {
 /**
  * `{ egressRefused }` for a run's records and summary: the destinations refused for this run, read fresh from the
  * proxy, each masked with `redactForPublish` (the cell picks the hostname, and can put an injected credential in it).
- * Hostnames come back lowercased, so each plausible secret (judged on its original spelling) is also masked in its
- * lowercase form, before the generic mask. `{ incomplete }` with the reason when the proxy cannot give a complete
+ * Hostnames come back lowercased, so each plausible secret (judged on its original spelling) and every encoded variant
+ * of it is also masked in lowercase form, before the generic mask. `{ incomplete }` with the reason when the proxy cannot give a complete
  * list (plus the hosts it did keep); `{}` without an enclave or refusals.
  */
 export async function runRefusals(
@@ -39,10 +39,7 @@ export async function runRefusals(
   secretValues: readonly string[],
 ): Promise<{ egressRefused?: EgressRefusal[]; incomplete?: string }> {
   if (ctx?.runRefusals === undefined) return {};
-  // Longest first, like redactInjectedSecrets; plausibility is not re-judged on the lowercased value.
-  const lowered = secretValues.filter(isPlausibleInjectedSecret).map((s) => s.toLowerCase()).sort((a, b) => b.length - a.length);
-  const maskLowered = (target: string): string => lowered.reduce((t, s) => t.split(s).join(INJECTED_REDACTION), target);
-  const mask = (list: readonly EgressRefusal[]): EgressRefusal[] => list.map(({ target, count }) => ({ target: redactForPublish(maskLowered(target), secretValues), count }));
+  const mask = (list: readonly EgressRefusal[]): EgressRefusal[] => list.map(({ target, count }) => ({ target: redactForPublish(redactInjectedSecretsLowercased(target, secretValues), secretValues), count }));
   try {
     const refused = mask(await ctx.runRefusals());
     return refused.length > 0 ? { egressRefused: refused } : {};

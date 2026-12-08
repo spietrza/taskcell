@@ -234,7 +234,7 @@ const MIN_INJECTED_SECRET_LENGTH = 12;
  * diff contains that substring, with no escape hatch. Same placeholder/entropy signals the assignment
  * gate uses; real credential material clears them comfortably.
  */
-export function isPlausibleInjectedSecret(value: string): boolean {
+function isPlausibleInjectedSecret(value: string): boolean {
   return value.length >= MIN_INJECTED_SECRET_LENGTH && !isPlaceholderOrLowEntropy(value);
 }
 
@@ -387,6 +387,19 @@ export const INJECTED_REDACTION = '[REDACTED-INJECTED]';
 export function redactInjectedSecrets(text: string, secretValues: readonly string[]): string {
   // Longest first: a shorter variant must not pre-empt a longer one that contains it.
   const variants = injectedSecretVariants(secretValues).sort((a, b) => b.length - a.length);
+  for (const variant of variants) {
+    text = text.split(variant).join(INJECTED_REDACTION);
+  }
+  return text;
+}
+
+/**
+ * Like redactInjectedSecrets, for text the source lowercased (a hostname): every encoded variant of every plausible
+ * value (judged on its original spelling) is matched in its lowercase form. Assumes `text` is already lowercase.
+ */
+export function redactInjectedSecretsLowercased(text: string, secretValues: readonly string[]): string {
+  // Base64 padding never survives into a hostname, so the variants are matched without it.
+  const variants = [...new Set(injectedSecretVariants(secretValues).map((v) => v.toLowerCase().replace(/=+$/, '')))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length);
   for (const variant of variants) {
     text = text.split(variant).join(INJECTED_REDACTION);
   }
