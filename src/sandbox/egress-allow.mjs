@@ -160,14 +160,18 @@ export function refusedTarget(target, httpUrl = false) {
   return `${host.includes(':') ? `[${host}]` : host}:${port}`;
 }
 
-/** Counts refused destinations (see `refusedTarget`); `snapshot()` lists them most-refused first; `truncated()` once one was evicted. */
+/** Counts refused destinations (see `refusedTarget`); `snapshot()` lists them most-refused first; `truncated()` once one was evicted or could not be recorded. */
 export function createRefusalLog(startTruncated = false) {
   const counts = new Map();
   let truncated = startTruncated;
   return {
     record(target, httpUrl = false) {
       const key = refusedTarget(target, httpUrl);
-      if (key === undefined) return false;
+      if (key === undefined) {
+        // A refusal that cannot be shown as host:port is still a known omission: the list is not complete.
+        truncated = true;
+        return false;
+      }
       const count = (counts.get(key) ?? 0) + 1;
       counts.delete(key);
       if (counts.size >= MAX_REFUSED) {

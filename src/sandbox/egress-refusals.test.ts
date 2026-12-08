@@ -3,7 +3,7 @@ import { request } from 'node:http';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startEgressProxy } from './egress-proxy.js';
 import { startEgressEnclave } from './egress-network.js';
 import { MAX_RUNS, SNAPSHOT_PATH, createRefusalLog, createRunRefusals, proxyRunKey, refusedTarget } from './egress-allow.mjs';
@@ -38,11 +38,17 @@ test('the refusal log counts and bounds distinct targets', () => {
   expect(log.snapshot().length).toBe(50);
   expect(log.truncated()).toBe(true);
   expect(createRefusalLog().truncated()).toBe(false);
+  // A refusal that cannot be shown as host:port marks the list incomplete; the valid entries stay.
+  const odd = createRefusalLog();
+  odd.record('ok.example:443');
+  expect(odd.record('example.com:0')).toBe(false);
+  expect(odd.truncated()).toBe(true);
+  expect(odd.snapshot()).toEqual([{ target: 'ok.example:443', count: 1 }]);
 });
 
 test('the snapshot cutoff follows request arrival, not accept order: a socket opened before a CONNECT still waits for it', async () => {
   const slowDns = join(dirname(fileURLToPath(import.meta.url)), 'slow-dns.fixture.mjs');
-  const { port, wiring, stop } = await localEgressEnclave({ ALLOW: 'nx.invalid', NODE_OPTIONS: `--import=${slowDns}` });
+  const { port, wiring, stop } = await localEgressEnclave({ ALLOW: 'nx.invalid', NODE_OPTIONS: `--import=${pathToFileURL(slowDns).href}` });
   const { connect } = await import('node:net');
   const early = connect(port, '127.0.0.1');
   early.on('error', () => {});

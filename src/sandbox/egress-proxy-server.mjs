@@ -90,7 +90,7 @@ createServer((req, res) => {
     waitSettled(sequence(req.socket)).then((complete) => {
       // A run whose log evicted a destination gets its retained list marked incomplete.
       const truncated = run !== undefined && refused.truncated(run);
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ complete: complete && !truncated, refusals: run === undefined ? [] : refused.snapshot(run) }));
+      res.writeHead(200, { ...CLOSE, 'content-type': 'application/json' }).end(JSON.stringify({ complete: complete && !truncated, refusals: run === undefined ? [] : refused.snapshot(run) }));
     });
     return;
   }
