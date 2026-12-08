@@ -23,6 +23,9 @@ const MODES: { mode: ApproverMode; label: string; does: string }[] = [
 /** Readable names for escalation rule ids in "Most often left for you"; an id with no entry is shown as is. */
 const REASON_WORDS: Record<string, string> = {
   'existing-tests-modified': 'changed existing tests',
+  'blast-radius': 'many files depend on the change',
+  'path:irreversible': 'irreversible change',
+  'facts-unknown': 'could not measure the change',
 };
 
 /** Text from the hub with `command` spans, shown as code rather than with literal backticks. */

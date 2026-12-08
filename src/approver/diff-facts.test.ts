@@ -10,6 +10,17 @@ import { decide } from './rules.js';
 import { cleanFacts } from './facts.fixture.js';
 import type { ApproverPolicy, DiffFacts } from './types.js';
 
+/** Makes one git subcommand exit 128 (an error, not a "no match"/conflict exit 1) so a failure can be injected after the fetch. */
+const gitFault = vi.hoisted(() => ({ subcommand: undefined as string | undefined, only: undefined as ((args: readonly string[]) => boolean) | undefined, signal: false }));
+vi.mock('execa', async (importOriginal) => {
+  const real = await importOriginal<typeof import('execa')>();
+  const execa = (file: string, args?: readonly string[], options?: Record<string, unknown>): unknown =>
+    file === 'git' && args?.[0] !== undefined && args[0] === gitFault.subcommand && (gitFault.only === undefined || gitFault.only(args))
+      ? real.execa('sh', ['-c', gitFault.signal ? 'kill -TERM $$' : 'exit 128'], options)
+      : real.execa(file, args, options);
+  return { ...real, execa: execa as typeof real.execa };
+});
+
 const policy: ApproverPolicy = {
   schemaVersion: 1,
   enabled: true,
@@ -70,6 +81,11 @@ beforeEach(async () => {
   await write(work, 'package.json', JSON.stringify({ name: 'x', dependencies: { execa: '^10.0.0' } }, null, 2));
   await write(work, 'src/a.ts', 'export const a = 1;\nexport const b = 2;\n');
   await write(work, 'src/a.test.ts', TEST_FILE);
+  await write(work, 'src/user.ts', "import { a } from './a.js';\nexport const u = a;\n");
+  await write(work, 'src/other.test.ts', "import { a } from './a.js';\nit('x', () => a);\n");
+  await write(work, 'docs/a.md', "import { a } from '../src/a.js'\n");
+  await write(work, 'src/unrelated.ts', "import { execa } from 'execa'; // mentions a.js only in a comment\n");
+  await write(work, 'src/fixture.ts', "export { a } from './a.test.js';\n"); // non-test importer of a test file: test files are never targets
   await write(work, 'apps/desktop/src/A.tsx', 'export const A = 1;\n');
   await write(work, 'apps/desktop/src/A.test.tsx', TEST_FILE);
   await commitAll(work, 'seed');
@@ -82,10 +98,107 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  gitFault.subcommand = undefined;
+  gitFault.only = undefined;
+  gitFault.signal = false;
   await rm(root, { recursive: true, force: true });
 });
 
 describe('collectDiffFacts', () => {
+  it('counts direct non-test TS importers of a changed file; test importers and non-TS files are ignored', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(1);
+  });
+
+  it('counts a direct importer that is itself changed, and an `@/` alias importer', async () => {
+    await write(work, 'apps/desktop/src/x/c.ts', "import { a } from '@/lib/a';\n");
+    await write(work, 'apps/desktop/src/lib/a.ts', 'export const a = 1;\n');
+    await git(work, ['add', '-A']); await git(work, ['commit', '--quiet', '-m', 'alias']); await git(work, ['push', '--quiet', origin, 'main']); await git(repo, ['pull', '--quiet', 'origin', 'main']);
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); await write(cwd, 'src/user.ts', "import { a } from './a.js';\nexport const u = a + 1;\n"); await write(cwd, 'apps/desktop/src/lib/a.ts', 'export const a = 2;\n'); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(2);
+  });
+
+  it('counts no dependents when only a leaf or a test file changes', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/user.ts', 'export const u = 2;\n'); await write(cwd, 'src/a.test.ts', `${TEST_FILE}it('c', () => {});\n`); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(0);
+  });
+
+  it('counts importers of a changed directory entry point (`dir/index.ts`) reached as `@/dir` or `./dir`', async () => {
+    await write(work, 'apps/desktop/src/ui/index.ts', 'export const Ui = 1;\n');
+    await write(work, 'apps/desktop/src/features/S.tsx', "import { Ui } from '@/ui';\nexport const S = Ui;\n");
+    await write(work, 'apps/desktop/src/main.ts', "import { Ui } from './ui';\nexport const M = Ui;\n");
+    await commitAll(work, 'ui'); await git(work, ['push', '--quiet', origin, 'main']);
+    const head = await pushHead(async (cwd) => { await write(cwd, 'apps/desktop/src/ui/index.ts', 'export const Ui = 2;\n'); });
+    expect((await collect(head, head)).dependentsOfChanged).toBe(2);
+  });
+
+  it('a dependent scan that fails after a successful fetch is unknown and escalates with facts-unknown', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
+    gitFault.subcommand = 'grep';
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, dependentsOfChanged: null });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a dependent scan killed by a signal is unknown, not zero dependents', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
+    gitFault.subcommand = 'grep';
+    gitFault.signal = true;
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, dependentsOfChanged: null });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a merge-tree error other than a conflict escalates with facts-unknown', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    gitFault.subcommand = 'merge-tree';
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, mergeTreeHeadClean: undefined, factsUnknown: true });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a failed head-tree rev-parse escalates with facts-unknown, including on the same-SHA review path', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    gitFault.subcommand = 'rev-parse';
+    gitFault.only = (args) => args.some((a) => a.endsWith('^{tree}'));
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, factsUnknown: true });
+    expect(diff.headTree).toBeUndefined();
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a failed patch-id command escalates with facts-unknown (head and reviewed)', async () => {
+    const reviewed = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 4;\n'); });
+    gitFault.subcommand = 'patch-id';
+    const diff = await collect(head, reviewed);
+    expect(diff).toMatchObject({ gitFactsFailed: false, factsUnknown: true, headPatchId: undefined, reviewedPatchId: undefined });
+    expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toContain('facts-unknown');
+  });
+
+  it('a failed patch-id diff escalates with facts-unknown; a successful empty diff does not', async () => {
+    await git(work, ['push', '--quiet', '--force', origin, 'main:refs/pull/1/head']); // head = base tip: an empty diff
+    const empty = await git(work, ['rev-parse', 'main']);
+    const emptyDiff = await collect(empty, empty);
+    expect(emptyDiff.headPatchId).toBeUndefined();
+    expect(emptyDiff.factsUnknown).toBeUndefined();
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/b.ts', 'export const c = 3;\n'); });
+    gitFault.subcommand = 'diff';
+    gitFault.only = (args) => args.includes('--full-index');
+    const diff = await collect(head, head);
+    expect(diff).toMatchObject({ gitFactsFailed: false, factsUnknown: true, headPatchId: undefined });
+  });
+
+  it('fails closed (git facts failed, unknown) when the PR head cannot be fetched', async () => {
+    await rm(origin, { recursive: true, force: true });
+    const facts = await collect('deadbeef');
+    expect(facts).toMatchObject({ gitFactsFailed: true, dependentsOfChanged: null, existingTestsModified: null });
+  });
+
+  it('has unknown dependents when the diff facts could not be computed', () => {
+    expect(emptyDiffFacts('h').dependentsOfChanged).toBeNull();
+  });
+
   it('diffs against the remote base even outside CI, where a local base that is ahead would otherwise win', async () => {
     vi.stubEnv('CI', '');
     try {
@@ -195,9 +308,13 @@ describe('collectDiffFacts', () => {
     expect(await collect(bumped)).toMatchObject({ newDependency: false });
   });
 
-  it('fails closed to newDependency on an unparseable manifest', async () => {
-    const head = await pushHead(async (cwd) => { await write(cwd, 'package.json', '{ not json'); });
-    expect(await collect(head)).toMatchObject({ newDependency: true });
+  it('fails closed to newDependency and facts-unknown on an unparseable or empty manifest', async () => {
+    for (const text of ['{ not json', '']) {
+      const head = await pushHead(async (cwd) => { await write(cwd, 'package.json', text); });
+      const diff = await collect(head, head);
+      expect(diff).toMatchObject({ newDependency: true, factsUnknown: true, gitFactsFailed: false });
+      expect(decide(cleanFacts({ diff }), policy, 's').rulesFired).toEqual(expect.arrayContaining(['new-dependency', 'facts-unknown']));
+    }
   });
 
   it('computes the reviewed patch id and ancestry when the review is for an earlier commit', async () => {

@@ -55,6 +55,7 @@ engine, as long as `schemaVersion` still matches.
 | `pathRules` | yes | — | see below | Map of rule id to globs. Any changed path matching a rule's globs fires `path:<id>` — the sensitive-surface escalations. Required with no default: an empty or absent map would silently approve changes to the riskiest files. |
 | `shape.maxLines` | yes | — | `150` | Changed lines (added + removed, against the merge base) above which `size-lines` fires. A diff bigger than one sitting's worth of review is escalated regardless of how clean it looks. Boundary is exclusive: 150 passes, 151 fires. |
 | `shape.maxFiles` | yes | — | `5` | Changed files above which `size-files` fires, same reasoning and the same exclusive boundary. |
+| `shape.maxDependents` | no | absent (no limit) | `15` | Blast radius. Above this many non-test source files at the merge base that directly import a changed non-test TS/JS file, `blast-radius` fires. Direct importers only (relative and `@/` (`src/`) `import`/`export … from`/`import()`/`require` specifiers found with `git grep` on the module name, then resolved; a changed `dir/index.ts` also counts importers of `dir`); test files, non-TS/JS files and transitive dependents are not counted. Shown as `dependentsOfChanged` in the `Signals:` line (`unknown` when it could not be computed). A change to a shared module is riskier than the same lines in a leaf. Boundary is exclusive. |
 | `ledger.windowDays` | yes | — | `7` | Trailing window, in days, of earlier `APPROVE` records read from `decisions.jsonl` for the velocity rule. One week is short enough to be about current activity and long enough to catch a drip of small changes. |
 | `ledger.maxLines` | yes | — | `300` | Per-module ceiling: if the trailing approved lines for any module this PR touches, plus this PR's own lines, exceed it, `velocity` fires. Caps how much unreviewed change can accumulate in one area even when every single PR looks small. |
 | `auditSample.p` | yes | — | `0.1` | Probability that an otherwise-clean decision is escalated anyway as `audit-sample`, so a share of approvals still gets human eyes. The draw is deterministic — `sha256(repo:pr:headSha:policyHash)` read as a fraction, overridable for replay with `TASKCELL_APPROVER_AUDIT_SEED` — so a decision is reproducible, never a coin flip at run time. `0` disables sampling, `1` escalates everything. |
@@ -71,6 +72,7 @@ engine, as long as `schemaVersion` still matches.
 | `gate-config` | `vitest.config.ts`, `eslint.config.js`, `tsconfig*.json` | Loosening a gate would invalidate every later green check. |
 | `agent-instructions` | `skills/**`, `CLAUDE.md`, `AGENTS.md` | The prompts and constraints the agents run under. |
 | `release-config` | `release-please-config.json`, `.release-please-manifest.json` | Publishing behaviour. |
+| `irreversible` | migrations and schema files (`**/*migration*`, `**/migrations/**`, `**/schema.*`, `**/*.sql`), the hub wire contracts (`src/hub-wire.ts`, `src/wire.ts`, `packages/hub-client/src/hub-wire.ts`), release config | One-way doors: changes that cannot be undone by reverting the PR (data already migrated, clients already speaking the contract, a release already published). Any policy may use the key `irreversible`; it fires as `path:irreversible` and the check comment and summary name it "irreversible change". |
 
 Globs are matched case-sensitively against the repo-relative POSIX path git prints, by the small
 pathspec-like matcher in `src/approver/policy.ts`: leading `**/` means zero or more directories, `**`
@@ -81,6 +83,7 @@ matches everything under a directory but not the bare directory name.
 
 These fire from the facts alone and have no policy knob: `not-open` (the PR is closed or merged), `draft`, `review-missing`, `review-stale`,
 `review-blocking`, `review-incomplete`, `merge-conflict`, `head-moved`, `git-facts-failed`,
+`facts-unknown` (a diff fact — `existingTestsModified`, `dependentsOfChanged`, a `package.json` that is empty or unparseable (which also fires `new-dependency`), or the head merge-tree (an error other than a conflict) — could not be computed, e.g. a git error or unreadable file; unknown is treated as high risk, never as 0),
 `new-dependency` (a manifest key the base branch does not have), `public-api-changed` (a removed
 export outside test files), plus the two short-circuits `stopped` and `policy-unreadable`. Any single
 rule firing makes the verdict `ESCALATE`; `APPROVE` means the rule list came back empty.
