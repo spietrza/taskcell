@@ -1,4 +1,5 @@
 import { diffFilesWithPatches, gateConfigPaths, loadGateConfigExtraGlobs } from '../context/gate-config.js';
+import { posix } from 'node:path';
 import { execa } from 'execa';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
 import { matchGlob } from './policy.js';
@@ -9,7 +10,8 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 async function gitOk(cwd: string, args: string[], input?: string): Promise<{ stdout: string; exitCode: number }> {
   const r = await execa('git', args, { cwd, reject: false, ...(input !== undefined ? { input } : {}) });
-  return { stdout: r.stdout, exitCode: r.exitCode ?? 1 };
+  // A signal-killed git has no exit code; -1 keeps it apart from git's "no match"/conflict exit 1.
+  return { stdout: r.stdout, exitCode: r.exitCode ?? -1 };
 }
 
 /** The decision's facts when the git plumbing could not run far enough to compute them (fails closed). */
@@ -23,6 +25,7 @@ export function emptyDiffFacts(headSha: string, baseSha = '', mergeBase = ''): D
     existingTestsModified: null, // unknown, not "none modified": no diff was read
     exportsRemoved: 0,
     newDependency: false,
+    dependentsOfChanged: null,
     baseSha,
     headSha,
     mergeBase,
@@ -76,9 +79,11 @@ function countTestCases(text: string): number {
   return [...text.matchAll(TEST_CASE_RE)].length;
 }
 
+/** A blob that should exist but cannot be read throws: the caller fails closed instead of reading it as empty. */
 async function showFile(cwd: string, sha: string, path: string): Promise<string> {
   const r = await gitOk(cwd, ['show', `${sha}:${path}`]);
-  return r.exitCode === 0 ? r.stdout : '';
+  if (r.exitCode !== 0) throw new Error(`git show ${sha}:${path} failed`);
+  return r.stdout;
 }
 
 function countExportsRemoved(diff: string, testGlobs: string[]): number {
@@ -106,33 +111,77 @@ function manifestDepKeys(pkg: unknown): Set<string> {
   return keys;
 }
 
-async function detectNewDependency(cwd: string, statuses: NameStatusEntry[], mergeBase: string, headSha: string): Promise<boolean> {
+/** `null` = unknown: an empty or unparseable manifest (the caller fails closed to both `new-dependency` and `facts-unknown`). */
+async function detectNewDependency(cwd: string, statuses: NameStatusEntry[], mergeBase: string, headSha: string): Promise<boolean | null> {
   const manifests = statuses.filter((s) => matchGlob('**/package.json', s.path));
   for (const m of manifests) {
-    const headText = m.status === 'D' ? '' : await showFile(cwd, headSha, m.path);
-    if (headText === '') continue;
-    const baseText = m.status === 'A' ? '' : await showFile(cwd, mergeBase, m.path);
+    if (m.status === 'D') continue;
+    const headText = await showFile(cwd, headSha, m.path);
+    const baseText = m.status === 'A' ? undefined : await showFile(cwd, mergeBase, m.path);
     try {
       const headKeys = manifestDepKeys(JSON.parse(headText));
-      const baseKeys = baseText === '' ? new Set<string>() : manifestDepKeys(JSON.parse(baseText));
+      const baseKeys = baseText === undefined ? new Set<string>() : manifestDepKeys(JSON.parse(baseText));
       for (const k of headKeys) if (!baseKeys.has(k)) return true;
     } catch {
-      return true; // unparseable manifest: fail closed
+      return null;
     }
   }
   return false;
 }
 
-async function patchId(cwd: string, from: string, to: string): Promise<string | undefined> {
-  try {
-    const diff = await execa('git', ['diff', '--no-renames', '--full-index', from, to], { cwd });
-    if (diff.stdout.trim() === '') return undefined;
-    const pid = await execa('git', ['patch-id', '--stable'], { cwd, input: diff.stdout });
-    const first = pid.stdout.trim().split(/\s+/)[0];
-    return first === undefined || first === '' ? undefined : first;
-  } catch {
-    return undefined;
+const SOURCE_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const SPECIFIER_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g;
+const stemOf = (path: string): string => path.replace(SOURCE_RE, '');
+
+/** Stem a relative or `@/` specifier points at (`@/*` maps to the importing file's own `src/`, as in apps/desktop/tsconfig.json); other bare specifiers are packages. */
+function resolveSpecifier(file: string, spec: string): string | undefined {
+  if (spec.startsWith('.')) return stemOf(posix.join(posix.dirname(file), spec));
+  if (!spec.startsWith('@/')) return undefined;
+  const at = file.startsWith('src/') ? 0 : file.indexOf('/src/') + 1;
+  return at < 0 || (at === 0 && !file.startsWith('src/')) ? undefined : stemOf(posix.join(file.slice(0, at), 'src', spec.slice(2)));
+}
+
+/**
+ * Non-test TS/JS files at the merge base that directly import any changed non-test TS/JS file
+ * (relative and `@/` specifiers; a `.js` import extension maps to its `.ts` source; a changed `dir/index.*`
+ * is also reached as `dir`). `null` = unknown: git failed.
+ */
+async function countDependents(cwd: string, mergeBase: string, changed: string[], isTest: (p: string) => boolean): Promise<number | null> {
+  const stems = changed.filter((p) => SOURCE_RE.test(p) && !isTest(p)).map(stemOf);
+  if (stems.length === 0) return 0;
+  const targets = new Set([...stems, ...stems.filter((t) => posix.basename(t) === 'index').map((t) => posix.dirname(t))]);
+  const names = [...new Set([...targets].map((t) => posix.basename(t)))];
+  const grep = await gitOk(cwd, ['grep', '-l', '-z', '-F', ...names.flatMap((n) => ['-e', n]), mergeBase, '--', '*.ts', '*.tsx', '*.js', '*.jsx', '*.mjs', '*.cjs', '*.mts', '*.cts']);
+  if (grep.exitCode === 1) return 0;
+  if (grep.exitCode !== 0) return null;
+  const prefix = `${mergeBase}:`;
+  const dependents = new Set<string>();
+  for (const hit of grep.stdout.split('\0').filter((e) => e !== '')) {
+    const file = hit.startsWith(prefix) ? hit.slice(prefix.length) : hit;
+    if (!SOURCE_RE.test(file) || isTest(file)) continue;
+    const shown = await gitOk(cwd, ['show', `${mergeBase}:${file}`]);
+    if (shown.exitCode !== 0) return null;
+    const self = stemOf(file);
+    for (const m of shown.stdout.matchAll(SPECIFIER_RE)) {
+      const resolved = resolveSpecifier(file, m[1]!);
+      if (resolved !== undefined && resolved !== self && `${resolved}/index` !== self && targets.has(resolved)) {
+        dependents.add(file);
+        break;
+      }
+    }
   }
+  return dependents.size;
+}
+
+/** `undefined` = a successful empty diff (nothing to identify); `null` = unknown: a git command failed. */
+async function patchId(cwd: string, from: string, to: string): Promise<string | undefined | null> {
+  const diff = await gitOk(cwd, ['diff', '--no-renames', '--full-index', from, to]);
+  if (diff.exitCode !== 0) return null;
+  if (diff.stdout.trim() === '') return undefined;
+  const pid = await gitOk(cwd, ['patch-id', '--stable'], diff.stdout);
+  if (pid.exitCode !== 0) return null;
+  const first = pid.stdout.trim().split(/\s+/)[0];
+  return first === undefined || first === '' ? null : first;
 }
 
 async function isAncestor(cwd: string, ancestor: string, descendant: string): Promise<boolean | undefined> {
@@ -210,6 +259,9 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   ).length;
 
   let testCasesDelta = 0;
+  let newDependency: boolean | null;
+  let exportsRemoved: number;
+  try {
   for (const s of statuses) {
     if (!isTest(s.path)) continue;
     const before = s.status === 'A' ? 0 : countTestCases(await showFile(repoPath, mergeBase, s.path));
@@ -218,14 +270,19 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   }
 
   const tsDiff = await gitOk(repoPath, ['diff', '--no-renames', '-U0', mergeBase, headSha, '--', '*.ts']);
-  const exportsRemoved = countExportsRemoved(tsDiff.stdout, policy.testGlobs);
-  const newDependency = await detectNewDependency(repoPath, statuses, mergeBase, headSha);
+  if (tsDiff.exitCode !== 0) throw new Error('git diff failed');
+  exportsRemoved = countExportsRemoved(tsDiff.stdout, policy.testGlobs);
+  newDependency = await detectNewDependency(repoPath, statuses, mergeBase, headSha);
+  } catch {
+    return { ...emptyDiffFacts(headSha, baseTip, mergeBase), headMoved };
+  }
+  const dependentsOfChanged = await countDependents(repoPath, mergeBase, statuses.map((s) => s.path), isTest);
 
   const configDiff = await gitOk(repoPath, ['diff', '--no-renames', mergeBase, headSha]);
   if (configDiff.exitCode !== 0) return { ...emptyDiffFacts(headSha, baseTip, mergeBase), headMoved };
   const configPaths = gateConfigPaths(diffFilesWithPatches(configDiff.stdout), await loadGateConfigExtraGlobs(repoPath, baseRefName));
   const headPatchId = await patchId(repoPath, mergeBase, headSha);
-  let reviewedPatchId: string | undefined;
+  let reviewedPatchId: string | undefined | null;
   let reviewedIsAncestor: boolean | undefined;
   let mergeTreeReviewedClean: boolean | undefined;
   let reviewedMergedTree: string | undefined;
@@ -241,12 +298,15 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   const headTreeResult = await gitOk(repoPath, ['rev-parse', `${headSha}^{tree}`]);
   const headTree = headTreeResult.exitCode === 0 ? headTreeResult.stdout.trim() : undefined;
   const mergeTreeHeadClean = await mergeTreeClean(repoPath, baseTip, headSha);
+  // A merge-tree error other than a conflict, an unreadable manifest, or a failed head-tree/patch-id command; a failed dependent scan is already `null`.
+  const factsUnknown = newDependency === null || mergeTreeHeadClean === undefined || headTreeResult.exitCode !== 0 || headPatchId === null || reviewedPatchId === null;
 
   return {
     gateConfigPaths: configPaths,
-    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency,
+    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency: newDependency ?? true, dependentsOfChanged,
+    ...(factsUnknown ? { factsUnknown } : {}),
     baseSha: baseTip, headSha, mergeBase,
-    headPatchId, reviewedPatchId, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,
+    headPatchId: headPatchId ?? undefined, reviewedPatchId: reviewedPatchId ?? undefined, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,
     ...(headTree !== undefined ? { headTree } : {}),
     ...(reviewedMergedTree !== undefined ? { reviewedMergedTree } : {}),
     headMoved, gitFactsFailed: false,
