@@ -11,6 +11,8 @@ const GENERATED_HEADER_RE = /@generated|do not edit|^\s*(?:\/\/|#|\/\*+)\s*GENER
 // author controls cannot make it backtrack.
 const EMPTY_CATCH_RE = /\bcatch(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*\{\s*\}/g;
 
+// Longest directive key read from a multi-line block comment.
+const KEY_MAX = 2048;
 const JS_LINE_PATTERNS = [/eslint-disable/, /@ts-(?:ignore|expect-error|nocheck)/, /ast-grep-ignore/];
 const TS_LINE_PATTERNS = [/\bas\s+any\b/, /:\s*any\b/];
 const PY_LINE_PATTERNS = [/#\s*type:\s*ignore/, /#\s*noqa/, /#\s*pylint:\s*disable/, /ast-grep-ignore/];
@@ -77,21 +79,25 @@ export function suppressionHits(path: string, text: string, isTest: (path: strin
   const codeOnly = code.split('\n');
   const hits: Array<{ line: number; key: string; text: string }> = [];
   const lines = cleaned.split('\n');
+  let lineStart = 0;
   lines.forEach((l, line) => {
     const text = l.trim();
     for (const p of patterns) {
       const m = p.exec(l);
       if (!m) continue;
-      // A block comment's rule list can go on over later lines: read the key through its `*/`.
-      let tail = l.slice(m.index);
-      const inBlock = !py && l.lastIndexOf('/*', m.index) !== -1;
-      for (let next = line + 1; inBlock && !tail.includes('*/') && next < lines.length; next += 1) tail += `\n${lines[next]}`;
-      hits.push({ line, text, key: tail.split('*/')[0]!.replace(/\s+/g, ' ').trim() });
+      // A block comment's rule list can go on over later lines: read the key through its `*/` with one indexOf,
+      // capped so a file of unclosed comments stays linear.
+      const open = py ? -1 : l.lastIndexOf('/*', m.index);
+      const inBlock = open !== -1 && !l.slice(open, m.index).includes('*/');
+      const from = lineStart + m.index;
+      const window = inBlock ? cleaned.slice(from, from + KEY_MAX) : l.slice(m.index);
+      hits.push({ line, text, key: window.split('*/')[0]!.replace(/\s+/g, ' ').trim() });
     }
     for (const p of typePatterns) {
       const m = p.exec(codeOnly[line] ?? '');
       if (m) hits.push({ line, text, key: m[0].replace(/\s+/g, ' ') });
     }
+    lineStart += l.length + 1;
   });
   if (js) {
     // Matches come in source order, so a running cursor finds each one's line in linear time.

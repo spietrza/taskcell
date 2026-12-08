@@ -136,6 +136,11 @@ describe('suppression scanner hardening', () => {
   it('counts an empty catch with a destructuring default', () => {
     expect(count('a.ts', ['try { f(); } catch ({ message = fallback() }) {}'])).toBe(1);
   });
+  it('finishes fast on many unclosed block eslint-disable comments', () => {
+    const started = Date.now();
+    count('a.ts', Array.from({ length: 20_000 }, () => '/* eslint-disable no-x'));
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
   it('finishes fast on a catch full of comments that is not empty', () => {
     const many = Array.from({ length: 40 }, () => '/* a */ // b   ').join('\n');
     const started = Date.now();
