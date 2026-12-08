@@ -7,9 +7,9 @@ const PY_RE = /\.py$/;
 const GENERATED_PATH_RE = /(?:^|\/)(?:generated|__generated__|gen)\/|\.(?:generated|gen|min)\.[^/]+$|\.d\.ts$|(?:^|\/)[^/]*\.lock$/;
 // A generator's header in the first lines (`// GENERATED from …`, `@generated`, "do not edit").
 const GENERATED_HEADER_RE = /@generated|do not edit|^\s*(?:\/\/|#|\/\*+)\s*GENERATED\b/im;
-// Each alternative is unambiguous (a line comment runs to the end of its line, a block comment cannot
-// span its own `*/`), so text the PR author controls cannot make this backtrack exponentially.
-const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{(?:\s|\/\/[^\n]*(?![^\n])|\/\*(?:[^*]|\*(?!\/))*\*\/)*\}/g;
+// Run on comment-blanked code, so a catch holding only comments is blank inside. No two `\s*` touch, so text the PR
+// author controls cannot make it backtrack.
+const EMPTY_CATCH_RE = /\bcatch(?:\s*\([^)]*\))?\s*\{\s*\}/g;
 
 const JS_LINE_PATTERNS = [/eslint-disable/, /@ts-(?:ignore|expect-error|nocheck)/, /ast-grep-ignore/];
 const TS_LINE_PATTERNS = [/\bas\s+any\b/, /:\s*any\b/];
@@ -72,7 +72,8 @@ export function suppressionKeys(path: string, text: string, isTest: (path: strin
   // `any` is a type, so it is looked for in code only: prose like "// any value works" is not a suppression.
   const typePatterns = TS_RE.test(path) && !isTest(path) ? TS_LINE_PATTERNS : [];
   const cleaned = blankStrings(text, py);
-  const codeOnly = typePatterns.length > 0 ? blankStrings(text, py, true).split('\n') : [];
+  const code = js ? blankStrings(text, py, true) : '';
+  const codeOnly = code.split('\n');
   const keys: string[] = [];
   const lineHasKey = new Set<number>();
   cleaned.split('\n').forEach((l, n) => {
@@ -87,8 +88,8 @@ export function suppressionKeys(path: string, text: string, isTest: (path: strin
     // Matches come in source order, so a running cursor finds each one's line in linear time.
     let line = 0;
     let pos = 0;
-    for (const m of cleaned.matchAll(EMPTY_CATCH_RE)) {
-      for (; pos < m.index; pos += 1) if (cleaned[pos] === '\n') line += 1;
+    for (const m of code.matchAll(EMPTY_CATCH_RE)) {
+      for (; pos < m.index; pos += 1) if (code[pos] === '\n') line += 1;
       // One suppression per line: a catch next to a directive, or a second catch, adds nothing.
       if (!lineHasKey.has(line)) keys.push('catch');
       lineHasKey.add(line);
