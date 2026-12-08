@@ -15,13 +15,14 @@ import { ownerLabelArgs, sidecarMemoryArgs, sidecarSecurityArgs } from './limits
 /** Injectable docker runner so the host orchestration is testable without touching real docker. */
 export type DockerRunner = (
   args: string[],
-  opts?: { input?: string },
+  opts?: { input?: string; timeoutMs?: number },
 ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
 /** Default runner: execa-based docker invocation (reject:false so the launcher inspects exitCode). */
 export const defaultDocker: DockerRunner = async (args, opts) => {
   const result = await execa('docker', args, {
     reject: false,
+    ...(opts?.timeoutMs !== undefined ? { timeout: opts.timeoutMs, forceKillAfterDelay: 1000 } : {}),
     ...(opts?.input !== undefined ? { input: opts.input } : {}),
   });
   return { exitCode: result.exitCode ?? 1, stdout: result.stdout, stderr: result.stderr };

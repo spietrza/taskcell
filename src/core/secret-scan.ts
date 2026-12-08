@@ -399,7 +399,7 @@ export function redactInjectedSecrets(text: string, secretValues: readonly strin
  */
 export function redactInjectedSecretsLowercased(text: string, secretValues: readonly string[]): string {
   // Base64 padding never survives into a hostname, so the variants are matched without it.
-  const variants = [...new Set(injectedSecretVariants(secretValues).map((v) => v.toLowerCase().replace(/=+$/, '')))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length);
+  const variants = [...new Set(injectedSecretVariants(secretValues).map((v) => v.toLowerCase().replace(/=+$/, '')))].filter((v) => v.length >= MIN_INJECTED_SECRET_LENGTH).sort((a, b) => b.length - a.length);
   for (const variant of variants) {
     text = text.split(variant).join(INJECTED_REDACTION);
   }

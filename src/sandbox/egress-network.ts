@@ -9,13 +9,16 @@ import { startSidecar, defaultDocker } from './sidecar.js';
 import type { DockerRunner } from './sidecar.js';
 
 const PROXY_PORT = 8080;
+// End-to-end deadline for the snapshot read (docker exec + loopback request); the client's own HTTP deadline is shorter.
+const SNAPSHOT_DEADLINE_MS = 30_000;
 // Run inside the proxy container (`docker exec … node -e`): asks the proxy on its loopback for one run's refusals.
 // argv[1] is the snapshot path, argv[2] the run's Proxy-Authorization value; PORT is the container's own env.
-const SNAPSHOT_CLIENT = [
+export const SNAPSHOT_CLIENT = [
   "const r = require('node:http').get({ host: '127.0.0.1', port: process.env.PORT, path: process.argv[1], headers: { 'proxy-authorization': process.argv[2] } }, (res) => {",
   "  let body = ''; res.on('data', (c) => { body += c; });",
   "  res.on('end', () => { process.stdout.write(body); process.exitCode = res.statusCode === 200 ? 0 : 1; });",
   '});',
+  `r.setTimeout(Number(process.argv[3] ?? ${SNAPSHOT_DEADLINE_MS - 5000}), () => r.destroy(new Error('snapshot request timed out')));`,
   "r.on('error', (e) => { process.stderr.write(String(e)); process.exitCode = 1; });",
 ].join('\n');
 // Resolves to dist/sandbox/egress-proxy-server.mjs (built) or src/... (tsx) — next to this module.
@@ -85,7 +88,9 @@ export async function startEgressEnclave(
     });
     const refusals = async (run: RunProxyCredential): Promise<EgressRefusal[]> => {
       const auth = `Basic ${Buffer.from(`${run.runId}:${run.tag}`).toString('base64')}`;
-      const read = await docker(['exec', proxy, 'node', '-e', SNAPSHOT_CLIENT, SNAPSHOT_PATH, auth]);
+      let timer: NodeJS.Timeout | undefined;
+      const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new SandboxError(`Cannot read the egress proxy's refused hosts: no answer within ${SNAPSHOT_DEADLINE_MS / 1000}s`)), SNAPSHOT_DEADLINE_MS); });
+      const read = await Promise.race([docker(['exec', proxy, 'node', '-e', SNAPSHOT_CLIENT, SNAPSHOT_PATH, auth], { timeoutMs: SNAPSHOT_DEADLINE_MS }), deadline]).finally(() => clearTimeout(timer));
       if (read.exitCode !== 0) throw new SandboxError(`Cannot read the egress proxy's refused hosts: ${read.stderr.trim() || `exit ${read.exitCode}`}`);
       const snap = parseSnapshot(read.stdout);
       // The retained list rides on the error, so it is still shown (labelled incomplete) rather than dropped.
