@@ -7,7 +7,9 @@ const PY_RE = /\.py$/;
 const GENERATED_PATH_RE = /(?:^|\/)(?:generated|__generated__|gen)\/|\.(?:generated|gen|min)\.[^/]+$|\.d\.ts$|(?:^|\/)[^/]*\.lock$/;
 // A generator's header in the first lines (`// GENERATED from …`, `@generated`, "do not edit").
 const GENERATED_HEADER_RE = /@generated|do not edit|^\s*(?:\/\/|#|\/\*+)\s*GENERATED\b/im;
-const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*\}/g;
+// Each alternative is unambiguous (a line comment runs to the end of its line, a block comment cannot
+// span its own `*/`), so text the PR author controls cannot make this backtrack exponentially.
+const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{(?:\s|\/\/[^\n]*(?![^\n])|\/\*(?:[^*]|\*(?!\/))*\*\/)*\}/g;
 
 const JS_LINE_PATTERNS = [/eslint-disable/, /@ts-(?:ignore|expect-error|nocheck)/, /ast-grep-ignore/];
 const TS_LINE_PATTERNS = [/\bas\s+any\b/, /:\s*any\b/];
@@ -20,8 +22,12 @@ export function isGeneratedFile(path: string, text: string): boolean {
   return GENERATED_PATH_RE.test(path) || GENERATED_HEADER_RE.test(text.split('\n', 5).join('\n'));
 }
 
-/** Replaces the inside of string literals (multi-line template and Python triple-quoted ones too) with `""`-style blanks, keeping comments and newlines, so a fixture quoting a suppression does not match. */
-export function blankStrings(text: string, python: boolean): string {
+/**
+ * Replaces the inside of string literals (multi-line template and Python triple-quoted ones too) with `""`-style blanks,
+ * keeping newlines, so a fixture quoting a suppression does not match. Comments are kept unless `blankComments` is set.
+ */
+export function blankStrings(text: string, python: boolean, blankComments = false): string {
+  const comment = (body: string): string => (blankComments ? body.replace(/[^\n]/g, ' ') : body);
   let out = '';
   let i = 0;
   while (i < text.length) {
@@ -29,12 +35,12 @@ export function blankStrings(text: string, python: boolean): string {
     if ((python ? c === '#' : text.startsWith('//', i))) {
       const end = text.indexOf('\n', i);
       const stop = end === -1 ? text.length : end;
-      out += text.slice(i, stop);
+      out += comment(text.slice(i, stop));
       i = stop;
     } else if (!python && text.startsWith('/*', i)) {
       const end = text.indexOf('*/', i + 2);
       const stop = end === -1 ? text.length : end + 2;
-      out += text.slice(i, stop);
+      out += comment(text.slice(i, stop));
       i = stop;
     } else if (c === '"' || c === "'" || (!python && c === '`')) {
       const quote = python && text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
@@ -60,12 +66,15 @@ export function suppressionKeys(path: string, text: string, isTest: (path: strin
   const js = JS_RE.test(path);
   const py = PY_RE.test(path);
   if ((!js && !py) || isGeneratedFile(path, text)) return [];
-  const patterns = [...(js ? JS_LINE_PATTERNS : []), ...(py ? PY_LINE_PATTERNS : []), ...(TS_RE.test(path) && !isTest(path) ? TS_LINE_PATTERNS : [])];
+  const patterns = [...(js ? JS_LINE_PATTERNS : []), ...(py ? PY_LINE_PATTERNS : [])];
+  // `any` is a type, so it is looked for in code only: prose like "// any value works" is not a suppression.
+  const typePatterns = TS_RE.test(path) && !isTest(path) ? TS_LINE_PATTERNS : [];
   const cleaned = blankStrings(text, py);
+  const codeOnly = typePatterns.length > 0 ? blankStrings(text, py, true).split('\n') : [];
   const lines = cleaned.split('\n');
   const keys = new Map<number, string>();
   lines.forEach((l, n) => {
-    if (patterns.some((p) => p.test(l))) keys.set(n, l.trim());
+    if (patterns.some((p) => p.test(l)) || typePatterns.some((p) => p.test(codeOnly[n] ?? ''))) keys.set(n, l.trim());
   });
   if (js) {
     const starts = new Map<number, string[]>();

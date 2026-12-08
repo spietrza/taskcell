@@ -86,6 +86,21 @@ describe('suppressions-added rule', () => {
   });
 });
 
+describe('suppression scanner hardening', () => {
+  it('does not count `any` in comment prose', () => {
+    expect(count('a.ts', ['// any value works here', '/* treat it as any other node */', 'const x = 1; // as any other'])).toBe(0);
+  });
+  it('still counts `as any` in code next to a comment', () => {
+    expect(count('a.ts', ['const x = y as any; // needed'])).toBe(1);
+  });
+  it('finishes fast on a catch full of comments that is not empty', () => {
+    const many = Array.from({ length: 40 }, () => '/* a */ // b   ').join('\n');
+    const started = Date.now();
+    expect(count('a.ts', [`try { f(); } catch {\n${many}\nx(); }`])).toBe(0);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
 describe('ast-grep gate config', () => {
   it('classifies sgconfig.yml and .ast-grep rules as gate config', () => {
     const diff = `${diffOf('sgconfig.yml', ['a'])}${diffOf('.ast-grep/rules/x.yml', ['b'])}`;
