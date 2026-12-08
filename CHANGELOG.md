@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.17.9](https://github.com/spietrza/taskcell/compare/v1.17.8...v1.17.9) (2026-12-08)
+
+
+### Features
+
+* Approver: blast-radius and irreversible-change risk signals (spietrza/taskcell[#1629](https://github.com/spietrza/taskcell/issues/1629)) ([#1639](https://github.com/spietrza/taskcell/issues/1639)) ([43567f3](https://github.com/spietrza/taskcell/commit/43567f3cff777608187603ec7dd229f17204ec68))
+* Approver: count .test.tsx as tests in this repo's policy; document the facts-failed path (spietrza/taskcell[#1635](https://github.com/spietrza/taskcell/issues/1635)) ([#1638](https://github.com/spietrza/taskcell/issues/1638)) ([85371ee](https://github.com/spietrza/taskcell/commit/85371ee2e47ae1368dc8ca4173adba07da78efba))
+* Approver: signal when a PR modifies tests that existed on the base branch (spietrza/taskcell[#1628](https://github.com/spietrza/taskcell/issues/1628)) ([#1633](https://github.com/spietrza/taskcell/issues/1633)) ([47b74c0](https://github.com/spietrza/taskcell/commit/47b74c04d4bed4351ea5bce322bdd223ddead7d4))
+* Codex direct mode: write the refreshed auth.json back to the funding account after the run (spietrza/taskcell[#1604](https://github.com/spietrza/taskcell/issues/1604)) ([#1611](https://github.com/spietrza/taskcell/issues/1611)) ([e9f6f8c](https://github.com/spietrza/taskcell/commit/e9f6f8cf6a36fba910a9642ab0ca1854c2a33113))
+* Codex write-back: clear the re-login warning when the credential is replaced or deleted (spietrza/taskcell[#1625](https://github.com/spietrza/taskcell/issues/1625)) ([#1626](https://github.com/spietrza/taskcell/issues/1626)) ([e5d8661](https://github.com/spietrza/taskcell/commit/e5d86613a8a94ae77a35d1fa77259880d806803e))
+* Codex write-back: retry JWKS fetch so a transient failure does not skip the write-back (spietrza/taskcell[#1620](https://github.com/spietrza/taskcell/issues/1620)) ([#1622](https://github.com/spietrza/taskcell/issues/1622)) ([cff27a6](https://github.com/spietrza/taskcell/commit/cff27a62c4f49451e423d84fc454e0679612018e))
+* Eval: measure whether each pipeline stage still earns its cost (spietrza/taskcell[#1593](https://github.com/spietrza/taskcell/issues/1593)) ([#1597](https://github.com/spietrza/taskcell/issues/1597)) ([b96b04c](https://github.com/spietrza/taskcell/commit/b96b04ccc7ec65746160f10e380dd5b7d954ec11))
+* Hub: show the run's PR summary on the card, run detail and mobile (spietrza/taskcell[#1594](https://github.com/spietrza/taskcell/issues/1594)) ([#1601](https://github.com/spietrza/taskcell/issues/1601)) ([53e7438](https://github.com/spietrza/taskcell/commit/53e7438b659209ca25db357e319b7697c845cbf4))
+* Mine repeated review findings into proposed rules (taskcell review-patterns) (spietrza/taskcell[#1630](https://github.com/spietrza/taskcell/issues/1630)) ([#1634](https://github.com/spietrza/taskcell/issues/1634)) ([27102aa](https://github.com/spietrza/taskcell/commit/27102aa9e7cfe05fed074768d7e869317cc94712))
+* Mobile: friendly notice for a project whose folder is gone; '1 file changed' plural (spietrza/taskcell[#1605](https://github.com/spietrza/taskcell/issues/1605)) ([#1609](https://github.com/spietrza/taskcell/issues/1609)) ([73bdde8](https://github.com/spietrza/taskcell/commit/73bdde819650c65d5e1d3262a22d4d3b21cef6f6))
+* Mobile: notifications toggle ignores denied permission, iOS wording on Android, duplicate Waiting items (spietrza/taskcell[#1615](https://github.com/spietrza/taskcell/issues/1615)) ([#1623](https://github.com/spietrza/taskcell/issues/1623)) ([56d962c](https://github.com/spietrza/taskcell/commit/56d962c8495a568348f5caa4e54d158a73efee30))
+* PR review: check description claims against the head's CI results (spietrza/taskcell[#1627](https://github.com/spietrza/taskcell/issues/1627)) ([#1632](https://github.com/spietrza/taskcell/issues/1632)) ([fe36242](https://github.com/spietrza/taskcell/commit/fe36242385d9a6de24c433068157203cf918e03e))
+* Review: tell people when the fallback reviewed because the primary failed (e.g. expired Codex credential) (spietrza/taskcell[#1599](https://github.com/spietrza/taskcell/issues/1599)) ([#1603](https://github.com/spietrza/taskcell/issues/1603)) ([4141f52](https://github.com/spietrza/taskcell/commit/4141f529f69988ff40892e511723795b8232bd8b))
+* Run timing: keep a very large Bash command from stalling timing collection (spietrza/taskcell[#1621](https://github.com/spietrza/taskcell/issues/1621)) ([#1624](https://github.com/spietrza/taskcell/issues/1624)) ([9e435c2](https://github.com/spietrza/taskcell/commit/9e435c2fa9f7d6bd219bb7f20f5ddd59e2667ac5))
+* Run timing: model vs tool time and the slowest steps per stage (Claude stream) (spietrza/taskcell[#1610](https://github.com/spietrza/taskcell/issues/1610)) ([#1612](https://github.com/spietrza/taskcell/issues/1612)) ([484d38e](https://github.com/spietrza/taskcell/commit/484d38e0457c4aeabc3aa3ebedfedcf12d47b2cd))
+* Sandbox egress: show refused hosts on the run (spietrza/taskcell[#1631](https://github.com/spietrza/taskcell/issues/1631)) ([#1640](https://github.com/spietrza/taskcell/issues/1640)) ([fd6df10](https://github.com/spietrza/taskcell/commit/fd6df10afceae6f0ebb0a5736a0e0a7bb22ab1d7))
+
+
+### Bug Fixes
+
+* Android tab bar shows icons and every label ([#1614](https://github.com/spietrza/taskcell/issues/1614)) ([1bda795](https://github.com/spietrza/taskcell/commit/1bda795f5d6e5a7d326a0e5e4ce96b0187dcb73c))
+* missing-folder notice points to Projects on Home, where Remove is ([#1613](https://github.com/spietrza/taskcell/issues/1613)) ([3a5b35b](https://github.com/spietrza/taskcell/commit/3a5b35bd41505de0a16a433cfe350a6b4988aa30))
+* **sandbox:** bump agent CLIs (@anthropic-ai/claude-code 2.1.335, @openai/codex 0.173.0) ([#1606](https://github.com/spietrza/taskcell/issues/1606)) ([667dc75](https://github.com/spietrza/taskcell/commit/667dc7502f5a74f68782275483ba8abebc8aaa96))
+
+
+### Miscellaneous
+
+* release 1.17.9 ([#1642](https://github.com/spietrza/taskcell/issues/1642)) ([a10f992](https://github.com/spietrza/taskcell/commit/a10f992094872fee59947170e03f5ae78f9bba9d))
+
 ## [1.17.8](https://github.com/spietrza/taskcell/compare/v1.17.7...v1.17.8) (2026-12-06)
 
 
