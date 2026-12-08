@@ -53,6 +53,13 @@ describe('renderStepSummary', () => {
     expect(md).toContain('- Verdict: clean');
   });
 
+  it('lists refused egress hosts, and says the list may be incomplete rather than showing none', () => {
+    const base = { taskId: 't', flow: 'default', provider: 'claude', outcomes: [], exit: 'completed' } as const;
+    expect(renderStepSummary({ ...base, egressRefused: [{ target: 'evil.example:443', count: 2 }] })).toContain('- Egress refused (not on the allowlist): evil.example:443 (2x)');
+    expect(renderStepSummary({ ...base, egressRefusedIncomplete: 'no verdict yet' })).toContain('- Egress refused (not on the allowlist; the list may be incomplete: no verdict yet): none read');
+    expect(renderStepSummary(base)).not.toContain('Egress refused');
+  });
+
   it('says so when no stage ran and carries the error on an error exit', () => {
     const md = renderStepSummary({ taskId: 't', flow: 'default', provider: 'claude', outcomes: [], exit: 'error', error: 'boom' });
     expect(md).toContain('### Taskcell run `t` — error');

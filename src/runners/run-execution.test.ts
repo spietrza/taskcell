@@ -994,6 +994,10 @@ describe('egress refusals on the run (real sidecar proxy, enclave reader and per
       const detail = await latestDetail('base-red-egress');
       expect(detail.egressRefused).toEqual([{ target: 'registry.blocked.example:443', count: 1 }]);
       expect(detail.proof?.passed).toBe(false);
+      // The synthetic baseline record carries the refusals only: no run_complete metric line, so stats are unchanged.
+      const metrics = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).split('\n').filter((l) => l.includes('"base-red-egress"'));
+      expect(metrics.some((l) => l.includes('"evt":"base_red"'))).toBe(true);
+      expect(metrics.some((l) => l.includes('"evt":"run_complete"'))).toBe(false);
     } finally {
       await egress.stop();
     }

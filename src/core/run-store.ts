@@ -528,12 +528,14 @@ export async function readRunRecords(root: string, taskId: string, timestamp: st
   const ciUrl = httpsUrl(stages.find((s) => s.record.ciUrl !== undefined)?.record.ciUrl);
   const summary = stages.find((s) => s.record.summary !== undefined)?.record.summary;
   const egressRefused = stages.find((s) => s.record.egressRefused !== undefined)?.record.egressRefused;
+  const egressRefusedIncomplete = stages.some((s) => s.record.egressRefusedIncomplete === true);
   return {
     taskId,
     timestamp,
     stages,
     ...(summary !== undefined ? { summary } : {}),
     ...(egressRefused !== undefined ? { egressRefused } : {}),
+    ...(egressRefusedIncomplete ? { egressRefusedIncomplete: true as const } : {}),
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(diffUrl !== undefined ? { diffUrl } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
@@ -566,6 +568,13 @@ export interface WriteStagesOptions {
   summary?: string;
   /** Destinations the egress proxy refused during the run, recorded on every stage; masked like the rest of the record. */
   egressRefused?: readonly EgressRefusedHost[];
+  /** The proxy could not give a complete refused-host list: recorded so the hub says the list may be incomplete. */
+  egressRefusedIncomplete?: true;
+  /**
+   * Write the stage records only, without a `metrics.jsonl` line or an exported trace: for a synthetic stage that only
+   * carries run data (the base-red run's `baseline` record holding its egress refusals), which must not change stats.
+   */
+  withoutMetric?: true;
   /** Flow and provider names of the run, recorded on the exported trace (see otlp-sink). */
   flow?: string;
   provider?: string;
@@ -644,6 +653,8 @@ interface WriteRecordOptions {
   prUrl?: string;
   summary?: string;
   egressRefused?: readonly EgressRefusedHost[];
+  egressRefusedIncomplete?: true;
+  withoutMetric?: true;
   requestedModel?: string;
   omitDiff?: OmitDiff;
   imageDigest?: string;
@@ -735,6 +746,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
     ...(opts.summary !== undefined ? { summary: redactForPublish(opts.summary, opts.secretValues) } : {}),
     ...(opts.egressRefused !== undefined && opts.egressRefused.length > 0 ? { egressRefused: opts.egressRefused.map(({ target, count }) => ({ target: redactForPublish(target, opts.secretValues), count })) } : {}),
+    ...(opts.egressRefusedIncomplete === true ? { egressRefusedIncomplete: true } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
     ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
     ...(opts.llmCredential !== undefined ? { llmCredential: { ...opts.llmCredential, ...(opts.llmCredential.note !== undefined ? { note: redactForPublish(opts.llmCredential.note, opts.secretValues) } : {}) } } : {}),
@@ -819,7 +831,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     // Implement/revise runs pass their lesson ids (possibly none): how many the run loaded, 0 when none.
     ...(opts.lessonIds !== undefined ? { lessonsLoaded: opts.lessonIds.length, ...(opts.lessonIds.length > 0 ? { lessonIds: [...opts.lessonIds] } : {}) } : {}),
   };
-  await appendMetric(repoPath, metric);
+  if (opts.withoutMetric !== true) await appendMetric(repoPath, metric);
   return file;
 }
 
@@ -856,6 +868,8 @@ export function beginRun(
           ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
           ...(opts.summary !== undefined ? { summary: opts.summary } : {}),
           ...(opts.egressRefused !== undefined ? { egressRefused: opts.egressRefused } : {}),
+          ...(opts.egressRefusedIncomplete === true ? { egressRefusedIncomplete: true } : {}),
+          ...(opts.withoutMetric === true ? { withoutMetric: true } : {}),
           ...(outcome.model !== undefined ? { requestedModel: outcome.model } : {}),
           ...(opts.omitDiff ? { omitDiff: opts.omitDiff } : {}),
           ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
@@ -878,8 +892,8 @@ export function beginRun(
         });
       }
       const first = outcomes[0];
-      if (first === undefined) return;
-      const { summary: _summary, egressRefused: _egressRefused, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      if (first === undefined || opts.withoutMetric === true) return;
+      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,

@@ -30,17 +30,19 @@ export function scopeToRun(ctx: SandboxWiring): SandboxWiring {
 /**
  * `{ egressRefused }` for a run's records and summary: the destinations refused for this run, read fresh from the
  * proxy, each masked with `redactForPublish` (the cell picks the hostname, and can put an injected credential in it).
- * `{ unavailable }` with the reason when the proxy cannot give a complete list; `{}` without an enclave or refusals.
+ * Hostnames come back lowercased, so each secret is matched in its lowercase form too. `{ incomplete }` with the
+ * reason when the proxy cannot give a complete list; `{}` without an enclave or refusals.
  */
 export async function runRefusals(
   ctx: Pick<SandboxWiring, 'runRefusals'> | undefined,
   secretValues: readonly string[],
-): Promise<{ egressRefused?: EgressRefusal[]; unavailable?: string }> {
+): Promise<{ egressRefused?: EgressRefusal[]; incomplete?: string }> {
   if (ctx?.runRefusals === undefined) return {};
   try {
-    const refused = (await ctx.runRefusals()).map(({ target, count }) => ({ target: redactForPublish(target, secretValues), count }));
+    const masks = [...new Set([...secretValues, ...secretValues.map((s) => s.toLowerCase())])];
+    const refused = (await ctx.runRefusals()).map(({ target, count }) => ({ target: redactForPublish(target, masks), count }));
     return refused.length > 0 ? { egressRefused: refused } : {};
   } catch (err) {
-    return { unavailable: redactForPublish(err instanceof Error ? err.message : String(err), secretValues) };
+    return { incomplete: redactForPublish(err instanceof Error ? err.message : String(err), secretValues) };
   }
 }

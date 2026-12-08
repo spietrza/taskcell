@@ -24,6 +24,9 @@ function occupyPort(): Promise<{ port: number; close: () => void }> {
   });
 }
 
+// A run's proxy credential: without one a refused CONNECT is challenged (407), not refused (403).
+const RUN_AUTH = `Basic ${Buffer.from('run1:tag1').toString('base64')}`;
+
 test('a bind failure exits NONZERO so --restart on-failure engages — never a swallowed error and exit 0', async () => {
   const { port, close } = await occupyPort();
   try {
@@ -62,7 +65,7 @@ test('serves after start: disallowed CONNECT gets 403 and the process stays aliv
     });
     const status = await new Promise<string>((resolve, reject) => {
       const s = connect(port, '127.0.0.1', () => {
-        s.write('CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n');
+        s.write(`CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\nProxy-Authorization: ${RUN_AUTH}\r\n\r\n`);
       });
       let d = '';
       s.on('data', (c) => {
@@ -107,7 +110,7 @@ test('a client that RSTs mid-403 must not kill the proxy (dogfood #352, second f
     for (let i = 0; i < 5; i++) {
       await new Promise<void>((resolve) => {
         const s = connect(port, '127.0.0.1', () => {
-          s.write('CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n');
+          s.write(`CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\nProxy-Authorization: ${RUN_AUTH}\r\n\r\n`);
           // RST (not FIN) before the 403 flushes — end() on the server side then errors.
           setImmediate(() => {
             s.resetAndDestroy();
@@ -122,7 +125,7 @@ test('a client that RSTs mid-403 must not kill the proxy (dogfood #352, second f
     expect(server.nodeChildProcess.exitCode).toBeNull();
     const status = await new Promise<string>((resolve, reject) => {
       const s = connect(port, '127.0.0.1', () => {
-        s.write('CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n');
+        s.write(`CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\nProxy-Authorization: ${RUN_AUTH}\r\n\r\n`);
       });
       let d = '';
       s.on('data', (c) => {

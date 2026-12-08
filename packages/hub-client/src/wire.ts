@@ -490,6 +490,8 @@ export interface RunRecord {
   summary?: string;
   /** Destinations the egress proxy refused during the run (`host:port` only, with counts); absent when none. */
   egressRefused?: EgressRefusedHost[];
+  /** The proxy could not give a complete refused-host list (a request still had no verdict, or it could not be read). */
+  egressRefusedIncomplete?: true;
   worktreePath: string;
   worktreePreserved: boolean;
   finalText: string;
@@ -810,6 +812,8 @@ export interface RunDetail {
   summary?: string;
   /** Destinations the run's egress proxy refused (from its stage records); absent when none. */
   egressRefused?: EgressRefusedHost[];
+  /** The refused-host list may be incomplete (see RunRecord.egressRefusedIncomplete). */
+  egressRefusedIncomplete?: true;
   /** Addresses in the Git host, computed by the server; each absent when unknown. */
   prUrl?: string;
   /** The pull/merge request's diff page ("Files changed" / "Changes"). */

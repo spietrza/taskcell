@@ -207,10 +207,10 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   if (ctx.gateConfig.ruleFilesFallback !== undefined) ctx.ruleFilesFallback = ctx.gateConfig.ruleFilesFallback;
   let outcomes: StageOutcome[] = [];
   // This run's refused egress destinations (its own proxy credential, see scopeToRun), masked for publishing.
-  // Read fresh at every write; a list the proxy cannot complete is reported, never replaced by a stale one.
-  const egressRefusals = async (): Promise<{ egressRefused?: EgressRefusal[]; unavailable?: string }> => {
+  // Read fresh at every write; a list the proxy cannot complete is marked incomplete, never shown as a plain (empty) list.
+  const egressRefusals = async (): Promise<{ egressRefused?: EgressRefusal[]; incomplete?: string }> => {
     const refusals = await runRefusals(deps.sandboxContext, credentials.secretValues());
-    if (refusals.unavailable !== undefined) console.warn(`taskcell: ${task.id} egress: refused hosts unavailable: ${refusals.unavailable}`);
+    if (refusals.incomplete !== undefined) console.warn(`taskcell: ${task.id} egress: the refused-host list may be incomplete: ${refusals.incomplete}`);
     return refusals;
   };
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
@@ -219,18 +219,18 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   const stepSummary = async (exit: StepSummaryExit, extra: Pick<StepSummary, 'prUrl' | 'error'> = {}): Promise<void> => {
     const model = outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result.model ?? labelModel ?? deps.providerModel;
     // The proxy is read fresh here (every exit path, errors included): the summary lists what was refused up to this moment.
-    const { egressRefused, unavailable } = await egressRefusals();
+    const { egressRefused, incomplete } = await egressRefusals();
     if (egressRefused !== undefined) console.log(`egress: refused ${egressRefused.map((r) => `${r.target} (${r.count}x)`).join(', ')} — not on the allowlist`);
-    const summaryNotes = unavailable !== undefined ? [...notes, `egress: refused hosts unavailable: ${unavailable}`] : notes;
     return appendStepSummary(process.env.GITHUB_STEP_SUMMARY, {
       ...(egressRefused !== undefined ? { egressRefused } : {}),
+      ...(incomplete !== undefined ? { egressRefusedIncomplete: incomplete } : {}),
       taskId: task.id,
       flow: flow ?? 'default',
       provider: agents.agent.name,
       ...(model !== undefined ? { model } : {}),
       outcomes,
       exit,
-      ...(summaryNotes.length > 0 ? { notes: summaryNotes } : {}),
+      ...(notes.length > 0 ? { notes } : {}),
       secretValues: credentials.secretValues(),
       ...extra,
     });
@@ -295,9 +295,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.paidFallback !== undefined ? { paidFallback: deps.paidFallback } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[] }> => ({
+    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[]; egressRefusedIncomplete?: true }> => ({
       ...runMeta,
-      ...await egressRefusals().then(({ egressRefused }) => (egressRefused !== undefined ? { egressRefused } : {})),
+      ...await egressRefusals().then(({ egressRefused, incomplete }) => ({ ...(egressRefused !== undefined ? { egressRefused } : {}), ...(incomplete !== undefined ? { egressRefusedIncomplete: true as const } : {}) })),
       ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       ...(reviewTier !== undefined ? { reviewTier } : {}),
       lessonIds: [...lessonIds],
@@ -383,10 +383,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         if (!whiteLabel) await tracker.signalBaseRed(issueRef, task, baseRedBlock(ctx.baseBranch, ctx.startRef, baselineVerify));
         await writer.writeProof(baselineVerify, { baseRed: true });
         // No stage ran, so no record would carry the refusals the baseline verify hit: write one for the hub's run detail.
+        // It only carries them: no metrics.jsonl line or trace, so stats do not count a synthetic stage.
         const meta = await stageMeta();
-        if (meta.egressRefused !== undefined) {
+        if (meta.egressRefused !== undefined || meta.egressRefusedIncomplete === true) {
           const finalText = `The base branch is red: \`${verifyCmd}\` already fails on ${ctx.baseBranch}@${ctx.startRef.slice(0, 7)} (exit ${baselineVerify.exitCode}).`;
-          await writer.writeStages([{ name: 'baseline', result: { taskId: runTaskId, completed: false, exitReason: 'error', turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: false, finalText } }], meta);
+          await writer.writeStages([{ name: 'baseline', result: { taskId: runTaskId, completed: false, exitReason: 'error', turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: false, finalText } }], { ...meta, withoutMetric: true });
         }
         await stepSummary('base-red', {});
         onEvent({ type: 'run-end' });

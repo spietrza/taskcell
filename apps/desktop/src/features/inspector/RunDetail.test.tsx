@@ -118,6 +118,10 @@ test('lists the hosts the egress proxy refused, and nothing otherwise', () => {
   const { unmount } = render(<RunDetail detail={{ taskId: 'task-1', timestamp: 't', stages: [stage()], egressRefused: [{ target: 'evil.example:443', count: 3 }, { target: 'cdn.example:80', count: 1 }] }} project="/repo" />);
   expect(screen.getByRole('note')).toHaveTextContent('Egress refused (not on the allowlist): evil.example:443 (3x), cdn.example:80 (1x)');
   unmount();
+  // An incomplete list says so, even with no host read.
+  const incomplete = render(<RunDetail detail={{ taskId: 'task-1', timestamp: 't', stages: [stage()], egressRefusedIncomplete: true }} project="/repo" />);
+  expect(screen.getByRole('note')).toHaveTextContent('Egress refused (not on the allowlist; the list may be incomplete): none read');
+  incomplete.unmount();
   render(<RunDetail detail={{ taskId: 'task-1', timestamp: 't', stages: [stage()] }} project="/repo" />);
   expect(screen.queryByText(/Egress refused/)).toBeNull();
 });

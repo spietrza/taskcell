@@ -108,9 +108,9 @@ export function RunDetail({ detail, project, prLink = true, steps, flow, flowUna
             Moved to paid usage: {paidFallback}, subscription accounts were cooling
           </div>
         )}
-        {detail.egressRefused !== undefined && detail.egressRefused.length > 0 && (
+        {((detail.egressRefused?.length ?? 0) > 0 || detail.egressRefusedIncomplete === true) && (
           <div role="note" className="text-sm text-warning-text">
-            Egress refused (not on the allowlist): {detail.egressRefused.map((r) => `${r.target} (${r.count}x)`).join(', ')}
+            Egress refused (not on the allowlist{detail.egressRefusedIncomplete === true ? '; the list may be incomplete' : ''}): {(detail.egressRefused ?? []).map((r) => `${r.target} (${r.count}x)`).join(', ') || 'none read'}
           </div>
         )}
         <RunSummaryBlock summary={detail.summary} />

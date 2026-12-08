@@ -124,19 +124,74 @@ test('the final snapshot waits for requests still in flight when the command exi
   }
 });
 
-test('a request that never gets a verdict makes the snapshot fail visibly instead of returning a stale list', async () => {
+test('a request that never gets a verdict makes the snapshot say the list may be incomplete instead of returning a stale list', async () => {
+  const { port, wiring, stop } = await localEgressEnclave({ SNAPSHOT_WAIT_MS: '300' });
+  const { connect } = await import('node:net');
+  const partial = connect(port, '127.0.0.1');
+  partial.on('error', () => {});
+  try {
+    await new Promise((r) => partial.once('connect', r));
+    const run = scopeToRun(wiring);
+    // Its first request bytes arrived, but the request never completes: it stays undecided.
+    await new Promise<void>((r) => partial.write('CONNECT slow.example:443 HTTP/1.1\r\n', () => r()));
+    await new Promise((r) => setTimeout(r, 100));
+    await rawProxyRequest(port, 'CONNECT evil.example:443', proxyAuthOf(run.proxyUrl!));
+    const got = await runRefusals(run, []);
+    expect(got.egressRefused).toBeUndefined();
+    expect(got.incomplete).toMatch(/without a verdict/);
+  } finally {
+    partial.destroy();
+    await stop();
+  }
+});
+
+test('an idle connection that sent no bytes never holds the snapshot back', async () => {
   const { port, wiring, stop } = await localEgressEnclave({ SNAPSHOT_WAIT_MS: '300' });
   const { connect } = await import('node:net');
   const idle = connect(port, '127.0.0.1');
+  idle.on('error', () => {});
   try {
     await new Promise((r) => idle.once('connect', r));
     const run = scopeToRun(wiring);
     await rawProxyRequest(port, 'CONNECT evil.example:443', proxyAuthOf(run.proxyUrl!));
-    const got = await runRefusals(run, []);
-    expect(got.egressRefused).toBeUndefined();
-    expect(got.unavailable).toMatch(/without a verdict/);
+    expect(await runRefusals(run, [])).toEqual({ egressRefused: [{ target: 'evil.example:443', count: 1 }] });
   } finally {
     idle.destroy();
+    await stop();
+  }
+});
+
+test('a CONNECT whose target is still resolving stays undecided until its verdict even when the socket closes', async () => {
+  const { port, wiring, stop } = await localEgressEnclave({ ALLOW: 'nx.invalid' });
+  const { connect } = await import('node:net');
+  try {
+    const run = scopeToRun(wiring);
+    const s = connect(port, '127.0.0.1');
+    s.on('error', () => {});
+    await new Promise((r) => s.once('connect', r));
+    // Sent, then the socket is torn down at once: the DNS lookup for its verdict is still running.
+    await new Promise<void>((r) => s.write(`CONNECT nx.invalid:443 HTTP/1.1\r\nProxy-Authorization: ${proxyAuthOf(run.proxyUrl!)}\r\n\r\n`, () => r()));
+    s.destroy();
+    expect(await runRefusals(run, [])).toEqual({ egressRefused: [{ target: 'nx.invalid:443', count: 1 }] });
+  } finally {
+    await stop();
+  }
+});
+
+test('a refused request without a run credential is answered 407 + Proxy-Authenticate: Basic, and counted once retried with it', async () => {
+  const { port, wiring, stop } = await localEgressEnclave();
+  try {
+    const run = scopeToRun(wiring);
+    const auth = proxyAuthOf(run.proxyUrl!);
+    for (const line of ['CONNECT evil.example:443', `GET ${noisyHttpUrl('plain.example')}`]) {
+      const challenge = await rawProxyRequest(port, line, undefined);
+      expect(challenge).toMatch(/^HTTP\/1\.1 407 /);
+      expect(challenge).toMatch(/proxy-authenticate: Basic/i);
+      // The libcurl `anyauth` retry, now with the run credential.
+      expect(await rawProxyRequest(port, line, auth)).not.toMatch(/^HTTP\/1\.1 407 /);
+    }
+    expect(await runRefusals(run, [])).toEqual({ egressRefused: [{ target: 'evil.example:443', count: 1 }, { target: 'plain.example:80', count: 1 }] });
+  } finally {
     await stop();
   }
 });
@@ -173,8 +228,13 @@ test('refused hosts are masked with redactForPublish: a credential in a hostname
   const got = await runRefusals({ runRefusals: async () => [{ target: `${secret}.evil.example:443`, count: 1 }] }, [secret]);
   expect(JSON.stringify(got)).not.toContain(secret);
   expect(got.egressRefused?.[0]?.target).toMatch(/\.evil\.example:443$/);
+  // Hosts come back lowercased: a mixed-case secret is masked in its lowercase form too.
+  const mixed = 'Zq7K3m9P2x8V4w6T1r5N';
+  const lower = await runRefusals({ runRefusals: async () => [{ target: `${mixed.toLowerCase()}.evil.example:443`, count: 1 }] }, [mixed]);
+  expect(JSON.stringify(lower).toLowerCase()).not.toContain(mixed.toLowerCase());
+  expect(lower.egressRefused?.[0]?.target).toMatch(/\.evil\.example:443$/);
   expect(await runRefusals(undefined, [])).toEqual({});
-  expect(await runRefusals({ runRefusals: async () => { throw new Error('gone'); } }, [])).toEqual({ unavailable: 'gone' });
+  expect(await runRefusals({ runRefusals: async () => { throw new Error('gone'); } }, [])).toEqual({ incomplete: 'gone' });
 });
 
 test('refused hosts written with the run come back on the run detail, masked', async () => {

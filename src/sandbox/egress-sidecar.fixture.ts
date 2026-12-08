@@ -43,17 +43,18 @@ export function proxyAuthOf(proxyUrl: string): string {
 
 /**
  * Send one raw proxy request (`CONNECT host:port` or `GET http://…`) with `auth`. `wait`: resolve once the proxy
- * answers; otherwise resolve as soon as the bytes are written, like a command that exits right after sending.
+ * answers (with the first chunk of its answer); otherwise resolve (with '') as soon as the bytes are written, like a
+ * command that exits right after sending.
  */
-export function rawProxyRequest(port: number, line: string, auth: string | undefined, wait = true): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+export function rawProxyRequest(port: number, line: string, auth: string | undefined, wait = true): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     const s = connect(port, '127.0.0.1', () => {
       s.write(`${line} HTTP/1.1\r\nHost: x\r\n${auth !== undefined ? `Proxy-Authorization: ${auth}\r\n` : ''}\r\n`, () => {
-        if (!wait) { s.end(); resolve(); }
+        if (!wait) { s.end(); resolve(''); }
       });
     });
-    s.on('data', () => { s.destroy(); resolve(); });
-    s.on('error', (e) => (wait ? reject(e) : resolve()));
+    s.on('data', (c: Buffer) => { s.destroy(); resolve(String(c)); });
+    s.on('error', (e) => (wait ? reject(e) : resolve('')));
   });
 }
 

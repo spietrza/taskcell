@@ -49,11 +49,19 @@ const refused = createRunRefusals();
 const SNAPSHOT_WAIT_MS = Number(process.env.SNAPSHOT_WAIT_MS ?? '15000');
 // Connections (CONNECT and plain HTTP alike) whose first request has no verdict yet, by accept order. A snapshot
 // request is accepted after everything the cell sent before it, so it waits for every lower number to settle:
-// a refusal still in flight when the run's last command exits is not lost.
+// a refusal still in flight when the run's last command exits is not lost. A connection counts only once its first
+// request bytes arrive (an idle, pre-opened socket never holds a snapshot back), and a CONNECT whose target is still
+// resolving stays undecided until its verdict, even when the client closes the socket meanwhile.
 const SEQ = Symbol('seq');
+const DECIDED = Symbol('decided');
+const RESOLVING = Symbol('resolving');
 let accepted = 0;
 const undecided = new Set();
-const decide = (socket) => undecided.delete(socket[SEQ]);
+const decide = (socket) => {
+  socket[DECIDED] = true;
+  socket[RESOLVING] = false;
+  undecided.delete(socket[SEQ]);
+};
 const settledBefore = (seq) => [...undecided].every((s) => s >= seq);
 const waitSettled = async (seq) => {
   const deadline = Date.now() + SNAPSHOT_WAIT_MS;
@@ -65,6 +73,10 @@ const waitSettled = async (seq) => {
 };
 // The sandbox reaches this proxy over the enclave network, never over its loopback: only `docker exec` asks here.
 const isLoopback = (addr) => addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+// A refused request without a run credential is asked for one (407 + Proxy-Authenticate: Basic): a client that sends
+// its proxy credential only when challenged (libcurl `anyauth`, e.g. git) retries with it, and the refusal is then
+// counted for its run.
+const AUTH_CHALLENGE = 'Basic realm="taskcell-egress"';
 
 createServer((req, res) => {
   const run = proxyRunKey(req.headers['proxy-authorization']);
@@ -75,13 +87,21 @@ createServer((req, res) => {
     });
     return;
   }
-  if (run !== undefined) refused.record(run, req.url ?? '', true);
+  if (run === undefined) {
+    res.writeHead(407, { 'proxy-authenticate': AUTH_CHALLENGE }).end();
+    return;
+  }
+  refused.record(run, req.url ?? '', true);
   res.writeHead(405).end('This proxy only supports HTTPS CONNECT.');
 })
   .on('connection', (socket) => {
     socket[SEQ] = ++accepted;
-    undecided.add(socket[SEQ]);
-    socket.once('close', () => decide(socket));
+    socket.once('data', () => {
+      if (!socket[DECIDED]) undecided.add(socket[SEQ]);
+    });
+    socket.once('close', () => {
+      if (!socket[RESOLVING]) decide(socket);
+    });
   })
   .on('error', (err) => {
     // A listen-time failure (EADDRINUSE, EACCES) MUST be fatal-nonzero: swallowing it ends the
@@ -103,11 +123,16 @@ createServer((req, res) => {
     clientSocket.on('error', () => clientSocket.destroy());
     // Port 443 only and no private/loopback/link-local addresses, except for TRUSTED custom endpoints.
     const run = proxyRunKey(req.headers['proxy-authorization']);
+    clientSocket[RESOLVING] = true;
+    // The 'data' that carried this request may not have been seen yet: it must count as undecided until the verdict.
+    if (!clientSocket[DECIDED]) undecided.add(clientSocket[SEQ]);
     resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED).then((dest) => {
       if (dest === undefined && run !== undefined) refused.record(run, req.url ?? '');
       decide(clientSocket);
       if (dest === undefined) {
-        clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+        clientSocket.end(run === undefined
+          ? `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: ${AUTH_CHALLENGE}\r\nContent-Length: 0\r\n\r\n`
+          : 'HTTP/1.1 403 Forbidden\r\n\r\n');
         return;
       }
       if (clientSocket.destroyed) return;
