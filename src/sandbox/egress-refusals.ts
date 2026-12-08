@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { redactForPublish } from '../core/secret-scan.js';
+import { INJECTED_REDACTION, isPlausibleInjectedSecret, redactForPublish } from '../core/secret-scan.js';
 import type { RefusedTarget } from './egress-allow.mjs';
 import type { SandboxWiring } from './sandbox-context.js';
 
@@ -30,19 +30,26 @@ export function scopeToRun(ctx: SandboxWiring): SandboxWiring {
 /**
  * `{ egressRefused }` for a run's records and summary: the destinations refused for this run, read fresh from the
  * proxy, each masked with `redactForPublish` (the cell picks the hostname, and can put an injected credential in it).
- * Hostnames come back lowercased, so each secret is matched in its lowercase form too. `{ incomplete }` with the
- * reason when the proxy cannot give a complete list; `{}` without an enclave or refusals.
+ * Hostnames come back lowercased, so each plausible secret (judged on its original spelling) is also masked in its
+ * lowercase form, before the generic mask. `{ incomplete }` with the reason when the proxy cannot give a complete
+ * list (plus the hosts it did keep); `{}` without an enclave or refusals.
  */
 export async function runRefusals(
   ctx: Pick<SandboxWiring, 'runRefusals'> | undefined,
   secretValues: readonly string[],
 ): Promise<{ egressRefused?: EgressRefusal[]; incomplete?: string }> {
   if (ctx?.runRefusals === undefined) return {};
+  // Longest first, like redactInjectedSecrets; plausibility is not re-judged on the lowercased value.
+  const lowered = secretValues.filter(isPlausibleInjectedSecret).map((s) => s.toLowerCase()).sort((a, b) => b.length - a.length);
+  const maskLowered = (target: string): string => lowered.reduce((t, s) => t.split(s).join(INJECTED_REDACTION), target);
+  const mask = (list: readonly EgressRefusal[]): EgressRefusal[] => list.map(({ target, count }) => ({ target: redactForPublish(maskLowered(target), secretValues), count }));
   try {
-    const masks = [...new Set([...secretValues, ...secretValues.map((s) => s.toLowerCase())])];
-    const refused = (await ctx.runRefusals()).map(({ target, count }) => ({ target: redactForPublish(target, masks), count }));
+    const refused = mask(await ctx.runRefusals());
     return refused.length > 0 ? { egressRefused: refused } : {};
   } catch (err) {
-    return { incomplete: redactForPublish(err instanceof Error ? err.message : String(err), secretValues) };
+    // An incomplete answer may still carry the hosts the proxy kept (see egress-network): shown, labelled incomplete.
+    const partial = (err as { partial?: unknown }).partial;
+    const kept = Array.isArray(partial) ? mask(partial as EgressRefusal[]) : [];
+    return { ...(kept.length > 0 ? { egressRefused: kept } : {}), incomplete: redactForPublish(err instanceof Error ? err.message : String(err), secretValues) };
   }
 }

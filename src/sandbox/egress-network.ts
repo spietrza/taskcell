@@ -88,7 +88,8 @@ export async function startEgressEnclave(
       const read = await docker(['exec', proxy, 'node', '-e', SNAPSHOT_CLIENT, SNAPSHOT_PATH, auth]);
       if (read.exitCode !== 0) throw new SandboxError(`Cannot read the egress proxy's refused hosts: ${read.stderr.trim() || `exit ${read.exitCode}`}`);
       const snap = parseSnapshot(read.stdout);
-      if (!snap.complete) throw new SandboxError('The egress proxy still had requests without a verdict: the refused-host list would be incomplete.');
+      // The retained list rides on the error, so it is still shown (labelled incomplete) rather than dropped.
+      if (!snap.complete) throw Object.assign(new SandboxError('The egress proxy gave an incomplete refused-host list (requests still without a verdict, or more distinct hosts than it keeps).'), { partial: snap.refusals });
       return snap.refusals;
     };
     return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, destroy: sidecar.destroy };

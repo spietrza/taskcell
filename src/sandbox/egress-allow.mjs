@@ -157,21 +157,28 @@ export function refusedTarget(target, httpUrl = false) {
   return `${host.includes(':') ? `[${host}]` : host}:${port}`;
 }
 
-/** Counts refused destinations (see `refusedTarget`); `snapshot()` lists them most-refused first. */
+/** Counts refused destinations (see `refusedTarget`); `snapshot()` lists them most-refused first; `truncated()` once one was evicted. */
 export function createRefusalLog() {
   const counts = new Map();
+  let truncated = false;
   return {
     record(target, httpUrl = false) {
       const key = refusedTarget(target, httpUrl);
       if (key === undefined) return false;
       const count = (counts.get(key) ?? 0) + 1;
       counts.delete(key);
-      if (counts.size >= MAX_REFUSED) counts.delete(counts.keys().next().value);
+      if (counts.size >= MAX_REFUSED) {
+        counts.delete(counts.keys().next().value);
+        truncated = true;
+      }
       counts.set(key, count);
       return true;
     },
     snapshot() {
       return [...counts].map(([target, count]) => ({ target, count })).sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
+    },
+    truncated() {
+      return truncated;
     },
   };
 }
@@ -203,6 +210,9 @@ export function createRunRefusals() {
     },
     snapshot(run) {
       return runs.get(run)?.snapshot() ?? [];
+    },
+    truncated(run) {
+      return runs.get(run)?.truncated() ?? false;
     },
   };
 }

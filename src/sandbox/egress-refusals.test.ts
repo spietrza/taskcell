@@ -35,6 +35,22 @@ test('the refusal log counts and bounds distinct targets', () => {
   log.record('late.example:443');
   expect(log.snapshot().map((r) => r.target)).toContain('late.example:443');
   expect(log.snapshot().length).toBe(50);
+  expect(log.truncated()).toBe(true);
+  expect(createRefusalLog().truncated()).toBe(false);
+});
+
+test('a run whose log hit the cap gets its kept hosts back, labelled incomplete', async () => {
+  const { port, wiring, stop } = await localEgressEnclave();
+  try {
+    const run = scopeToRun(wiring);
+    const auth = proxyAuthOf(run.proxyUrl!);
+    for (let i = 0; i < 51; i++) await rawProxyRequest(port, `CONNECT h${i}.example:443`, auth);
+    const got = await runRefusals(run, []);
+    expect(got.egressRefused?.length).toBe(50);
+    expect(got.incomplete).toMatch(/incomplete/);
+  } finally {
+    await stop();
+  }
 });
 
 test('the in-process proxy records refused CONNECT and plain HTTP as host:port', async () => {
@@ -137,7 +153,8 @@ test('a request that never gets a verdict makes the snapshot say the list may be
     await new Promise((r) => setTimeout(r, 100));
     await rawProxyRequest(port, 'CONNECT evil.example:443', proxyAuthOf(run.proxyUrl!));
     const got = await runRefusals(run, []);
-    expect(got.egressRefused).toBeUndefined();
+    // The hosts already refused are still shown, labelled incomplete.
+    expect(got.egressRefused).toEqual([{ target: 'evil.example:443', count: 1 }]);
     expect(got.incomplete).toMatch(/without a verdict/);
   } finally {
     partial.destroy();
@@ -173,6 +190,26 @@ test('a CONNECT whose target is still resolving stays undecided until its verdic
     await new Promise<void>((r) => s.write(`CONNECT nx.invalid:443 HTTP/1.1\r\nProxy-Authorization: ${proxyAuthOf(run.proxyUrl!)}\r\n\r\n`, () => r()));
     s.destroy();
     expect(await runRefusals(run, [])).toEqual({ egressRefused: [{ target: 'nx.invalid:443', count: 1 }] });
+  } finally {
+    await stop();
+  }
+});
+
+test('a plain HTTP answer closes the connection, so a keep-alive socket never carries an untracked second request', async () => {
+  const { port, wiring, stop } = await localEgressEnclave();
+  const { connect } = await import('node:net');
+  try {
+    const run = scopeToRun(wiring);
+    const s = connect(port, '127.0.0.1');
+    s.on('error', () => {});
+    await new Promise((r) => s.once('connect', r));
+    const closed = new Promise((r) => s.once('close', r));
+    let reply = '';
+    s.on('data', (d: Buffer) => { reply += d.toString(); });
+    s.write(`GET ${noisyHttpUrl('first.example')} HTTP/1.1\r\nHost: first.example\r\nProxy-Authorization: ${proxyAuthOf(run.proxyUrl!)}\r\n\r\n`);
+    await closed;
+    expect(reply).toMatch(/^HTTP\/1\.1 405 /);
+    expect(reply).toMatch(/connection: close/i);
   } finally {
     await stop();
   }
@@ -233,6 +270,10 @@ test('refused hosts are masked with redactForPublish: a credential in a hostname
   const lower = await runRefusals({ runRefusals: async () => [{ target: `${mixed.toLowerCase()}.evil.example:443`, count: 1 }] }, [mixed]);
   expect(JSON.stringify(lower).toLowerCase()).not.toContain(mixed.toLowerCase());
   expect(lower.egressRefused?.[0]?.target).toMatch(/\.evil\.example:443$/);
+  // A secret whose lowercase form would fail the plausibility (entropy) filter on its own is still masked.
+  const lowEntropyLower = 'AaBbCcDdEeFfGg';
+  const masked = await runRefusals({ runRefusals: async () => [{ target: `${lowEntropyLower.toLowerCase()}.evil.example:443`, count: 1 }] }, [lowEntropyLower]);
+  expect(masked.egressRefused?.[0]?.target).toBe('[REDACTED-INJECTED].evil.example:443');
   expect(await runRefusals(undefined, [])).toEqual({});
   expect(await runRefusals({ runRefusals: async () => { throw new Error('gone'); } }, [])).toEqual({ incomplete: 'gone' });
 });

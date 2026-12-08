@@ -234,7 +234,7 @@ const MIN_INJECTED_SECRET_LENGTH = 12;
  * diff contains that substring, with no escape hatch. Same placeholder/entropy signals the assignment
  * gate uses; real credential material clears them comfortably.
  */
-function isPlausibleInjectedSecret(value: string): boolean {
+export function isPlausibleInjectedSecret(value: string): boolean {
   return value.length >= MIN_INJECTED_SECRET_LENGTH && !isPlaceholderOrLowEntropy(value);
 }
 

@@ -77,22 +77,27 @@ const isLoopback = (addr) => addr === '127.0.0.1' || addr === '::1' || addr === 
 // its proxy credential only when challenged (libcurl `anyauth`, e.g. git) retries with it, and the refusal is then
 // counted for its run.
 const AUTH_CHALLENGE = 'Basic realm="taskcell-egress"';
+// Plain HTTP is never forwarded, so every answer closes the connection: one request per socket keeps the snapshot
+// barrier (per connection) exact, since a keep-alive socket's later request would carry no verdict tracking.
+const CLOSE = { connection: 'close' };
 
 createServer((req, res) => {
   const run = proxyRunKey(req.headers['proxy-authorization']);
   decide(req.socket);
   if (req.url === SNAPSHOT_PATH && isLoopback(req.socket.remoteAddress)) {
     waitSettled(req.socket[SEQ]).then((complete) => {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ complete, refusals: run === undefined ? [] : refused.snapshot(run) }));
+      // A run whose log evicted a destination gets its retained list marked incomplete.
+      const truncated = run !== undefined && refused.truncated(run);
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ complete: complete && !truncated, refusals: run === undefined ? [] : refused.snapshot(run) }));
     });
     return;
   }
   if (run === undefined) {
-    res.writeHead(407, { 'proxy-authenticate': AUTH_CHALLENGE }).end();
+    res.writeHead(407, { ...CLOSE, 'proxy-authenticate': AUTH_CHALLENGE }).end();
     return;
   }
   refused.record(run, req.url ?? '', true);
-  res.writeHead(405).end('This proxy only supports HTTPS CONNECT.');
+  res.writeHead(405, CLOSE).end('This proxy only supports HTTPS CONNECT.');
 })
   .on('connection', (socket) => {
     socket[SEQ] = ++accepted;

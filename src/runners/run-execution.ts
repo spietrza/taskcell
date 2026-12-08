@@ -213,13 +213,15 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     if (refusals.incomplete !== undefined) console.warn(`taskcell: ${task.id} egress: the refused-host list may be incomplete: ${refusals.incomplete}`);
     return refusals;
   };
+  // The read the last record write used: the job summary reuses it, so the summary and the hub's record never disagree.
+  let recordedRefusals: ReturnType<typeof egressRefusals> | undefined;
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
   // On Actions each run leaves one block in the job's Summary tab, built from the same outcomes as
   // the run record + metrics.jsonl so the two never disagree. No GITHUB_STEP_SUMMARY ⇒ no-op.
   const stepSummary = async (exit: StepSummaryExit, extra: Pick<StepSummary, 'prUrl' | 'error'> = {}): Promise<void> => {
     const model = outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result.model ?? labelModel ?? deps.providerModel;
-    // The proxy is read fresh here (every exit path, errors included): the summary lists what was refused up to this moment.
-    const { egressRefused, incomplete } = await egressRefusals();
+    // Same snapshot as the record this exit wrote; read fresh only when no record was written (an early error exit).
+    const { egressRefused, incomplete } = await (recordedRefusals ?? egressRefusals());
     if (egressRefused !== undefined) console.log(`egress: refused ${egressRefused.map((r) => `${r.target} (${r.count}x)`).join(', ')} — not on the allowlist`);
     return appendStepSummary(process.env.GITHUB_STEP_SUMMARY, {
       ...(egressRefused !== undefined ? { egressRefused } : {}),
@@ -297,7 +299,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // Lessons are only all known once the gate repairs have run, so read them at write time.
     const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[]; egressRefusedIncomplete?: true }> => ({
       ...runMeta,
-      ...await egressRefusals().then(({ egressRefused, incomplete }) => ({ ...(egressRefused !== undefined ? { egressRefused } : {}), ...(incomplete !== undefined ? { egressRefusedIncomplete: true as const } : {}) })),
+      ...await (recordedRefusals = egressRefusals()).then(({ egressRefused, incomplete }) => ({ ...(egressRefused !== undefined ? { egressRefused } : {}), ...(incomplete !== undefined ? { egressRefusedIncomplete: true as const } : {}) })),
       ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       ...(reviewTier !== undefined ? { reviewTier } : {}),
       lessonIds: [...lessonIds],

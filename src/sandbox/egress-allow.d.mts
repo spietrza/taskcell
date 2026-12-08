@@ -55,6 +55,8 @@ export interface RefusedTarget {
 export declare function createRefusalLog(): {
   record(target: string, httpUrl?: boolean): boolean;
   snapshot(): RefusedTarget[];
+  /** Whether a destination was evicted (the log hit MAX_REFUSED), so the snapshot is not the whole list. */
+  truncated(): boolean;
 };
 
 /** Most runs one proxy keeps refusals for. */
@@ -67,6 +69,7 @@ export declare function proxyRunKey(header: string | undefined): string | undefi
 export declare function createRunRefusals(): {
   record(run: string, target: string, httpUrl?: boolean): boolean;
   snapshot(run: string): RefusedTarget[];
+  truncated(run: string): boolean;
 };
 
 /** Path of a run's refusal snapshot request, answered only on the proxy's loopback. */

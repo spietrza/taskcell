@@ -942,6 +942,32 @@ describe('egress refusals on the run (real sidecar proxy, enclave reader and per
     }
   });
 
+  it('the job summary shows the same refusal snapshot as the record the exit wrote (one proxy read per exit)', async () => {
+    const summaryFile = join(await mkdtemp(join(tmpdir(), 'run-exec-summary-')), 'summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summaryFile);
+    try {
+      // The first read is incomplete; a second read would be complete. Both outputs must carry the first.
+      let reads = 0;
+      const runRefusals = async (): Promise<Array<{ target: string; count: number }>> => {
+        if (++reads === 1) throw Object.assign(new Error('still deciding'), { partial: [{ target: 'early.example:443', count: 1 }] });
+        return [{ target: 'early.example:443', count: 1 }, { target: 'late.example:443', count: 1 }];
+      };
+      const f = fakes();
+      await dirtyTree(f);
+      await run(f, { sandboxContext: { proxyMode: false, runRefusals } }, [], { stages: STAGES.slice(0, 1), agent: scriptedAgent(() => ({})).agent });
+      expect(reads).toBe(1);
+      const detail = await latestDetail('gl-1');
+      expect(detail.egressRefused).toEqual([{ target: 'early.example:443', count: 1 }]);
+      expect(detail.egressRefusedIncomplete).toBe(true);
+      const summary = await readFile(summaryFile, 'utf8');
+      expect(summary).toContain('the list may be incomplete');
+      expect(summary).toContain('early.example:443 (1x)');
+      expect(summary).not.toContain('late.example');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('two runs a watch worker serves at once on one proxy each report only their own refusals', async () => {
     const egress = await localEgressEnclave();
     try {
