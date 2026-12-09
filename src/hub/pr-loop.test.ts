@@ -1,0 +1,198 @@
+import { expect, test } from 'vitest';
+import { rateLimitedComment } from '../core/rate-limit-marker.js';
+import { callerParts, sweepPullRequests, type PrLoopHost } from './pr-loop.js';
+
+interface Pr { number: number; labels: string[]; headRefOid?: string; headRefName?: string; isDraft?: boolean; login?: string }
+interface Opts { workflows?: string[] | Error; assoc?: string; events?: string | Error; permission?: string; user?: string; merge?: string; checks?: string }
+
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+
+/** A fake `gh`: PR lists by label, author/permission lookups, workflow listing; records every call. */
+function fake(prs: Pr[], opts: Opts = {}) {
+  const calls: string[][] = [];
+  const row = (p: Pr) => ({ number: p.number, isDraft: p.isDraft ?? false, headRefOid: p.headRefOid ?? 'aaa', headRefName: p.headRefName ?? 'chore/taskcell-1', isCrossRepository: false, author: { login: p.login ?? 'alice' }, labels: p.labels.map((name) => ({ name })) });
+  const gh = async (a: string[]): Promise<string> => {
+    calls.push(a);
+    const j = a.join(' ');
+    if (a[0] === 'pr' && a[1] === 'list') {
+      if (!a.includes('--label')) return JSON.stringify(prs.map(row)); // the CI watch lists every open PR
+      const label = a[a.indexOf('--label') + 1]!;
+      return JSON.stringify(prs.filter((p) => p.labels.includes(label)).map(row));
+    }
+    if (a[0] === 'pr' && a[1] === 'view') {
+      const p = prs.find((x) => x.number === Number(a[2]))!;
+      return JSON.stringify({ ...row(p), baseRefName: 'main', mergeStateStatus: opts.merge ?? 'CLEAN', comments: [] });
+    }
+    if (a[0] === 'pr' && a[1] === 'edit') {
+      const p = prs.find((x) => x.number === Number(a[2]));
+      a.forEach((v, i) => {
+        if (p === undefined) return;
+        if (v === '--remove-label') p.labels = p.labels.filter((l) => l !== a[i + 1]);
+        if (v === '--add-label') p.labels.push(a[i + 1]!);
+      });
+      return '';
+    }
+    if (a[0] === 'pr' && a[1] === 'checks') return opts.checks ?? '[]';
+    if (a[0] === 'pr' || a[0] === 'issue' && a[1] !== 'list') return '';
+    if (j.includes('contents/.github/workflows')) { if (opts.workflows instanceof Error) throw opts.workflows; return (opts.workflows ?? []).join('\n'); }
+    if (j.includes('/events')) { if (opts.events instanceof Error) throw opts.events; return opts.events ?? '1 alice'; }
+    if (j.includes('/permission')) return opts.permission ?? 'write';
+    if (j === 'api user --jq .login') return opts.user ?? 'alice';
+    if (a[0] === 'api' && /issues\/\d+$/.test(a[1]!)) return JSON.stringify({ user: { login: 'alice' }, author_association: opts.assoc ?? 'MEMBER' });
+    return '[]';
+  };
+  const edits = (): string[][] => calls.filter((a) => a[1] === 'edit').map((a) => a.slice(2));
+  return { gh, calls, edits };
+}
+
+function host(gh: PrLoopHost['gh'], over: Partial<PrLoopHost> = {}) {
+  const started: Array<{ kind: string; pr: number }> = [];
+  const ends: Array<(e?: Error) => void> = [];
+  const errors: string[] = [];
+  const h: PrLoopHost = {
+    gh, botLogins: ['github-actions[bot]', 'taskcell[bot]'], live: new Set(), seen: new Set(), repoPath: '/r', slug: 'acme/widgets', trigger: 'ready for agent',
+    room: async () => 2 - h.live.size,
+    start: async (job, done) => { started.push(job); ends.push(done); return `run-${started.length}`; },
+    error: async (m) => { errors.push(m); },
+    pickup: async () => undefined,
+    ...over,
+  };
+  return { h, started, ends, errors };
+}
+
+test('review: a labelled PR is reviewed once per head SHA, with the label transitions', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const { gh, edits } = fake(prs);
+  const { h, started, ends } = host(gh);
+  await sweepPullRequests(h);
+  expect(started).toEqual([{ kind: 'review', pr: 5 }]);
+  expect(edits()[0]).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'ready for taskcell review', '--add-label', 'taskcell:reviewing']);
+  ends[0]!(); await tick();
+  expect(edits().at(-1)).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'taskcell:reviewed']);
+  expect(h.live.size).toBe(0);
+  prs[0]!.labels = ['ready for taskcell review'];
+  await sweepPullRequests(h); // same head re-labelled in this process: not reviewed again (the review itself skips a head it already reviewed)
+  expect(started).toHaveLength(1);
+  prs[0]!.headRefOid = 'bbb'; // a new head is
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(2);
+});
+
+test('review: a refused admission hands the trigger back, frees the slot and is retried', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const { gh, edits } = fake(prs);
+  let refuse = true;
+  const started: unknown[] = [];
+  const { h } = host(gh, { start: async (job) => { if (refuse) return new Error('queue full'); started.push(job); return 'run'; } });
+  await sweepPullRequests(h);
+  expect(edits().at(-1)).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'ready for taskcell review']);
+  expect(h.live.size).toBe(0);
+  expect(prs[0]!.labels).toEqual(['ready for taskcell review']);
+  refuse = false;
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(1);
+});
+
+test('review: skips drafts, untrusted authors, name look-alike bots, and stays within the project limit (slot held before admission)', async () => {
+  const many = [1, 2, 3].map((number) => ({ number, labels: ['ready for taskcell review'], headRefName: `feat/${number}` }));
+  const { gh } = fake([...many, { number: 9, labels: ['ready for taskcell review'], isDraft: true }]);
+  const rooms: number[] = [];
+  const x = host(gh);
+  x.h.room = async () => { rooms.push(2 - x.h.live.size); return 2 - x.h.live.size; };
+  x.h.start = async (job) => { expect(x.h.live.size).toBeGreaterThan(0); x.started.push(job); return 'run'; };
+  await sweepPullRequests(x.h);
+  expect(x.started.map((s) => s.pr)).toEqual([1, 2]);
+  const outsider = host(fake([{ number: 4, labels: ['ready for taskcell review'] }], { assoc: 'NONE' }).gh);
+  await sweepPullRequests(outsider.h);
+  expect(outsider.started).toEqual([]);
+  // `vanguard-fan` looks like a bot to the exclusion heuristic, but is not a trusted factory identity.
+  const lookalike = host(fake([{ number: 6, labels: ['ready for taskcell review'], login: 'vanguard-fan' }], { assoc: 'NONE' }).gh);
+  await sweepPullRequests(lookalike.h);
+  expect(lookalike.started).toEqual([]);
+  const appBot = host(fake([{ number: 7, labels: ['ready for taskcell review'], login: 'taskcell[bot]' }], { assoc: 'NONE' }).gh);
+  await sweepPullRequests(appBot.h);
+  expect(appBot.started).toEqual([{ kind: 'review', pr: 7 }]);
+});
+
+test('revise: once per head and label request; a re-applied label is judged again; a failed lookup is retried', async () => {
+  const prs: Pr[] = [{ number: 7, labels: ['needs revision'] }, { number: 8, labels: ['needs revision'], headRefName: 'feature/x' }];
+  const opts: Opts = { events: '1 alice' };
+  const { gh } = fake(prs, opts);
+  const { h, started, ends } = host(gh);
+  await sweepPullRequests(h);
+  expect(started).toEqual([{ kind: 'revise', pr: 7 }]); // #8 is not a factory branch
+  ends[0]!(); await tick();
+  await sweepPullRequests(h); // same head, same request, run finished: not again
+  expect(started).toHaveLength(1);
+  opts.events = '1 alice\n2 mallory';
+  opts.permission = 'read';
+  await sweepPullRequests(h); // re-applied by a reader: refused
+  expect(started).toHaveLength(1);
+  opts.events = '1 alice\n2 mallory\n3 alice';
+  opts.permission = 'write';
+  await sweepPullRequests(h); // re-applied by a writer on the same head: a new request
+  expect(started).toHaveLength(2);
+  ends[1]!(); await tick();
+  opts.events = new Error('HTTP 502');
+  const errs = host(gh);
+  await sweepPullRequests(errs.h);
+  expect(errs.started).toEqual([]);
+  expect(errs.errors.some((e) => /revise request lookup failed/.test(e))).toBe(true);
+  opts.events = '4 alice';
+  await sweepPullRequests(errs.h); // not remembered as refused
+  expect(errs.started).toEqual([{ kind: 'revise', pr: 7 }]);
+});
+
+test('callers: parts whose workflow exists are skipped and reported; a 404 is no callers; another failure fails closed', async () => {
+  const both = fake([{ number: 5, labels: ['ready for taskcell review'] }, { number: 7, labels: ['needs revision'] }], { workflows: ['taskcell-pr-review.yml', 'vanguard-revise.yml', 'taskcell-resume.yml'] });
+  expect(await callerParts('acme/widgets', both.gh)).toEqual(['review', 'revise', 'resume']);
+  const all = host(both.gh);
+  expect(await sweepPullRequests(all.h)).toEqual(['review', 'revise', 'resume']);
+  expect(all.started).toEqual([]);
+  expect(both.calls.some((a) => a[0] === 'issue' && a[1] === 'list')).toBe(false); // no resume sweep either
+  const partial = host(fake([{ number: 7, labels: ['needs revision'] }], { workflows: ['taskcell-pr-review.yml'] }).gh);
+  expect(await sweepPullRequests(partial.h)).toEqual(['review']);
+  expect(partial.started).toHaveLength(1);
+  expect(await callerParts('acme/widgets', fake([], { workflows: new Error('HTTP 404: Not Found') }).gh)).toEqual([]);
+  const down = host(fake([{ number: 5, labels: ['ready for taskcell review'] }], { workflows: new Error('HTTP 502') }).gh);
+  await expect(sweepPullRequests(down.h)).rejects.toThrow(/502/);
+  expect(down.started).toEqual([]);
+});
+
+test('resume: an item past its marker time gets its trigger back and the hold dropped; the dedupe forgets it', async () => {
+  const marker = rateLimitedComment(new Date(Date.now() - 60_000), 'ready for agent');
+  const calls: string[][] = [];
+  const gh = async (a: string[]): Promise<string> => {
+    calls.push(a);
+    if (a[0] === 'api' && a[1]!.includes('contents')) return '';
+    if (a[0] === 'issue' && a[1] === 'list') return a.includes('taskcell:rate-limited') ? JSON.stringify([{ number: 3 }]) : '[]';
+    if (a[0] === 'issue' && a[1] === 'view') return JSON.stringify({ labels: [{ name: 'taskcell:rate-limited' }], comments: [{ body: marker, author: { login: 'github-actions' }, authorAssociation: 'NONE' }] });
+    if (a[0] === 'api' && a[1] === 'user') return 'github-actions[bot]';
+    return a[1] === 'edit' ? '' : '[]';
+  };
+  const { h } = host(gh);
+  h.seen.add('/r\n#3');
+  await sweepPullRequests(h);
+  const edits = calls.filter((a) => a[0] === 'issue' && a[1] === 'edit').map((a) => a.slice(5).join(' '));
+  expect(edits).toEqual(expect.arrayContaining([expect.stringContaining('--remove-label taskcell:rate-limited'), '--add-label ready for agent']));
+  expect(h.seen.has('/r\n#3')).toBe(false);
+});
+
+test('ci watch: a factory PR that conflicts gets a comment and `needs revision`; without a user token it is skipped and said', async () => {
+  const prs: Pr[] = [{ number: 11, labels: [] }];
+  const { gh, calls } = fake(prs, { merge: 'DIRTY' });
+  const { h } = host(gh);
+  expect(await sweepPullRequests(h)).toEqual([]);
+  expect(calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
+  expect(calls.some((a) => (a[0] === 'pr' && a[1] === 'comment') || (a[0] === 'api' && a.join(' ').includes('issues/11/comments') && a.includes('POST')))).toBe(true);
+  const bot = fake(prs, { merge: 'DIRTY', user: 'taskcell[bot]' });
+  const b = host(bot.gh);
+  expect((await sweepPullRequests(b.h)).join()).toMatch(/ci-watch \(needs a user token/);
+  expect(bot.calls.some((a) => a[1] === 'edit')).toBe(false);
+});
+
+test('ci watch: failed required checks ask for a revision', async () => {
+  const { gh, calls } = fake([{ number: 12, labels: [] }], { checks: JSON.stringify([{ name: 'test', bucket: 'fail', link: 'https://github.com/acme/widgets/actions/runs/1/job/2' }]) });
+  await sweepPullRequests(host(gh).h);
+  expect(calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
+});

@@ -82,6 +82,8 @@ export interface CreateRunParams {
   /** Hub only: the stored hub-board task a `hub` transport run implements. Set by the hub's scheduler; a client
    * cannot reach it, because `hub` is not one of `TRANSPORTS` and the protocol validator refuses it. */
   hubTask?: { id: string; title: string; body: string };
+  /** Hub only, server-set: the run reviews (`review`) or revises (`revise`) this open pull request instead of implementing an issue (the Local hub's PR loop). A client cannot supply it. */
+  prJob?: { kind: 'review' | 'revise'; pr: number; repoSlug: string };
   /** Hub only, server-set from Settings (never from the client): the run's fallback chain as `--fallback-provider` / `--fallback-model` values. */
   fallbackProvider?: string;
   fallbackModel?: string;
@@ -1400,6 +1402,8 @@ export interface LocalWorkerState {
   lastPickup?: string;
   /** Newest pick-up error; cleared by the next successful pick-up. */
   lastError?: string;
+  /** Parts of the PR loop (review, revise, resume) the sweep skips because the repository's own caller workflow already runs them. */
+  skipped?: string[];
 }
 
 /** The four steps of the in-app Enable factory checklist, in order. */

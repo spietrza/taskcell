@@ -98,6 +98,8 @@ export interface ReviewPullRequestDeps {
   runId?: string;
   /** Set when this review is the fallback's after the primary failed: stated above the verdict. */
   fallbackNote?: string;
+  /** Exact logins whose earlier verdicts count as factory reviews (dedupe per head, re-review baseline); default [FACTORY_REVIEW_AUTHOR]. The Local hub adds its own identity. */
+  reviewAuthors?: readonly string[];
 }
 
 export interface ReviewPullRequestResult {
@@ -188,13 +190,13 @@ function ownFactoryBot(repoSlug: string, view: GhPullRequestView): string[] {
   return factoryBranch && bot.endsWith('[bot]') ? [bot] : [];
 }
 
-export async function fetchPullRequestForReview(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner, log?: (line: string) => void, allowedAuthors?: readonly string[], opts: { linkedIssue?: boolean } = {}): Promise<PullRequestForReview> {
+export async function fetchPullRequestForReview(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner, log?: (line: string) => void, allowedAuthors?: readonly string[], opts: { linkedIssue?: boolean; reviewAuthors?: readonly string[] } = {}): Promise<PullRequestForReview> {
   const number = String(target.number);
   const view = JSON.parse(
     await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
   ) as GhPullRequestView;
   const diff = omitGeneratedFiles(await gh(['pr', 'diff', number, '--repo', target.repoSlug]));
-  const reReview = await fetchReReviewContext(target, view, gh, log);
+  const reReview = await fetchReReviewContext(target, view, gh, log, opts.reviewAuthors);
   const linkedIssue = opts.linkedIssue === false
     ? undefined
     : await resolveLinkedIssue(
@@ -263,12 +265,12 @@ const MAX_SINCE_DIFF_CHARS = 100_000;
 export const FACTORY_REVIEW_AUTHOR = 'github-actions';
 
 /** The previous factory review (last one with a head-SHA marker), the Revision Summaries since, and the diff since its head. */
-async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPullRequestView, gh: GhRunner, log?: (line: string) => void): Promise<ReReviewContext | undefined> {
+async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPullRequestView, gh: GhRunner, log?: (line: string) => void, reviewAuthors: readonly string[] = [FACTORY_REVIEW_AUTHOR]): Promise<ReReviewContext | undefined> {
   const previous = (view.reviews ?? [])
     .map((r) => ({ body: r.body ?? '', login: r.author?.login ?? '', submittedAt: r.submittedAt ?? '', state: r.state ?? '' }))
     // Exact author, a plain COMMENTED review, exactly one distinct marker SHA, latest submittedAt wins: the same
     // selection the approver makes (approver/facts.ts) with its default reviewAuthors.
-    .filter((r) => r.login === FACTORY_REVIEW_AUTHOR && r.state === 'COMMENTED' && hasReviewHeading(r.body) && !MAIN_LOOP_REVIEW_RE.test(r.body) && new Set(pullRequestReviewMarkerShas(r.body)).size === 1)
+    .filter((r) => reviewAuthors.includes(r.login) && r.state === 'COMMENTED' && hasReviewHeading(r.body) && !MAIN_LOOP_REVIEW_RE.test(r.body) && new Set(pullRequestReviewMarkerShas(r.body)).size === 1)
     .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))
     .at(-1);
   if (previous === undefined) return undefined;
@@ -569,7 +571,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   const gh = deps.gh ?? defaultGhRunner;
   const target = parsePullRequestRef(ref, deps.repoSlug);
   deps.log?.(`review-pr ${target.repoSlug}#${target.number}: fetch -> diff`);
-  const pr = await fetchPullRequestForReview(target, gh, deps.log, deps.allowedAuthors);
+  const pr = await fetchPullRequestForReview(target, gh, deps.log, deps.allowedAuthors, deps.reviewAuthors !== undefined ? { reviewAuthors: deps.reviewAuthors } : {});
 
   const id = `${target.repoSlug}#${target.number}`;
   // Not for --out (publish:false): that caller asked for a file and must get one. Not when forced (re-label).

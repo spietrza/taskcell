@@ -20,6 +20,8 @@ export interface PushTokenDeps {
   now?: () => number;
   /** Where a mint failure that falls back to TASKCELL_PUSH_TOKEN is reported; default stderr. */
   warn?: (msg: string) => void;
+  /** Permissions for a minted App token instead of the push default (the Local hub's PR loop also edits issue labels). */
+  permissions?: Record<string, string>;
 }
 
 const DEFAULT_API = 'https://api.github.com';
@@ -122,7 +124,7 @@ async function mintAppToken(repoSlug: string, clientId: string, privateKey: stri
   // Scoped to this one repo and the permissions the factory uses, whatever the App is granted.
   const tok = await call(`${api}/app/installations/${id}/access_tokens`, 'POST', {
     repositories: [repoSlug.split('/')[1]],
-    permissions: PERMISSIONS,
+    permissions: deps.permissions ?? PERMISSIONS,
   });
   const token = tok.body.token;
   if (tok.status !== 201 || typeof token !== 'string' || token === '') {

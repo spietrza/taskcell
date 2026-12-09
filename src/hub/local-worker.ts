@@ -12,7 +12,7 @@ import { runPreflight, type PreflightCommand } from '../cli/preflight.js';
 import { GITHUB_CLAIMED_LABEL, GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_WAITING_LABEL } from '../github-labels.js';
 import { parseGitlabProjectFromRemote } from '../runners/gitlab.js';
 import { BadRequestError, type CreateRunResult } from '../sidecar/sidecar.js';
-import { defaultGhRunner, editGithubLabels, isTrustedIssueAuthor, type GhRunner } from '../tasks/github.js';
+import { editGithubLabels, isTrustedIssueAuthor, type GhRunner } from '../tasks/github.js';
 import type { LocalWorkerState } from '../wire.js';
 import { fundingParams, planRunFunding } from './run-funding.js';
 import { configuredFlow, readAppConfig } from './app-config.js';
@@ -24,6 +24,11 @@ import { failureMessage, resolveTaskSource } from './projects.js';
 import type { ProjectAllowlist } from './allowlist.js';
 import type { RunSession } from './run-session.js';
 import { STARTED_LABELS } from './start-task.js';
+import { hubGhRunner, hubIdentity, userGhRunner } from './hub-gh.js';
+import { defaultGhRunner } from '../tasks/github.js';
+import { sweepPullRequests } from './pr-loop.js';
+import { editPullRequestLabels } from '../runners/pr-watch.js';
+import { REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 
 /** Persisted per project (keyed by the allowlisted real path). `enabled` is the switch; absent = never switched, which is off (a board's cards do not start on their own until it is on). */
 interface LocalWorkerRecord {
@@ -32,6 +37,8 @@ interface LocalWorkerRecord {
   lastPickup?: string;
   lastError?: string;
   doctor?: { at: string; ok: boolean; failed: string[] };
+  /** PR-loop parts left to the repository's own caller workflows (review, revise, resume). */
+  skipped?: string[];
 }
 
 /** Issues one tick reads per project. */
@@ -124,6 +131,7 @@ export async function localWorkerState(configDir: string, repoPath: string, cred
     ...(rec.lastPickupAt !== undefined ? { lastPickupAt: rec.lastPickupAt } : {}),
     ...(rec.lastPickup !== undefined ? { lastPickup: rec.lastPickup } : {}),
     ...(rec.lastError !== undefined ? { lastError: rec.lastError } : {}),
+    ...(rec.skipped !== undefined && rec.skipped.length > 0 ? { skipped: rec.skipped } : {}),
   };
 }
 
@@ -167,8 +175,10 @@ export interface LocalWorkerMemory {
   live: Set<string>;
   /** Issues already handed to the session by this hub process: a run that left the trigger label behind is not retried in a loop. */
   seen: Set<string>;
+  /** Projects a sweep is running for right now. */
+  busy?: Set<string>;
 }
-export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set() });
+export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set() });
 
 export interface LocalWorkerContext {
   configDir: string;
@@ -181,6 +191,10 @@ export interface LocalWorkerContext {
 
 /** Hand one issue to the run session; resolves with the run id once the session took it, or the refusal. */
 async function startIssue(ctx: LocalWorkerContext, repoPath: string, number: number, done: (r: CreateRunResult | Error) => void): Promise<string | Error> {
+  return startRun(ctx, repoPath, number, undefined, done);
+}
+
+async function startRun(ctx: LocalWorkerContext, repoPath: string, number: number, prJob: { kind: 'review' | 'revise'; pr: number; repoSlug: string } | undefined, done: (r: CreateRunResult | Error) => void): Promise<string | Error> {
   const config = await readAppConfig(repoPath);
   const configured = config.provider;
   const provider = typeof configured === 'string' && configured.trim() !== '' ? configured : undefined;
@@ -191,7 +205,7 @@ async function startIssue(ctx: LocalWorkerContext, repoPath: string, number: num
       try {
         const funding = await planRunFunding({ configDir: ctx.configDir, repoPath, cfg: config, user: undefined, ...(provider !== undefined ? { provider } : {}), ...(ctx.userCredentials !== undefined ? { credentials: ctx.userCredentials } : {}), hostEnv: ctx.userCredentials?.hostEnv ?? {} });
         run = ctx.runSession.createRun(
-          { issueRef: String(number), repoPath, transport: 'github', startedBy: LOCAL_WORKER_LOGIN, ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow } : {}), ...fundingParams(funding) },
+          { issueRef: String(number), repoPath, transport: 'github', startedBy: LOCAL_WORKER_LOGIN, ...(prJob !== undefined ? { prJob } : {}), ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow } : {}), ...fundingParams(funding) },
           { onStarted: (id) => resolve(id), onQueued: (id) => resolve(id) },
           funding.credential,
           funding.rotation,
@@ -212,6 +226,7 @@ export async function pickUpIssues(ctx: LocalWorkerContext, repoPath: string, sl
   const room = (await parallelLimit(repoPath)) - running;
   if (room <= 0) return [];
   const trigger = (await readAppConfig(repoPath)).label?.trim() || DEFAULT_GITHUB_AGENT_LABEL;
+  // The ambient `gh` login, as `taskcell watch`: the App's push token carries no Issues permission.
   const gh = ctx.deps?.gh ?? defaultGhRunner;
   const issues = JSON.parse(await gh(['issue', 'list', '--repo', slug, '--label', trigger, '--state', 'open', '--json', 'number,labels', '--limit', String(ISSUE_LIMIT)])) as { number: number; labels: { name: string }[] }[];
   const picked: number[] = [];
@@ -246,6 +261,9 @@ export async function pickUpIssues(ctx: LocalWorkerContext, repoPath: string, sl
       // A pull request goes to review; anything else releases the claim (the trigger stays off, as watch: a person re-labels).
       const delivered = !(end instanceof Error) && end.prUrl !== undefined;
       void labels(delivered ? { remove: [GITHUB_CLAIMED_LABEL], add: [GITHUB_REVIEW_LABEL] } : { remove: [GITHUB_CLAIMED_LABEL] }).catch(() => undefined);
+      // The PR the worker just opened gets the review trigger: the PR loop's review sweep picks it up.
+      const pr = !(end instanceof Error) ? /\/pull\/(\d+)/.exec(end.prUrl ?? '')?.[1] : undefined;
+      if (pr !== undefined) void editPullRequestLabels(gh, slug, Number(pr), { add: [REVIEW_TRIGGER_LABEL], ensure: [REVIEW_TRIGGER_LABEL] }, () => undefined).catch(() => undefined);
       if (end instanceof Error) void updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: `#${issue.number}: ${failureMessage(end)}` })).catch(() => undefined);
     });
     if (typeof admission !== 'string') {
@@ -262,6 +280,29 @@ export async function pickUpIssues(ctx: LocalWorkerContext, repoPath: string, sl
   return picked;
 }
 
+/** One PR-loop pass for a GitHub project (src/hub/pr-loop.ts); records the parts the repo's own caller workflows cover. */
+export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slug: string): Promise<string[]> {
+  const { live, seen } = ctx.memory;
+  const prefix = `${repoPath}\n`;
+  const gh = ctx.deps?.gh ?? hubGhRunner(slug, ctx.deps?.env);
+  const env = ctx.deps?.env ?? process.env;
+  const config = await readAppConfig(repoPath);
+  const identity = await hubIdentity(gh, env);
+  const skipped = await sweepPullRequests({
+    gh, live, seen, repoPath, slug,
+    ciGh: ctx.deps?.gh ?? userGhRunner(env),
+    botLogins: ['github-actions[bot]', ...(identity !== undefined && identity.endsWith('[bot]') ? [identity] : [])],
+    trigger: config.label?.trim() || DEFAULT_GITHUB_AGENT_LABEL,
+    room: async () => (await parallelLimit(repoPath)) - [...live].filter((k) => k.startsWith(prefix)).length,
+    // Re-read the switch at every admission: turning it off stops new runs mid-sweep and leaves running ones alone.
+    start: async (job, end) => !(await readLocalWorker(ctx.configDir, repoPath)).enabled ? new Error('auto-run was switched off') : startRun(ctx, repoPath, job.pr, { ...job, repoSlug: slug }, (r) => end(r instanceof Error ? r : undefined)),
+    error: (lastError) => updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError })),
+    pickup: (what) => recordPickup(ctx, repoPath, what),
+  });
+  await updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, skipped }));
+  return skipped;
+}
+
 /** The record after a successful pick-up: it clears the last error. */
 const withPickup = (r: LocalWorkerRecord, at: Date, what: string): LocalWorkerRecord => {
   const { lastError: _cleared, ...rest } = r;
@@ -276,15 +317,25 @@ const recordPickup = (ctx: LocalWorkerContext, repoPath: string, what: string): 
  * source is still servable; a failure on one project is recorded on it and never stops the others.
  */
 export async function sweepLocalWorkers(ctx: LocalWorkerContext): Promise<void> {
+  const busy = ctx.memory.busy ??= new Set();
   for (const repoPath of await enabledProjects(ctx.configDir)) {
+    // Scheduler ticks are not awaited by the timer: a project still being swept by an earlier tick is left to it, so two passes never share one free slot.
+    if (busy.has(repoPath)) continue;
+    busy.add(repoPath);
     try {
       if ((await ctx.allowlist.assertAllowed(repoPath).catch(() => undefined)) !== repoPath) continue;
       const { source, slug, blocked } = await sourceOf(repoPath, ctx.deps?.exec ?? defaultExec);
       if (blocked !== undefined || source === undefined) throw new BadRequestError(blocked ?? 'no task source');
       // A hub-board project is served by the board scheduler (sweepHubBoards), which reports its pick-ups through `recordBoardPickup`.
-      if (source === 'github') await pickUpIssues(ctx, repoPath, slug!);
+      if (source === 'github') {
+        await pickUpIssues(ctx, repoPath, slug!);
+        // The switch may have gone off during the issue pick-up: no new sweep then.
+        if ((await readLocalWorker(ctx.configDir, repoPath)).enabled) await sweepPrLoop(ctx, repoPath, slug!);
+      }
     } catch (e) {
       await updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: failureMessage(e) })).catch(() => undefined);
+    } finally {
+      busy.delete(repoPath);
     }
   }
 }

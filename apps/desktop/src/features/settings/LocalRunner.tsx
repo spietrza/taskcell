@@ -30,6 +30,7 @@ export function LocalRunner({ project }: { project: string }) {
             'No pick-up yet'
           )}
         </span>
+        {data.skipped !== undefined && data.skipped.length > 0 && <span>Skipped (the repository's own workflows run it): {data.skipped.join(', ')}</span>}
         {data.lastError !== undefined && <span className="text-destructive-text">Last error: {data.lastError}</span>}
       </div>
     </section>

@@ -25,7 +25,9 @@ export interface AutoRun {
  */
 export function autoRunLabel(taskSource: string | null | undefined, f: FactoryState | undefined, w: LocalWorkerState | undefined): AutoRun {
   if (w?.enabled === true) {
-    return w.lastError ? { on: true, text: `Auto-run: on · this hub — last error: ${w.lastError}`, tone: 'bad' } : { on: true, text: 'Auto-run: on · this hub', tone: 'on' };
+    // PR-loop parts the repository's own caller workflows already run are left to them; the card says which.
+    const skip = w.skipped !== undefined && w.skipped.length > 0 ? ` · not run here: ${w.skipped.join(', ')}` : '';
+    return w.lastError ? { on: true, text: `Auto-run: on · this hub${skip} — last error: ${w.lastError}`, tone: 'bad' } : { on: true, text: `Auto-run: on · this hub${skip}`, tone: 'on' };
   }
   if (taskSource !== 'hub' && f) {
     if (f.state === 'ready') return { on: true, text: 'Auto-run: on · CI', tone: 'on' };

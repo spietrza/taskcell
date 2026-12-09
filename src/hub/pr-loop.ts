@@ -1,0 +1,208 @@
+// The Local hub's GitHub PR loop (docs/hub.md "Local hub"): per project with the switch on, each tick also reviews labelled
+// PRs, revises `needs revision` factory PRs, watches CI, and retries rate-limited items, as the Taskcell caller workflows
+// would. Review and revise are run-session runs (`prJob`), so the parallel-run limit, credential policy and audit apply.
+import { failureReason } from '../core/errors.js';
+import { hasInFlightLabel, hasLabel, labelForms, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL } from '../core/labels.js';
+import { DEFAULT_PR_REVIEWED_LABEL, DEFAULT_PR_REVIEWING_LABEL } from '../cli/flags.js';
+import { GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
+import { editPullRequestLabels } from '../runners/pr-watch.js';
+import { DEFAULT_TRIGGER_LABELS, resumeRateLimited } from '../runners/resume-rate-limited.js';
+import { watchCiFailures } from '../runners/ci-watch.js';
+import { isTrustedIssueAuthor, type GhRunner } from '../tasks/github.js';
+import { isFactoryBranch } from '../worktree/manager.js';
+
+export type PrJobKind = 'review' | 'revise';
+
+/** What the loop needs from the Local hub worker (src/hub/local-worker.ts), so the two modules do not import each other. */
+export interface PrLoopHost {
+  gh: GhRunner;
+  /** The CI watch's runner: a user identity (its `needs revision` must be one the reviser trusts). Default `gh`. */
+  ciGh?: GhRunner;
+  /** Exact bot logins trusted as factory PR authors and revise requesters (`github-actions[bot]`, the hub's App bot). Never a name heuristic. */
+  botLogins: readonly string[];
+  /** Keys of runs in flight / handed over by this hub process (`repoPath\n…`). */
+  live: Set<string>;
+  seen: Set<string>;
+  repoPath: string;
+  slug: string;
+  /** The project's trigger label (resumes accept it besides the built-in ones). */
+  trigger: string;
+  /** Free slots under the project's parallel-run limit. */
+  room: () => Promise<number>;
+  /** Hand a PR job to the run session; the run id once it took it, else the refusal. */
+  start: (job: { kind: PrJobKind; pr: number }, done: (error?: Error) => void) => Promise<string | Error>;
+  error: (message: string) => Promise<unknown>;
+  pickup: (what: string) => Promise<unknown>;
+  log?: (line: string) => void;
+}
+
+interface PrRow {
+  number: number;
+  isDraft?: boolean;
+  headRefOid?: string;
+  headRefName?: string;
+  isCrossRepository?: boolean;
+  author?: { login?: string } | null;
+  labels?: { name?: string }[];
+}
+
+const FIELDS = 'number,isDraft,headRefOid,headRefName,isCrossRepository,author,labels';
+const names = (pr: PrRow): string[] => (pr.labels ?? []).flatMap((l) => (l.name === undefined ? [] : [l.name]));
+const WORKFLOWS = { review: /^(taskcell|vanguard)-pr-review\.ya?ml$/, revise: /^(taskcell|vanguard)-revise\.ya?ml$/, resume: /^(taskcell|vanguard)-resume\.ya?ml$/ } as const;
+export type LoopPart = keyof typeof WORKFLOWS;
+
+/** The parts whose caller workflow exists on the default branch: the sweep leaves those to Actions. An unreadable listing throws. */
+export async function callerParts(slug: string, gh: GhRunner): Promise<LoopPart[]> {
+  // No workflows directory (404) means no callers; any other failure throws, so the sweep does not run beside a caller it could not see.
+  const out = await gh(['api', `repos/${slug}/contents/.github/workflows`, '--jq', '.[].name']).catch((e: unknown) => {
+    if (/\b404\b|Not Found/i.test(String(e))) return '';
+    throw e;
+  });
+  const files = out.split('\n').map((n) => n.trim());
+  return (Object.keys(WORKFLOWS) as LoopPart[]).filter((part) => files.some((f) => WORKFLOWS[part].test(f)));
+}
+
+async function list(gh: GhRunner, slug: string, label: string): Promise<PrRow[]> {
+  const byNumber = new Map<number, PrRow>();
+  for (const form of labelForms(label)) {
+    for (const pr of JSON.parse(await gh(['pr', 'list', '--repo', slug, '--state', 'open', '--label', form, '--limit', '100', '--json', FIELDS])) as PrRow[]) byNumber.set(pr.number, pr);
+  }
+  return [...byNumber.values()].sort((a, b) => a.number - b.number);
+}
+
+/** A factory PR (same-repo factory branch) by a bot, or any PR by a trusted author: the pr-review caller's author gate. */
+async function trustedPr(host: PrLoopHost, pr: PrRow): Promise<boolean> {
+  const login = pr.author?.login ?? '';
+  if (host.botLogins.includes(login)) return isFactoryBranch(pr.headRefName) && pr.isCrossRepository === false;
+  const author = await isTrustedIssueAuthor(host.slug, pr.number, undefined, host.gh);
+  if (author.error !== undefined) await host.error(`PR #${pr.number}: author lookup failed: ${author.error}`);
+  return author.trusted;
+}
+
+/**
+ * The newest `needs revision` label event, judged as the revise caller judges its sender: a repo writer, or an exact factory bot.
+ * `id` keys the request, so a label re-applied on the same head is a new request and is judged again. A failed lookup is
+ * `undefined` (fails closed, retried next tick).
+ */
+async function reviseRequest(host: PrLoopHost, pr: PrRow): Promise<{ id: string; trusted: boolean } | undefined> {
+  try {
+    const last = (await host.gh(['api', `repos/${host.slug}/issues/${pr.number}/events`, '--paginate', '--jq', `.[] | select(.event == "labeled" and .label.name == "${NEEDS_REVISION_LABEL}") | "\\(.id) \\(.actor.login)"`])).trim().split('\n').at(-1) ?? '';
+    const [id, actor] = last.split(' ');
+    if (id === undefined || id === '' || actor === undefined || actor === '') return undefined;
+    if (host.botLogins.includes(actor)) return { id, trusted: true };
+    const permission = (await host.gh(['api', `repos/${host.slug}/collaborators/${actor}/permission`, '--jq', '.permission'])).trim();
+    return { id, trusted: ['admin', 'maintain', 'write'].includes(permission) };
+  } catch {
+    return undefined;
+  }
+}
+
+async function runJob(host: PrLoopHost, kind: PrJobKind, pr: PrRow, dedupe: string, onEnd: (error?: Error) => Promise<void>): Promise<boolean> {
+  const key = `${host.repoPath}\n#${pr.number}:${kind}`;
+  // The slot is held from before admission, so nothing else counts it free meanwhile.
+  host.live.add(key);
+  const admission = await host.start({ kind, pr: pr.number }, (error) => {
+    host.live.delete(key);
+    void onEnd(error).catch(() => undefined);
+    if (error !== undefined) void host.error(`PR #${pr.number} ${kind}: ${failureReason(error)}`).catch(() => undefined);
+  });
+  if (typeof admission !== 'string') {
+    host.live.delete(key);
+    host.seen.delete(dedupe);
+    await host.error(failureReason(admission));
+    return false;
+  }
+  await host.pickup(`PR #${pr.number} (${kind})`);
+  return true;
+}
+
+/** Review PRs carrying the review trigger, once per head SHA. */
+async function reviewSweep(host: PrLoopHost): Promise<void> {
+  const { gh, slug, repoPath } = host;
+  for (const pr of await list(gh, slug, REVIEW_TRIGGER_LABEL)) {
+    if (pr.isDraft === true || (await host.room()) <= 0) continue;
+    const labels = names(pr);
+    const key = `${repoPath}\n#${pr.number}:review`;
+    const dedupe = `${key}@${pr.headRefOid ?? ''}`;
+    if (host.live.has(key) || host.seen.has(dedupe) || hasInFlightLabel(labels) || hasLabel(labels, GITHUB_RATE_LIMITED_LABEL)) continue;
+    if (!(await trustedPr(host, pr))) {
+      host.seen.add(dedupe);
+      continue;
+    }
+    const edit = (e: { add?: string[]; remove?: string[] }): Promise<string> => editPullRequestLabels(gh, slug, pr.number, e, host.log);
+    try {
+      await edit({ remove: [REVIEW_TRIGGER_LABEL], add: [DEFAULT_PR_REVIEWING_LABEL] });
+    } catch (e) {
+      await host.error(`PR #${pr.number}: review claim failed: ${failureReason(e)}`);
+      continue;
+    }
+    host.seen.add(dedupe);
+    const started = await runJob(host, 'review', pr, dedupe, async (error) => {
+      // The job parks a provider limit itself (rate-limited label + marker); any other end hands the head back as reviewed or, on failure, leaves it for a new head.
+      const labelsNow = await gh(['pr', 'view', String(pr.number), '--repo', slug, '--json', 'labels']).then((o) => names(JSON.parse(o) as PrRow), () => []);
+      if (hasLabel(labelsNow, GITHUB_RATE_LIMITED_LABEL)) return;
+      await edit(error === undefined ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL] });
+    });
+    if (!started) await edit({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }).catch(() => undefined);
+  }
+}
+
+/** Revise factory PRs labelled `needs revision` (the reviser applies the feedback-author rules), once per head SHA. */
+async function reviseSweep(host: PrLoopHost): Promise<void> {
+  const { gh, slug, repoPath } = host;
+  for (const pr of await list(gh, slug, NEEDS_REVISION_LABEL)) {
+    if ((await host.room()) <= 0) return;
+    const labels = names(pr);
+    const key = `${repoPath}\n#${pr.number}:revise`;
+    if (host.live.has(key) || hasInFlightLabel(labels) || hasLabel(labels, GITHUB_RATE_LIMITED_LABEL)) continue;
+    if (!isFactoryBranch(pr.headRefName) || pr.isCrossRepository !== false) continue;
+    const request = await reviseRequest(host, pr);
+    if (request === undefined) {
+      await host.error(`PR #${pr.number}: revise request lookup failed`);
+      continue;
+    }
+    // Once per head SHA and label event: a re-applied label is a new request, judged again.
+    const dedupe = `${key}@${pr.headRefOid ?? ''}@${request.id}`;
+    if (host.seen.has(dedupe)) continue;
+    if (!request.trusted || !(await trustedPr(host, pr))) {
+      host.seen.add(dedupe);
+      continue;
+    }
+    host.seen.add(dedupe);
+    await runJob(host, 'revise', pr, dedupe, async () => undefined);
+  }
+}
+
+/** One PR-loop pass for a project. Returns the parts skipped because the repository's own caller workflow runs them. */
+export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
+  const skipped: string[] = await callerParts(host.slug, host.gh);
+  const log = host.log ?? ((): void => undefined);
+  const guard = async (what: string, fn: () => Promise<void>): Promise<void> => {
+    try {
+      await fn();
+    } catch (e) {
+      await host.error(`${what}: ${failureReason(e)}`).catch(() => undefined);
+    }
+  };
+  if (!skipped.includes('review')) await guard('review sweep', () => reviewSweep(host));
+  if (!skipped.includes('revise')) await guard('revise sweep', () => reviseSweep(host));
+  if (!skipped.includes('resume')) {
+    await guard('resume sweep', async () => {
+      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log });
+      // A resumed item may be picked up again by this process.
+      for (const id of report.resumed) {
+        const n = id.slice(id.lastIndexOf('#') + 1);
+        host.seen.delete(`${host.repoPath}\n#${n}`);
+        for (const k of [...host.seen]) if (k.startsWith(`${host.repoPath}\n#${n}:`)) host.seen.delete(k);
+      }
+    });
+    await guard('ci watch', async () => {
+      const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] };
+      let noUser = false;
+      await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, report, log: (line) => { if (/ci-watch: skipped/.test(line)) noUser = true; log(line); } });
+      // Said on the project card: without a user token the CI watch cannot ask the reviser for a revision.
+      if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login)');
+    });
+  }
+  return skipped;
+}

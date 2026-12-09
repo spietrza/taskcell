@@ -25,6 +25,10 @@ import { githubDepsFromEnv, runGithubIssue } from '../runners/github.js';
 import { gitlabDepsFromEnv, runGitlabIssue } from '../runners/gitlab.js';
 import { runLinearIssue } from '../runners/linear.js';
 import { runHubTask } from '../runners/hub.js';
+import { runPrJob } from './pr-job.js';
+import { FACTORY_REVIEW_AUTHOR } from '../runners/pr-review.js';
+import type { CredentialDeps } from '../runners/agent-session.js';
+import { hubGhRunner, hubIdentity } from '../hub/hub-gh.js';
 import { assertSkillsInstalled } from '../context/named-skills.js';
 import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
 import { readAppConfig, runAppSettings, type RunAppSettings } from '../hub/app-config.js';
@@ -460,6 +464,40 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(choice.reviewProvider !== undefined ? { reviewProvider: choice.reviewProvider } : {}),
           ...(customProviders !== undefined ? { customProviders } : {}),
         };
+        // The Local hub's PR loop: review or revise an open PR in this run's sandbox (a client cannot set `prJob`; validateCreateRun refuses it).
+        // It streams run-start / run-end like an issue run, so the run log, history and audit record it the same way.
+        if (params.prJob !== undefined) {
+          const job = params.prJob;
+          const gh = hubGhRunner(job.repoSlug, hostEnv);
+          const { credentialSource, providerEnv, credentialName, codexWriteBack, paidFallback, credentialRotation, onCredentialCooled } = common as CredentialDeps;
+          const credentialDeps: CredentialDeps = {
+            ...(credentialSource !== undefined ? { credentialSource } : {}),
+            ...(providerEnv !== undefined ? { providerEnv } : {}),
+            ...(credentialName !== undefined ? { credentialName } : {}),
+            ...(codexWriteBack !== undefined ? { codexWriteBack } : {}),
+            ...(paidFallback !== undefined ? { paidFallback } : {}),
+            ...(credentialRotation !== undefined ? { credentialRotation } : {}),
+            ...(onCredentialCooled !== undefined ? { onCredentialCooled } : {}),
+          };
+          const taskId = `pr-${job.kind}-${job.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${job.pr}`;
+          onEvent({ type: 'run-start', taskId, flow: `pr-${job.kind}`, provider: (job.kind === 'review' ? authChoice.reviewProvider : undefined) ?? provider ?? 'claude', stages: [job.kind === 'review' ? 'pr-review' : 'revise'] });
+          const identity = job.kind === 'review' ? await hubIdentity(gh, hostEnv) : undefined;
+          const result = await runPrJob(job, {
+            choice: { ...authChoice, ...credentialDeps },
+            ...(identity !== undefined ? { reviewAuthors: [FACTORY_REVIEW_AUTHOR, identity] } : {}),
+            sandboxContext: ctx,
+            repoPath,
+            gh,
+            signal,
+            ...(auth !== undefined ? { auth } : {}),
+            ...(skillsDir !== undefined ? { skillsDir } : {}),
+            ...(params.maxTurns !== undefined ? { maxTurns: params.maxTurns } : {}),
+            ...(params.fallbackModel !== undefined ? { fallbackModel: params.fallbackModel } : {}),
+            log: (line) => onEvent({ type: 'warning', message: line }),
+          });
+          onEvent({ type: 'run-end', ...(result.prUrl !== undefined ? { prUrl: result.prUrl } : {}), ...(result.secretBlocked === true ? { secretBlocked: true } : {}) });
+          return result;
+        }
         if (transport === 'gitlab') {
           const deps = await gitlabDepsFromEnv(repoPath, undefined, authChoice, authEnv, { ...(auth !== undefined ? { auth } : {}) });
           return await runGitlabIssue(params.issueRef, { ...deps, ...common });
