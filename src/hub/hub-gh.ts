@@ -5,16 +5,36 @@ import { readEnv } from '../core/env.js';
 import { pushToken, releaseToken } from '../core/push-token.js';
 import { defaultGhRunner, type GhRunner } from '../tasks/github.js';
 
-/** What the loop does with the token: PR review/revise/labels, and issue labels and comments for the resume sweep. */
-const LOOP_PERMISSIONS = { contents: 'write', pull_requests: 'write', issues: 'write' };
+/** Issue pick-up and the resume sweep also edit issue labels and comments: more than the documented App grants (no Issues). */
+const ISSUE_PERMISSIONS = { issues: 'write', pull_requests: 'write' };
 
 const appConfigured = (env: NodeJS.ProcessEnv): boolean => (env.TASKCELL_APP_CLIENT_ID ?? '') !== '';
 
-export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.env, base: GhRunner = defaultGhRunner): GhRunner {
-  return async (args, extraEnv, opts) => {
-    const token = await pushToken(repoSlug, { env, permissions: LOOP_PERMISSIONS, warn: () => undefined });
+/**
+ * PR calls (default): the App token with the push permissions the documented App has (Contents and Pull requests), else
+ * TASKCELL_PUSH_TOKEN, else the ambient login. `issues`: an App token with Issues access when the App has it, else the
+ * ambient `gh` login, as `taskcell watch` (neither the documented App nor the documented PAT carries Issues access).
+ */
+export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.env, base: GhRunner = defaultGhRunner, opts: { issues?: boolean } = {}): GhRunner {
+  const issues = opts.issues === true;
+  // An issue-side mint the App cannot grant is not retried on every call of this runner (one sweep).
+  let ambient = issues && !appConfigured(env);
+  return async (args, extraEnv, runOpts) => {
+    let token: string | undefined;
+    if (!ambient) {
+      try {
+        token = await pushToken(repoSlug, { env, ...(issues ? { permissions: ISSUE_PERMISSIONS } : {}), warn: () => undefined });
+      } catch (e) {
+        if (!issues) throw e;
+      }
+      // For issues, a PAT fallback is no better than the ambient login (it has no Issues access either).
+      if (issues && (token === undefined || token === readEnv('TASKCELL_PUSH_TOKEN', env))) {
+        ambient = true;
+        token = undefined;
+      }
+    }
     try {
-      return await base(args, token !== undefined ? { ...extraEnv, GH_TOKEN: token } : extraEnv, opts);
+      return await base(args, token !== undefined ? { ...extraEnv, GH_TOKEN: token } : extraEnv, runOpts);
     } finally {
       await releaseToken(token);
     }

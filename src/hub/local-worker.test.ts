@@ -266,3 +266,58 @@ test('an issue run that opens a PR puts the review trigger on that PR; a switch 
   await sweepLocalWorkers(ctxOf(repo, session, gh));
   expect(calls.some((a) => a[0] === 'pr' && a[1] === 'list')).toBe(false);
 });
+
+test('a failing issue pick-up does not stop the PR sweep; a failed review-trigger add on the new PR is recorded', async () => {
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const params: Array<{ prJob?: unknown }> = [];
+  const session = { createRun: (p: { prJob?: unknown }, hooks?: { onStarted?: (id: string) => void }) => { params.push(p); hooks?.onStarted?.('r'); return new Promise<CreateRunResult>(() => undefined); } } as unknown as RunSession;
+  const pr = { number: 4, isDraft: false, headRefOid: 'a', headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: 'app/github-actions' }, labels: [{ name: 'ready for taskcell review' }] };
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'issue' && a[1] === 'list' && a.includes('ready for agent')) throw new Error('HTTP 403: Resource not accessible by integration');
+    if (a[0] === 'pr' && a[1] === 'list') return a[a.indexOf('--label') + 1] === 'ready for taskcell review' ? JSON.stringify([pr]) : '[]';
+    if (a[0] === 'pr') return '';
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return '[]';
+  };
+  await sweepLocalWorkers({ ...ctxOf(repo, session, gh), deps: deps(gh) });
+  expect(params).toMatchObject([{ prJob: { kind: 'review', pr: 4 } }]);
+
+  const issueRun = fakeSession();
+  const failing = async (a: string[]): Promise<string> => {
+    if (a[0] === 'issue' && a[1] === 'list') return a.includes('ready for agent') ? issues(1) : '[]';
+    if (a[0] === 'pr' && a[1] === 'edit') throw new Error('HTTP 502');
+    return a[0] === 'pr' && a[1] === 'list' ? '[]' : '';
+  };
+  await sweepLocalWorkers(ctxOf(repo, issueRun.session, failing));
+  issueRun.end(0, { prUrl: 'https://github.com/acme/widgets/pull/9' } as CreateRunResult);
+  await new Promise((r) => setTimeout(r, 20));
+  expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/PR #9: adding the review trigger failed/);
+});
+
+test('scheduled PR runs are audited like api_create_run; a start-time refusal is audited and hands the review trigger back', async () => {
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const records: Array<{ login: string; action: string; target?: string; outcome: string; subject?: { repo?: string } }> = [];
+  const audit = { record: async (r: (typeof records)[number]) => { records.push(r); } } as never;
+  const session = { createRun: (_p: unknown, hooks?: { onStarted?: (id: string) => void; onQueued?: (id: string) => void }) => { hooks?.onQueued?.('run-7'); return new Promise<CreateRunResult>(() => undefined); } } as unknown as RunSession;
+  const labels = ['ready for taskcell review'];
+  const pr = () => ({ number: 4, isDraft: false, headRefOid: 'a', headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: 'app/github-actions' }, labels: labels.map((name) => ({ name })) });
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'list') return labels.includes(a[a.indexOf('--label') + 1]!) ? JSON.stringify([pr()]) : '[]';
+    if (a[0] === 'pr' && a[1] === 'edit') {
+      a.forEach((v, i) => { if (v === '--remove-label') labels.splice(labels.indexOf(a[i + 1]!), 1); if (v === '--add-label') labels.push(a[i + 1]!); });
+      return '';
+    }
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return a[0] === 'pr' ? '' : '[]';
+  };
+  const refuse = async (): Promise<void> => { throw new BadRequestError('A read-only codex review keeps its model credential in the LLM proxy'); };
+  await sweepLocalWorkers({ ...ctxOf(repo, session, gh), deps: deps(gh), audit, checkRun: refuse });
+  expect(labels).toEqual(['ready for taskcell review']); // the claim was handed back
+  expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/read-only codex review/);
+  expect(records).toMatchObject([{ login: 'local-worker', action: 'run-start', outcome: 'refused', subject: { repo } }]);
+  records.length = 0;
+  await sweepLocalWorkers({ ...ctxOf(repo, session, gh), deps: deps(gh), audit });
+  expect(records).toMatchObject([{ login: 'local-worker', action: 'run-queue', target: 'run-7 PR #4 review', outcome: 'ok', subject: { repo } }]);
+});

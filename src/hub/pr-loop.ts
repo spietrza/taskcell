@@ -18,6 +18,10 @@ export interface PrLoopHost {
   gh: GhRunner;
   /** The CI watch's runner: a user identity (its `needs revision` must be one the reviser trusts). Default `gh`. */
   ciGh?: GhRunner;
+  /** The resume sweep's runner: it edits issue labels and comments too. Default `gh`. */
+  issueGh?: GhRunner;
+  /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
+  active?: () => Promise<boolean>;
   /** Exact bot logins trusted as factory PR authors and revise requesters (`github-actions[bot]`, the hub's App bot). Never a name heuristic. */
   botLogins: readonly string[];
   /** Keys of runs in flight / handed over by this hub process (`repoPath\n…`). */
@@ -70,13 +74,26 @@ async function list(gh: GhRunner, slug: string, label: string): Promise<PrRow[]>
   return [...byNumber.values()].sort((a, b) => a.number - b.number);
 }
 
-/** A factory PR (same-repo factory branch) by a bot, or any PR by a trusted author: the pr-review caller's author gate. */
-async function trustedPr(host: PrLoopHost, pr: PrRow): Promise<boolean> {
-  const login = pr.author?.login ?? '';
-  if (host.botLogins.includes(login)) return isFactoryBranch(pr.headRefName) && pr.isCrossRepository === false;
+/** `failed`: the author lookup itself failed; not a verdict, so it is not remembered and the next tick asks again. */
+type Trust = 'trusted' | 'denied' | 'failed';
+
+/**
+ * A factory PR (same-repo factory branch) by an exact factory bot, or any PR by a trusted person: the pr-review caller's
+ * author gate. Any other bot is denied: the issue-author classifier trusts every `[bot]` login, so a bot never reaches it.
+ */
+async function trustedPr(host: PrLoopHost, pr: PrRow): Promise<Trust> {
+  const raw = pr.author?.login ?? '';
+  // `gh pr list` names an App author `app/<slug>`; the REST API and the allowlist say `<slug>[bot]`.
+  const bot = (login: string): Trust => (host.botLogins.includes(login) && isFactoryBranch(pr.headRefName) && pr.isCrossRepository === false ? 'trusted' : 'denied');
+  const login = raw.startsWith('app/') ? `${raw.slice(4)}[bot]` : raw;
+  if (login.endsWith('[bot]')) return bot(login);
   const author = await isTrustedIssueAuthor(host.slug, pr.number, undefined, host.gh);
-  if (author.error !== undefined) await host.error(`PR #${pr.number}: author lookup failed: ${author.error}`);
-  return author.trusted;
+  if (author.error !== undefined) {
+    await host.error(`PR #${pr.number}: author lookup failed: ${author.error}`);
+    return 'failed';
+  }
+  if (author.author.endsWith('[bot]')) return bot(author.author);
+  return author.trusted ? 'trusted' : 'denied';
 }
 
 /**
@@ -116,7 +133,12 @@ async function runJob(host: PrLoopHost, kind: PrJobKind, pr: PrRow, dedupe: stri
   return true;
 }
 
-/** Review PRs carrying the review trigger, once per head SHA. */
+const isActive = (host: PrLoopHost): Promise<boolean> => host.active?.() ?? Promise.resolve(true);
+
+/**
+ * Review PRs carrying the review trigger, once per head SHA. `seen` holds heads reviewed (or denied) by this process only:
+ * a review parked on a provider limit is not, so its trigger restored by any resume (this hub's or a workflow's) is taken again.
+ */
 async function reviewSweep(host: PrLoopHost): Promise<void> {
   const { gh, slug, repoPath } = host;
   for (const pr of await list(gh, slug, REVIEW_TRIGGER_LABEL)) {
@@ -125,10 +147,13 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
     const key = `${repoPath}\n#${pr.number}:review`;
     const dedupe = `${key}@${pr.headRefOid ?? ''}`;
     if (host.live.has(key) || host.seen.has(dedupe) || hasInFlightLabel(labels) || hasLabel(labels, GITHUB_RATE_LIMITED_LABEL)) continue;
-    if (!(await trustedPr(host, pr))) {
+    const trust = await trustedPr(host, pr);
+    if (trust === 'failed') continue;
+    if (trust === 'denied') {
       host.seen.add(dedupe);
       continue;
     }
+    if (!(await isActive(host))) return;
     const edit = (e: { add?: string[]; remove?: string[] }): Promise<string> => editPullRequestLabels(gh, slug, pr.number, e, host.log);
     try {
       await edit({ remove: [REVIEW_TRIGGER_LABEL], add: [DEFAULT_PR_REVIEWING_LABEL] });
@@ -136,11 +161,11 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
       await host.error(`PR #${pr.number}: review claim failed: ${failureReason(e)}`);
       continue;
     }
-    host.seen.add(dedupe);
     const started = await runJob(host, 'review', pr, dedupe, async (error) => {
-      // The job parks a provider limit itself (rate-limited label + marker); any other end hands the head back as reviewed or, on failure, leaves it for a new head.
+      // The job parks a provider limit itself (rate-limited label + marker); any other end hands the head back as reviewed or, on failure, leaves it for a new head or a re-label.
       const labelsNow = await gh(['pr', 'view', String(pr.number), '--repo', slug, '--json', 'labels']).then((o) => names(JSON.parse(o) as PrRow), () => []);
       if (hasLabel(labelsNow, GITHUB_RATE_LIMITED_LABEL)) return;
+      if (error === undefined) host.seen.add(dedupe);
       await edit(error === undefined ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL] });
     });
     if (!started) await edit({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }).catch(() => undefined);
@@ -164,10 +189,13 @@ async function reviseSweep(host: PrLoopHost): Promise<void> {
     // Once per head SHA and label event: a re-applied label is a new request, judged again.
     const dedupe = `${key}@${pr.headRefOid ?? ''}@${request.id}`;
     if (host.seen.has(dedupe)) continue;
-    if (!request.trusted || !(await trustedPr(host, pr))) {
+    const trust = request.trusted ? await trustedPr(host, pr) : 'denied';
+    if (trust === 'failed') continue;
+    if (trust === 'denied') {
       host.seen.add(dedupe);
       continue;
     }
+    if (!(await isActive(host))) return;
     host.seen.add(dedupe);
     await runJob(host, 'revise', pr, dedupe, async () => undefined);
   }
@@ -184,11 +212,13 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
       await host.error(`${what}: ${failureReason(e)}`).catch(() => undefined);
     }
   };
-  if (!skipped.includes('review')) await guard('review sweep', () => reviewSweep(host));
-  if (!skipped.includes('revise')) await guard('revise sweep', () => reviseSweep(host));
+  // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).
+  if (!skipped.includes('review') && (await isActive(host))) await guard('review sweep', () => reviewSweep(host));
+  if (!skipped.includes('revise') && (await isActive(host))) await guard('revise sweep', () => reviseSweep(host));
   if (!skipped.includes('resume')) {
+    if (!(await isActive(host))) return skipped;
     await guard('resume sweep', async () => {
-      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log });
+      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.issueGh ?? host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log });
       // A resumed item may be picked up again by this process.
       for (const id of report.resumed) {
         const n = id.slice(id.lastIndexOf('#') + 1);
@@ -196,6 +226,7 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
         for (const k of [...host.seen]) if (k.startsWith(`${host.repoPath}\n#${n}:`)) host.seen.delete(k);
       }
     });
+    if (!(await isActive(host))) return skipped;
     await guard('ci watch', async () => {
       const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] };
       let noUser = false;

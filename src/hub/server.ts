@@ -509,7 +509,7 @@ export function createHubServer(opts: HubServerOptions): HubServer {
       picked: (p, ids) => recordBoardPickup(opts.configDir, p, ids),
       recheckCaller: callers.recheck,
     });
-    await sweepLocalWorkers({ configDir: opts.configDir, runSession, allowlist, userCredentials, memory: workerMemory });
+    await sweepLocalWorkers({ configDir: opts.configDir, runSession, allowlist, userCredentials, memory: workerMemory, ...(ctx.audit !== undefined ? { audit: ctx.audit } : {}), ...(deps.checkRun !== undefined ? { checkRun: deps.checkRun } : {}) });
   };
   const sweeper = setInterval(() => void sweepHubTasks().catch((e: unknown) => console.error(`vanguard-hub: scheduler: ${(e as Error).message}`)), SCHEDULER_INTERVAL_MS);
   sweeper.unref();

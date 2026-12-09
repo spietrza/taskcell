@@ -11,7 +11,7 @@ import { parseCli } from '../cli/parse.js';
 import { runPreflight, type PreflightCommand } from '../cli/preflight.js';
 import { GITHUB_CLAIMED_LABEL, GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_WAITING_LABEL } from '../github-labels.js';
 import { parseGitlabProjectFromRemote } from '../runners/gitlab.js';
-import { BadRequestError, type CreateRunResult } from '../sidecar/sidecar.js';
+import { BadRequestError, type CreateRunResult, type SidecarDeps } from '../sidecar/sidecar.js';
 import { editGithubLabels, isTrustedIssueAuthor, type GhRunner } from '../tasks/github.js';
 import type { LocalWorkerState } from '../wire.js';
 import { fundingParams, planRunFunding } from './run-funding.js';
@@ -25,8 +25,8 @@ import type { ProjectAllowlist } from './allowlist.js';
 import type { RunSession } from './run-session.js';
 import { STARTED_LABELS } from './start-task.js';
 import { hubGhRunner, hubIdentity, userGhRunner } from './hub-gh.js';
-import { defaultGhRunner } from '../tasks/github.js';
 import { sweepPullRequests } from './pr-loop.js';
+import { auditActorOf, reportAuditFailure, type AuditAction, type AuditLog, type AuditOutcome } from './audit.js';
 import { editPullRequestLabels } from '../runners/pr-watch.js';
 import { REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 
@@ -187,6 +187,10 @@ export interface LocalWorkerContext {
   allowlist: ProjectAllowlist;
   memory: LocalWorkerMemory;
   deps?: LocalWorkerDeps;
+  /** Admissions are audited as `api_create_run` and the board scheduler audit theirs, under {@link LOCAL_WORKER_LOGIN}. */
+  audit?: AuditLog;
+  /** The start-time check the board scheduler runs before the session admits a run (a missing or unusable credential refuses here). */
+  checkRun?: SidecarDeps['checkRun'];
 }
 
 /** Hand one issue to the run session; resolves with the run id once the session took it, or the refusal. */
@@ -200,18 +204,32 @@ async function startRun(ctx: LocalWorkerContext, repoPath: string, number: numbe
   const provider = typeof configured === 'string' && configured.trim() !== '' ? configured : undefined;
   const flow = configuredFlow(config);
   let run!: Promise<CreateRunResult>;
+  const what = prJob !== undefined ? `PR #${prJob.pr} ${prJob.kind}` : `#${number}`;
+  let logged = false;
+  const log = (action: AuditAction, target: string, outcome: AuditOutcome, runId?: string): void => {
+    logged = true;
+    void ctx.audit?.record({ login: LOCAL_WORKER_LOGIN, actor: auditActorOf({ login: LOCAL_WORKER_LOGIN, admin: false }), action, target, subject: { repo: repoPath, ...(runId !== undefined ? { runId } : {}) }, outcome }).catch(reportAuditFailure);
+  };
   return new Promise<string | Error>((resolve) => {
     void (async () => {
       try {
         const funding = await planRunFunding({ configDir: ctx.configDir, repoPath, cfg: config, user: undefined, ...(provider !== undefined ? { provider } : {}), ...(ctx.userCredentials !== undefined ? { credentials: ctx.userCredentials } : {}), hostEnv: ctx.userCredentials?.hostEnv ?? {} });
+        const params = { issueRef: String(number), repoPath, transport: 'github' as const, startedBy: LOCAL_WORKER_LOGIN, ...(prJob !== undefined ? { prJob } : {}), ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow } : {}), ...fundingParams(funding) };
+        // Refused here, before the session takes it, the caller hands the trigger back (a Codex review the proxy cannot front, no credential).
+        await ctx.checkRun?.(params, funding.credential);
         run = ctx.runSession.createRun(
-          { issueRef: String(number), repoPath, transport: 'github', startedBy: LOCAL_WORKER_LOGIN, ...(prJob !== undefined ? { prJob } : {}), ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow } : {}), ...fundingParams(funding) },
-          { onStarted: (id) => resolve(id), onQueued: (id) => resolve(id) },
+          params,
+          {
+            onStarted: (id) => { log('run-start', `${id} ${what}`, 'ok', id); resolve(id); },
+            onQueued: (id) => { log('run-queue', `${id} ${what}`, 'ok', id); resolve(id); },
+            onRefused: (id) => log('run-start', `${id} ${what}`, 'refused', id),
+          },
           funding.credential,
           funding.rotation,
         );
         run.then((r) => { resolve(''); done(r); }, (e: unknown) => { const err = e instanceof Error ? e : new Error(String(e)); resolve(err); done(err); });
       } catch (e) {
+        if (!logged) log('run-start', `${repoPath} ${what}`, 'refused');
         resolve(e instanceof Error ? e : new Error(String(e)));
       }
     })();
@@ -226,8 +244,10 @@ export async function pickUpIssues(ctx: LocalWorkerContext, repoPath: string, sl
   const room = (await parallelLimit(repoPath)) - running;
   if (room <= 0) return [];
   const trigger = (await readAppConfig(repoPath)).label?.trim() || DEFAULT_GITHUB_AGENT_LABEL;
-  // The ambient `gh` login, as `taskcell watch`: the App's push token carries no Issues permission.
-  const gh = ctx.deps?.gh ?? defaultGhRunner;
+  const env = ctx.deps?.env ?? process.env;
+  // Issues through the hub's App when it has Issues access, else the ambient `gh` login (as `taskcell watch`); the PR the run opens through the hub credential.
+  const gh = ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { issues: true });
+  const prGh = ctx.deps?.gh ?? hubGhRunner(slug, env);
   const issues = JSON.parse(await gh(['issue', 'list', '--repo', slug, '--label', trigger, '--state', 'open', '--json', 'number,labels', '--limit', String(ISSUE_LIMIT)])) as { number: number; labels: { name: string }[] }[];
   const picked: number[] = [];
   for (const issue of issues.sort((a, b) => a.number - b.number)) {
@@ -263,7 +283,11 @@ export async function pickUpIssues(ctx: LocalWorkerContext, repoPath: string, sl
       void labels(delivered ? { remove: [GITHUB_CLAIMED_LABEL], add: [GITHUB_REVIEW_LABEL] } : { remove: [GITHUB_CLAIMED_LABEL] }).catch(() => undefined);
       // The PR the worker just opened gets the review trigger: the PR loop's review sweep picks it up.
       const pr = !(end instanceof Error) ? /\/pull\/(\d+)/.exec(end.prUrl ?? '')?.[1] : undefined;
-      if (pr !== undefined) void editPullRequestLabels(gh, slug, Number(pr), { add: [REVIEW_TRIGGER_LABEL], ensure: [REVIEW_TRIGGER_LABEL] }, () => undefined).catch(() => undefined);
+      if (pr !== undefined) {
+        void editPullRequestLabels(prGh, slug, Number(pr), { add: [REVIEW_TRIGGER_LABEL], ensure: [REVIEW_TRIGGER_LABEL] }, () => undefined)
+          .catch((e: unknown) => updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: `PR #${pr}: adding the review trigger failed: ${failureMessage(e)}` })))
+          .catch(() => undefined);
+      }
       if (end instanceof Error) void updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: `#${issue.number}: ${failureMessage(end)}` })).catch(() => undefined);
     });
     if (typeof admission !== 'string') {
@@ -291,6 +315,8 @@ export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slu
   const skipped = await sweepPullRequests({
     gh, live, seen, repoPath, slug,
     ciGh: ctx.deps?.gh ?? userGhRunner(env),
+    issueGh: ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { issues: true }),
+    active: async () => (await readLocalWorker(ctx.configDir, repoPath)).enabled === true,
     botLogins: ['github-actions[bot]', ...(identity !== undefined && identity.endsWith('[bot]') ? [identity] : [])],
     trigger: config.label?.trim() || DEFAULT_GITHUB_AGENT_LABEL,
     room: async () => (await parallelLimit(repoPath)) - [...live].filter((k) => k.startsWith(prefix)).length,
@@ -328,7 +354,8 @@ export async function sweepLocalWorkers(ctx: LocalWorkerContext): Promise<void> 
       if (blocked !== undefined || source === undefined) throw new BadRequestError(blocked ?? 'no task source');
       // A hub-board project is served by the board scheduler (sweepHubBoards), which reports its pick-ups through `recordBoardPickup`.
       if (source === 'github') {
-        await pickUpIssues(ctx, repoPath, slug!);
+        // Apart: an issue-side failure (a credential without Issues access, a failed list) never stops the PR sweep.
+        await pickUpIssues(ctx, repoPath, slug!).catch((e: unknown) => updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: failureMessage(e) })));
         // The switch may have gone off during the issue pick-up: no new sweep then.
         if ((await readLocalWorker(ctx.configDir, repoPath)).enabled) await sweepPrLoop(ctx, repoPath, slug!);
       }

@@ -2,15 +2,15 @@ import { expect, test } from 'vitest';
 import { rateLimitedComment } from '../core/rate-limit-marker.js';
 import { callerParts, sweepPullRequests, type PrLoopHost } from './pr-loop.js';
 
-interface Pr { number: number; labels: string[]; headRefOid?: string; headRefName?: string; isDraft?: boolean; login?: string }
-interface Opts { workflows?: string[] | Error; assoc?: string; events?: string | Error; permission?: string; user?: string; merge?: string; checks?: string }
+interface Pr { number: number; labels: string[]; headRefOid?: string; headRefName?: string; isDraft?: boolean; login?: string; cross?: boolean }
+interface Opts { workflows?: string[] | Error; assoc?: string | Error; events?: string | Error; permission?: string; user?: string; merge?: string; checks?: string }
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 
 /** A fake `gh`: PR lists by label, author/permission lookups, workflow listing; records every call. */
 function fake(prs: Pr[], opts: Opts = {}) {
   const calls: string[][] = [];
-  const row = (p: Pr) => ({ number: p.number, isDraft: p.isDraft ?? false, headRefOid: p.headRefOid ?? 'aaa', headRefName: p.headRefName ?? 'chore/taskcell-1', isCrossRepository: false, author: { login: p.login ?? 'alice' }, labels: p.labels.map((name) => ({ name })) });
+  const row = (p: Pr) => ({ number: p.number, isDraft: p.isDraft ?? false, headRefOid: p.headRefOid ?? 'aaa', headRefName: p.headRefName ?? 'chore/taskcell-1', isCrossRepository: p.cross ?? false, author: { login: p.login ?? 'alice' }, labels: p.labels.map((name) => ({ name })) });
   const gh = async (a: string[]): Promise<string> => {
     calls.push(a);
     const j = a.join(' ');
@@ -38,7 +38,12 @@ function fake(prs: Pr[], opts: Opts = {}) {
     if (j.includes('/events')) { if (opts.events instanceof Error) throw opts.events; return opts.events ?? '1 alice'; }
     if (j.includes('/permission')) return opts.permission ?? 'write';
     if (j === 'api user --jq .login') return opts.user ?? 'alice';
-    if (a[0] === 'api' && /issues\/\d+$/.test(a[1]!)) return JSON.stringify({ user: { login: 'alice' }, author_association: opts.assoc ?? 'MEMBER' });
+    if (a[0] === 'api' && /issues\/\d+$/.test(a[1]!)) {
+      if (opts.assoc instanceof Error) throw opts.assoc;
+      // The REST author: an App's `app/<slug>` list login is `<slug>[bot]` here.
+      const login = prs.find((x) => x.number === Number(a[1]!.split('/').at(-1)))?.login ?? 'alice';
+      return JSON.stringify({ user: { login: login.startsWith('app/') ? `${login.slice(4)}[bot]` : login }, author_association: opts.assoc ?? 'MEMBER' });
+    }
     return '[]';
   };
   const edits = (): string[][] => calls.filter((a) => a[1] === 'edit').map((a) => a.slice(2));
@@ -195,4 +200,65 @@ test('ci watch: failed required checks ask for a revision', async () => {
   const { gh, calls } = fake([{ number: 12, labels: [] }], { checks: JSON.stringify([{ name: 'test', bucket: 'fail', link: 'https://github.com/acme/widgets/actions/runs/1/job/2' }]) });
   await sweepPullRequests(host(gh).h);
   expect(calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
+});
+
+test('review: an unrelated App is never trusted through the issue-author classifier, in either login form; the factory bot only on a same-repo factory branch', async () => {
+  for (const login of ['someapp[bot]', 'app/someapp']) {
+    const fork = host(fake([{ number: 4, labels: ['ready for taskcell review'], login, cross: true }], { assoc: 'NONE' }).gh);
+    await sweepPullRequests(fork.h);
+    expect(fork.started).toEqual([]);
+    const same = host(fake([{ number: 4, labels: ['ready for taskcell review'], login }], { assoc: 'NONE' }).gh);
+    await sweepPullRequests(same.h);
+    expect(same.started).toEqual([]);
+  }
+  const factoryFork = host(fake([{ number: 5, labels: ['ready for taskcell review'], login: 'app/taskcell', cross: true }]).gh);
+  await sweepPullRequests(factoryFork.h);
+  expect(factoryFork.started).toEqual([]);
+  const factory = host(fake([{ number: 5, labels: ['ready for taskcell review'], login: 'app/taskcell' }]).gh);
+  await sweepPullRequests(factory.h);
+  expect(factory.started).toEqual([{ kind: 'review', pr: 5 }]);
+});
+
+test('review and revise: a failed author lookup is not a denial; the same head is taken once the lookup works', async () => {
+  const opts: Opts = { assoc: new Error('HTTP 502') };
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefName: 'feat/x' }, { number: 7, labels: ['needs revision'] }];
+  const { gh, edits } = fake(prs, opts);
+  const { h, started, errors } = host(gh);
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(edits()).toEqual([]); // nothing claimed
+  expect(errors.filter((e) => /author lookup failed/.test(e))).toHaveLength(2);
+  opts.assoc = 'MEMBER';
+  await sweepPullRequests(h);
+  expect(started).toEqual([{ kind: 'review', pr: 5 }, { kind: 'revise', pr: 7 }]);
+});
+
+test('review: a review parked on a provider limit is taken again on the same head once anyone (here a resume workflow) restores the trigger', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const { gh } = fake(prs, { workflows: ['taskcell-resume.yml'] });
+  const { h, started, ends } = host(gh);
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(1);
+  prs[0]!.labels = ['taskcell:rate-limited']; // the job parked itself
+  ends[0]!(); await tick();
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(1);
+  prs[0]!.labels = ['ready for taskcell review']; // the repository's resume workflow, not this hub, gave the trigger back
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(2);
+});
+
+test('switch: turned off after the sweep began, nothing is claimed or started and the later passes do not run', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }, { number: 7, labels: ['needs revision'] }];
+  const { gh: base, calls } = fake(prs);
+  let on = true;
+  // The switch goes off while the review list is being read: after the sweep's first check.
+  const gh: PrLoopHost['gh'] = async (a) => { if (a[1] === 'list' && a.includes('ready for taskcell review')) on = false; return base(a); };
+  const { h, started } = host(gh, { active: async () => on });
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(calls.filter((a) => a[1] === 'edit')).toEqual([]);
+  expect(calls.some((a) => a[1] === 'list' && a.includes('needs revision'))).toBe(false); // no revise pass
+  expect(calls.some((a) => a[0] === 'issue' && a[1] === 'list')).toBe(false); // no resume pass
+  expect(calls.some((a) => a[0] === 'pr' && a[1] === 'list' && !a.includes('--label'))).toBe(false); // no CI watch
 });
