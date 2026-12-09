@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { rateLimitedComment } from '../core/rate-limit-marker.js';
-import { callerParts, sweepPullRequests, type PrLoopHost } from './pr-loop.js';
+import { callerParts, sweepPullRequests, type PrJobOutcome, type PrLoopHost } from './pr-loop.js';
 
 interface Pr { number: number; labels: string[]; headRefOid?: string; headRefName?: string; isDraft?: boolean; login?: string; cross?: boolean }
 interface Opts { workflows?: string[] | Error; assoc?: string | Error; events?: string | Error; permission?: string; user?: string; merge?: string; checks?: string }
@@ -52,7 +52,7 @@ function fake(prs: Pr[], opts: Opts = {}) {
 
 function host(gh: PrLoopHost['gh'], over: Partial<PrLoopHost> = {}) {
   const started: Array<{ kind: string; pr: number }> = [];
-  const ends: Array<(e?: Error) => void> = [];
+  const ends: Array<(e?: Error, outcome?: PrJobOutcome) => void> = [];
   const errors: string[] = [];
   const h: PrLoopHost = {
     gh, botLogins: ['github-actions[bot]', 'taskcell[bot]'], live: new Set(), seen: new Set(), repoPath: '/r', slug: 'acme/widgets', trigger: 'ready for agent',
@@ -72,7 +72,7 @@ test('review: a labelled PR is reviewed once per head SHA, with the label transi
   await sweepPullRequests(h);
   expect(started).toEqual([{ kind: 'review', pr: 5 }]);
   expect(edits()[0]).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'ready for taskcell review', '--add-label', 'taskcell:reviewing']);
-  ends[0]!(); await tick();
+  ends[0]!(undefined, 'reviewed'); await tick();
   expect(edits().at(-1)).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'taskcell:reviewed']);
   expect(h.live.size).toBe(0);
   prs[0]!.labels = ['ready for taskcell review'];
@@ -239,8 +239,8 @@ test('review: a review parked on a provider limit is taken again on the same hea
   const { h, started, ends } = host(gh);
   await sweepPullRequests(h);
   expect(started).toHaveLength(1);
-  prs[0]!.labels = ['taskcell:rate-limited']; // the job parked itself
-  ends[0]!(); await tick();
+  prs[0]!.labels = ['taskcell:rate-limited']; // the job parked itself, and says so
+  ends[0]!(undefined, 'parked'); await tick();
   await sweepPullRequests(h);
   expect(started).toHaveLength(1);
   prs[0]!.labels = ['ready for taskcell review']; // the repository's resume workflow, not this hub, gave the trigger back
@@ -261,4 +261,60 @@ test('switch: turned off after the sweep began, nothing is claimed or started an
   expect(calls.some((a) => a[1] === 'list' && a.includes('needs revision'))).toBe(false); // no revise pass
   expect(calls.some((a) => a[0] === 'issue' && a[1] === 'list')).toBe(false); // no resume pass
   expect(calls.some((a) => a[0] === 'pr' && a[1] === 'list' && !a.includes('--label'))).toBe(false); // no CI watch
+});
+
+test('review: a parked review is never marked reviewed, even when the PR cannot be read at its end; an unconfirmed end is not a review', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const { gh: base, edits } = fake(prs);
+  let viewDown = false;
+  const gh: PrLoopHost['gh'] = async (a) => { if (viewDown && a[1] === 'view') throw new Error('HTTP 502'); return base(a); };
+  const { h, started, ends } = host(gh);
+  await sweepPullRequests(h);
+  viewDown = true;
+  prs[0]!.labels = ['taskcell:rate-limited'];
+  ends[0]!(undefined, 'parked'); await tick();
+  expect(edits().some((e) => e.includes('taskcell:reviewed'))).toBe(false);
+  viewDown = false;
+  prs[0]!.labels = ['ready for taskcell review']; // an external resume gave the trigger back
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(2);
+  ends[1]!(); await tick(); // ended without the runner confirming a review
+  expect(edits().some((e) => e.includes('taskcell:reviewed'))).toBe(false);
+  prs[0]!.labels = ['ready for taskcell review'];
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(3);
+});
+
+test('resume: without an ambient login the issue side fails alone; parked PRs are resumed on the PR credential', async () => {
+  const marker = rateLimitedComment(new Date(Date.now() - 60_000), 'ready for taskcell review');
+  const calls: string[][] = [];
+  const prGh = async (a: string[]): Promise<string> => {
+    calls.push(a);
+    if (a[0] === 'api' && a[1]!.includes('contents')) return '';
+    if (a[0] === 'pr' && a[1] === 'list') return a.includes('taskcell:rate-limited') ? JSON.stringify([{ number: 8 }]) : '[]';
+    if (a[0] === 'pr' && a[1] === 'view') return JSON.stringify({ labels: [{ name: 'taskcell:rate-limited' }], comments: [{ body: marker, author: { login: 'github-actions' }, authorAssociation: 'NONE' }], reviews: [] });
+    if (a[0] === 'issue') throw new Error('issue call on the PR credential');
+    return a[1] === 'edit' ? '' : '[]';
+  };
+  const noLogin = async (): Promise<string> => { throw new Error('gh: not logged in'); };
+  const { h, errors } = host(prGh, { issueGh: noLogin, ciGh: noLogin });
+  await sweepPullRequests(h);
+  const edits = calls.filter((a) => a[0] === 'pr' && a[1] === 'edit').map((a) => a.slice(5).join(' '));
+  expect(edits).toEqual(expect.arrayContaining([expect.stringContaining('--remove-label taskcell:rate-limited'), '--add-label ready for taskcell review']));
+  expect(errors).toEqual([]);
+});
+
+test('ci watch: with no user token and no login it runs as the hub App; a user identity still goes first', async () => {
+  const prs: Pr[] = [{ number: 11, labels: [] }];
+  const app = fake(prs, { merge: 'DIRTY' });
+  const noLogin = async (): Promise<string> => { throw new Error('gh: not logged in'); };
+  const { h } = host(app.gh, { ciGh: noLogin, ciApp: { gh: app.gh, login: 'taskcell[bot]' } });
+  expect(await sweepPullRequests(h)).toEqual([]);
+  expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
+  expect(app.calls.some((a) => a.join(' ') === 'api user --jq .login')).toBe(false); // the App is not asked for a user
+  const user = fake([{ number: 11, labels: [] }], { merge: 'DIRTY' });
+  const appUnused = fake([{ number: 11, labels: [] }], { merge: 'DIRTY' });
+  await sweepPullRequests(host(user.gh, { ciGh: user.gh, ciApp: { gh: appUnused.gh, login: 'taskcell[bot]' } }).h);
+  expect(user.calls.some((a) => a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
+  expect(appUnused.calls.some((a) => a[1] === 'edit')).toBe(false);
 });

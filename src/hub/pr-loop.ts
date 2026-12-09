@@ -12,12 +12,16 @@ import { isTrustedIssueAuthor, type GhRunner } from '../tasks/github.js';
 import { isFactoryBranch } from '../worktree/manager.js';
 
 export type PrJobKind = 'review' | 'revise';
+/** What a finished job reports (CreateRunResult.prJobOutcome): only `reviewed` marks a head reviewed. */
+export type PrJobOutcome = 'reviewed' | 'parked';
 
 /** What the loop needs from the Local hub worker (src/hub/local-worker.ts), so the two modules do not import each other. */
 export interface PrLoopHost {
   gh: GhRunner;
   /** The CI watch's runner: a user identity (its `needs revision` must be one the reviser trusts). Default `gh`. */
   ciGh?: GhRunner;
+  /** The CI watch's fallback without a user identity: the hub's App (its runner, and its bot login the revise sweep trusts). */
+  ciApp?: { gh: GhRunner; login: string };
   /** The resume sweep's runner: it edits issue labels and comments too. Default `gh`. */
   issueGh?: GhRunner;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
@@ -34,7 +38,7 @@ export interface PrLoopHost {
   /** Free slots under the project's parallel-run limit. */
   room: () => Promise<number>;
   /** Hand a PR job to the run session; the run id once it took it, else the refusal. */
-  start: (job: { kind: PrJobKind; pr: number }, done: (error?: Error) => void) => Promise<string | Error>;
+  start: (job: { kind: PrJobKind; pr: number }, done: (error?: Error, outcome?: PrJobOutcome) => void) => Promise<string | Error>;
   error: (message: string) => Promise<unknown>;
   pickup: (what: string) => Promise<unknown>;
   log?: (line: string) => void;
@@ -114,13 +118,13 @@ async function reviseRequest(host: PrLoopHost, pr: PrRow): Promise<{ id: string;
   }
 }
 
-async function runJob(host: PrLoopHost, kind: PrJobKind, pr: PrRow, dedupe: string, onEnd: (error?: Error) => Promise<void>): Promise<boolean> {
+async function runJob(host: PrLoopHost, kind: PrJobKind, pr: PrRow, dedupe: string, onEnd: (error?: Error, outcome?: PrJobOutcome) => Promise<void>): Promise<boolean> {
   const key = `${host.repoPath}\n#${pr.number}:${kind}`;
   // The slot is held from before admission, so nothing else counts it free meanwhile.
   host.live.add(key);
-  const admission = await host.start({ kind, pr: pr.number }, (error) => {
+  const admission = await host.start({ kind, pr: pr.number }, (error, outcome) => {
     host.live.delete(key);
-    void onEnd(error).catch(() => undefined);
+    void onEnd(error, outcome).catch(() => undefined);
     if (error !== undefined) void host.error(`PR #${pr.number} ${kind}: ${failureReason(error)}`).catch(() => undefined);
   });
   if (typeof admission !== 'string') {
@@ -161,12 +165,13 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
       await host.error(`PR #${pr.number}: review claim failed: ${failureReason(e)}`);
       continue;
     }
-    const started = await runJob(host, 'review', pr, dedupe, async (error) => {
-      // The job parks a provider limit itself (rate-limited label + marker); any other end hands the head back as reviewed or, on failure, leaves it for a new head or a re-label.
-      const labelsNow = await gh(['pr', 'view', String(pr.number), '--repo', slug, '--json', 'labels']).then((o) => names(JSON.parse(o) as PrRow), () => []);
-      if (hasLabel(labelsNow, GITHUB_RATE_LIMITED_LABEL)) return;
-      if (error === undefined) host.seen.add(dedupe);
-      await edit(error === undefined ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL] });
+    const started = await runJob(host, 'review', pr, dedupe, async (error, outcome) => {
+      // The job parked a provider limit itself (rate-limited label + marker): the labels are its. Only a review the
+      // runner confirms marks the head reviewed; any other end leaves it for a new head or a re-label.
+      if (error === undefined && outcome === 'parked') return;
+      const reviewed = error === undefined && outcome === 'reviewed';
+      if (reviewed) host.seen.add(dedupe);
+      await edit(reviewed ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL] });
     });
     if (!started) await edit({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }).catch(() => undefined);
   }
@@ -218,7 +223,7 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
   if (!skipped.includes('resume')) {
     if (!(await isActive(host))) return skipped;
     await guard('resume sweep', async () => {
-      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.issueGh ?? host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log });
+      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.issueGh ?? host.gh, prGh: host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log });
       // A resumed item may be picked up again by this process.
       for (const id of report.resumed) {
         const n = id.slice(id.lastIndexOf('#') + 1);
@@ -231,8 +236,9 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
       const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] };
       let noUser = false;
       await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, report, log: (line) => { if (/ci-watch: skipped/.test(line)) noUser = true; log(line); } });
-      // Said on the project card: without a user token the CI watch cannot ask the reviser for a revision.
-      if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login)');
+      // No user identity: the hub's App asks instead (this hub's revise sweep trusts its bot). Said on the card when neither is there.
+      if (noUser && host.ciApp !== undefined) await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciApp.gh, trustedBot: host.ciApp.login, report, log });
+      else if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login, or the hub\'s GitHub App with TASKCELL_APP_SLUG)');
     });
   }
   return skipped;

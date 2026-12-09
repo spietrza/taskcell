@@ -61,6 +61,11 @@ export interface CiWatchContext {
   report: { ciFailed: string[]; conflicted: string[]; escalated: string[]; failed: string[] };
   /** Test seam: the wait between re-reads of an `UNKNOWN` mergeStateStatus. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The bot `gh` acts as, when the caller's reviser trusts its `needs revision` (the Local hub's App, which it lists as a
+   * factory bot). An App token has no `api user`, so this replaces the user-token check. Default: a user token is required.
+   */
+  trustedBot?: string;
 }
 
 /** Log text is agent-influenced: neutralise HTML comments and fence breaks, then keep the tail. */
@@ -183,8 +188,8 @@ async function reviseConflict(ctx: CiWatchContext, pr: GhPr, head: string, base:
 export async function watchCiFailures(ctx: CiWatchContext): Promise<void> {
   const { repoSlug, dryRun, gh, log, report, sleep = realSleep } = ctx;
   const budget = { left: SWEEP_UNKNOWN_RETRIES };
-  const login = await gh(['api', 'user', '--jq', '.login']).then((out) => out.trim(), () => undefined);
-  if (login === undefined || login === '' || isBotLogin(login)) {
+  const login = ctx.trustedBot ?? (await gh(['api', 'user', '--jq', '.login']).then((out) => out.trim(), () => undefined));
+  if (ctx.trustedBot === undefined && (login === undefined || login === '' || isBotLogin(login))) {
     log('resume-rate-limited ci-watch: skipped -> ci-watch needs a user token whose comments the reviser trusts');
     return;
   }

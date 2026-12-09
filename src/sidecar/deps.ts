@@ -515,6 +515,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
             log: (line) => onEvent({ type: 'warning', message: line }),
           });
           onEvent({ type: 'run-end', ...(result.prUrl !== undefined ? { prUrl: result.prUrl } : {}), ...(result.secretBlocked === true ? { secretBlocked: true } : {}) });
+          // result.prJobOutcome rides back to the PR loop: only a confirmed review marks the head reviewed.
           return result;
         }
         if (transport === 'gitlab') {

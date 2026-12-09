@@ -37,6 +37,8 @@ export interface ResumeRateLimitedOptions {
   /** Clock for the `until` comparison (injected by tests). */
   now?: Date;
   gh?: GhRunner;
+  /** The runner for PRs (their hold, marker and trigger, and the CI watch) when it differs from `gh` (the Local hub: its App token has no Issues access). Default `gh`. */
+  prGh?: GhRunner;
   log?: (line: string) => void;
 }
 
@@ -160,7 +162,12 @@ async function overlapStillHolds(repo: string, bodies: string[], gh: GhRunner, n
 async function resumeWaiting(ctx: { opts: ResumeRateLimitedOptions; gh: GhRunner; log: (line: string) => void; now: Date; allowed: ReadonlySet<string>; report: ResumeRateLimitedReport }): Promise<void> {
   const { opts, gh, log, now, allowed, report } = ctx;
   const started = opts.startedLabels ?? [GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SPEC_CLAIMED_LABEL];
-  for (const number of await listLabeled('issue', opts.repoSlug, GITHUB_WAITING_LABEL, gh)) {
+  const waiting = await listLabeled('issue', opts.repoSlug, GITHUB_WAITING_LABEL, gh).catch((error: unknown) => {
+    log(`resume-rate-limited ${opts.repoSlug}: waiting issues unlistable -> ${failureReason(error)}`);
+    report.failed.push(`${opts.repoSlug} (waiting issues)`);
+    return [];
+  });
+  for (const number of waiting) {
     const id = `${opts.repoSlug}#${number}`;
     const record = (outcome: keyof ResumeRateLimitedReport, line: string): void => {
       log(`resume-rate-limited ${id}: ${line}`);
@@ -235,14 +242,21 @@ export async function resumeRateLimited(opts: ResumeRateLimitedOptions): Promise
   const allowed = new Set(opts.triggerLabels !== undefined && opts.triggerLabels.length > 0 ? opts.triggerLabels : DEFAULT_TRIGGER_LABELS);
   const report: ResumeRateLimitedReport = { resumed: [], waiting: [], skipped: [], failed: [], ciFailed: [], conflicted: [], escalated: [] };
   for (const kind of ['issue', 'pr'] as const) {
-    for (const number of await listParked(kind, opts.repoSlug, gh)) {
+    const kindGh = kind === 'pr' ? (opts.prGh ?? gh) : gh;
+    // Per kind: an issue list the credential cannot read must not keep the PRs from being resumed (and the reverse).
+    const parked = await listParked(kind, opts.repoSlug, kindGh).catch((error: unknown) => {
+      log(`resume-rate-limited ${opts.repoSlug}: parked ${kind}s unlistable -> ${failureReason(error)}`);
+      report.failed.push(`${opts.repoSlug} (${kind} list)`);
+      return [];
+    });
+    for (const number of parked) {
       const id = `${opts.repoSlug}#${number}`;
       const record = (outcome: keyof ResumeRateLimitedReport, line: string): void => {
         log(`resume-rate-limited ${id}: ${line}`);
         report[outcome].push(id);
       };
       try {
-        const marker = await latestMarker(kind, opts.repoSlug, number, gh);
+        const marker = await latestMarker(kind, opts.repoSlug, number, kindGh);
         if (marker === undefined) {
           record('skipped', 'skip -> no rate-limit marker from a trusted author');
         } else if (!allowed.has(marker.trigger)) {
@@ -252,7 +266,7 @@ export async function resumeRateLimited(opts: ResumeRateLimitedOptions): Promise
         } else if (opts.dryRun === true) {
           record('resumed', `would re-apply "${marker.trigger}" and drop ${GITHUB_RATE_LIMITED_LABEL} (dry-run)`);
         } else {
-          await retrigger({ kind, repoSlug: opts.repoSlug, number }, marker.trigger, GITHUB_RATE_LIMITED_LABEL, gh);
+          await retrigger({ kind, repoSlug: opts.repoSlug, number }, marker.trigger, GITHUB_RATE_LIMITED_LABEL, kindGh);
           record('resumed', `resumed -> re-applied "${marker.trigger}", dropped ${GITHUB_RATE_LIMITED_LABEL}`);
         }
       } catch (error) {
@@ -262,7 +276,7 @@ export async function resumeRateLimited(opts: ResumeRateLimitedOptions): Promise
   }
   await resumeWaiting({ opts, gh, log, now, allowed, report });
   if (opts.ciWatch !== false) {
-    await watchCiFailures({ repoSlug: opts.repoSlug, dryRun: opts.dryRun === true, gh, log, report, ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}) }).catch((error: unknown) => {
+    await watchCiFailures({ repoSlug: opts.repoSlug, dryRun: opts.dryRun === true, gh: opts.prGh ?? gh, log, report, ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}) }).catch((error: unknown) => {
       log(`resume-rate-limited ci-watch: failed -> ${failureReason(error)}`);
       report.failed.push(`${opts.repoSlug} (ci-watch)`);
     });

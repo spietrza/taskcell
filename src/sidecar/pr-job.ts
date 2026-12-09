@@ -73,12 +73,12 @@ export async function runPrJob(job: NonNullable<CreateRunParams['prJob']>, deps:
       ...(deps.reviewAuthors !== undefined ? { reviewAuthors: deps.reviewAuthors } : {}),
       reviewer: (pr, opts) => runDefaultReviewer(pr, cmd, deps.auth, deps.sandboxContext, opts, outcomes, deps.gh, openAgentSession),
     });
-    return { prUrl: result.pr.url };
+    return { prUrl: result.pr.url, prJobOutcome: 'reviewed' };
   } catch (error) {
     // A provider limit parks the PR for the scheduled resume, as the watch loop does; any other failure is the caller's.
     if (!isRateLimitHold(error)) throw error;
     await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_RATE_LIMITED_LABEL], ensure: [GITHUB_RATE_LIMITED_LABEL] }, log);
     await commentPullRequest({ repoSlug, number: job.pr }, rateLimitHold(error, REVIEW_TRIGGER_LABEL).comment, deps.gh);
-    return {};
+    return { prJobOutcome: 'parked' };
   }
 }

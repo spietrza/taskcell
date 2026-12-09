@@ -135,6 +135,8 @@ export interface CreateRunResult {
   verificationFailed?: boolean;
   /** The implementer stopped before signalling it was done (e.g. it asked a question): any delivered result is partial. */
   implementerIncomplete?: boolean;
+  /** A Local hub PR review (`prJob`): `reviewed` once the review completed (or the head already had one), `parked` when a provider limit parked it for a resume. */
+  prJobOutcome?: 'reviewed' | 'parked';
 }
 
 /** Per-stage routing/budget overrides expressible in HCL (snake_case keys map to these camelCase fields). */

@@ -7,6 +7,8 @@ import { defaultGhRunner, type GhRunner } from '../tasks/github.js';
 
 /** Issue pick-up and the resume sweep also edit issue labels and comments: more than the documented App grants (no Issues). */
 const ISSUE_PERMISSIONS = { issues: 'write', pull_requests: 'write' };
+/** The CI watch on the App: required checks (check runs and commit statuses) besides commenting and labelling PRs. */
+const CI_PERMISSIONS = { pull_requests: 'write', checks: 'read', statuses: 'read' };
 
 const appConfigured = (env: NodeJS.ProcessEnv): boolean => (env.TASKCELL_APP_CLIENT_ID ?? '') !== '';
 
@@ -14,8 +16,9 @@ const appConfigured = (env: NodeJS.ProcessEnv): boolean => (env.TASKCELL_APP_CLI
  * PR calls (default): the App token with the push permissions the documented App has (Contents and Pull requests), else
  * TASKCELL_PUSH_TOKEN, else the ambient login. `issues`: an App token with Issues access when the App has it, else the
  * ambient `gh` login, as `taskcell watch` (neither the documented App nor the documented PAT carries Issues access).
+ * `ci`: the App token with Checks and Commit statuses read (the CI watch when the hub has no user identity).
  */
-export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.env, base: GhRunner = defaultGhRunner, opts: { issues?: boolean } = {}): GhRunner {
+export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.env, base: GhRunner = defaultGhRunner, opts: { issues?: boolean; ci?: boolean } = {}): GhRunner {
   const issues = opts.issues === true;
   // An issue-side mint the App cannot grant is not retried on every call of this runner (one sweep).
   let ambient = issues && !appConfigured(env);
@@ -23,7 +26,8 @@ export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.e
     let token: string | undefined;
     if (!ambient) {
       try {
-        token = await pushToken(repoSlug, { env, ...(issues ? { permissions: ISSUE_PERMISSIONS } : {}), warn: () => undefined });
+        const permissions = issues ? ISSUE_PERMISSIONS : opts.ci === true ? CI_PERMISSIONS : undefined;
+        token = await pushToken(repoSlug, { env, ...(permissions !== undefined ? { permissions } : {}), warn: () => undefined });
       } catch (e) {
         if (!issues) throw e;
       }
