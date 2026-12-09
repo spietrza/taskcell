@@ -1,7 +1,7 @@
 // Hub commands: per-project egress allowances. One module per feature — contract, validation and handler live here;
 // `pnpm gen:wire` derives Commands, COMMAND_NAMES and dispatch from it (see CONTRIBUTING.md).
 import { BadRequestError } from '../../sidecar/sidecar.js';
-import { allowProjectHost, listProjectHosts, normalizeEgressHost, removeProjectHost, INVALID_HOST_MARKER } from '../../sandbox/project-hosts.js';
+import { allowProjectHost, listProjectHosts, normalizeEgressHost, removeProjectHost, INVALID_HOST_MARKER, TooManyProjectHostsError } from '../../sandbox/project-hosts.js';
 import type { EgressHostEntry } from '../../wire.js';
 import { defineCommands, optionalString, repoTarget, requireString, type AuditSpec } from '../command-kit.js';
 
@@ -27,7 +27,12 @@ export const commands = defineCommands<EgressHostsCommands>({
   list_egress_hosts: async ({ ctx, args, allow }) => listProjectHosts(ctx.configDir, await allow(requireString(args, 'repoPath'))),
   allow_egress_host: async ({ ctx, args, caller, allow }) => {
     const repo = await allow(requireString(args, 'repoPath'));
-    await allowProjectHost(ctx.configDir, repo, validHost(requireString(args, 'host')), caller.user.name);
+    try {
+      await allowProjectHost(ctx.configDir, repo, validHost(requireString(args, 'host')), caller.user.name);
+    } catch (e) {
+      if (e instanceof TooManyProjectHostsError) throw new BadRequestError(e.message);
+      throw e;
+    }
     return listProjectHosts(ctx.configDir, repo);
   },
   remove_egress_host: async ({ ctx, args, allow }) => {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { scopeToRun } from '../sandbox/egress-refusals.js';
 
 // Mock the watch runners so the deps builders run without entering a real poll loop. We capture the
 // deps each builder produces and assert the RunOptions fields survived — a guard the type system
@@ -79,6 +80,27 @@ describe('watch deps builders thread RunOptions', () => {
   it('buildGithubDeps carries every option field', async () => {
     const deps = await buildGithubDeps(watchCommand(), undefined, ctx);
     expect(deps).toMatchObject(RUN_OPTIONS);
+  });
+
+  it('buildGithubDeps hands the worker\'s sandbox context, with its egress hooks, to each run', async () => {
+    const calls: string[] = [];
+    const withHooks = {
+      ...ctx,
+      proxyMode: false,
+      proxyUrl: 'http://vg-proxy:3128',
+      egressRefusals: async () => [],
+      egressAllowRun: async (_run: unknown, hosts: readonly string[]) => { calls.push(`allow ${hosts.join(',')}`); },
+      egressUsedHosts: async () => { calls.push('used'); return []; },
+      egressReleaseRun: async () => { calls.push('release'); },
+    } as SandboxContext;
+    const deps = await buildGithubDeps(watchCommand(), undefined, withHooks);
+    expect(deps.sandboxContext).toBe(withHooks);
+    // What runSourcedIssue does with it for each run: scope to a run credential and use the hooks.
+    const run = scopeToRun(deps.sandboxContext!);
+    await run.runProject!.allow(['cdn.example']);
+    await run.runProject!.used();
+    await run.runProject!.release();
+    expect(calls).toEqual(['allow cdn.example', 'used', 'release']);
   });
 
   it('watchGitlabSource carries every option field', async () => {

@@ -12,6 +12,7 @@ import { writeAppConfig } from './app-config.js';
 import { BadRequestError, runSidecar, type SidecarDeps } from '../sidecar/sidecar.js';
 import { TaskcellError } from '../core/errors.js';
 import { fakeDeps, dispatchRpc, makeCtx, tmpRepo, tmpGitRepo, cleanups } from './test-kit.js';
+import { allowProjectHost, MAX_PROJECT_HOSTS } from '../sandbox/project-hosts.js';
 
 describe('dispatchRpc team scoping', () => {
   const user = (login: string, extra: { name?: string; verified?: boolean } = {}): Caller => ({
@@ -470,6 +471,14 @@ describe('egress host allowances', () => {
     expect(await dispatchRpc(ctx, 'remove_egress_host', { repoPath: a, host: 'cdn.example' })).toEqual([]);
     expect(await lines('egress-host-allow')).toMatchObject([{ target: `${a}:cdn.example`, outcome: 'refused' }, { target: `${a}:cdn.example`, outcome: 'ok' }].reverse());
     expect(await lines('egress-host-remove')).toHaveLength(2);
+  });
+
+  test('a new host past the per-project cap is a bad request; re-adding a granted host still succeeds', async () => {
+    const { ctx, a } = await setup();
+    for (let i = 0; i < MAX_PROJECT_HOSTS; i += 1) await allowProjectHost(ctx.configDir, a, `h${i}.example`);
+    await expect(dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: 'extra.example' })).rejects.toThrow(BadRequestError);
+    await expect(dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: 'extra.example' })).rejects.toThrow(/at most 100 hosts; remove one first/);
+    expect(((await dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: 'h0.example' })) as unknown[])).toHaveLength(MAX_PROJECT_HOSTS);
   });
 
   test('rejected input is audited with a fixed marker, never the raw text', async () => {

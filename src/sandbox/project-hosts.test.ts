@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeEgressHost, projectEntryFor, resolveConnectTarget } from './egress-allow.mjs';
 import {
   allowProjectHost, applyProjectEgress, listProjectHostNames, listProjectHosts, removeProjectHost,
-  finishRunProjectEgress, stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS,
+  finishRunProjectEgress, MAX_PROJECT_HOSTS, stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS,
 } from './project-hosts.js';
 import { LLM_PROXY_SIDECAR_HOSTS } from './egress-proxy.js';
 import { scopeToRun } from './egress-refusals.js';
@@ -234,3 +234,19 @@ test('a full proxy reclaims only a registration older than the maximum run age, 
     upstream.close();
   }
 }, 60_000);
+
+test('a project holds at most MAX_PROJECT_HOSTS hosts; re-adding one stays a no-op; the full list fits a registration', async () => {
+  const dir = await tmp();
+  const long = (i: number): string => `${String(i).padStart(3, '0')}${'a'.repeat(60)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`;
+  expect(long(0)).toHaveLength(253);
+  for (let i = 0; i < MAX_PROJECT_HOSTS; i += 1) await allowProjectHost(dir, '/r', long(i));
+  await allowProjectHost(dir, '/r', long(0));
+  await expect(allowProjectHost(dir, '/r', 'one-more.example')).rejects.toThrow(`at most ${MAX_PROJECT_HOSTS} hosts`);
+  const hosts = await listProjectHostNames(dir, '/r');
+  expect(hosts).toHaveLength(MAX_PROJECT_HOSTS);
+  // What the proxy receives for a run: well under its 64 KiB body cap.
+  expect(Buffer.byteLength(JSON.stringify({ hosts }))).toBeLessThan(64 * 1024 / 2);
+  await removeProjectHost(dir, '/r', long(5));
+  await allowProjectHost(dir, '/r', 'one-more.example');
+  expect(await listProjectHostNames(dir, '/r')).toContain('one-more.example');
+});

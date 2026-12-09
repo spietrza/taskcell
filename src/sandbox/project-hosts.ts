@@ -17,6 +17,19 @@ export const INVALID_HOST_MARKER = '[invalid host]';
 /** A host nobody connected through for this long (or, never used, that was granted this long ago) is flagged. */
 export const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Most hosts one project may allow. Keeps a run's registration (all its hosts as JSON) far under the proxy's 64 KiB
+ * body cap: 100 maximum-length (253-character) names serialize to about 26 KiB.
+ */
+export const MAX_PROJECT_HOSTS = 100;
+
+/** Adding one more host would pass MAX_PROJECT_HOSTS. */
+export class TooManyProjectHostsError extends Error {
+  constructor() {
+    super(`a project may allow at most ${MAX_PROJECT_HOSTS} hosts; remove one first`);
+  }
+}
+
 const RELEASE_ATTEMPTS = 3;
 const RELEASE_BACKOFF_MS = 200;
 
@@ -54,6 +67,11 @@ export async function allowProjectHost(configDir: string, repoPath: string, host
   const normalized = normalizeEgressHost(host);
   if (normalized === undefined) throw new Error('invalid host');
   const dir = await projectDir(configDir, repoPath);
+  const grants = await readGrants(dir);
+  // Re-adding a granted host stays a no-op; only a new one counts against the cap.
+  // shortcut: two concurrent adds can each pass the check and end one over the cap; fine for an owner-only command.
+  if (grants.some((g) => g.host === normalized)) return;
+  if (grants.length >= MAX_PROJECT_HOSTS) throw new TooManyProjectHostsError();
   await mkdir(dir, { recursive: true });
   try {
     await writeFile(hostFile(dir, normalized, 'json'), JSON.stringify({ host: normalized, addedAt: now.toISOString(), addedBy }), { flag: 'wx' });
