@@ -404,3 +404,34 @@ test('switch: turned off while the label is being created, the CI watch does not
   expect(calls.some((a) => a[0] === 'pr' && a[1] === 'list' && !a.includes('--label'))).toBe(false);
   expect(calls.some((a) => a.join(' ') === 'api user --jq .login')).toBe(false);
 });
+
+test('review: a review whose publication failed hands the trigger back and leaves `taskcell:reviewing`; the next sweep reviews it again', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const { gh, edits } = fake(prs);
+  const { h, started, ends } = host(gh, { pending: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('posting the review failed: HTTP 502')); await tick();
+  expect(edits().at(-1)).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'ready for taskcell review']);
+  expect(prs[0]!.labels).toEqual(['ready for taskcell review']);
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(2);
+});
+
+test('review: a published review whose final label edit failed is replayed next sweep, without a second review', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const { gh: base, edits } = fake(prs);
+  let editDown = false;
+  const gh: PrLoopHost['gh'] = async (a) => { if (editDown && a[1] === 'edit') throw new Error('HTTP 502'); return base(a); };
+  const { h, started, ends, errors } = host(gh, { pending: new Map() });
+  await sweepPullRequests(h);
+  editDown = true;
+  ends[0]!(undefined, { kind: 'reviewed', headSha: 'aaa' }); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  expect(errors.some((e) => /PR #5: label write .* failed, retried next tick: HTTP 502/.test(e))).toBe(true);
+  editDown = false;
+  await sweepPullRequests(h);
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
+  expect(h.pending?.size).toBe(0);
+  expect(started).toHaveLength(1);
+  expect(edits().filter((e) => e.includes('taskcell:reviewed'))).toHaveLength(1); // the replay (the failed write never reached the fake)
+});

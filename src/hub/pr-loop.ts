@@ -24,6 +24,8 @@ export interface PrLoopHost {
   issueGh?: GhRunner;
   /** Projects whose `needs revision` label this hub process already ensured (the CI watch adds it; `--add-label` fails on a missing one). */
   labelled?: Set<string>;
+  /** Label writes that failed, replayed at the start of the next sweep. */
+  pending?: PendingLabels;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
   active?: () => Promise<boolean>;
   /** Exact bot logins trusted as factory PR authors and revise requesters (`github-actions[bot]`, the hub's App bot). Never a name heuristic. */
@@ -44,6 +46,53 @@ export interface PrLoopHost {
   error: (message: string) => Promise<unknown>;
   pickup: (what: string) => Promise<unknown>;
   log?: (line: string) => void;
+}
+
+/** Failed PR label writes by `${slug}#${number}`: labels still to add and to remove. In memory only (a hub restart loses them). */
+export type PendingLabels = Map<string, { add: string[]; remove: string[] }>;
+
+/**
+ * One PR label write of the loop. A failure is kept in `pending` (merged with what is already waiting for the PR, the
+ * later write winning) for the next sweep's replay, and reported.
+ */
+export async function writePrLabels(
+  gh: GhRunner,
+  slug: string,
+  pr: number,
+  write: { add?: string[]; remove?: string[]; ensure?: string[] },
+  pending: PendingLabels | undefined,
+  report: (message: string) => Promise<unknown>,
+  log: (line: string) => void = (): void => undefined,
+): Promise<boolean> {
+  try {
+    await editPullRequestLabels(gh, slug, pr, write, log);
+    return true;
+  } catch (e) {
+    const add = write.add ?? [];
+    const remove = write.remove ?? [];
+    if (pending !== undefined) {
+      const was = pending.get(`${slug}#${pr}`) ?? { add: [], remove: [] };
+      pending.set(`${slug}#${pr}`, {
+        add: [...new Set([...was.add.filter((l) => !remove.includes(l)), ...add])],
+        remove: [...new Set([...was.remove.filter((l) => !add.includes(l)), ...remove])],
+      });
+    }
+    const what = [...add.map((l) => `+${l}`), ...remove.map((l) => `-${l}`)].join(' ');
+    await report(`PR #${pr}: label write (${what}) failed${pending !== undefined ? ', retried next tick' : ''}: ${failureReason(e)}`).catch(() => undefined);
+    return false;
+  }
+}
+
+/** Replay the project's waiting label writes; each one that lands is dropped. */
+async function replayPending(host: PrLoopHost): Promise<void> {
+  const { pending, slug } = host;
+  if (pending === undefined) return;
+  for (const [key, write] of [...pending]) {
+    if (!key.startsWith(`${slug}#`)) continue;
+    pending.delete(key);
+    // A write that fails again is put back by the helper.
+    await writePrLabels(host.gh, slug, Number(key.slice(slug.length + 1)), { ...write, ensure: write.add }, pending, host.error, host.log);
+  }
 }
 
 interface PrRow {
@@ -160,6 +209,8 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
     if (trust === 'failed') continue;
     if (!(await isActive(host))) return;
     const edit = (e: { add?: string[]; remove?: string[] }): Promise<string> => editPullRequestLabels(gh, slug, pr.number, e, host.log);
+    // Writes after the claim: a failed one is replayed next sweep, so the PR never stays stuck in `taskcell:reviewing`.
+    const settle = (e: { add?: string[]; remove?: string[] }): Promise<boolean> => writePrLabels(gh, slug, pr.number, e, host.pending, host.error, host.log);
     if (trust === 'denied') {
       // Not remembered (`seen` holds confirmed reviews only): the trigger comes off, so a maintainer's re-apply, once the
       // author is eligible, is the retry. A failed removal is retried next tick.
@@ -179,9 +230,10 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
       const reviewed = error === undefined && outcome?.kind === 'reviewed';
       // The head the review actually read: a push between listing and the run leaves the listed head eligible.
       if (reviewed) host.seen.add(outcome.headSha !== undefined && outcome.headSha !== '' ? `${key}@${outcome.headSha}` : dedupe);
-      await edit(reviewed ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL] });
+      // A review that did not publish (or ended without saying so) hands the trigger back: retried on this head.
+      await settle(reviewed ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
     });
-    if (!started) await edit({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }).catch(() => undefined);
+    if (!started) await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
   }
 }
 
@@ -225,6 +277,8 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
       await host.error(`${what}: ${failureReason(e)}`).catch(() => undefined);
     }
   };
+  // Label writes that failed on an earlier tick land first: the review sweep below then sees the PR as it should be.
+  if (await isActive(host)) await guard('label replay', () => replayPending(host));
   // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).
   if (!skipped.includes('review') && (await isActive(host))) await guard('review sweep', () => reviewSweep(host));
   if (!skipped.includes('revise') && (await isActive(host))) await guard('revise sweep', () => reviseSweep(host));

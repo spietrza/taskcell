@@ -25,9 +25,8 @@ import type { ProjectAllowlist } from './allowlist.js';
 import type { RunSession } from './run-session.js';
 import { STARTED_LABELS } from './start-task.js';
 import { hubGhRunner, hubIdentity, userGhRunner } from './hub-gh.js';
-import { sweepPullRequests } from './pr-loop.js';
+import { sweepPullRequests, writePrLabels, type PendingLabels } from './pr-loop.js';
 import { auditActorOf, reportAuditFailure, type AuditAction, type AuditLog, type AuditOutcome } from './audit.js';
-import { editPullRequestLabels } from '../runners/pr-watch.js';
 import { REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 
 /** Persisted per project (keyed by the allowlisted real path). `enabled` is the switch; absent = never switched, which is off (a board's cards do not start on their own until it is on). */
@@ -179,8 +178,10 @@ export interface LocalWorkerMemory {
   busy?: Set<string>;
   /** Projects whose `needs revision` label the PR loop already ensured. */
   labelled?: Set<string>;
+  /** PR label writes that failed, replayed by the PR loop's next sweep (in memory: a restart loses them). */
+  pending?: PendingLabels;
 }
-export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set(), labelled: new Set() });
+export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set(), labelled: new Set(), pending: new Map() });
 
 export interface LocalWorkerContext {
   configDir: string;
@@ -286,9 +287,10 @@ export async function pickUpIssues(ctx: LocalWorkerContext, repoPath: string, sl
       // The PR the worker just opened gets the review trigger: the PR loop's review sweep picks it up.
       const pr = !(end instanceof Error) ? /\/pull\/(\d+)/.exec(end.prUrl ?? '')?.[1] : undefined;
       if (pr !== undefined) {
-        void editPullRequestLabels(prGh, slug, Number(pr), { add: [REVIEW_TRIGGER_LABEL], ensure: [REVIEW_TRIGGER_LABEL] }, () => undefined)
-          .catch((e: unknown) => updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: `PR #${pr}: adding the review trigger failed: ${failureMessage(e)}` })))
-          .catch(() => undefined);
+        // A failed add waits in `pending`: the PR loop's next sweep adds it, then reviews the PR.
+        void writePrLabels(prGh, slug, Number(pr), { add: [REVIEW_TRIGGER_LABEL], ensure: [REVIEW_TRIGGER_LABEL] }, ctx.memory.pending ??= new Map(), (message) =>
+          updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: message })),
+        ).catch(() => undefined);
       }
       if (end instanceof Error) void updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: `#${issue.number}: ${failureMessage(end)}` })).catch(() => undefined);
     });
@@ -319,6 +321,7 @@ export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slu
   const skipped = await sweepPullRequests({
     gh, live, seen, repoPath, slug,
     labelled: ctx.memory.labelled ??= new Set(),
+    pending: ctx.memory.pending ??= new Map(),
     ...(identityError !== undefined ? { identityUnknown: true } : {}),
     ciGh: ctx.deps?.gh ?? userGhRunner(env),
     issueGh: ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { issues: true }),

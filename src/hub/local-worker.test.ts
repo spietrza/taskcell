@@ -267,7 +267,7 @@ test('an issue run that opens a PR puts the review trigger on that PR; a switch 
   expect(calls.some((a) => a[0] === 'pr' && a[1] === 'list')).toBe(false);
 });
 
-test('a failing issue pick-up does not stop the PR sweep; a failed review-trigger add on the new PR is recorded', async () => {
+test('a failing issue pick-up does not stop the PR sweep; a failed review-trigger add on the new PR is recorded, and the next healthy tick adds it and reviews the PR', async () => {
   const repo = await githubRepo();
   await setLocalWorker(cfg, repo, true, undefined, deps());
   const params: Array<{ prJob?: unknown }> = [];
@@ -289,10 +289,30 @@ test('a failing issue pick-up does not stop the PR sweep; a failed review-trigge
     if (a[0] === 'pr' && a[1] === 'edit') throw new Error('HTTP 502');
     return a[0] === 'pr' && a[1] === 'list' ? '[]' : '';
   };
-  await sweepLocalWorkers(ctxOf(repo, issueRun.session, failing));
+  const memory = localWorkerMemory();
+  await sweepLocalWorkers(ctxOf(repo, issueRun.session, failing, memory));
   issueRun.end(0, { prUrl: 'https://github.com/acme/widgets/pull/9' } as CreateRunResult);
   await new Promise((r) => setTimeout(r, 20));
-  expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/PR #9: adding the review trigger failed/);
+  expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/PR #9: label write \(\+ready for taskcell review\) failed, retried next tick: HTTP 502/);
+
+  // GitHub is back: the waiting add lands first, then the review sweep takes the PR.
+  params.length = 0;
+  const labels9 = new Set<string>();
+  const pr9 = { ...pr, number: 9, headRefOid: 'b', headRefName: 'chore/taskcell-1' };
+  const healthy = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'edit' && a[2] === '9') {
+      for (let i = 0; i < a.length; i++) if (a[i] === '--add-label') labels9.add(a[i + 1]!);
+      return '';
+    }
+    if (a[0] === 'pr' && a[1] === 'list') return a[a.indexOf('--label') + 1] === 'ready for taskcell review' && labels9.has('ready for taskcell review') ? JSON.stringify([{ ...pr9, labels: [...labels9].map((name) => ({ name })) }]) : '[]';
+    if (a[0] === 'pr') return '';
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return '[]';
+  };
+  await sweepLocalWorkers({ ...ctxOf(repo, session, healthy, memory), deps: deps(healthy) });
+  expect(labels9.has('ready for taskcell review')).toBe(true);
+  expect(params).toMatchObject([{ prJob: { kind: 'review', pr: 9 } }]);
+  expect(memory.pending?.size).toBe(0);
 });
 
 test('scheduled PR runs are audited like api_create_run; a start-time refusal is audited and hands the review trigger back', async () => {
