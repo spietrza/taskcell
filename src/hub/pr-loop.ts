@@ -124,12 +124,9 @@ async function escalate(host: PrLoopHost, number: number, head: string): Promise
     await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
     return;
   }
-  if (!(await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] }))) {
-    // Never replayed blindly (a push meanwhile must not be escalated): the next sweep decides again from the head.
-    host.pending?.delete(key);
-    host.deferred?.set(key, head);
-    return;
-  }
+  // Never queued for a blind replay (a push meanwhile must not be escalated): the next sweep decides again from the head.
+  host.deferred?.set(key, head);
+  if (!(await writePrLabels(gh, slug, number, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] }, undefined, host.error, host.log))) return;
   host.deferred?.delete(key);
   await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}, needs a person`).catch(() => undefined);
 }

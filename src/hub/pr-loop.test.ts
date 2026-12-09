@@ -510,18 +510,27 @@ test('review: a failed escalation write is not replayed blindly; a push before t
   const { gh: base } = fake(prs);
   let escalationDown = false;
   const gh: PrLoopHost['gh'] = async (a) => { if (escalationDown && a[1] === 'edit' && a.includes('taskcell:needs-human-review')) throw new Error('HTTP 502'); return base(a); };
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((r) => { release = r; });
   const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map() });
+  const record = h.error;
+  // The card write for the failed escalation stays open while the next sweep runs.
+  h.error = async (m) => { await record(m); if (m.includes('taskcell:needs-human-review')) await held; };
   await sweepPullRequests(h);
   ends[0]!(new Error('HTTP 502')); await tick();
   await sweepPullRequests(h);
   escalationDown = true;
   ends[1]!(new Error('HTTP 502')); await tick();
+  expect(errors.some((e) => e.includes('taskcell:needs-human-review'))).toBe(true);
   expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
   expect(h.pending?.size).toBe(0);
   expect(h.deferred?.get('acme/widgets#5')).toBe('aaaaaaa111');
   expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
+  escalationDown = false; // GitHub is back: a blind replay would now land the escalation
   prs[0]!.headRefOid = 'bbbbbbb222';
   await sweepPullRequests(h);
+  release();
+  await tick();
   expect(prs[0]!.labels).not.toContain('taskcell:needs-human-review');
   expect(h.deferred?.size).toBe(0);
   expect(started).toHaveLength(3);
