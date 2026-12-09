@@ -56,7 +56,7 @@ To see which skills a run used, search its transcripts in `.taskcell/runs/<taskI
 
 ## Gate config: `.taskcell/gate-config.json`
 
-The verify gate runs its checkers from the agent's own worktree, so a factory change to checker config (coverage thresholds, lint rules, type settings, `scripts` in package.json) is disclosed in the PR body under "Gate config changed", labelled, and flagged for the approver (`gate-config-changed`). The file is read from the base branch, never from the PR:
+The verify gate runs its checkers from the agent's own worktree, so a factory change to checker config (coverage thresholds, lint rules, type settings, `scripts` in package.json) is disclosed in the PR body under "Gate config changed", labelled, and flagged for the approver (`gate-config-changed`). Built-in globs include the ast-grep config and rules (`**/sgconfig.yml`, `**/sgconfig.yaml`, `**/.ast-grep/**`). The file is read from the base branch, never from the PR:
 
 ```json
 { "extraGlobs": ["**/codecov.yml"], "ruleFiles": "disclose" }
