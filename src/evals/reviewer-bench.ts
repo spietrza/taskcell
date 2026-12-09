@@ -55,6 +55,8 @@ export interface PrScore {
   prId: string;
   findings: number;
   issues: number;
+  /** Base-side (`left`) annotations no head-anchored finding can match: left out of `issues` (the recall denominator). */
+  excludedIssues?: number;
   matchedFindings: number;
   matchedIssues: number;
   blocking: number;
@@ -70,6 +72,7 @@ export interface ModelScore {
   prs: number;
   findings: number;
   issues: number;
+  excludedIssues: number;
   matchedFindings: number;
   matchedIssues: number;
   precision: number;
@@ -273,12 +276,15 @@ const isBlocking = (f: Finding): boolean => f.severity === 'high' || f.severity 
 
 /** Score one reviewer reply against one PR's annotated issues. */
 export async function scorePr(pr: BenchPr, run: ReviewRun, judge?: CloseCallJudge): Promise<PrScore> {
-  const pairs = await matchFindings(run.findings, pr.issues, judge);
+  const scorable = pr.issues.filter((i) => i.side !== 'left');
+  const pairs = await matchFindings(run.findings, scorable, judge);
   const matched = new Set(pairs.map((p) => p.finding));
+  const excluded = pr.issues.length - scorable.length;
   return {
     prId: pr.id,
     findings: run.findings.length,
-    issues: pr.issues.length,
+    issues: scorable.length,
+    ...(excluded > 0 ? { excludedIssues: excluded } : {}),
     matchedFindings: pairs.length,
     matchedIssues: pairs.length,
     blocking: run.findings.filter(isBlocking).length,
@@ -314,6 +320,7 @@ export function aggregateScores(model: string, perPr: PrScore[]): ModelScore {
     prs: perPr.length,
     findings,
     issues,
+    excludedIssues: sum((s) => s.excludedIssues ?? 0),
     matchedFindings,
     matchedIssues,
     precision,
@@ -362,7 +369,7 @@ export interface DiffDeps {
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
 /**
- * Fill in `diff` for PRs that have none, from `<cacheDir>/<headSha>.diff` or else a fetch that is then cached.
+ * Fill in `diff` for PRs that have none, from `<cacheDir>/<baseSha>..<headSha>.diff` or else a fetch that is then cached.
  * A PR whose diff cannot be had is skipped with a reason; the run goes on.
  */
 export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: BenchPr[]; skipped: SkippedPr[] }> {
@@ -377,7 +384,7 @@ export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: 
       if (pr.baseSha === undefined || pr.headSha === undefined || !SHA_RE.test(pr.baseSha) || !SHA_RE.test(pr.headSha)) {
         throw new Error('missing or invalid pr_target_commit/pr_source_commit');
       }
-      const file = join(deps.cacheDir, `${pr.headSha}.diff`);
+      const file = join(deps.cacheDir, `${pr.baseSha}..${pr.headSha}.diff`);
       let diff = await readFile(file, 'utf8').catch(() => '');
       if (diff === '') {
         diff = await deps.fetchDiff(pr.repo, pr.baseSha, pr.headSha);
@@ -409,7 +416,7 @@ export function formatBenchReport(report: BenchReport): string {
     lines.push(
       `${m.model}`,
       `  precision ${pct(m.precision)}  recall ${pct(m.recall)}  F1 ${pct(m.f1)}`,
-      `  findings ${m.findings} (${m.matchedFindings} matched) vs ${m.issues} annotated issues (${m.matchedIssues} found)`,
+      `  findings ${m.findings} (${m.matchedFindings} matched) vs ${m.issues} annotated issues (${m.matchedIssues} found)${m.excludedIssues > 0 ? `; ${m.excludedIssues} base-side (left) issues excluded from recall` : ''}`,
       `  blocking ${m.blockingMatched}/${m.blocking} matched; non-blocking ${m.nonBlockingMatched}/${m.nonBlocking} matched`,
       `  tokens ${m.tokens}  cost ${m.costUsd !== undefined ? `$${m.costUsd.toFixed(2)}` : 'n/a'}  time ${(m.durationMs / 1000).toFixed(0)}s${m.incomplete > 0 ? `  incomplete reviews ${m.incomplete}` : ''}`,
       '',
