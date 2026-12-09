@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   aggregateScores, classifyMatch, datasetHash, findingsOfReply, formatBenchReport, locateFinding, matchFindings,
   parseAacrDataset, runReviewerBench, samePath, samplePrs, scorePr, withDiffs, JUDGE_WINDOW, LINE_TOLERANCE,
@@ -164,6 +164,25 @@ describe('v2 flat schema and diff fetching', () => {
     const b = await withDiffs([{ ...p!, baseSha: other }], { fetchDiff, cacheDir: dir });
     expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual([`diff from ${base1}`, `diff from ${other}`]);
     await rm(dir, { recursive: true });
+  });
+  it('keys the cache by repository too, so identical short SHAs in two repos fetch separately', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const fetchDiff = async (repo: string): Promise<string> => `diff of ${repo}`;
+    const pr = { id: 'x', title: '', body: '', diff: '', issues: [], baseSha: 'abcdef1', headSha: '1234567' };
+    const a = await withDiffs([{ ...pr, repo: 'a/one' }], { fetchDiff, cacheDir: dir });
+    const b = await withDiffs([{ ...pr, repo: 'b/two' }], { fetchDiff, cacheDir: dir });
+    expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual(['diff of a/one', 'diff of b/two']);
+    await rm(dir, { recursive: true });
+  });
+  it('accepts only github.com PR URLs and skips a repo that is not a plain owner/name', async () => {
+    const rec = { path: 'a.ts', from_line: 1, pr_source_commit: 'a'.repeat(40), pr_target_commit: 'b'.repeat(40) };
+    const bad = ['https://evil.example/o/r/pull/1', 'https://github.com/o/r?x=/pull/1', 'https://github.com/o/r/pull/1x', 'http://github.com/o/r/pull/1'];
+    expect(parseAacrDataset(JSON.stringify(bad.map((pr_url) => ({ ...rec, pr_url }))))).toEqual([]);
+    expect(parseAacrDataset(JSON.stringify([{ ...rec, pr_url: 'https://github.com/o/r/pull/1' }])).map((p) => p.id)).toEqual(['o/r#1']);
+    const fetchDiff = vi.fn(async () => 'd');
+    const { skipped } = await withDiffs([{ id: 'x', repo: 'o/..', title: '', body: '', diff: '', issues: [], baseSha: 'abcdef1', headSha: '1234567' }], { fetchDiff, cacheDir: tmpdir() });
+    expect(skipped[0]?.reason).toMatch(/invalid repository/);
+    expect(fetchDiff).not.toHaveBeenCalled();
   });
 });
 

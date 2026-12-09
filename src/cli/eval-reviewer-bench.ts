@@ -112,7 +112,11 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
     cacheDir: deps.cacheDir ?? join('.vanguard', 'eval-cache', 'aacr'),
   });
   for (const k of skipped) process.stderr.write(`reviewer-bench: skipping ${k.prId}: ${k.reason}\n`);
-  if (sample.length === 0 && skipped.length === 0) throw new Error('reviewer-bench: the dataset yielded no usable PRs (schema mismatch?)');
+  if (sample.length === 0) {
+    throw new Error(skipped.length > 0
+      ? `reviewer-bench: all ${skipped.length} sampled PRs were skipped (reasons above); no results`
+      : 'reviewer-bench: the dataset yielded no usable PRs (schema mismatch?)');
+  }
 
   let review = deps.review;
   let cleanup: (() => Promise<void>) | undefined;

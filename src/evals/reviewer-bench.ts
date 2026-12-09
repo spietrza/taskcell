@@ -121,7 +121,10 @@ function parseIssue(raw: unknown): BenchIssue | undefined {
   return { file: normalizePath(file), startLine: Math.min(start, end), endLine: Math.max(start, end), text };
 }
 
-const PR_URL_RE = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
+// GitHub only: the owner/repo captures go into an authenticated `gh api` path.
+const PR_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
+/** `owner/name` safe to put in an API path and a cache file name. */
+const REPO_RE = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 
 /** One v2 record (a single review comment, no diff) joins its PR, keyed by `pr_url`; id = `owner/repo#number`. */
 function addFlatRecord(prs: Map<string, BenchPr>, r: Record<string, unknown>): void {
@@ -369,7 +372,7 @@ export interface DiffDeps {
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
 /**
- * Fill in `diff` for PRs that have none, from `<cacheDir>/<baseSha>..<headSha>.diff` or else a fetch that is then cached.
+ * Fill in `diff` for PRs that have none, from `<cacheDir>/<owner>__<name>__<baseSha>..<headSha>.diff` or else a fetch that is then cached.
  * A PR whose diff cannot be had is skipped with a reason; the run goes on.
  */
 export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: BenchPr[]; skipped: SkippedPr[] }> {
@@ -384,7 +387,9 @@ export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: 
       if (pr.baseSha === undefined || pr.headSha === undefined || !SHA_RE.test(pr.baseSha) || !SHA_RE.test(pr.headSha)) {
         throw new Error('missing or invalid pr_target_commit/pr_source_commit');
       }
-      const file = join(deps.cacheDir, `${pr.baseSha}..${pr.headSha}.diff`);
+      if (!REPO_RE.test(pr.repo)) throw new Error(`invalid repository "${pr.repo}"`);
+      // The repo is part of the key: abbreviated SHAs can collide across repositories.
+      const file = join(deps.cacheDir, `${pr.repo.replace('/', '__')}__${pr.baseSha}..${pr.headSha}.diff`);
       let diff = await readFile(file, 'utf8').catch(() => '');
       if (diff === '') {
         diff = await deps.fetchDiff(pr.repo, pr.baseSha, pr.headSha);
