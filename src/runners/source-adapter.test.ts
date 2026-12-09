@@ -172,6 +172,8 @@ const { runAgent } = vi.hoisted(() => ({ runAgent: vi.fn() }));
 
 // The agent pass resolves the base against origin before cutting the worktree; keep it a pure pass-through here.
 import { prepareContext } from '../core/taskcell.js';
+// File scope: test-kit registers an afterEach at import, which must happen during collection.
+import { makeCtx, dispatchRpc, tmpGitRepo } from '../hub/test-kit.js';
 vi.mock('../core/taskcell.js', () => ({
   prepareContext: vi.fn(async () => ({
     taskId: 'gl-1',
@@ -1029,7 +1031,6 @@ describe('runSourcedIssue', () => {
     // Real: the watch loop (watchOnce), runSourcedIssue for each task, the egress proxy process and its docker-exec
     // client (run locally), the hub RPC dispatch of allow_egress_host with its project allowlist, the grant store.
     // Faked: the tracker/review host, the stage execution (stubbed in this file), DNS (fixture) and the sandbox container.
-    const { makeCtx, dispatchRpc, tmpGitRepo } = await import('../hub/test-kit.js');
     const { ProjectAllowlist } = await import('../hub/allowlist.js');
     const { savePaths } = await import('../hub/projects.js');
     const { watchOnce } = await import('./watch.js');
