@@ -18,13 +18,13 @@ export interface RunProxyCredential {
  * reads only those. Unchanged without an enclave.
  */
 export function scopeToRun(ctx: SandboxWiring): SandboxWiring {
-  const { proxyUrl, egressRefusals } = ctx;
+  const { proxyUrl, egressRefusals, egressAllowRun, egressUsedHosts } = ctx;
   if (proxyUrl === undefined || egressRefusals === undefined) return ctx;
   const run: RunProxyCredential = { runId: randomBytes(6).toString('hex'), tag: randomBytes(16).toString('hex') };
   const url = new URL(proxyUrl);
   url.username = run.runId;
   url.password = run.tag;
-  return { ...ctx, proxyUrl: url.href.replace(/\/$/, ''), runRefusals: () => egressRefusals(run) };
+  return { ...ctx, proxyUrl: url.href.replace(/\/$/, ''), runRefusals: () => egressRefusals(run), ...(egressAllowRun !== undefined && egressUsedHosts !== undefined ? { runProject: { allow: (hosts) => egressAllowRun(run, hosts), used: () => egressUsedHosts(run) } } : {}) };
 }
 
 /**

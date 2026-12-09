@@ -85,18 +85,60 @@ export function parseConnectTarget(target) {
   return { host, port };
 }
 
+/** Max length of a hostname (RFC 1035). */
+const MAX_HOST = 253;
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
 /**
- * Where to open a CONNECT tunnel, or undefined to refuse. A host must be on `allowlist`. A host on
- * `trusted` (exact match: a configured custom endpoint, which may sit on the LAN or a non-443 port)
+ * The normalized (lowercase, trimmed) hostname of a project allowance, or undefined when it is not storable: no
+ * wildcard, credential, port, path, whitespace or IPv6 literal, at least one dot, and no private-range IP literal.
+ * DNS names and public IPv4 literals only.
+ */
+export function normalizeEgressHost(raw) {
+  if (typeof raw !== 'string') return undefined;
+  const h = raw.trim().toLowerCase();
+  if (h.length === 0 || h.length > MAX_HOST || !h.includes('.')) return undefined;
+  const labels = h.split('.');
+  if (!labels.every((l) => LABEL.test(l))) return undefined;
+  if (isIP(h) === 4) return isPrivateAddress(h) ? undefined : h;
+  // A numeric last label that is not a dotted quad is an alternate IPv4 spelling (`127.1`, `0x7f.1`): refuse.
+  if (/^(\d+|0x[0-9a-f]*)$/.test(labels[labels.length - 1])) return undefined;
+  return h;
+}
+
+/** `host` without a trailing root dot, so `api.openai.com.` cannot dodge a name check. */
+const bare = (host) => (host.endsWith('.') ? host.slice(0, -1) : host);
+
+/**
+ * The project allowance entry that lets `host` through, or undefined. A host an LLM-proxy sidecar owns
+ * (`reserved`: the host itself or any name under it) is never opened by an allowance, whatever entry (including a
+ * parent domain such as `openai.com`, which `isAllowed` would otherwise match) names it: the check is on the
+ * requested host, before any entry is consulted.
+ */
+export function projectEntryFor(host, projectHosts = [], reserved = []) {
+  const h = bare(normalizeHost(host));
+  if (reserved.some((r) => h === normalizeHost(r) || h.endsWith(`.${normalizeHost(r)}`))) return undefined;
+  return projectHosts.find((entry) => h === entry || h.endsWith(`.${entry}`));
+}
+
+/**
+ * Where to open a CONNECT tunnel, or undefined to refuse. A host must be on `allowlist` or covered by a project
+ * allowance (`opts.projectHosts`, never for an `opts.reserved` host; see `projectEntryFor`). A host on `trusted`
+ * (exact match: a configured custom endpoint, which may sit on the LAN or a non-443 port)
  * is tunnelled by name on any port. Every other host gets port 443 only, is resolved here and refused
  * when any address is private/loopback/link-local; `addresses` then carries every checked address,
- * and connectOptions dials only those, so a second lookup cannot swap in a different one.
+ * and connectOptions dials only those, so a second lookup cannot swap in a different one. `projectEntry` names the
+ * allowance that opened a host the base allowlist did not.
  */
-export async function resolveConnectTarget(target, allowlist, trusted = [], resolve = lookup) {
+export async function resolveConnectTarget(target, allowlist, trusted = [], resolve = lookup, opts = {}) {
   const { host: raw, port } = parseConnectTarget(target);
   const host = normalizeHost(raw);
-  if (host === '' || !Number.isInteger(port) || port < 1 || port > 65535 || !isAllowed(host, allowlist.map(normalizeHost))) return undefined;
-  if (trusted.map(normalizeHost).includes(host)) return { host, port };
+  if (host === '' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  const baseAllowed = isAllowed(host, allowlist.map(normalizeHost));
+  const projectEntry = baseAllowed ? undefined : projectEntryFor(host, opts.projectHosts, opts.reserved);
+  if (!baseAllowed && projectEntry === undefined) return undefined;
+  const mark = (dest) => (projectEntry === undefined ? dest : { ...dest, projectEntry });
+  if (trusted.map(normalizeHost).includes(host)) return mark({ host, port });
   if (!EGRESS_PORTS.includes(port)) return undefined;
   let found;
   try {
@@ -107,7 +149,7 @@ export async function resolveConnectTarget(target, allowlist, trusted = [], reso
   if (found.length === 0 || found.some((a) => isPrivateAddress(a.address))) return undefined;
   const addresses = found.map((a) => ({ address: a.address, family: isIP(a.address) }));
   // `host` stays the name: net.connect only consults the lookup hook for a non-IP host.
-  return { host, port, addresses };
+  return mark({ host, port, addresses });
 }
 
 /**
@@ -234,3 +276,6 @@ export function createRunRefusals() {
 
 /** Path of a run's refusal snapshot request, answered only on the proxy's loopback (the host asks via `docker exec`). */
 export const SNAPSHOT_PATH = '/taskcell/egress-refusals';
+
+/** Path where the host registers one run's project allowances, and reads back the ones it used (loopback only, run credential in Proxy-Authorization). */
+export const RUN_ALLOW_PATH = '/taskcell/egress-run-allow';

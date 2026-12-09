@@ -22,6 +22,7 @@ import { beginRun, persistDecisionProbe } from '../core/run-store.js';
 import { proxyCredential } from '../sandbox/llm-proxy.js';
 import type { ProxyCredential } from '../sandbox/llm-proxy.js';
 import { runRefusals } from '../sandbox/egress-refusals.js';
+import { stampRunProjectEgress } from '../sandbox/project-hosts.js';
 import type { EgressRefusal } from '../sandbox/egress-refusals.js';
 import type { RunSkills } from '../core/run-store.js';
 import type { SecretBlock } from '../core/secret-scan.js';
@@ -210,6 +211,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   // Read fresh at every write; a list the proxy cannot complete is marked incomplete, never shown as a plain (empty) list.
   const egressRefusals = async (): Promise<{ egressRefused?: EgressRefusal[]; incomplete?: string }> => {
     const refusals = await runRefusals(deps.sandboxContext, credentials.secretValues());
+    await stampRunProjectEgress(deps.sandboxContext, deps.repoPath);
     if (refusals.incomplete !== undefined) console.warn(`taskcell: ${task.id} egress: the refused-host list may be incomplete: ${refusals.incomplete}`);
     return refusals;
   };

@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { SandboxError } from '../core/errors.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-proxy.js';
-import { SNAPSHOT_PATH, refusedTarget } from './egress-allow.mjs';
+import { RUN_ALLOW_PATH, SNAPSHOT_PATH, refusedTarget } from './egress-allow.mjs';
 import type { EgressRefusal, RunProxyCredential } from './egress-refusals.js';
 import { ownerLabelArgs } from './limits.js';
 import { startSidecar, defaultDocker } from './sidecar.js';
@@ -21,6 +21,18 @@ export const SNAPSHOT_CLIENT = [
   `r.setTimeout(Number(process.argv[3] ?? ${SNAPSHOT_DEADLINE_MS - 5000}), () => r.destroy(new Error('snapshot request timed out')));`,
   "r.on('error', (e) => { process.stderr.write(String(e)); process.exitCode = 1; });",
 ].join('\n');
+// Run inside the proxy container: one request to the proxy's loopback with a method and optional JSON body.
+// argv[1] path, argv[2] the run's Proxy-Authorization value, argv[3] method, argv[4] body (POST).
+const RUN_ALLOW_CLIENT = [
+  "const body = process.argv[4];",
+  "const r = require('node:http').request({ host: '127.0.0.1', port: process.env.PORT, path: process.argv[1], method: process.argv[3], headers: { 'proxy-authorization': process.argv[2], ...(body === undefined ? {} : { 'content-type': 'application/json' }) } }, (res) => {",
+  "  let out = ''; res.on('data', (c) => { out += c; });",
+  "  res.on('end', () => { process.stdout.write(out); process.exitCode = res.statusCode === 200 ? 0 : 1; });",
+  '});',
+  "r.setTimeout(20000, () => r.destroy(new Error('request timed out')));",
+  "r.on('error', (e) => { process.stderr.write(String(e)); process.exitCode = 1; });",
+  "r.end(body);",
+].join('\n');
 // Resolves to dist/sandbox/egress-proxy-server.mjs (built) or src/... (tsx) — next to this module.
 const PROXY_SCRIPT = fileURLToPath(new URL('./egress-proxy-server.mjs', import.meta.url));
 // Shared allow logic the server imports via a relative `./egress-allow.mjs`; cp'd into the SAME
@@ -37,6 +49,10 @@ export interface EgressEnclave {
    * proxy had accepted to get its verdict; throws when it cannot read a complete list.
    */
   refusals: (run: RunProxyCredential) => Promise<EgressRefusal[]>;
+  /** Replace the project allowances (normalized hostnames) this run's proxy credential gets; throws when the proxy did not take them. */
+  allowRun: (run: RunProxyCredential, hosts: readonly string[]) => Promise<void>;
+  /** The allowance entries this run actually connected through (after the upstream connection succeeded). */
+  usedRunHosts: (run: RunProxyCredential) => Promise<string[]>;
   destroy: () => Promise<void>;
 }
 
@@ -56,7 +72,7 @@ export interface EgressEnclave {
 export async function startEgressEnclave(
   /** `trusted`: exact allowlisted hosts (configured custom endpoints) exempt from the 443-only and
    *  no-private-address rules, so a LAN or non-443 https endpoint keeps working. */
-  opts: { allowlist?: readonly string[]; trusted?: readonly string[]; image?: string; docker?: DockerRunner } = {},
+  opts: { allowlist?: readonly string[]; trusted?: readonly string[]; /** Hosts an LLM-proxy sidecar owns: a project allowance never opens them. */ reserved?: readonly string[]; image?: string; docker?: DockerRunner } = {},
 ): Promise<EgressEnclave> {
   const docker = opts.docker ?? defaultDocker;
   const allowlist = opts.allowlist ?? DEFAULT_EGRESS_ALLOWLIST;
@@ -80,6 +96,7 @@ export async function startEgressEnclave(
       env: {
         ALLOW: allowlist.join(','),
         ...(opts.trusted !== undefined && opts.trusted.length > 0 ? { TRUSTED: opts.trusted.join(',') } : {}),
+        ...(opts.reserved !== undefined && opts.reserved.length > 0 ? { RESERVED: opts.reserved.join(',') } : {}),
         PORT: String(PROXY_PORT),
       },
       createArgs: ['--restart', 'on-failure:10'],
@@ -97,7 +114,18 @@ export async function startEgressEnclave(
       if (!snap.complete) throw Object.assign(new SandboxError('The egress proxy gave an incomplete refused-host list (requests still without a verdict, more hosts or runs than it keeps, or malformed entries).'), { partial: snap.refusals });
       return snap.refusals;
     };
-    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, destroy: sidecar.destroy };
+    const runAuth = (run: RunProxyCredential): string => `Basic ${Buffer.from(`${run.runId}:${run.tag}`).toString('base64')}`;
+    const allowRun = async (run: RunProxyCredential, hosts: readonly string[]): Promise<void> => {
+      const r = await docker(['exec', proxy, 'node', '-e', RUN_ALLOW_CLIENT, RUN_ALLOW_PATH, runAuth(run), 'POST', JSON.stringify({ hosts })], { timeoutMs: SNAPSHOT_DEADLINE_MS });
+      if (r.exitCode !== 0) throw new SandboxError(`Cannot give the egress proxy this run's project hosts: ${r.stderr.trim() || `exit ${r.exitCode}`}`);
+    };
+    const usedRunHosts = async (run: RunProxyCredential): Promise<string[]> => {
+      const r = await docker(['exec', proxy, 'node', '-e', RUN_ALLOW_CLIENT, RUN_ALLOW_PATH, runAuth(run), 'GET'], { timeoutMs: SNAPSHOT_DEADLINE_MS });
+      if (r.exitCode !== 0) throw new SandboxError(`Cannot read the egress proxy's used hosts: ${r.stderr.trim() || `exit ${r.exitCode}`}`);
+      const { used } = JSON.parse(r.stdout) as { used?: unknown };
+      return Array.isArray(used) ? used.filter((h): h is string => typeof h === 'string') : [];
+    };
+    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, allowRun, usedRunHosts, destroy: sidecar.destroy };
   } catch (cause) {
     // startSidecar's teardown already removed the proxy container and (via alsoDestroy) the network.
     throw new SandboxError(`Failed to start egress enclave ${id}`, { cause });

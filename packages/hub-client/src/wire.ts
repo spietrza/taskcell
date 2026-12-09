@@ -897,7 +897,9 @@ export type AuditAction =
   | 'project-watch'
   | 'project-unwatch'
   | 'push-register'
-  | 'push-unregister';
+  | 'push-unregister'
+  | 'egress-host-allow'
+  | 'egress-host-remove';
 export type AuditOutcome = 'ok' | 'refused' | 'failed';
 
 /** One saved change to a repository's settings, as the Line screen's history shows it: no actor, subject or chain fields. */
@@ -947,6 +949,16 @@ export interface ActivityEvent {
   subject?: string;
   /** `settings-changed`: the app.json key names, never values. */
   keys?: string[];
+}
+
+/** One host a project's owner allowed for its runs' egress proxy (`list_egress_hosts`). */
+export interface EgressHostEntry {
+  host: string;
+  addedAt: string;
+  addedBy: string;
+  lastUsedAt?: string;
+  /** No run used it for 30 days: the owner may want to remove it. Never removed automatically. */
+  stale: boolean;
 }
 
 /** One line of `audit.jsonl`. `login` is a GitHub login, or `token` for header access. */
@@ -1625,6 +1637,12 @@ export interface Commands {
   delete_draft: { args: { repoPath: string; id: string }; result: void };
   write_draft_asset: { args: { repoPath: string; id: string; name: string; bytes: number[] }; result: string };
   clear_draft_assets: { args: { repoPath: string; id: string }; result: void };
+  /** The repository's allowed egress hosts, with last use and a stale flag. */
+  list_egress_hosts: { args: { repoPath: string }; result: EgressHostEntry[] };
+  /** Owner only: allow a host the egress proxy refused, for this repository's runs only. */
+  allow_egress_host: { args: { repoPath: string; host: string }; result: EgressHostEntry[] };
+  /** Owner only: withdraw an allowance. */
+  remove_egress_host: { args: { repoPath: string; host: string }; result: EgressHostEntry[] };
   /** Which code host the project's `origin` is on (`github`, `gitlab`, `other`, or `none` without a remote): the dialog offers GitLab CI only for `gitlab`. */
   enable_factory_host: { args: { repoPath: string }; result: { host: FactoryHost } };
   /** Read-only checklist for a self-hosted `taskcell watch` worker: compose snippet, command, credential names and whether run records show it working. Starts nothing. */
@@ -1822,6 +1840,7 @@ export const COMMAND_NAMES = [
   'add_team_member',
   'add_team_repository',
   'agent_cli_versions',
+  'allow_egress_host',
   'api_active_run',
   'api_cancel',
   'api_cancel_complete',
@@ -1879,6 +1898,7 @@ export const COMMAND_NAMES = [
   'list_branches',
   'list_chat_models',
   'list_drafts',
+  'list_egress_hosts',
   'list_lessons',
   'list_needs_you',
   'list_needs_you_all',
@@ -1913,6 +1933,7 @@ export const COMMAND_NAMES = [
   'read_session',
   'read_settings_history',
   'register_push_token',
+  'remove_egress_host',
   'remove_project',
   'remove_skill_pr',
   'remove_team_member',
@@ -1955,6 +1976,7 @@ export const WRITE_COMMAND_NAMES: readonly (typeof COMMAND_NAMES)[number][] = [
   'add_skill_pr',
   'add_team_member',
   'add_team_repository',
+  'allow_egress_host',
   'api_cancel',
   'api_cancel_complete',
   'api_create_run',
@@ -1988,6 +2010,7 @@ export const WRITE_COMMAND_NAMES: readonly (typeof COMMAND_NAMES)[number][] = [
   'migrate_labels',
   'pull_checkout',
   'register_push_token',
+  'remove_egress_host',
   'remove_project',
   'remove_skill_pr',
   'remove_team_member',

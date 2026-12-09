@@ -3,7 +3,7 @@ import { claudeCliKeyEnv, providerUpstream, requiresApiKey } from '../agents/reg
 import { CliUsageError } from '../core/errors.js';
 import { startLlmProxy } from './llm-proxy.js';
 import type { EgressRefusal, RunProxyCredential } from './egress-refusals.js';
-import { llmProxyEgressAllowlist } from './egress-proxy.js';
+import { llmProxyEgressAllowlist, LLM_PROXY_UPSTREAM_HOSTS } from './egress-proxy.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-allow.mjs';
 import { resolveSandboxProfile } from './limits.js';
 import { llmProxyAuth } from '../agents/auth.js';
@@ -35,6 +35,12 @@ export interface SandboxContext {
   egressRefusals?: (run: RunProxyCredential) => Promise<EgressRefusal[]>;
   /** This run's refused destinations: set by `scopeToRun`, which also puts the run's credential on `proxyUrl`. */
   runRefusals?: () => Promise<EgressRefusal[]>;
+  /** Gives the proxy the project allowances for one run's credential (see `scopeToRun`). */
+  egressAllowRun?: (run: RunProxyCredential, hosts: readonly string[]) => Promise<void>;
+  /** The project allowance entries one run's credential connected through. */
+  egressUsedHosts?: (run: RunProxyCredential) => Promise<string[]>;
+  /** This run's project-allowance hooks: set by `scopeToRun`. */
+  runProject?: { allow: (hosts: readonly string[]) => Promise<void>; used: () => Promise<string[]> };
   destroy: () => Promise<void>;
 }
 
@@ -104,7 +110,7 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
   const baseAllowlist = opts.llmProxy ? llmProxyEgressAllowlist() : DEFAULT_EGRESS_ALLOWLIST;
   const enclave = await startEgressEnclave(
     // Customs are explicitly configured endpoints: exempt them from the 443/public-address rule.
-    extras.length > 0 || opts.llmProxy ? { allowlist: [...baseAllowlist, ...extras], ...(extras.length > 0 ? { trusted: extras } : {}) } : {},
+    extras.length > 0 || opts.llmProxy ? { allowlist: [...baseAllowlist, ...extras], ...(extras.length > 0 ? { trusted: extras } : {}), ...(opts.llmProxy ? { reserved: LLM_PROXY_UPSTREAM_HOSTS } : {}) } : {},
   );
   console.log('egress: sandbox confined to an internal network; only the allowlist proxy can reach out.');
   // Hardened: this note only runs on the --egress/--llm-proxy path, the same signal the runners
@@ -112,12 +118,12 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
   logRootfsNote(resolveSandboxProfile(process.env).note);
 
   if (!opts.llmProxy) {
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressRefusals: enclave.refusals, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts, destroy: enclave.destroy };
   }
 
   if (opts.auth === undefined) {
     // skipPrimarySidecar: the caller starts the per-provider sidecars (Codex's); nothing to hold here.
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, egressRefusals: enclave.refusals, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts, destroy: enclave.destroy };
   }
   const upstream: Upstream = providerUpstream(opts.provider);
   const auth = llmProxyAuth(opts.auth);
@@ -137,7 +143,7 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
     network: enclave.network,
     llmProxy: { url: llmProxy.url, nonce: llmProxy.nonce, host: llmProxy.host },
     proxyMode: true,
-    egressRefusals: enclave.refusals,
+    egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts,
     // Destroy the llm-proxy before the enclave (it lives on the enclave's network).
     destroy: async (): Promise<void> => {
       await llmProxy.destroy();

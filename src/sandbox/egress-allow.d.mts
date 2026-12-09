@@ -27,13 +27,25 @@ export declare function resolveConnectTarget(
   allowlist: readonly string[],
   trusted?: readonly string[],
   resolve?: EgressResolver,
+  opts?: { projectHosts?: readonly string[]; reserved?: readonly string[] },
 ): Promise<ConnectTarget | undefined>;
+
+/** The normalized hostname of a project allowance, or undefined when it cannot be stored (wildcard, credential, port, private-range IP literal, ...). */
+export declare function normalizeEgressHost(raw: unknown): string | undefined;
+
+/** The project allowance entry that opens `host`, or undefined; a `reserved` (LLM-proxy-owned) host is never opened. */
+export declare function projectEntryFor(host: string, projectHosts?: readonly string[], reserved?: readonly string[]): string | undefined;
+
+/** Path where the host registers one run's project allowances and reads back the ones it used (proxy loopback only). */
+export declare const RUN_ALLOW_PATH: string;
 
 /** A tunnel destination; `addresses` (the checked ones) is absent for a trusted host dialled by name. */
 export interface ConnectTarget {
   host: string;
   port: number;
   addresses?: ReadonlyArray<{ address: string; family: number }>;
+  /** The project allowance entry that opened a host the base allowlist did not. */
+  projectEntry?: string;
 }
 
 /** `net.connect` options that dial only the checked addresses (lookup hook), or a trusted host by name. */

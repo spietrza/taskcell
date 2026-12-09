@@ -1,0 +1,142 @@
+import { test, expect, vi } from 'vitest';
+import { createServer } from 'node:net';
+import { mkdtemp, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { normalizeEgressHost, projectEntryFor, resolveConnectTarget } from './egress-allow.mjs';
+import {
+  allowProjectHost, applyProjectEgress, listProjectHostNames, listProjectHosts, removeProjectHost,
+  stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS,
+} from './project-hosts.js';
+import { LLM_PROXY_UPSTREAM_HOSTS } from './egress-proxy.js';
+import { scopeToRun } from './egress-refusals.js';
+import { localEgressEnclave, proxyAuthOf, rawProxyRequest } from './egress-sidecar.fixture.js';
+
+const tmp = (): Promise<string> => mkdtemp(join(tmpdir(), 'taskcell-egress-hosts-'));
+const publicDns = async () => [{ address: '93.184.216.34' }];
+
+test('hostnames are validated and normalized before storage', () => {
+  expect(normalizeEgressHost('  Cdn.Example.COM ')).toBe('cdn.example.com');
+  expect(normalizeEgressHost('93.184.216.34')).toBe('93.184.216.34');
+  for (const bad of ['*.example.com', 'user:pw@example.com', 'example.com:8443', 'https://example.com', 'example.com/x', 'localhost', '127.0.0.1', '10.1.2.3', '169.254.169.254', '192.168.0.1', '127.1', '0x7f.1', '[::1]', '::1', 'a b.example', 'example.com.', '', 5, undefined]) {
+    expect(normalizeEgressHost(bad), String(bad)).toBeUndefined();
+  }
+});
+
+test('a parent-domain allowance never re-opens a proxy-owned upstream, in any spelling', async () => {
+  const reserved = LLM_PROXY_UPSTREAM_HOSTS;
+  expect(reserved).toContain('api.openai.com');
+  for (const host of ['api.openai.com', 'API.OpenAI.com', 'api.openai.com.', 'x.api.openai.com']) {
+    expect(projectEntryFor(host, ['openai.com'], reserved), host).toBeUndefined();
+    expect(projectEntryFor(host, ['api.openai.com'], reserved), host).toBeUndefined();
+    expect(await resolveConnectTarget(`${host}:443`, ['github.com'], [], publicDns, { projectHosts: ['openai.com'], reserved }), host).toBeUndefined();
+  }
+  // The same entry still opens an unrelated name under the parent, and the entry is reported for the usage stamp.
+  expect(await resolveConnectTarget('files.openai.com:443', ['github.com'], [], publicDns, { projectHosts: ['openai.com'], reserved })).toMatchObject({ host: 'files.openai.com', projectEntry: 'openai.com' });
+  // Without a reserved list (no --llm-proxy) the entry opens it.
+  expect(await resolveConnectTarget('api.openai.com:443', ['github.com'], [], publicDns, { projectHosts: ['openai.com'] })).toMatchObject({ projectEntry: 'openai.com' });
+  // Allowances still go through the port and private-address rules.
+  expect(await resolveConnectTarget('cdn.example:8443', [], [], publicDns, { projectHosts: ['cdn.example'] })).toBeUndefined();
+  expect(await resolveConnectTarget('cdn.example:443', [], [], async () => [{ address: '10.0.0.5' }], { projectHosts: ['cdn.example'] })).toBeUndefined();
+  // A base-allowlisted host carries no project entry (it is not stamped).
+  expect((await resolveConnectTarget('github.com:443', ['github.com'], [], publicDns, { projectHosts: ['github.com'] }))?.projectEntry).toBeUndefined();
+});
+
+test('permission files and usage stamps are separate: a stamp never resurrects or rewrites a removal', async () => {
+  const dir = await tmp();
+  await allowProjectHost(dir, '/repo/a', 'cdn.example');
+  await allowProjectHost(dir, '/repo/b', 'other.example');
+  expect(await listProjectHostNames(dir, '/repo/a')).toEqual(['cdn.example']);
+  // A stale worker stamps after the owner removed the host: nothing comes back.
+  await removeProjectHost(dir, '/repo/a', 'cdn.example');
+  await stampProjectHostsUsed(dir, '/repo/a', ['cdn.example']);
+  expect(await listProjectHostNames(dir, '/repo/a')).toEqual([]);
+  expect(await listProjectHosts(dir, '/repo/a')).toEqual([]);
+  // A stamp for a live host leaves the permission record alone and is read back.
+  await stampProjectHostsUsed(dir, '/repo/b', ['other.example'], new Date('2026-01-02T00:00:00Z'));
+  expect(await listProjectHosts(dir, '/repo/b', new Date('2026-01-03T00:00:00Z'))).toMatchObject([{ host: 'other.example', lastUsedAt: '2026-01-02T00:00:00.000Z', stale: false }]);
+  await expect(allowProjectHost(dir, '/repo/a', '*.example')).rejects.toThrow();
+});
+
+test('hosts no run used for a while are flagged, never removed', async () => {
+  const dir = await tmp();
+  const t0 = new Date('2026-01-01T00:00:00Z');
+  await allowProjectHost(dir, '/r', 'old.example', 'owner', t0);
+  await allowProjectHost(dir, '/r', 'used.example', 'owner', t0);
+  const later = new Date(t0.getTime() + STALE_AFTER_MS + 1000);
+  await stampProjectHostsUsed(dir, '/r', ['used.example'], new Date(later.getTime() - 1000));
+  const list = await listProjectHosts(dir, '/r', later);
+  expect(list.map((h) => [h.host, h.stale])).toEqual([['old.example', true], ['used.example', false]]);
+  expect(await listProjectHostNames(dir, '/r')).toHaveLength(2);
+});
+
+test('each run reads the current permissions: an approval and a removal apply to the next run', async () => {
+  const dir = await tmp();
+  const seen: string[][] = [];
+  const ctx = { runProject: { allow: async (hosts: readonly string[]) => { seen.push([...hosts]); }, used: async () => [] } };
+  await applyProjectEgress(ctx, '/r', dir);
+  await allowProjectHost(dir, '/r', 'cdn.example');
+  await applyProjectEgress(ctx, '/r', dir);
+  await removeProjectHost(dir, '/r', 'cdn.example');
+  await applyProjectEgress(ctx, '/r', dir);
+  expect(seen).toEqual([[], ['cdn.example'], []]);
+});
+
+test('a failing proxy leaves the run on the base allowlist and the usage stamp best effort', async () => {
+  const dir = await tmp();
+  await allowProjectHost(dir, '/r', 'cdn.example');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const ctx = { runProject: { allow: async () => { throw new Error('down'); }, used: async () => { throw new Error('down'); } } };
+  await applyProjectEgress(ctx, '/r', dir);
+  await stampRunProjectEgress(ctx, '/r', dir);
+  expect(warn).toHaveBeenCalledTimes(2);
+  warn.mockRestore();
+  await applyProjectEgress(undefined, '/r', dir);
+});
+
+test('the proxy: two consecutive runs on one worker see the permission change between them; usage counts only real connections', async () => {
+  const fixture = join(dirname(fileURLToPath(import.meta.url)), 'upstream-redirect.fixture.mjs');
+  const upstream = createServer((s) => s.destroy());
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  const upstreamPort = (upstream.address() as { port: number }).port;
+  const nodeOptions = `--import=${pathToFileURL(fixture).href}`;
+  const open = await localEgressEnclave({ ALLOW: 'ok.example', RESERVED: 'api.openai.com', NODE_OPTIONS: nodeOptions, UPSTREAM_PORT: String(upstreamPort) });
+  const dead = await localEgressEnclave({ ALLOW: 'ok.example', NODE_OPTIONS: nodeOptions, UPSTREAM_PORT: '1' });
+  const dir = await tmp();
+  try {
+    const connect = (port: number, host: string, url: string): Promise<string> => rawProxyRequest(port, `CONNECT ${host}:443`, proxyAuthOf(url));
+    // Run 1: nothing approved yet.
+    const run1 = scopeToRun(open.wiring);
+    await applyProjectEgress(run1, '/r', dir);
+    expect(await connect(open.port, 'cdn.example', run1.proxyUrl!)).toMatch(/403/);
+    expect(await run1.runProject!.used()).toEqual([]);
+    // The owner approves a parent domain (and a proxy-owned upstream's parent) between runs.
+    await allowProjectHost(dir, '/r', 'cdn.example');
+    await allowProjectHost(dir, '/r', 'openai.com');
+    const run2 = scopeToRun(open.wiring);
+    await applyProjectEgress(run2, '/r', dir);
+    expect(await connect(open.port, 'a.cdn.example', run2.proxyUrl!)).toMatch(/200/);
+    expect(await connect(open.port, 'api.openai.com', run2.proxyUrl!)).toMatch(/403/);
+    expect(await run2.runProject!.used()).toEqual(['cdn.example']);
+    // Run 1 never got the allowance it was refused under; another run's credential is its own.
+    expect(await connect(open.port, 'cdn.example', run1.proxyUrl!)).toMatch(/403/);
+    await stampRunProjectEgress(run2, '/r', dir);
+    expect((await listProjectHosts(dir, '/r')).map((h) => [h.host, h.lastUsedAt !== undefined])).toEqual([['cdn.example', true], ['openai.com', false]]);
+    // Run 3 after a removal: refused again.
+    await removeProjectHost(dir, '/r', 'cdn.example');
+    const run3 = scopeToRun(open.wiring);
+    await applyProjectEgress(run3, '/r', dir);
+    expect(await connect(open.port, 'cdn.example', run3.proxyUrl!)).toMatch(/403/);
+    // An allowed host whose upstream connection fails is not stamped.
+    const bad = scopeToRun(dead.wiring);
+    await bad.runProject!.allow(['cdn.example']);
+    await Promise.race([connect(dead.port, 'cdn.example', bad.proxyUrl!), new Promise((r) => setTimeout(r, 1000))]);
+    expect(await bad.runProject!.used()).toEqual([]);
+  } finally {
+    await open.stop();
+    await dead.stop();
+    upstream.close();
+  }
+  expect((await readdir(dir)).length).toBeGreaterThan(0);
+});

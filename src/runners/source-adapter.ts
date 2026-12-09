@@ -15,6 +15,7 @@ import type { RunEvent } from '../pipeline/events.js';
 import { flowOf, planIssueRun, resolveBaseStages } from './run-plan.js';
 import { executeIssueRun } from './run-execution.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
+import { applyProjectEgress } from '../sandbox/project-hosts.js';
 import { withLimitRetries } from './limit-policy.js';
 
 // The decisions and the execution moved out; these names stay importable from here.
@@ -292,6 +293,8 @@ async function runSourcedIssueAttempt(
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
   const deps = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
+  // The project's allowed hosts, read now: an owner's approval or removal applies to this run, not just the worker's next start.
+  await applyProjectEgress(deps.sandboxContext, deps.repoPath);
   // Named-flow dispatch, resolved FIRST: a flow typo must fail before the tracker fetch, the
   // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
   // `--flow <name>` selects a FLOWS builder or a repo `.taskcell/flows/*.hcl` flow; `--plan` is

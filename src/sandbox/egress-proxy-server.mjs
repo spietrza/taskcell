@@ -7,7 +7,7 @@
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { writeSync } from 'node:fs';
-import { resolveConnectTarget, connectOptions, createRunRefusals, proxyRunKey, SNAPSHOT_PATH } from './egress-allow.mjs';
+import { resolveConnectTarget, connectOptions, createRunRefusals, proxyRunKey, normalizeEgressHost, MAX_RUNS, RUN_ALLOW_PATH, SNAPSHOT_PATH } from './egress-allow.mjs';
 
 // Synchronous stdout: `docker logs` reads a pipe, and async console.log buffers can be dropped by
 // process.exit — the crash evidence is the point, so it must flush before death (PR #353 review).
@@ -30,7 +30,23 @@ const TRUSTED = (process.env.TRUSTED ?? '')
   .split(',')
   .map((s) => s.trim().toLowerCase())
   .filter((s) => s !== '');
+// Upstream hosts an LLM-proxy sidecar owns: no project allowance ever re-opens them (see projectEntryFor).
+const RESERVED = (process.env.RESERVED ?? '')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter((s) => s !== '');
 const PORT = Number(process.env.PORT ?? '8080');
+
+// Project allowances per run (registered by the host on the loopback, see RUN_ALLOW_PATH) and the ones a run actually
+// used: an entry is stamped only after the upstream connection succeeded. Bounded to MAX_RUNS runs, oldest dropped first.
+const runAllow = new Map();
+const runUsed = new Map();
+const remember = (map, run, value) => {
+  map.delete(run);
+  if (map.size >= MAX_RUNS) map.delete(map.keys().next().value);
+  map.set(run, value);
+};
+const MAX_ALLOW_BODY = 64 * 1024;
 
 // The proxy must not die silently mid-run (dogfood #352: a dead proxy bricks every remaining
 // stage with ConnectionRefused). It runs as container PID 1 under `--restart on-failure`, so the
@@ -94,6 +110,26 @@ createServer((req, res) => {
     });
     return;
   }
+  if (req.url === RUN_ALLOW_PATH && isLoopback(req.socket.remoteAddress) && run !== undefined) {
+    if (req.method === 'GET') {
+      res.writeHead(200, { ...CLOSE, 'content-type': 'application/json' }).end(JSON.stringify({ used: [...(runUsed.get(run) ?? [])] }));
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => {
+      if (body.length <= MAX_ALLOW_BODY) body += c;
+    });
+    req.on('end', () => {
+      try {
+        const { hosts } = JSON.parse(body);
+        remember(runAllow, run, [...new Set((Array.isArray(hosts) ? hosts : []).map(normalizeEgressHost).filter((h) => h !== undefined))]);
+        res.writeHead(200, CLOSE).end('{}');
+      } catch {
+        res.writeHead(400, CLOSE).end();
+      }
+    });
+    return;
+  }
   if (run === undefined) {
     res.writeHead(407, { ...CLOSE, 'proxy-authenticate': AUTH_CHALLENGE }).end();
     return;
@@ -132,7 +168,7 @@ createServer((req, res) => {
     clientSocket[RESOLVING] = true;
     // The 'data' that carried this request may not have been seen yet: it must count as undecided until the verdict.
     if (!clientSocket[DECIDED]) undecided.add(sequence(clientSocket));
-    resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED).then((dest) => {
+    resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED, undefined, { projectHosts: run === undefined ? [] : (runAllow.get(run) ?? []), reserved: RESERVED }).then((dest) => {
       if (dest === undefined && run !== undefined) refused.record(run, req.url ?? '');
       decide(clientSocket);
       if (dest === undefined) {
@@ -143,6 +179,8 @@ createServer((req, res) => {
       }
       if (clientSocket.destroyed) return;
       const upstream = connect(connectOptions(dest), () => {
+        // Counts only a real connection, and only for a host the project allowance (not the base list) opened.
+        if (dest.projectEntry !== undefined && run !== undefined) remember(runUsed, run, new Set([...(runUsed.get(run) ?? []), dest.projectEntry]));
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         upstream.write(head);
         upstream.pipe(clientSocket);

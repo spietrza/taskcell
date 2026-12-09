@@ -30,7 +30,7 @@ export async function localEgressEnclave(env: Record<string, string> = {}): Prom
   return {
     port,
     enclave,
-    wiring: { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressRefusals: enclave.refusals },
+    wiring: { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts },
     stop: async () => { server.kill(); await server.catch(() => {}); },
   };
 }
