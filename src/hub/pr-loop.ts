@@ -125,6 +125,23 @@ async function replayPending(host: PrLoopHost): Promise<void> {
 export interface DeferredDecision {
   head: string;
   escalated?: boolean;
+  /** A confirmed review of `head` whose check for a newer head could not read the PR. */
+  reviewed?: boolean;
+}
+
+/** After a confirmed review of `head`: a head pushed meanwhile gets the trigger back, so the next sweep reviews it. */
+async function verifyReviewed(host: PrLoopHost, number: number, head: string): Promise<void> {
+  const key = `${host.slug}#${number}`;
+  let now: string;
+  try {
+    now = await currentHead(host.gh, host.slug, number);
+  } catch (e) {
+    host.deferred?.set(key, { head, reviewed: true });
+    await host.error(`PR #${number}: reviewed ${head.slice(0, 7)}, but its head could not be read to check for a newer push, checked next tick: ${failureReason(e)}`).catch(() => undefined);
+    return;
+  }
+  host.deferred?.delete(key);
+  if (now !== head) await writePrLabels(host.gh, host.slug, number, { add: [REVIEW_TRIGGER_LABEL] }, host.pending, host.error, host.log);
 }
 
 /** The PR's current head; throws when it cannot be read. */
@@ -213,10 +230,11 @@ export async function callerParts(slug: string, gh: GhRunner): Promise<LoopPart[
   return (Object.keys(WORKFLOWS) as LoopPart[]).filter((part) => files.some((f) => WORKFLOWS[part].test(f)));
 }
 
-async function list(gh: GhRunner, slug: string, label: string): Promise<PrRow[]> {
+async function list(gh: GhRunner, slug: string, label: string, search?: string): Promise<PrRow[]> {
   const byNumber = new Map<number, PrRow>();
   for (const form of labelForms(label)) {
-    for (const pr of JSON.parse(await gh(['pr', 'list', '--repo', slug, '--state', 'open', '--label', form, '--limit', '100', '--json', FIELDS])) as PrRow[]) byNumber.set(pr.number, pr);
+    const args = ['pr', 'list', '--repo', slug, '--state', 'open', '--label', form, ...(search !== undefined ? ['--search', search] : []), '--limit', '100', '--json', FIELDS];
+    for (const pr of JSON.parse(await gh(args)) as PrRow[]) byNumber.set(pr.number, pr);
   }
   return [...byNumber.values()].sort((a, b) => a.number - b.number);
 }
@@ -291,7 +309,8 @@ const isActive = (host: PrLoopHost): Promise<boolean> => host.active?.() ?? Prom
  */
 async function reviewSweep(host: PrLoopHost): Promise<void> {
   const { gh, slug, repoPath } = host;
-  for (const pr of await list(gh, slug, REVIEW_TRIGGER_LABEL)) {
+  // Drafts are left out by the search itself: filtered after the limit, 100 drafts would hide every ready PR.
+  for (const pr of await list(gh, slug, REVIEW_TRIGGER_LABEL, 'draft:false')) {
     if (pr.isDraft === true || (await host.room()) <= 0) continue;
     const labels = names(pr);
     const key = `${repoPath}\n#${pr.number}:review`;
@@ -328,6 +347,7 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
         host.seen.add(`${key}@${head}`);
         host.failures?.delete(`${slug}#${pr.number}@${head}`);
         await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] });
+        await verifyReviewed(host, pr.number, head);
         return;
       }
       // A review that did not publish (or ended without saying so) hands the trigger back, once per head: a second
@@ -387,9 +407,10 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
   // Label writes that failed on an earlier tick land first: the review sweep below then sees the PR as it should be.
   if (await isActive(host)) {
     await guard('label replay', () => replayPending(host));
-    for (const [key, { head, escalated }] of [...(host.deferred ?? [])]) {
+    for (const [key, { head, escalated, reviewed }] of [...(host.deferred ?? [])]) {
       if (!key.startsWith(`${host.slug}#`) || host.settling?.has(key) === true) continue;
-      await guard('deferred review decision', () => serial(host, key, () => escalate(host, Number(key.slice(host.slug.length + 1)), head, escalated)));
+      const n = Number(key.slice(host.slug.length + 1));
+      await guard('deferred review decision', () => serial(host, key, () => (reviewed === true ? verifyReviewed(host, n, head) : escalate(host, n, head, escalated))));
     }
   }
   // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).

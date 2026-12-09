@@ -636,3 +636,46 @@ test('review: a successful escalation whose confirming head read fails is checke
   expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
   expect(started).toHaveLength(3);
 });
+
+test('review: a head pushed after the reviewer read the PR gets the trigger back and is reviewed next sweep, also when the check read fails once', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaaaaaa111' }];
+  const { gh: base } = fake(prs);
+  let viewDown = false;
+  const gh: PrLoopHost['gh'] = async (a) => { if (viewDown && a[1] === 'view') throw new Error('HTTP 502'); return base(a); };
+  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map(), settling: new Map() });
+  await sweepPullRequests(h);
+  prs[0]!.headRefOid = 'bbbbbbb222'; // pushed after the reviewer read A
+  ends[0]!(undefined, { kind: 'reviewed', headSha: 'aaaaaaa111' }); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewed', 'ready for taskcell review']);
+  await sweepPullRequests(h);
+  expect(started).toEqual([{ kind: 'review', pr: 5 }, { kind: 'review', pr: 5 }]);
+  viewDown = true;
+  prs[0]!.headRefOid = 'ccccccc333';
+  ends[1]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
+  expect(prs[0]!.labels).not.toContain('ready for taskcell review');
+  expect(h.deferred?.get('acme/widgets#5')).toEqual({ head: 'bbbbbbb222', reviewed: true });
+  expect(errors.some((e) => e.includes('checked next tick'))).toBe(true);
+  viewDown = false;
+  await sweepPullRequests(h); // the check lands first, then the same sweep takes C
+  expect(h.deferred?.size).toBe(0);
+  expect(started).toHaveLength(3);
+});
+
+test('review: drafts are left out by the listing search, so a ready PR behind 100 drafts is reviewed', async () => {
+  const prs: Pr[] = [...Array.from({ length: 100 }, (_, i) => ({ number: i + 1, labels: ['ready for taskcell review'], isDraft: true })), { number: 200, labels: ['ready for taskcell review'] }];
+  const { gh: base } = fake(prs);
+  const lists: string[][] = [];
+  const gh: PrLoopHost['gh'] = async (a) => {
+    if (a[0] === 'pr' && a[1] === 'list' && a.includes('--label')) {
+      lists.push(a);
+      // As GitHub: the search filter first, then the limit.
+      const rows = (JSON.parse(await base(a)) as Array<{ isDraft: boolean }>).filter((r) => !(a.includes('--search') && a[a.indexOf('--search') + 1] === 'draft:false' && r.isDraft));
+      return JSON.stringify(rows.slice(0, Number(a[a.indexOf('--limit') + 1])));
+    }
+    return base(a);
+  };
+  const { h, started } = host(gh);
+  await sweepPullRequests(h);
+  expect(lists.find((a) => a.includes('ready for taskcell review'))).toEqual(expect.arrayContaining(['--search', 'draft:false']));
+  expect(started).toEqual([{ kind: 'review', pr: 200 }]);
+});
