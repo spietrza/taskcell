@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import { execa } from 'execa';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
 import { matchGlob } from './policy.js';
+import { countSuppressionsAdded, isScannedPath, isSuppressionExcluded } from './suppressions.js';
 import type { ApproverPolicy, DiffFacts } from './types.js';
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -26,6 +27,7 @@ export function emptyDiffFacts(headSha: string, baseSha = '', mergeBase = ''): D
     exportsRemoved: 0,
     newDependency: false,
     dependentsOfChanged: null,
+    suppressionsAdded: null,
     baseSha,
     headSha,
     mergeBase,
@@ -281,6 +283,20 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
   const configDiff = await gitOk(repoPath, ['diff', '--no-renames', mergeBase, headSha]);
   if (configDiff.exitCode !== 0) return { ...emptyDiffFacts(headSha, baseTip, mergeBase), headMoved };
   const configPaths = gateConfigPaths(diffFilesWithPatches(configDiff.stdout), await loadGateConfigExtraGlobs(repoPath, baseRefName));
+  // Whole files at both ends (paths from the NUL-separated name-status, so quoted names are exact); an unreadable blob is unknown, never 0.
+  let suppressionsAdded: number | null = 0;
+  try {
+    const excludeGlobs = policy.suppressions?.excludeGlobs ?? [];
+    for (const s of statuses) {
+      // Excluded paths are skipped before reading, so an unreadable excluded blob cannot make the fact unknown.
+      if (s.status === 'D' || !isScannedPath(s.path) || isSuppressionExcluded(s.path, excludeGlobs)) continue;
+      const head = await showFile(repoPath, headSha, s.path);
+      const base = s.status === 'A' ? '' : await showFile(repoPath, mergeBase, s.path);
+      suppressionsAdded += countSuppressionsAdded(s.path, base, head, isTest, excludeGlobs);
+    }
+  } catch {
+    suppressionsAdded = null;
+  }
   const headPatchId = await patchId(repoPath, mergeBase, headSha);
   let reviewedPatchId: string | undefined | null;
   let reviewedIsAncestor: boolean | undefined;
@@ -303,7 +319,7 @@ export async function collectDiffFacts(input: CollectDiffFactsInput): Promise<Di
 
   return {
     gateConfigPaths: configPaths,
-    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency: newDependency ?? true, dependentsOfChanged,
+    files, lines, paths, testFilesDeleted, testCasesDelta, existingTestsModified, exportsRemoved, newDependency: newDependency ?? true, dependentsOfChanged, suppressionsAdded,
     ...(factsUnknown ? { factsUnknown } : {}),
     baseSha: baseTip, headSha, mergeBase,
     headPatchId: headPatchId ?? undefined, reviewedPatchId: reviewedPatchId ?? undefined, reviewedIsAncestor, mergeTreeHeadClean, mergeTreeReviewedClean,

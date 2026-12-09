@@ -88,3 +88,13 @@ test('the existing-tests-modified escalation shows under a readable name; the de
   expect(await screen.findByText(/Most often left for you: .*changed existing tests \(5\)/)).toBeInTheDocument();
   expect(screen.queryByText(/existing-tests-modified/)).not.toBeInTheDocument();
 });
+
+test('the suppressions-added escalation shows under a readable name; the demo scorecard carries it', async () => {
+  const { handle } = await import('../../dev/mockBackend');
+  const demo = (await handle('read_approver_scorecard', { repoPath: '/repo', period: '90d' })) as ApproverScorecard;
+  expect(demo.topReasons.map((r) => r.reason)).toContain('suppressions-added');
+  mockRpc((cmd) => (cmd === 'read_approver_scorecard' ? demo : undefined));
+  render(<AutoMerge project="/repo" />);
+  expect(await screen.findByText(/added check suppressions \(2\)/)).toBeInTheDocument();
+  expect(screen.queryByText(/suppressions-added/)).not.toBeInTheDocument();
+});

@@ -14,6 +14,8 @@ export interface ApproverPolicy {
   pathRules: Record<string, string[]>;
   /** Opt-in `existing-tests-modified` rule; see the policy schema. */
   existingTestsModified?: { max: number; sourceGlobs: string[] };
+  /** `suppressions-added` rule: fires above `max` (default 0, also when absent); `excludeGlobs` paths are not scanned. */
+  suppressions?: { max: number; excludeGlobs: string[] };
   /** `maxDependents`: blast-radius limit on `dependentsOfChanged`; omitted = no limit. */
   shape: { maxLines: number; maxFiles: number; maxDependents?: number };
   ledger: { windowDays: number; maxLines: number };
@@ -78,6 +80,8 @@ export interface DiffFacts {
   newDependency: boolean;
   /** Non-test source files at the merge base that directly import a changed non-test TS/JS file. `null` = unknown: git failed. Absent on facts predating the signal (not checked). */
   dependentsOfChanged?: number | null;
+  /** Added lines (outside tests for `any`, generated files and the policy's excluded paths) that introduce a check suppression. `null` = unknown: git failed. Absent on facts predating the signal (not checked). */
+  suppressionsAdded?: number | null;
   /** Some other fact could not be computed (empty/unparseable manifest, merge-tree error other than a conflict, failed head-tree `rev-parse` or patch-id command): `facts-unknown`. */
   factsUnknown?: boolean;
   baseSha: string;
@@ -156,6 +160,8 @@ export interface DecisionRecord {
     newDependency: boolean;
     /** `null` = unknown; absent on records written before this signal existed. */
     dependentsOfChanged?: number | null;
+    /** `null` = unknown; absent on records written before this signal existed. */
+    suppressionsAdded?: number | null;
     paths: string[];
   };
   ledger: Record<string, number>;

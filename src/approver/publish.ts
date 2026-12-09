@@ -79,7 +79,7 @@ function summaryBody(decision: Decision, record: DecisionRecord): string {
   return [
     `Verdict: ${decision.verdict}`,
     decision.rulesFired.length === 0 ? '(no rules fired)' : decision.rulesFired.map(ruleLine).join('\n'),
-    `Signals: files=${record.signals.files} lines=${record.signals.lines} testFilesDeleted=${record.signals.testFilesDeleted} testCasesDelta=${record.signals.testCasesDelta} existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'} exportsRemoved=${record.signals.exportsRemoved} newDependency=${record.signals.newDependency} dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'}`,
+    `Signals: files=${record.signals.files} lines=${record.signals.lines} testFilesDeleted=${record.signals.testFilesDeleted} testCasesDelta=${record.signals.testCasesDelta} existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'} exportsRemoved=${record.signals.exportsRemoved} newDependency=${record.signals.newDependency} dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'} suppressionsAdded=${record.signals.suppressionsAdded ?? 'unknown'}`,
     `Audit: p=${decision.auditSample.p} hit=${decision.auditSample.hit}`,
     `Policy: ${record.policyHash}`,
   ].join('\n');
@@ -141,7 +141,7 @@ function commentBody(decision: Decision, record: DecisionRecord): string {
     '',
     decision.rulesFired.length === 0 ? 'No rules fired.' : decision.rulesFired.map(ruleLine).join('\n'),
     '',
-    `Signals: files=${record.signals.files}, lines=${record.signals.lines}, testFilesDeleted=${record.signals.testFilesDeleted}, testCasesDelta=${record.signals.testCasesDelta}, existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'}, exportsRemoved=${record.signals.exportsRemoved}, newDependency=${record.signals.newDependency}, dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'}`,
+    `Signals: files=${record.signals.files}, lines=${record.signals.lines}, testFilesDeleted=${record.signals.testFilesDeleted}, testCasesDelta=${record.signals.testCasesDelta}, existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'}, exportsRemoved=${record.signals.exportsRemoved}, newDependency=${record.signals.newDependency}, dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'}, suppressionsAdded=${record.signals.suppressionsAdded ?? 'unknown'}`,
     '',
     enforcing ? '_Enforce mode — the `vanguard/approver` check carries this verdict; nothing was merged, approved or labelled._' : '_Shadow mode — nothing was merged, approved or labelled._',
     '',

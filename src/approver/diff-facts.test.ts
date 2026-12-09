@@ -105,6 +105,41 @@ afterEach(async () => {
 });
 
 describe('collectDiffFacts', () => {
+  it('suppressionsAdded counts only added suppressions, incl. quoted non-ASCII paths; unchanged base ones and generated files do not count', async () => {
+    await write(work, 'src/old.ts', 'export const o = 1; // @ts-ignore\n');
+    await write(work, 'src/swallow.ts', 'export function f(): void {\n  try {\n    g();\n  } catch (e) {\n    report(e);\n  }\n}\n');
+    await commitAll(work, 'base suppressions'); await git(work, ['push', '--quiet', origin, 'main']); await git(repo, ['pull', '--quiet', 'origin', 'main']);
+    const head = await pushHead(async (cwd) => {
+      await write(cwd, 'src/old.ts', 'export const o = 2; // @ts-ignore\n'); // unchanged suppression, edited line context
+      await write(cwd, 'src/café.ts', '// @ts-ignore\nexport const c = 1;\n');
+      await write(cwd, 'src/swallow.ts', 'export function f(): void {\n  try {\n    g();\n  } catch (e) {\n    // ignored\n  }\n}\n');
+      await write(cwd, 'src/gen.ts', '// GENERATED — do not edit\n// @ts-ignore\n');
+      await write(cwd, 'docs/x.md', '// eslint-disable\n');
+    });
+    // old.ts: same directive, only the code next to it changed (0); café.ts (1), swallow.ts (1)
+    expect((await collect(head, head)).suppressionsAdded).toBe(2);
+    expect(decide(cleanFacts({ diff: await collect(head, head) }), policy, 's').rulesFired).toContain('suppressions-added');
+    const same = await pushHead(async (cwd) => { await write(cwd, 'src/user.ts', 'export const u = 2;\n'); });
+    expect((await collect(same, same)).suppressionsAdded).toBe(0);
+  });
+
+  it('an excluded path is not read, so its unreadable blob does not make suppressionsAdded unknown', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', '// @ts-ignore\n'); });
+    gitFault.subcommand = 'show'; gitFault.only = (args) => args.join(' ').includes(':src/a.ts');
+    policy.suppressions = { max: 0, excludeGlobs: ['src/a.ts'] };
+    try {
+      expect(await collect(head, head)).toMatchObject({ suppressionsAdded: 0 });
+    } finally {
+      delete policy.suppressions;
+    }
+  });
+
+  it('suppressionsAdded is unknown when a blob cannot be read, never 0', async () => {
+    const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', '// @ts-ignore\n'); });
+    gitFault.subcommand = 'show'; gitFault.only = (args) => args.join(' ').includes(':src/a.ts');
+    expect(await collect(head, head)).toMatchObject({ gitFactsFailed: false, suppressionsAdded: null });
+  });
+
   it('counts direct non-test TS importers of a changed file; test importers and non-TS files are ignored', async () => {
     const head = await pushHead(async (cwd) => { await write(cwd, 'src/a.ts', 'export const a = 2;\n'); });
     expect((await collect(head, head)).dependentsOfChanged).toBe(1);
