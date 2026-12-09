@@ -44,9 +44,14 @@ export interface ReviewerBenchDeps {
   cacheDir?: string;
 }
 
-async function ghCompareDiff(repo: string, baseSha: string, headSha: string): Promise<string> {
-  const { stdout } = await execa('gh', ['api', '-H', 'Accept: application/vnd.github.v3.diff', `repos/${repo}/compare/${baseSha}...${headSha}`]);
-  return stdout;
+/**
+ * Public compare diff, fetched without credentials: the dataset picks the repo, so an authenticated
+ * call could pull a private repository's diff into a model prompt. A private repo is a 404 here.
+ */
+async function publicCompareDiff(repo: string, baseSha: string, headSha: string): Promise<string> {
+  const res = await fetch(`https://github.com/${repo}/compare/${baseSha}...${headSha}.diff`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
 }
 
 async function readDatasetSource(source: string): Promise<string> {
@@ -108,8 +113,8 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
 
   const text = await (deps.readDataset ?? readDatasetSource)(cmd.benchDataset ?? AACR_DEFAULT_URL);
   const { prs: sample, skipped } = await withDiffs(samplePrs(parseAacrDataset(text), cmd.benchSample ?? AACR_DEFAULT_SAMPLE), {
-    fetchDiff: deps.fetchDiff ?? ghCompareDiff,
-    cacheDir: deps.cacheDir ?? join('.vanguard', 'eval-cache', 'aacr'),
+    fetchDiff: deps.fetchDiff ?? publicCompareDiff,
+    cacheDir: deps.cacheDir ?? join('.vanguard', 'eval-cache', 'aacr-public'),
   });
   for (const k of skipped) process.stderr.write(`reviewer-bench: skipping ${k.prId}: ${k.reason}\n`);
   if (sample.length === 0) {

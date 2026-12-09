@@ -51,8 +51,11 @@ the same file within 5 lines; same-file near misses go to a judge (`--judge-mode
 
 The v2 file (`data/v2/dataset.json`) is a flat array with one record per review comment and no diff; records are
 grouped by `pr_url` into one PR each. Each sampled PR's diff (`pr_target_commit...pr_source_commit`) is fetched
-with `gh api repos/<owner>/<repo>/compare/...` and cached at
-`.vanguard/eval-cache/aacr/<owner>__<repo>__<target-sha>..<source-sha>.diff`, so reruns are offline and deterministic; only sampled
+from the public `https://github.com/<owner>/<repo>/compare/<target>...<source>.diff` without credentials (the
+dataset picks the repo, so a private repository is never fetched) and cached at
+`.vanguard/eval-cache/aacr-public/<owner>__<repo>__<target-sha>..<source-sha>.diff`. Cache hits make no GitHub
+requests; the default dataset URL is still downloaded on every run, so pass `--bench-dataset <file>` for a fully
+offline, deterministic rerun. Only sampled
 PRs are fetched, and a PR whose fetch fails is skipped with the reason in the report. Base-side (`side: "left"`)
 annotations cannot be matched by head-anchored findings, so they are left out of the recall denominator and their
 count is reported (the live v2 file has none). The dataset is positive-only (all comments are expert-verified), so
