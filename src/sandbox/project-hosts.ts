@@ -67,17 +67,30 @@ export async function allowProjectHost(configDir: string, repoPath: string, host
   const normalized = normalizeEgressHost(host);
   if (normalized === undefined) throw new Error('invalid host');
   const dir = await projectDir(configDir, repoPath);
-  const grants = await readGrants(dir);
-  // Re-adding a granted host stays a no-op; only a new one counts against the cap.
-  // shortcut: two concurrent adds can each pass the check and end one over the cap; fine for an owner-only command.
-  if (grants.some((g) => g.host === normalized)) return;
-  if (grants.length >= MAX_PROJECT_HOSTS) throw new TooManyProjectHostsError();
-  await mkdir(dir, { recursive: true });
-  try {
-    await writeFile(hostFile(dir, normalized, 'json'), JSON.stringify({ host: normalized, addedAt: now.toISOString(), addedBy }), { flag: 'wx' });
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-  }
+  await serialized(dir, async () => {
+    const grants = await readGrants(dir);
+    // Re-adding a granted host stays a no-op; only a new one counts against the cap.
+    if (grants.some((g) => g.host === normalized)) return;
+    if (grants.length >= MAX_PROJECT_HOSTS) throw new TooManyProjectHostsError();
+    await mkdir(dir, { recursive: true });
+    try {
+      await writeFile(hostFile(dir, normalized, 'json'), JSON.stringify({ host: normalized, addedAt: now.toISOString(), addedBy }), { flag: 'wx' });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  });
+}
+
+// shortcut: in-process lock, cross-process writers are not expected since only the hub writes grants.
+const locks = new Map<string, Promise<unknown>>();
+
+/** Run `fn` after every earlier call for the same project dir, so the cap check and the create are one step. */
+function serialized<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const next = (locks.get(dir) ?? Promise.resolve()).then(fn, fn);
+  const settled = next.catch(() => undefined);
+  locks.set(dir, settled);
+  void settled.then(() => { if (locks.get(dir) === settled) locks.delete(dir); });
+  return next;
 }
 
 /** Remove the project's allowance for `host` and its usage stamp. */

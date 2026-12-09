@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeEgressHost, projectEntryFor, resolveConnectTarget } from './egress-allow.mjs';
 import {
   allowProjectHost, applyProjectEgress, listProjectHostNames, listProjectHosts, removeProjectHost,
-  finishRunProjectEgress, MAX_PROJECT_HOSTS, stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS,
+  finishRunProjectEgress, MAX_PROJECT_HOSTS, stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS, TooManyProjectHostsError,
 } from './project-hosts.js';
 import { LLM_PROXY_SIDECAR_HOSTS } from './egress-proxy.js';
 import { scopeToRun } from './egress-refusals.js';
@@ -249,4 +249,15 @@ test('a project holds at most MAX_PROJECT_HOSTS hosts; re-adding one stays a no-
   await removeProjectHost(dir, '/r', long(5));
   await allowProjectHost(dir, '/r', 'one-more.example');
   expect(await listProjectHostNames(dir, '/r')).toContain('one-more.example');
+});
+
+test('concurrent distinct additions never pass the cap', async () => {
+  const dir = await tmp();
+  for (let i = 0; i < MAX_PROJECT_HOSTS - 1; i += 1) await allowProjectHost(dir, '/r', `h${i}.example`);
+  const results = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => allowProjectHost(dir, '/r', `race${i}.example`)));
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  expect(rejected).toHaveLength(4);
+  for (const r of rejected) expect(r.reason).toBeInstanceOf(TooManyProjectHostsError);
+  expect(await listProjectHostNames(dir, '/r')).toHaveLength(MAX_PROJECT_HOSTS);
 });
