@@ -1,5 +1,8 @@
-import { test, expect } from 'vitest';
-import { startEgressEnclave } from './egress-network.js';
+import { test, expect, vi } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { execa } from 'execa';
+import { startEgressEnclave, SNAPSHOT_CLIENT } from './egress-network.js';
 import type { DockerRunner } from './llm-proxy.js';
 
 const ok = { exitCode: 0, stdout: '', stderr: '' };
@@ -90,4 +93,37 @@ test('trusted custom hosts reach the proxy as TRUSTED; none by default', async (
   const plain = recordingDocker();
   await startEgressEnclave({ allowlist: ['a.example'], docker: plain.docker });
   expect(plain.calls.find((c) => c[0] === 'create')!.join(' ')).not.toContain('TRUSTED=');
+});
+
+test('refusals() gives up after the deadline when docker exec hangs, and the exec client carries its own HTTP deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    const calls: string[][] = [];
+    const docker: DockerRunner = async (args) => {
+      calls.push(args);
+      return args[0] === 'exec' ? new Promise(() => {}) : ok;
+    };
+    const enclave = await startEgressEnclave({ allowlist: ['a.example'], docker });
+    const read = expect(enclave.refusals({ runId: 'r', tag: 't' })).rejects.toThrow(/no answer within 30s/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await read;
+    expect(calls.find((c) => c[0] === 'exec')?.[4]).toBe(SNAPSHOT_CLIENT);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('the snapshot client exits with an error when the proxy accepts the request but never answers', async () => {
+  const server = createServer(() => {});
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const res = await execa('node', ['-e', SNAPSHOT_CLIENT, '/snap', 'Basic x', '200'], { reject: false, timeout: 10_000, env: { PORT: String(port) } });
+    expect(res.timedOut).toBeFalsy();
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/timed out/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
