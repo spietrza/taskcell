@@ -28,6 +28,8 @@ export interface PrLoopHost {
   pending?: PendingLabels;
   /** Failed review runs by `${slug}#${n}@${headSha}`: the second on one head goes to a person instead of the trigger. */
   failures?: Map<string, number>;
+  /** Second failures whose PR head could not be read, by `${slug}#${n}` (the counted head): decided at the next sweep. */
+  deferred?: Map<string, string>;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
   active?: () => Promise<boolean>;
   /** Exact bot logins trusted as factory PR authors and revise requesters (`github-actions[bot]`, the hub's App bot). Never a name heuristic. */
@@ -95,6 +97,34 @@ async function replayPending(host: PrLoopHost): Promise<void> {
     // A write that fails again is put back by the helper.
     await writePrLabels(host.gh, slug, Number(key.slice(slug.length + 1)), { ...write, ensure: write.add }, pending, host.error, host.log);
   }
+}
+
+/**
+ * The second failed review on `head`. A push meanwhile moved the PR past it: the new head gets its own tries (trigger
+ * back), not a person. Same head: `taskcell:needs-human-review`. Head unreadable: decided next sweep, `taskcell:reviewing`
+ * stays on, so nothing is started meanwhile.
+ */
+async function escalate(host: PrLoopHost, number: number, head: string): Promise<void> {
+  const { gh, slug } = host;
+  const key = `${slug}#${number}`;
+  let now: string;
+  try {
+    now = String((JSON.parse(await gh(['pr', 'view', String(number), '--repo', slug, '--json', 'headRefOid'])) as { headRefOid?: unknown }).headRefOid ?? '');
+    if (now === '') throw new Error('no head in the PR view');
+  } catch (e) {
+    host.deferred?.set(key, head);
+    await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}; its head could not be read, decided next tick: ${failureReason(e)}`).catch(() => undefined);
+    return;
+  }
+  host.deferred?.delete(key);
+  const write = (w: { add: string[]; remove: string[] }): Promise<boolean> => writePrLabels(gh, slug, number, w, host.pending, host.error, host.log);
+  if (now !== head) {
+    host.failures?.delete(`${key}@${head}`);
+    await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
+    return;
+  }
+  await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] });
+  await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}, needs a person`).catch(() => undefined);
 }
 
 interface PrRow {
@@ -248,17 +278,7 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
         await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
         return;
       }
-      // A push during the run moves the PR past the counted head: the new head gets its own tries, not a person.
-      // Unreadable, the PR goes to a person: a re-apply is the retry, never a paid loop.
-      const now = await gh(['pr', 'view', String(pr.number), '--repo', slug, '--json', 'headRefOid'])
-        .then((out) => String((JSON.parse(out) as { headRefOid?: unknown }).headRefOid ?? ''), () => head);
-      if (now !== '' && now !== head) {
-        host.failures.delete(`${slug}#${pr.number}@${head}`);
-        await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
-        return;
-      }
-      await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] });
-      await host.error(`PR #${pr.number}: review failed twice on ${head.slice(0, 7)}, needs a person`);
+      await escalate(host, pr.number, head);
     });
     if (!started) await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
   }
@@ -305,7 +325,10 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
     }
   };
   // Label writes that failed on an earlier tick land first: the review sweep below then sees the PR as it should be.
-  if (await isActive(host)) await guard('label replay', () => replayPending(host));
+  if (await isActive(host)) {
+    await guard('label replay', () => replayPending(host));
+    for (const [key, head] of [...(host.deferred ?? [])]) if (key.startsWith(`${host.slug}#`)) await guard('deferred review decision', () => escalate(host, Number(key.slice(host.slug.length + 1)), head));
+  }
   // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).
   if (!skipped.includes('review') && (await isActive(host))) await guard('review sweep', () => reviewSweep(host));
   if (!skipped.includes('revise') && (await isActive(host))) await guard('revise sweep', () => reviseSweep(host));

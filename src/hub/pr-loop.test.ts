@@ -478,3 +478,29 @@ test('review: a push during the second failed run is not escalated; the new head
   ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
   expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
 });
+
+test('review: a second failure whose PR head cannot be read is neither escalated nor retried; the next sweep reads it and gives a new head the trigger', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaaaaaa111' }];
+  const { gh: base } = fake(prs);
+  let viewDown = false;
+  const gh: PrLoopHost['gh'] = async (a) => { if (viewDown && a[1] === 'view') throw new Error('HTTP 502'); return base(a); };
+  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('HTTP 502')); await tick();
+  await sweepPullRequests(h);
+  prs[0]!.headRefOid = 'bbbbbbb222'; // pushed while the second attempt ran
+  viewDown = true;
+  ends[1]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
+  expect(errors.some((e) => /PR #5: review failed twice on aaaaaaa; its head could not be read, decided next tick/.test(e))).toBe(true);
+  await sweepPullRequests(h); // still unreadable: kept, nothing started
+  expect(started).toHaveLength(2);
+  expect(h.deferred?.size).toBe(1);
+  viewDown = false;
+  await sweepPullRequests(h);
+  expect(h.deferred?.size).toBe(0);
+  expect(started).toHaveLength(3);
+  ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
+});
