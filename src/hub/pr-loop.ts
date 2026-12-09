@@ -215,6 +215,8 @@ interface PrRow {
 }
 
 const FIELDS = 'number,isDraft,headRefOid,headRefName,isCrossRepository,author,labels';
+/** Review and revise listings: `gh` pages internally, so labelled PRs already handled do not hide a waiting one. */
+const LIST_LIMIT = '1000';
 const names = (pr: PrRow): string[] => (pr.labels ?? []).flatMap((l) => (l.name === undefined ? [] : [l.name]));
 const WORKFLOWS = { review: /^(taskcell|vanguard)-pr-review\.ya?ml$/, revise: /^(taskcell|vanguard)-revise\.ya?ml$/, resume: /^(taskcell|vanguard)-resume\.ya?ml$/ } as const;
 export type LoopPart = keyof typeof WORKFLOWS;
@@ -233,7 +235,7 @@ export async function callerParts(slug: string, gh: GhRunner): Promise<LoopPart[
 async function list(gh: GhRunner, slug: string, label: string, search?: string): Promise<PrRow[]> {
   const byNumber = new Map<number, PrRow>();
   for (const form of labelForms(label)) {
-    const args = ['pr', 'list', '--repo', slug, '--state', 'open', '--label', form, ...(search !== undefined ? ['--search', search] : []), '--limit', '100', '--json', FIELDS];
+    const args = ['pr', 'list', '--repo', slug, '--state', 'open', '--label', form, ...(search !== undefined ? ['--search', search] : []), '--limit', LIST_LIMIT, '--json', FIELDS];
     for (const pr of JSON.parse(await gh(args)) as PrRow[]) byNumber.set(pr.number, pr);
   }
   return [...byNumber.values()].sort((a, b) => a.number - b.number);

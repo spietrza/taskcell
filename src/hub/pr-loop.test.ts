@@ -661,7 +661,7 @@ test('review: a head pushed after the reviewer read the PR gets the trigger back
   expect(started).toHaveLength(3);
 });
 
-test('review: drafts are left out by the listing search, so a ready PR behind 100 drafts is reviewed', async () => {
+test('review: neither 100 drafts nor 100 already-reviewed PRs hide a ready PR (drafts left out by the search, a listing limit past 100)', async () => {
   const prs: Pr[] = [...Array.from({ length: 100 }, (_, i) => ({ number: i + 1, labels: ['ready for taskcell review'], isDraft: true })), { number: 200, labels: ['ready for taskcell review'] }];
   const { gh: base } = fake(prs);
   const lists: string[][] = [];
@@ -678,4 +678,15 @@ test('review: drafts are left out by the listing search, so a ready PR behind 10
   await sweepPullRequests(h);
   expect(lists.find((a) => a.includes('ready for taskcell review'))).toEqual(expect.arrayContaining(['--search', 'draft:false']));
   expect(started).toEqual([{ kind: 'review', pr: 200 }]);
+
+  // 100 ready PRs whose heads were already reviewed by this process do not hide a waiting one either.
+  const seenPrs: Pr[] = [...Array.from({ length: 100 }, (_, i) => ({ number: i + 1, labels: ['ready for taskcell review'] })), { number: 200, labels: ['ready for taskcell review'] }];
+  const second = fake(seenPrs);
+  const limited: PrLoopHost['gh'] = async (a) => {
+    const out = await second.gh(a);
+    return a[0] === 'pr' && a[1] === 'list' && a.includes('--label') ? JSON.stringify((JSON.parse(out) as unknown[]).slice(0, Number(a[a.indexOf('--limit') + 1]))) : out;
+  };
+  const busy = host(limited, { seen: new Set(Array.from({ length: 100 }, (_, i) => `/r\n#${i + 1}:review@aaa`)) });
+  await sweepPullRequests(busy.h);
+  expect(busy.started).toEqual([{ kind: 'review', pr: 200 }]);
 });
