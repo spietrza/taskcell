@@ -183,11 +183,24 @@ describe('ci-watch', () => {
     expect(w[0]?.[w[0].indexOf('--body') + 1]).not.toContain('zz-cancelled');
   });
 
-  it('does not repeat on the same head, and stops at two comments', async () => {
-    expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([]);
+  it('does not comment twice on the same head but re-adds a missing label, and stops at two comments', async () => {
+    expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']]);
+    expect(writes((await run([{ number: 5, labels: ['needs revision'], comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([]);
     const two = ['<!-- taskcell-ci-failed: a -->', '<!-- taskcell-ci-failed: b -->'];
     expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([]);
     expect(writes((await run([{ number: 5, comments: [two[0] ?? ''] }])).calls)).toHaveLength(2);
+  });
+
+  it('creates `needs revision` when the repo lacks it, then adds it', async () => {
+    const { gh: base, calls } = fake([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }]);
+    let created = false;
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'label' && args[1] === 'create') { calls.push(args); created = true; return ''; }
+      if (args[0] === 'pr' && args[1] === 'edit' && !created) { calls.push(args); throw new Error("could not add label: 'needs revision' not found"); }
+      return base(args);
+    };
+    await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, sleep: async () => {} });
+    expect(calls.filter((c) => c[0] === 'label' || c[1] === 'edit').map((c) => c.slice(0, 3).join(' '))).toEqual(['pr edit 5', 'label create needs revision', 'pr edit 5']);
   });
 
   const quiet: [string, Pr][] = [

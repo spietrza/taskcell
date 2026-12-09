@@ -103,6 +103,21 @@ async function commentBody(repoSlug: string, sha: string, failed: { name: string
   return [...parts, ...(logs.length > 0 ? ['', ...logs] : []), '', ciFailedMarker(sha)].join('\n');
 }
 
+/**
+ * Add `needs revision`, creating it first when the repo lacks it (`--add-label` fails on a missing label, and
+ * resolveAdds creates only labels with a legacy twin). No `--force`: an existing label keeps its colour.
+ */
+async function addNeedsRevision(gh: GhRunner, repoSlug: string, number: number): Promise<string> {
+  const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], repoSlug, gh);
+  const add = (): Promise<string> => gh(['pr', 'edit', String(number), '--repo', repoSlug, '--add-label', label]);
+  await add().catch(async (error: unknown) => {
+    if (!/not found/i.test(failureReason(error))) throw error;
+    await gh(['label', 'create', label, '--repo', repoSlug]).catch(() => undefined);
+    await add();
+  });
+  return label;
+}
+
 /** Bodies of the comments on the PR from authors the reviser trusts. */
 async function trustedBodies(repoSlug: string, number: number, gh: GhRunner): Promise<string[]> {
   type C = { body?: string; author?: { login?: string } | null; authorAssociation?: string; viewerDidAuthor?: boolean };
@@ -174,8 +189,7 @@ async function reviseConflict(ctx: CiWatchContext, pr: GhPr, head: string, base:
   const body = [`## Conflicts with ${safeBase} on ${short}`, '', `This branch conflicts with ${safeBase}. Merge the base into it and resolve the conflicts.`, '', conflictMarker(head)].join('\n');
   const posted = await commentOnce(gh, repoSlug, pr.number, conflictMarker(head), body);
   if (!posted) say('already commented on this head -> re-adding the label');
-  const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], repoSlug, gh);
-  await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
+  const label = await addNeedsRevision(gh, repoSlug, pr.number);
   log(`resume-rate-limited ${id}: ci-watch ${posted ? 'commented and ' : ''}added ${label}`);
   if (posted) report.conflicted.push(line);
   return true;
@@ -238,14 +252,13 @@ export async function watchCiFailures(ctx: CiWatchContext): Promise<void> {
         continue;
       }
       const body = await commentBody(repoSlug, head, checks.filter((c) => c.bucket === 'fail'), gh);
-      if (!(await commentOnce(gh, repoSlug, pr.number, ciFailedMarker(head), body))) {
-        say('skip -> already commented on this head');
-        continue;
-      }
-      const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], repoSlug, gh);
-      await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
-      log(`resume-rate-limited ${id}: ci-watch commented and added ${label}`);
-      report.ciFailed.push(line);
+      // Already commented on this head, but the PR lacks the label (a PR carrying it is skipped above): the add failed or
+      // was undone before the reviser took it, so it is added again.
+      const posted = await commentOnce(gh, repoSlug, pr.number, ciFailedMarker(head), body);
+      if (!posted) say('already commented on this head -> re-adding the label');
+      const label = await addNeedsRevision(gh, repoSlug, pr.number);
+      log(`resume-rate-limited ${id}: ci-watch ${posted ? 'commented and ' : ''}added ${label}`);
+      if (posted) report.ciFailed.push(line);
     } catch (error) {
       log(`resume-rate-limited ${id}: ci-watch failed -> ${failureReason(error)}`);
       report.failed.push(id);

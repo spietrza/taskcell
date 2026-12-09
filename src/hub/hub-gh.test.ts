@@ -31,13 +31,18 @@ test('PR calls mint with the documented App permissions only (no Issues)', async
   expect(seen[0]?.GH_TOKEN).toBe('ghs_minted');
 });
 
-test('issue calls ask for Issues; an App without it falls back to the ambient login (never the PAT), minted once per runner', async () => {
+test('issue calls: the App with Issues, else TASKCELL_PUSH_TOKEN, else the ambient login; an App without Issues is asked once per runner', async () => {
   const { asked } = documentedApp();
-  const seen: Array<Record<string, string> | undefined> = [];
-  const gh = hubGhRunner('acme/widgets', { ...APP_ENV, TASKCELL_PUSH_TOKEN: 'ghp_pat' }, async (_a, env) => { seen.push(env); return 'ok'; }, { issues: true });
-  await gh(['issue', 'list']);
-  await gh(['issue', 'edit']);
+  const seen: Array<string | undefined> = [];
+  const base = async (_a: string[], env?: Record<string, string>): Promise<string> => { seen.push(env?.GH_TOKEN); return 'ok'; };
+  const appAndPat = hubGhRunner('acme/widgets', { ...APP_ENV, TASKCELL_PUSH_TOKEN: 'ghp_pat' }, base, { issues: true });
+  await appAndPat(['issue', 'list']);
+  await appAndPat(['issue', 'edit']);
   expect(asked.every((p) => p.issues === 'write')).toBe(true);
   expect(asked.length).toBeLessThanOrEqual(2); // the first call's mint and its one retry; the second call does not mint
-  expect(seen.map((e) => e?.GH_TOKEN)).toEqual([undefined, undefined]);
+  const appOnly = hubGhRunner('acme/widgets', { ...APP_ENV }, base, { issues: true });
+  await appOnly(['issue', 'list']);
+  const patOnly = hubGhRunner('acme/widgets', { TASKCELL_PUSH_TOKEN: 'ghp_pat' }, base, { issues: true });
+  await patOnly(['issue', 'list']);
+  expect(seen).toEqual(['ghp_pat', 'ghp_pat', undefined, 'ghp_pat']);
 });

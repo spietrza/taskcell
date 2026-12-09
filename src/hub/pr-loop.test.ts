@@ -361,3 +361,20 @@ test('ci watch: a user who is known but cannot read the repository falls back to
   expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('ci watch: per-PR failures reach the card; refused writes as the user run the hub App once', async () => {
+  const prs = (): Pr[] => [{ number: 11, labels: [] }];
+  const refused = (gh: PrLoopHost['gh']): PrLoopHost['gh'] => async (a) => {
+    if ((a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'edit')) || (a[0] === 'api' && a.includes('POST'))) throw new Error('HTTP 403: Resource not accessible by personal access token');
+    return gh(a);
+  };
+  const user = fake(prs(), { merge: 'DIRTY' });
+  const alone = host(user.gh, { ciGh: refused(user.gh) });
+  await sweepPullRequests(alone.h);
+  expect(alone.errors).toEqual([expect.stringMatching(/^ci watch: .*#11: ci-watch failed -> .*403/)]);
+  const app = fake(prs(), { merge: 'DIRTY' });
+  const withApp = host(app.gh, { ciGh: refused(fake(prs(), { merge: 'DIRTY' }).gh), ciApp: { gh: app.gh, login: 'taskcell[bot]' } });
+  await sweepPullRequests(withApp.h);
+  expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
+  expect(withApp.errors).toEqual([]);
+});

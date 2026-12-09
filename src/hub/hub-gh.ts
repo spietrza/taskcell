@@ -14,28 +14,27 @@ const appConfigured = (env: NodeJS.ProcessEnv): boolean => (env.TASKCELL_APP_CLI
 
 /**
  * PR calls (default): the App token with the push permissions the documented App has (Contents and Pull requests), else
- * TASKCELL_PUSH_TOKEN, else the ambient login. `issues`: an App token with Issues access when the App has it, else the
- * ambient `gh` login, as `taskcell watch` (neither the documented App nor the documented PAT carries Issues access).
- * `ci`: the App token with Checks and Commit statuses read (the CI watch when the hub has no user identity).
+ * TASKCELL_PUSH_TOKEN, else the ambient login. `issues`: an App token with Issues access when the App has it, else
+ * TASKCELL_PUSH_TOKEN (when it carries Issues access), else the ambient `gh` login. `ci`: the App token with Checks and
+ * Commit statuses read (the CI watch when the hub has no user identity).
  */
 export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.env, base: GhRunner = defaultGhRunner, opts: { issues?: boolean; ci?: boolean } = {}): GhRunner {
   const issues = opts.issues === true;
-  // An issue-side mint the App cannot grant is not retried on every call of this runner (one sweep).
-  let ambient = issues && !appConfigured(env);
+  // An App that cannot grant Issues is not asked again on every call of this runner (one sweep).
+  let noAppIssues = false;
   return async (args, extraEnv, runOpts) => {
     let token: string | undefined;
-    if (!ambient) {
-      try {
-        const permissions = issues ? ISSUE_PERMISSIONS : opts.ci === true ? CI_PERMISSIONS : undefined;
-        token = await pushToken(repoSlug, { env, ...(permissions !== undefined ? { permissions } : {}), warn: () => undefined });
-      } catch (e) {
-        if (!issues) throw e;
+    if (issues) {
+      const pat = readEnv('TASKCELL_PUSH_TOKEN', env) || undefined;
+      if (!appConfigured(env) || noAppIssues) {
+        token = pat;
+      } else {
+        // pushToken itself falls back to the PAT when the mint fails, and throws without one (then: the ambient login).
+        token = (await pushToken(repoSlug, { env, permissions: ISSUE_PERMISSIONS, warn: () => undefined }).catch(() => undefined)) ?? pat;
+        if (token === pat) noAppIssues = true;
       }
-      // For issues, a PAT fallback is no better than the ambient login (it has no Issues access either).
-      if (issues && (token === undefined || token === readEnv('TASKCELL_PUSH_TOKEN', env))) {
-        ambient = true;
-        token = undefined;
-      }
+    } else {
+      token = await pushToken(repoSlug, { env, ...(opts.ci === true ? { permissions: CI_PERMISSIONS } : {}), warn: () => undefined });
     }
     try {
       return await base(args, token !== undefined ? { ...extraEnv, GH_TOKEN: token } : extraEnv, runOpts);

@@ -245,7 +245,7 @@ export async function pickUpIssues(ctx: LocalWorkerContext, repoPath: string, sl
   if (room <= 0) return [];
   const trigger = (await readAppConfig(repoPath)).label?.trim() || DEFAULT_GITHUB_AGENT_LABEL;
   const env = ctx.deps?.env ?? process.env;
-  // Issues through the hub's App when it has Issues access, else the ambient `gh` login (as `taskcell watch`); the PR the run opens through the hub credential.
+  // Issues through the hub's App when it has Issues access, else TASKCELL_PUSH_TOKEN, else the ambient `gh` login; the PR the run opens through the hub credential.
   const gh = ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { issues: true });
   const prGh = ctx.deps?.gh ?? hubGhRunner(slug, env);
   const issues = JSON.parse(await gh(['issue', 'list', '--repo', slug, '--label', trigger, '--state', 'open', '--json', 'number,labels', '--limit', String(ISSUE_LIMIT)])) as { number: number; labels: { name: string }[] }[];
