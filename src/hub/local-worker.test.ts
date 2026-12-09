@@ -321,3 +321,35 @@ test('scheduled PR runs are audited like api_create_run; a start-time refusal is
   await sweepLocalWorkers({ ...ctxOf(repo, session, gh), deps: deps(gh), audit });
   expect(records).toMatchObject([{ login: 'local-worker', action: 'run-queue', target: 'run-7 PR #4 review', outcome: 'ok', subject: { repo } }]);
 });
+
+test('the hub App\'s bot login is read from GET /app when TASKCELL_APP_SLUG is unset; a failed read refuses nothing and says so', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const params: Array<{ prJob?: unknown }> = [];
+  const session = { createRun: (p: { prJob?: unknown }, hooks?: { onStarted?: (id: string) => void }) => { params.push(p); hooks?.onStarted?.('r'); return new Promise<CreateRunResult>(() => undefined); } } as unknown as RunSession;
+  const labels = ['ready for taskcell review'];
+  const pr = () => ({ number: 4, isDraft: false, headRefOid: 'a', headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: 'app/myapp' }, labels: labels.map((name) => ({ name })) });
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'list') return labels.includes(a[a.indexOf('--label') + 1]!) ? JSON.stringify([pr()]) : '[]';
+    if (a[0] === 'pr' && a[1] === 'edit') { a.forEach((v, i) => { if (v === '--remove-label') labels.splice(labels.indexOf(a[i + 1]!), 1); if (v === '--add-label') labels.push(a[i + 1]!); }); return ''; }
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return a[0] === 'pr' ? '' : '[]';
+  };
+  let down = true;
+  vi.stubGlobal('fetch', async (url: string) => (down ? new Response('{"message":"Bad credentials"}', { status: 401 }) : new Response(JSON.stringify({ slug: url.endsWith('/app') ? 'myapp' : '' }), { status: 200 })));
+  try {
+    const env = { ...ENV, TASKCELL_APP_CLIENT_ID: 'Iv1.slugtest', TASKCELL_APP_PRIVATE_KEY: privateKey };
+    const ctx = (): LocalWorkerContext => ({ ...ctxOf(repo, session, gh), deps: deps(gh, env) });
+    await sweepLocalWorkers(ctx());
+    expect(params).toEqual([]);
+    expect(labels).toEqual(['ready for taskcell review']); // not refused: the trigger stays
+    expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/cannot resolve the hub App identity/);
+    down = false;
+    await sweepLocalWorkers(ctx());
+    expect(params).toMatchObject([{ prJob: { kind: 'review', pr: 4 } }]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

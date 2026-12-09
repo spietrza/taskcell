@@ -167,6 +167,18 @@ export async function repoSlugOf(repoPath: string, env: NodeJS.ProcessEnv = proc
   return env.GITHUB_REPOSITORY || undefined;
 }
 
+/** The configured App's slug (`GET /app` with its JWT), so its bot login (`<slug>[bot]`) need not be configured. Throws on any failure. */
+export async function appSlug(deps: Pick<PushTokenDeps, 'env' | 'fetch' | 'now'> = {}): Promise<string> {
+  const env = deps.env ?? process.env;
+  const clientId = env.TASKCELL_APP_CLIENT_ID;
+  const key = clientId ? appKeyOf(env) : undefined;
+  if (!clientId || !key) throw new Error('no GitHub App configured (TASKCELL_APP_CLIENT_ID and TASKCELL_APP_PRIVATE_KEY)');
+  const res = await githubJson(deps.fetch ?? fetch, `${apiBase(env)}/app`, 'GET', signAppJwt(clientId, key, (deps.now ?? Date.now)()));
+  const slug = res.body.slug;
+  if (res.status !== 200 || typeof slug !== 'string' || slug === '') throw new Error(`GET /app answered HTTP ${res.status}${ghMessage(res.body)}`);
+  return slug;
+}
+
 /** See file header. `repoSlug` is `owner/repo`. */
 export async function pushToken(repoSlug: string | undefined, deps: PushTokenDeps = {}): Promise<string | undefined> {
   const env = deps.env ?? process.env;

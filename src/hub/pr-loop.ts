@@ -22,10 +22,14 @@ export interface PrLoopHost {
   ciGh?: GhRunner;
   /** The resume sweep's runner: it edits issue labels and comments too. Default `gh`. */
   issueGh?: GhRunner;
+  /** Projects whose `needs revision` label this hub process already ensured (the CI watch adds it; `--add-label` fails on a missing one). */
+  labelled?: Set<string>;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
   active?: () => Promise<boolean>;
   /** Exact bot logins trusted as factory PR authors and revise requesters (`github-actions[bot]`, the hub's App bot). Never a name heuristic. */
   botLogins: readonly string[];
+  /** The hub's App identity could not be resolved this sweep: another bot's PR may be the App's own, so it is not judged (retried next tick). */
+  identityUnknown?: boolean;
   /** Keys of runs in flight / handed over by this hub process (`repoPath\n…`). */
   live: Set<string>;
   seen: Set<string>;
@@ -86,7 +90,10 @@ type Trust = 'trusted' | 'denied' | 'failed';
 async function trustedPr(host: PrLoopHost, pr: PrRow): Promise<Trust> {
   const raw = pr.author?.login ?? '';
   // `gh pr list` names an App author `app/<slug>`; the REST API and the allowlist say `<slug>[bot]`.
-  const bot = (login: string): Trust => (host.botLogins.includes(login) && isFactoryBranch(pr.headRefName) && pr.isCrossRepository === false ? 'trusted' : 'denied');
+  const bot = (login: string): Trust => {
+    if (host.botLogins.includes(login)) return isFactoryBranch(pr.headRefName) && pr.isCrossRepository === false ? 'trusted' : 'denied';
+    return host.identityUnknown === true ? 'failed' : 'denied';
+  };
   const login = raw.startsWith('app/') ? `${raw.slice(4)}[bot]` : raw;
   if (login.endsWith('[bot]')) return bot(login);
   const author = await isTrustedIssueAuthor(host.slug, pr.number, undefined, host.gh);
@@ -236,6 +243,16 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
       }
     });
     if (!(await isActive(host))) return skipped;
+    // Once per project and process: the CI watch's `needs revision` add fails on a repo that never had the label.
+    if (host.labelled?.has(host.repoPath) !== true) {
+      await host.gh(['label', 'create', NEEDS_REVISION_LABEL, '--repo', host.slug]).then(
+        () => host.labelled?.add(host.repoPath),
+        async (e: unknown) => {
+          if (/already exists/i.test(failureReason(e))) host.labelled?.add(host.repoPath);
+          else await host.error(`creating the "${NEEDS_REVISION_LABEL}" label failed: ${failureReason(e)}`).catch(() => undefined);
+        },
+      );
+    }
     await guard('ci watch', async () => {
       // Per-PR failures are reported, not thrown: they reach the card.
       const failures: string[] = [];

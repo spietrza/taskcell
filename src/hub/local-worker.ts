@@ -177,8 +177,10 @@ export interface LocalWorkerMemory {
   seen: Set<string>;
   /** Projects a sweep is running for right now. */
   busy?: Set<string>;
+  /** Projects whose `needs revision` label the PR loop already ensured. */
+  labelled?: Set<string>;
 }
-export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set() });
+export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set(), labelled: new Set() });
 
 export interface LocalWorkerContext {
   configDir: string;
@@ -311,9 +313,13 @@ export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slu
   const gh = ctx.deps?.gh ?? hubGhRunner(slug, ctx.deps?.env);
   const env = ctx.deps?.env ?? process.env;
   const config = await readAppConfig(repoPath);
-  const identity = await hubIdentity(gh, env);
+  let identityError: string | undefined;
+  const identity = await hubIdentity(gh, env).catch((e: unknown) => { identityError = failureMessage(e); return undefined; });
+  if (identityError !== undefined) await updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError: `cannot resolve the hub App identity: ${identityError}` }));
   const skipped = await sweepPullRequests({
     gh, live, seen, repoPath, slug,
+    labelled: ctx.memory.labelled ??= new Set(),
+    ...(identityError !== undefined ? { identityUnknown: true } : {}),
     ciGh: ctx.deps?.gh ?? userGhRunner(env),
     issueGh: ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { issues: true }),
     active: async () => (await readLocalWorker(ctx.configDir, repoPath)).enabled === true,

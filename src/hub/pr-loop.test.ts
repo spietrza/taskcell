@@ -367,3 +367,29 @@ test('review: a denied author is not remembered; the trigger comes off, and a re
   await sweepPullRequests(h);
   expect(started).toEqual([{ kind: 'review', pr: 4 }]);
 });
+
+test('ci watch: `needs revision` is created once per project and process, before the watch runs; an existing label is fine', async () => {
+  const { gh, calls } = fake([{ number: 11, labels: [] }], { merge: 'DIRTY' });
+  const labelled = new Set<string>();
+  const { h } = host(gh, { labelled });
+  await sweepPullRequests(h);
+  await sweepPullRequests(h);
+  const creates = calls.filter((a) => a[0] === 'label' && a[1] === 'create');
+  expect(creates).toEqual([['label', 'create', 'needs revision', '--repo', 'acme/widgets']]);
+  const create = calls.indexOf(creates[0]!);
+  expect(calls.findIndex((a, i) => i > create && a[0] === 'pr' && a[1] === 'list' && !a.includes('--label'))).toBeGreaterThan(create);
+  const exists = host(async (a) => { if (a[0] === 'label') throw new Error('HTTP 422: already exists'); return gh(a); }, { labelled: new Set() });
+  await sweepPullRequests(exists.h);
+  expect(exists.errors).toEqual([]);
+  expect(exists.h.labelled?.has('/r')).toBe(true);
+});
+
+test('review: while the hub App identity is unknown, another bot\'s PR is neither refused nor stripped', async () => {
+  const prs: Pr[] = [{ number: 7, labels: ['ready for taskcell review'], login: 'app/myapp' }];
+  const { gh, edits } = fake(prs);
+  const { h, started } = host(gh, { botLogins: ['github-actions[bot]'], identityUnknown: true });
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(edits()).toEqual([]);
+  expect(prs[0]!.labels).toEqual(['ready for taskcell review']);
+});

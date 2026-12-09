@@ -500,7 +500,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           };
           const taskId = `pr-${job.kind}-${job.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${job.pr}`;
           onEvent({ type: 'run-start', taskId, flow: `pr-${job.kind}`, provider: (job.kind === 'review' ? authChoice.reviewProvider : undefined) ?? provider ?? 'claude', stages: [job.kind === 'review' ? 'pr-review' : 'revise'] });
-          const identity = job.kind === 'review' ? await hubIdentity(gh, hostEnv) : undefined;
+          const identity = job.kind === 'review' ? await hubIdentity(gh, hostEnv).catch(() => undefined) : undefined;
           const result = await runPrJob(job, {
             choice: { ...authChoice, ...credentialDeps },
             ...(identity !== undefined ? { reviewAuthors: [FACTORY_REVIEW_AUTHOR, identity] } : {}),

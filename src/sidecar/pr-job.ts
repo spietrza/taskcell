@@ -1,5 +1,6 @@
 // A hub run that reviews or revises an open GitHub PR (the Local hub's PR loop, src/hub/pr-loop.ts): the same reviewer
 // (`taskcell review-pr`) and reviser (`taskcell revise-pr`) code, run in the run's own sandbox with the run's credential.
+import { failureReason } from '../core/errors.js';
 import { openAgentSession, type CredentialDeps } from '../runners/agent-session.js';
 import { commentPullRequest, reviewPullRequest } from '../runners/pr-review.js';
 import { runRevisePullRequest } from '../runners/revise-pr.js';
@@ -78,7 +79,13 @@ export async function runPrJob(job: NonNullable<CreateRunParams['prJob']>, deps:
     // A provider limit parks the PR for the scheduled resume, as the watch loop does; any other failure is the caller's.
     if (!isRateLimitHold(error)) throw error;
     await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_RATE_LIMITED_LABEL], ensure: [GITHUB_RATE_LIMITED_LABEL] }, log);
-    await commentPullRequest({ repoSlug, number: job.pr }, rateLimitHold(error, REVIEW_TRIGGER_LABEL).comment, deps.gh);
+    try {
+      await commentPullRequest({ repoSlug, number: job.pr }, rateLimitHold(error, REVIEW_TRIGGER_LABEL).comment, deps.gh);
+    } catch (commentError) {
+      // A hold without its marker is never resumed: undo it, so the trigger is back and the PR is retried as usual.
+      const undo = await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [GITHUB_RATE_LIMITED_LABEL], add: [REVIEW_TRIGGER_LABEL] }, log).then(() => 'the review trigger is back', (e: unknown) => `undoing it failed too: ${failureReason(e)}`);
+      throw new Error(`parking PR #${job.pr} on the provider limit failed (the marker comment: ${failureReason(commentError)}); ${undo}`);
+    }
     return { prJobOutcome: 'parked' };
   }
 }

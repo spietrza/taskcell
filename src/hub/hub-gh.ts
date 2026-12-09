@@ -2,7 +2,7 @@
 // per call (they expire after 1 hour; see src/core/push-token.ts), scoped to the one repo, revoked when the call returns.
 // Else the hub's TASKCELL_PUSH_TOKEN, else whatever `gh` is signed in as. The token only rides that call's environment.
 import { readEnv } from '../core/env.js';
-import { pushToken, releaseToken } from '../core/push-token.js';
+import { appSlug, pushToken, releaseToken } from '../core/push-token.js';
 import { defaultGhRunner, type GhRunner } from '../tasks/github.js';
 
 /** Issue pick-up and the resume sweep also edit issue labels and comments: more than the documented App grants (no Issues). */
@@ -50,11 +50,22 @@ export function userGhRunner(env: NodeJS.ProcessEnv = process.env, base: GhRunne
   return (args, extraEnv, opts) => base(args, pat ? { ...extraEnv, GH_TOKEN: pat } : extraEnv, opts);
 }
 
-/** The login the hub posts as through {@link hubGhRunner}: `<slug>[bot]` for an App (TASKCELL_APP_SLUG), else the token's user. Undefined when unknown. */
+/** App slugs resolved from `GET /app`, per client id: they do not change while the hub runs. */
+const resolvedSlugs = new Map<string, string>();
+
+/**
+ * The login the hub posts as through {@link hubGhRunner}: `<slug>[bot]` for an App (TASKCELL_APP_SLUG, else resolved from
+ * the App's own credentials and cached), else the token's user. Undefined when no user is known; throws when an App is
+ * configured but its slug cannot be resolved (the caller must not treat the App's own PRs as strangers').
+ */
 export async function hubIdentity(gh: GhRunner, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   if (appConfigured(env)) {
-    const slug = readEnv('TASKCELL_APP_SLUG', env)?.trim();
-    return slug ? `${slug}[bot]` : undefined;
+    const configured = readEnv('TASKCELL_APP_SLUG', env)?.trim();
+    if (configured) return `${configured}[bot]`;
+    const clientId = env.TASKCELL_APP_CLIENT_ID!;
+    const slug = resolvedSlugs.get(clientId) ?? (await appSlug({ env }));
+    resolvedSlugs.set(clientId, slug);
+    return `${slug}[bot]`;
   }
   const login = (await gh(['api', 'user', '--jq', '.login']).catch(() => '')).trim();
   return login !== '' ? login : undefined;
