@@ -393,3 +393,14 @@ test('review: while the hub App identity is unknown, another bot\'s PR is neithe
   expect(edits()).toEqual([]);
   expect(prs[0]!.labels).toEqual(['ready for taskcell review']);
 });
+
+test('switch: turned off while the label is being created, the CI watch does not run', async () => {
+  const { gh: base, calls } = fake([{ number: 11, labels: [] }], { merge: 'DIRTY' });
+  let on = true;
+  const gh: PrLoopHost['gh'] = async (a) => { if (a[0] === 'label' && a[1] === 'create') on = false; return base(a); };
+  const { h } = host(gh, { labelled: new Set(), active: async () => on });
+  await sweepPullRequests(h);
+  expect(calls.some((a) => a[0] === 'label' && a[1] === 'create')).toBe(true);
+  expect(calls.some((a) => a[0] === 'pr' && a[1] === 'list' && !a.includes('--label'))).toBe(false);
+  expect(calls.some((a) => a.join(' ') === 'api user --jq .login')).toBe(false);
+});

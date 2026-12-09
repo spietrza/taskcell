@@ -253,6 +253,8 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
         },
       );
     }
+    // The label write is awaited: the switch may have gone off meanwhile.
+    if (!(await isActive(host))) return skipped;
     await guard('ci watch', async () => {
       // Per-PR failures are reported, not thrown: they reach the card.
       const failures: string[] = [];

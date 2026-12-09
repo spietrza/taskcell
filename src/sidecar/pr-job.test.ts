@@ -16,18 +16,37 @@ test('a review reports its outcome to the PR loop: reviewed when it completed, p
   await expect(runPrJob(job, deps)).resolves.toEqual({ prJobOutcome: 'parked' });
 });
 
-test('a park whose marker comment fails is undone: the hold comes off, the review trigger goes back, and the run fails', async () => {
-  const labels = ['taskcell:reviewing'];
-  const calls: string[][] = [];
+/** A PR with labels and a `gh` that edits them; `failEdit` fails the next label edit that adds `label`. */
+function labelled(initial: string[]): { labels: string[]; gh: (a: string[]) => Promise<string>; failAdd: Set<string> } {
+  const labels = [...initial];
+  const failAdd = new Set<string>();
   const gh = async (a: string[]): Promise<string> => {
-    calls.push(a);
     if (a[0] === 'pr' && a[1] === 'view') return JSON.stringify({ labels: labels.map((name) => ({ name })) });
-    if (a[0] === 'pr' && a[1] === 'edit') a.forEach((v, i) => { if (v === '--remove-label') labels.splice(labels.indexOf(a[i + 1]!), 1); if (v === '--add-label') labels.push(a[i + 1]!); });
+    if (a[0] === 'pr' && a[1] === 'edit') {
+      if (a.some((v, i) => v === '--add-label' && failAdd.has(a[i + 1]!))) throw new Error('HTTP 502');
+      a.forEach((v, i) => { if (v === '--remove-label') labels.splice(labels.indexOf(a[i + 1]!), 1); if (v === '--add-label') labels.push(a[i + 1]!); });
+    }
     if (a[0] === 'label' && a[1] === 'list') return JSON.stringify([{ name: 'taskcell:rate-limited' }, { name: 'ready for taskcell review' }]);
     return '';
   };
+  return { labels, gh, failAdd };
+}
+
+test('park: the marker is posted before the hold; a failed marker writes no hold and gives the trigger back', async () => {
+  const pr = labelled(['taskcell:reviewing']);
+  const order: string[] = [];
+  commentPullRequest.mockImplementationOnce(async () => { order.push(`comment with ${pr.labels.join(',')}`); throw new Error('HTTP 502'); });
   reviewPullRequest.mockRejectedValueOnce(new ProviderLimitError('rate_limit_error: usage limit reached'));
-  commentPullRequest.mockRejectedValueOnce(new Error('HTTP 502'));
-  await expect(runPrJob(job, { ...(deps as object), gh } as never)).rejects.toThrow(/parking PR #5 on the provider limit failed .*502.*the review trigger is back/);
-  expect(labels).toEqual(['ready for taskcell review']);
+  await expect(runPrJob(job, { ...(deps as object), gh: pr.gh } as never)).rejects.toThrow(/parking PR #5 on the provider limit failed \(the marker comment, nothing was held: HTTP 502\); the review trigger is back/);
+  expect(order).toEqual(['comment with taskcell:reviewing']); // no hold before the marker
+  expect(pr.labels).toEqual(['ready for taskcell review']);
+});
+
+test('park: a hold that fails after the marker gives the trigger back and fails the run', async () => {
+  const pr = labelled(['taskcell:reviewing']);
+  pr.failAdd.add('taskcell:rate-limited');
+  reviewPullRequest.mockRejectedValueOnce(new ProviderLimitError('rate_limit_error: usage limit reached'));
+  await expect(runPrJob(job, { ...(deps as object), gh: pr.gh } as never)).rejects.toThrow(/\(the hold label: HTTP 502\); the review trigger is back/);
+  expect(commentPullRequest).toHaveBeenCalled();
+  expect(pr.labels).toEqual(['ready for taskcell review']);
 });

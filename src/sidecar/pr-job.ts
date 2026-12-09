@@ -78,14 +78,15 @@ export async function runPrJob(job: NonNullable<CreateRunParams['prJob']>, deps:
   } catch (error) {
     // A provider limit parks the PR for the scheduled resume, as the watch loop does; any other failure is the caller's.
     if (!isRateLimitHold(error)) throw error;
-    await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_RATE_LIMITED_LABEL], ensure: [GITHUB_RATE_LIMITED_LABEL] }, log);
-    try {
-      await commentPullRequest({ repoSlug, number: job.pr }, rateLimitHold(error, REVIEW_TRIGGER_LABEL).comment, deps.gh);
-    } catch (commentError) {
-      // A hold without its marker is never resumed: undo it, so the trigger is back and the PR is retried as usual.
-      const undo = await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [GITHUB_RATE_LIMITED_LABEL], add: [REVIEW_TRIGGER_LABEL] }, log).then(() => 'the review trigger is back', (e: unknown) => `undoing it failed too: ${failureReason(e)}`);
-      throw new Error(`parking PR #${job.pr} on the provider limit failed (the marker comment: ${failureReason(commentError)}); ${undo}`);
-    }
+    // Marker first, hold second: a hold without its marker would never be resumed, while a marker without a hold is inert.
+    // Either write failing hands the trigger back, so the PR is retried as usual.
+    const fail = async (what: string, cause: unknown): Promise<never> => {
+      const back = await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }, log)
+        .then(() => 'the review trigger is back', (e: unknown) => `restoring the review trigger failed too: ${failureReason(e)}`);
+      throw new Error(`parking PR #${job.pr} on the provider limit failed (${what}: ${failureReason(cause)}); ${back}`);
+    };
+    await commentPullRequest({ repoSlug, number: job.pr }, rateLimitHold(error, REVIEW_TRIGGER_LABEL).comment, deps.gh).catch((e: unknown) => fail('the marker comment, nothing was held', e));
+    await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_RATE_LIMITED_LABEL], ensure: [GITHUB_RATE_LIMITED_LABEL] }, log).catch((e: unknown) => fail('the hold label', e));
     return { prJobOutcome: 'parked' };
   }
 }
