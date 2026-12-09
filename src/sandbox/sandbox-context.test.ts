@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-allow.mjs';
-import { llmProxyEgressAllowlist } from './egress-proxy.js';
+import { llmProxyEgressAllowlist, LLM_PROXY_SIDECAR_HOSTS } from './egress-proxy.js';
 
 const enclaveDestroy = vi.fn(async (): Promise<void> => {});
 const startEgressEnclave = vi.fn(async (_opts?: { allowlist?: readonly string[] }) => ({
@@ -18,6 +18,19 @@ vi.mock('./llm-proxy.js', () => ({
 
 const { startSandboxContext } = await import('./sandbox-context.js');
 const { CliUsageError } = await import('../core/errors.js');
+
+describe('startSandboxContext forwards the enclave\'s per-run egress hooks', () => {
+  const hooks = { refusals: vi.fn(), allowRun: vi.fn(), usedRunHosts: vi.fn(), releaseRun: vi.fn() };
+  it.each([
+    ['no llm-proxy', { egress: true, llmProxy: false }],
+    ['llm-proxy without auth (per-provider sidecars)', { egress: true, llmProxy: true, skipPrimarySidecar: true }],
+    ['llm-proxy with auth', { egress: true, llmProxy: true, auth: { mode: 'subscription', token: 't' } }],
+  ] as const)('%s', async (_name, opts) => {
+    startEgressEnclave.mockResolvedValueOnce({ proxyUrl: 'http://vg-proxy:3128', network: 'vg-egr-test', destroy: enclaveDestroy, ...hooks } as never);
+    const ctx = await startSandboxContext(opts as never);
+    expect(ctx).toMatchObject({ egressRefusals: hooks.refusals, egressAllowRun: hooks.allowRun, egressUsedHosts: hooks.usedRunHosts, egressReleaseRun: hooks.releaseRun });
+  });
+});
 
 describe('startSandboxContext extraEgressHosts (S6)', () => {
   beforeEach(() => startEgressEnclave.mockClear());
@@ -45,6 +58,7 @@ describe('startSandboxContext extraEgressHosts (S6)', () => {
     expect(startEgressEnclave).toHaveBeenCalledWith({
       allowlist: [...llmProxyEgressAllowlist(), 'llm.example.com'],
       trusted: ['llm.example.com'],
+      reserved: LLM_PROXY_SIDECAR_HOSTS,
     });
   });
 

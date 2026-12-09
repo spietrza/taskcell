@@ -2,8 +2,10 @@ import { writeStageMarker, clearStageMarker } from '../core/run-stage-marker.js'
 vi.mock('../core/run-stage-marker.js', () => ({ writeStageMarker: vi.fn(async () => {}), clearStageMarker: vi.fn(async () => {}) }));
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { proxyCredential, startProviderProxies } from '../sandbox/llm-proxy.js';
 import { ProviderLimitError } from '../core/errors.js';
 import { isRateLimitHold } from '../core/rate-limit-marker.js';
@@ -14,6 +16,7 @@ import { loadRetrospectiveMemory } from '../core/retrospective-memory.js';
 import { pickRunOptions, runSourcedIssue as runWith, conventionalCommitMessage } from './source-adapter.js';
 import { runCredentialContext } from './agent-session.js';
 import { runHubTask } from './hub.js';
+import { localEgressEnclave, proxyAuthOf, rawProxyRequest } from '../sandbox/egress-sidecar.fixture.js';
 import type { AgentAuth } from '../agents/auth.js';
 import type { RunIssueDeps, Tracker, ReviewHost } from './source-adapter.js';
 import { extractPrBodyItemsBlock } from '../pipeline/conformance-gate.js';
@@ -122,7 +125,8 @@ const { sandboxImage, capturedSandboxOpts } = vi.hoisted(() => ({
   sandboxImage: vi.fn(() => 'vanguard-sandbox:latest'),
   capturedSandboxOpts: [] as Array<{ image?: string }>,
 }));
-vi.mock('../sandbox/docker.js', () => ({
+vi.mock('../sandbox/docker.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../sandbox/docker.js')>()),
   DockerSandboxProvider: class {
     constructor(opts?: { image?: string }) {
       capturedSandboxOpts.push(opts ?? {});
@@ -130,7 +134,9 @@ vi.mock('../sandbox/docker.js', () => ({
   },
   sandboxImage,
 }));
-vi.mock('../sandbox/limits.js', () => ({
+vi.mock('../sandbox/limits.js', async (importOriginal) => ({
+  // The real egress enclave (the watch-worker egress test) needs the rest of the module.
+  ...(await importOriginal<typeof import('../sandbox/limits.js')>()),
   // The profile resolution itself (memory/caps/readonly) is covered in limits.test.ts and docker.test.ts.
   sandboxNetworkConfig: vi.fn((network?: string) => (network !== undefined ? { network } : {})),
   // Off by default, as it is in production — the opt-in store itself is covered in limits.test.ts.
@@ -166,6 +172,8 @@ const { runAgent } = vi.hoisted(() => ({ runAgent: vi.fn() }));
 
 // The agent pass resolves the base against origin before cutting the worktree; keep it a pure pass-through here.
 import { prepareContext } from '../core/taskcell.js';
+// File scope: test-kit registers an afterEach at import, which must happen during collection.
+import { makeCtx, dispatchRpc, tmpGitRepo } from '../hub/test-kit.js';
 vi.mock('../core/taskcell.js', () => ({
   prepareContext: vi.fn(async () => ({
     taskId: 'gl-1',
@@ -184,7 +192,9 @@ vi.mock('../core/retrospective-memory.js', () => ({
   refreshRetrospectiveMemory: vi.fn(async () => {}),
 }));
 const { persistDecisionProbe } = vi.hoisted(() => ({ persistDecisionProbe: vi.fn(async () => {}) }));
-vi.mock('../core/run-store.js', () => ({
+// The real module's other exports stay, so the hub RPC test-kit can load; the run writer is faked.
+vi.mock('../core/run-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../core/run-store.js')>()),
   beginRun: (...args: unknown[]) => beginRun(...(args as [])),
   persistDecisionProbe: (...args: unknown[]) => persistDecisionProbe(...(args as [])),
 }));
@@ -1016,6 +1026,58 @@ describe('runSourcedIssue', () => {
     expect(vi.mocked(proxyCredential)).toHaveBeenLastCalledWith('vg-llm-run1');
     expect((writeStages.mock.calls.at(-1) as unknown[] | undefined)?.[1]).toEqual(expect.objectContaining({ llmCredential: { index: 2, of: 2, note: 'switched' } }));
   });
+
+  it('one watch worker, two tasks: an owner approval through the hub RPC between them opens the host for the second only', async () => {
+    // Real: the watch loop (watchOnce), runSourcedIssue for each task, the egress proxy process and its docker-exec
+    // client (run locally), the hub RPC dispatch of allow_egress_host with its project allowlist, the grant store.
+    // Faked: the tracker/review host, the stage execution (stubbed in this file), DNS (fixture) and the sandbox container.
+    const { ProjectAllowlist } = await import('../hub/allowlist.js');
+    const { savePaths } = await import('../hub/projects.js');
+    const { watchOnce } = await import('./watch.js');
+    const repo = await tmpGitRepo();
+    const { ctx } = await makeCtx(repo);
+    ctx.allowlist = new ProjectAllowlist(async () => [repo], repo);
+    await savePaths(ctx.configDir, [repo]);
+    const prev = process.env.TASKCELL_HUB_CONFIG_DIR;
+    process.env.TASKCELL_HUB_CONFIG_DIR = ctx.configDir;
+    const fixture = fileURLToPath(new URL('../sandbox/upstream-redirect.fixture.mjs', import.meta.url));
+    const upstream = createServer((sock) => sock.destroy());
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+    const egress = await localEgressEnclave({ ALLOW: 'ok.example', NODE_OPTIONS: `--import=${pathToFileURL(fixture).href}`, UPSTREAM_PORT: String((upstream.address() as { port: number }).port) });
+    const decisions: string[] = [];
+    // Inside each run, the sandbox's own proxy URL (from the env the container would get) asks for the host.
+    runStages.mockImplementation(async () => {
+      const env = (capturedSandboxOpts.at(-1) as { env?: Record<string, string> } | undefined)?.env ?? {};
+      const proxyUrl = env.HTTPS_PROXY ?? env.https_proxy;
+      decisions.push(proxyUrl === undefined ? 'no proxy' : (await rawProxyRequest(egress.port, 'CONNECT a.cdn.example:443', proxyAuthOf(proxyUrl))).split('\r\n')[0]!);
+      return [stageOutcome('reviewer')];
+    });
+    commitStage.mockResolvedValue({ committed: false, branch: 'b' });
+    const deps = { repoPath: relative(process.cwd(), repo), sandboxContext: egress.wiring };
+    try {
+      const tick = await watchOnce({
+        listReady: async () => [{ id: 'group/project#1' }, { id: 'group/project#2' }],
+        claim: async () => {},
+        runOne: async (id) => {
+          // Between the two tasks the owner approves the host through the hub, which keys it by the repo's realpath.
+          if (id.endsWith('#2')) await dispatchRpc(ctx, 'allow_egress_host', { repoPath: repo, host: 'cdn.example' });
+          return runSourcedIssue(id, deps, fakeAdapter([], STAGES));
+        },
+        review: async () => {},
+        onNoChange: async () => {},
+        onFailure: async (_id, e) => { throw e; },
+      }, { concurrency: 1 });
+      expect(tick.failed).toEqual([]);
+      expect(decisions).toEqual(['HTTP/1.1 403 Forbidden', 'HTTP/1.1 200 Connection Established']);
+      // The second run's usage was stamped against the same project key the hub reads.
+      const listed = (await dispatchRpc(ctx, 'list_egress_hosts', { repoPath: repo })) as Array<{ host: string; lastUsedAt?: string }>;
+      expect(listed.map((h) => [h.host, h.lastUsedAt !== undefined])).toEqual([['cdn.example', true]]);
+    } finally {
+      if (prev === undefined) delete process.env.TASKCELL_HUB_CONFIG_DIR; else process.env.TASKCELL_HUB_CONFIG_DIR = prev;
+      await egress.stop();
+      upstream.close();
+    }
+  }, 60_000);
 
   it('injects --spec-file content as a virtual comment without mutating the fetched task', async () => {
     const specPath = join(tmpdir(), `vanguard-specfile-${process.pid}-${Math.random().toString(36).slice(2)}.md`);

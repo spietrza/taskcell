@@ -12,6 +12,7 @@ import { writeAppConfig } from './app-config.js';
 import { BadRequestError, runSidecar, type SidecarDeps } from '../sidecar/sidecar.js';
 import { TaskcellError } from '../core/errors.js';
 import { fakeDeps, dispatchRpc, makeCtx, tmpRepo, tmpGitRepo, cleanups } from './test-kit.js';
+import { allowProjectHost, MAX_PROJECT_HOSTS } from '../sandbox/project-hosts.js';
 
 describe('dispatchRpc team scoping', () => {
   const user = (login: string, extra: { name?: string; verified?: boolean } = {}): Caller => ({
@@ -445,5 +446,48 @@ describe('hub changes are audited', () => {
     expect(await lines('labels-migrate')).toHaveLength(0);
     await dispatchRpc(ctx, 'migrate_labels', { repoPath: a, apply: true }, ann).catch(() => undefined);
     expect(await lines('labels-migrate')).toMatchObject([{ target: a }]);
+  });
+});
+
+describe('egress host allowances', () => {
+  const member: Caller = { user: { id: 'mia', email: 'mia@x.test', name: 'mia', emailVerified: false }, owner: false };
+  async function setup() {
+    const a = await tmpGitRepo();
+    const { ctx } = await makeCtx(a);
+    ctx.audit = new AuditLog(ctx.configDir);
+    ctx.allowlist = new ProjectAllowlist(async () => [a], a);
+    await savePaths(ctx.configDir, [a]);
+    await saveTeams(ctx.configDir, [{ id: 'one', name: 'One', members: [{ login: 'mia', role: 'member' }], repositories: [a] }]);
+    return { ctx, a, lines: async (action: string) => (await ctx.audit!.read()).filter((e) => e.action === action) };
+  }
+
+  test('only the owner adds or removes; every change is audited with the normalized host', async () => {
+    const { ctx, a, lines } = await setup();
+    await expect(dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: 'cdn.example' }, member)).rejects.toThrow(/only the hub owner/);
+    expect(await dispatchRpc(ctx, 'list_egress_hosts', { repoPath: a })).toEqual([]);
+    const added = (await dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: ' CDN.Example ' })) as { host: string }[];
+    expect(added.map((h) => h.host)).toEqual(['cdn.example']);
+    await expect(dispatchRpc(ctx, 'remove_egress_host', { repoPath: a, host: 'cdn.example' }, member)).rejects.toThrow(/only the hub owner/);
+    expect(await dispatchRpc(ctx, 'remove_egress_host', { repoPath: a, host: 'cdn.example' })).toEqual([]);
+    expect(await lines('egress-host-allow')).toMatchObject([{ target: `${a}:cdn.example`, outcome: 'refused' }, { target: `${a}:cdn.example`, outcome: 'ok' }].reverse());
+    expect(await lines('egress-host-remove')).toHaveLength(2);
+  });
+
+  test('a new host past the per-project cap is a bad request; re-adding a granted host still succeeds', async () => {
+    const { ctx, a } = await setup();
+    for (let i = 0; i < MAX_PROJECT_HOSTS; i += 1) await allowProjectHost(ctx.configDir, a, `h${i}.example`);
+    await expect(dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: 'extra.example' })).rejects.toThrow(BadRequestError);
+    await expect(dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: 'extra.example' })).rejects.toThrow(/at most 100 hosts; remove one first/);
+    expect(((await dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: 'h0.example' })) as unknown[])).toHaveLength(MAX_PROJECT_HOSTS);
+  });
+
+  test('rejected input is audited with a fixed marker, never the raw text', async () => {
+    const { ctx, a, lines } = await setup();
+    const secret = 'user:hunter2@*.example.com/path?token=abc';
+    await expect(dispatchRpc(ctx, 'allow_egress_host', { repoPath: a, host: secret })).rejects.toThrow(/plain hostname/);
+    const [line] = await lines('egress-host-allow');
+    expect(line).toMatchObject({ target: `${a}:[invalid host]`, outcome: 'refused' });
+    expect(JSON.stringify(await ctx.audit!.read())).not.toContain('hunter2');
+    expect(await dispatchRpc(ctx, 'list_egress_hosts', { repoPath: a })).toEqual([]);
   });
 });

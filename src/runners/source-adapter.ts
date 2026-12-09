@@ -15,6 +15,7 @@ import type { RunEvent } from '../pipeline/events.js';
 import { flowOf, planIssueRun, resolveBaseStages } from './run-plan.js';
 import { executeIssueRun } from './run-execution.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
+import { applyProjectEgress, finishRunProjectEgress } from '../sandbox/project-hosts.js';
 import { withLimitRetries } from './limit-policy.js';
 
 // The decisions and the execution moved out; these names stay importable from here.
@@ -292,41 +293,48 @@ async function runSourcedIssueAttempt(
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
   const deps = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
-  // Named-flow dispatch, resolved FIRST: a flow typo must fail before the tracker fetch, the
-  // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
-  // `--flow <name>` selects a FLOWS builder or a repo `.taskcell/flows/*.hcl` flow; `--plan` is
-  // the back-compat alias for flow 'plan'.
-  const baseStages = await resolveBaseStages(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
-  // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
-  const [{ task: fetchedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
-  const cooldowns = await readCooldowns(deps.repoPath).catch(() => new Map<string, Date>());
-  const plan = await planIssueRun({
-    fetchedTask,
-    deps,
-    baseStages,
-    tracker,
-    skillIds: skills.ids(),
-    ...(deps.specFile !== undefined ? { specFileText: await readSpecFile(deps.specFile) } : {}),
-    cooldowns,
-    exhausted,
-  });
-  for (const warning of plan.warnings) console.warn(warning);
-  for (const line of plan.logs) console.log(line);
-  // One credential context for the whole run: every provider key reader (agents, rotation, fork scorer,
-  // difficulty probe) and every secret gate/redaction takes it from here.
-  const session = await openAgentSession({
-    choice: plan.choice,
-    repoPath: deps.repoPath,
-    usageCap: 'stages',
-    ...(deps.auth !== undefined ? { auth: deps.auth } : {}),
-    ...(deps.sandboxContext !== undefined ? { sandboxContext: deps.sandboxContext } : {}),
-    ...(deps.pnpmStore !== undefined ? { pnpmStore: deps.pnpmStore } : {}),
-    ...(tracker.secrets !== undefined ? { secrets: tracker.secrets } : {}),
-  });
-  // The session owns the provider sidecars, sandbox and context: closed on every exit path below.
+  // The project's allowed hosts, read now: an owner's approval or removal applies to this run, not just the worker's next start.
+  await applyProjectEgress(deps.sandboxContext, deps.repoPath);
+  // Stamp usage and release this run's allowances on every exit path, so the shared proxy never holds a finished run's grants.
   try {
-    return await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted });
+    // Named-flow dispatch, resolved FIRST: a flow typo must fail before the tracker fetch, the
+    // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
+    // `--flow <name>` selects a FLOWS builder or a repo `.taskcell/flows/*.hcl` flow; `--plan` is
+    // the back-compat alias for flow 'plan'.
+    const baseStages = await resolveBaseStages(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
+    // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
+    const [{ task: fetchedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
+    const cooldowns = await readCooldowns(deps.repoPath).catch(() => new Map<string, Date>());
+    const plan = await planIssueRun({
+      fetchedTask,
+      deps,
+      baseStages,
+      tracker,
+      skillIds: skills.ids(),
+      ...(deps.specFile !== undefined ? { specFileText: await readSpecFile(deps.specFile) } : {}),
+      cooldowns,
+      exhausted,
+    });
+    for (const warning of plan.warnings) console.warn(warning);
+    for (const line of plan.logs) console.log(line);
+    // One credential context for the whole run: every provider key reader (agents, rotation, fork scorer,
+    // difficulty probe) and every secret gate/redaction takes it from here.
+    const session = await openAgentSession({
+      choice: plan.choice,
+      repoPath: deps.repoPath,
+      usageCap: 'stages',
+      ...(deps.auth !== undefined ? { auth: deps.auth } : {}),
+      ...(deps.sandboxContext !== undefined ? { sandboxContext: deps.sandboxContext } : {}),
+      ...(deps.pnpmStore !== undefined ? { pnpmStore: deps.pnpmStore } : {}),
+      ...(tracker.secrets !== undefined ? { secrets: tracker.secrets } : {}),
+    });
+    // The session owns the provider sidecars, sandbox and context: closed on every exit path below.
+    try {
+      return await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted });
+    } finally {
+      await session.close();
+    }
   } finally {
-    await session.close();
+    await finishRunProjectEgress(deps.sandboxContext, deps.repoPath);
   }
 }

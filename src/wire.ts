@@ -896,7 +896,9 @@ export type AuditAction =
   | 'project-watch'
   | 'project-unwatch'
   | 'push-register'
-  | 'push-unregister';
+  | 'push-unregister'
+  | 'egress-host-allow'
+  | 'egress-host-remove';
 export type AuditOutcome = 'ok' | 'refused' | 'failed';
 
 /** One saved change to a repository's settings, as the Line screen's history shows it: no actor, subject or chain fields. */
@@ -946,6 +948,16 @@ export interface ActivityEvent {
   subject?: string;
   /** `settings-changed`: the app.json key names, never values. */
   keys?: string[];
+}
+
+/** One host a project's owner allowed for its runs' egress proxy (`list_egress_hosts`). */
+export interface EgressHostEntry {
+  host: string;
+  addedAt: string;
+  addedBy: string;
+  lastUsedAt?: string;
+  /** No run used it for 30 days: the owner may want to remove it. Never removed automatically. */
+  stale: boolean;
 }
 
 /** One line of `audit.jsonl`. `login` is a GitHub login, or `token` for header access. */

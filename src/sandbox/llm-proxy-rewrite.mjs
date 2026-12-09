@@ -209,6 +209,9 @@ export const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 // Paths CODEX_REFRESH_TOKEN_URL_OVERRIDE / CODEX_REVOKE_TOKEN_URL_OVERRIDE will be pointed at,
 // mirroring the real https://auth.openai.com/oauth/token and /oauth/revoke endpoints they replace.
 export const CODEX_REFRESH_PATH = '/oauth/token';
+// The real Codex IdP the ChatGPT sidecar refreshes and revokes against. A sidecar-contacted host, so a project
+// egress allowance must never reopen it to the sandbox (see LLM_PROXY_SIDECAR_HOSTS).
+export const CODEX_IDP_HOST = 'auth.openai.com';
 export const CODEX_REVOKE_PATH = '/oauth/revoke';
 
 // The chatgpt sidecar's refresh log lines, written by llm-proxy-server.mjs and matched by the host at

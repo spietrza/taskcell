@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { scopeToRun } from '../sandbox/egress-refusals.js';
 
 // Mock the watch runners so the deps builders run without entering a real poll loop. We capture the
 // deps each builder produces and assert the RunOptions fields survived — a guard the type system
@@ -24,6 +25,11 @@ vi.mock('./preflight.js', () => ({
 }));
 vi.mock('./provider-choice.js', () => ({ loadProviderChoice: vi.fn(async () => ({})) }));
 vi.mock('../core/run-store.js', async (importOriginal) => ({ ...(await importOriginal<object>()), setRunTrigger: vi.fn() }));
+// The real run environment by default; one test swaps in a sandbox context with fake per-run egress hooks.
+vi.mock('../runners/run-environment.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../runners/run-environment.js')>();
+  return { ...actual, openRunEnvironment: vi.fn(actual.openRunEnvironment) };
+});
 
 import { watchLinear, watchGithub, watchGithubProject, watchGitlab, watchLinearLoopV1, watchGithubLoopV1, watchGitlabLoopV1 } from '../runners/watch.js';
 import {
@@ -37,6 +43,7 @@ import {
 } from './watch.js';
 import { RUN_OPTIONS } from './run-options.fixture.js';
 import { setRunTrigger } from '../core/run-store.js';
+import { openRunEnvironment } from '../runners/run-environment.js';
 import type { Command } from './args.js';
 import type { SandboxContext } from '../sandbox/sandbox-context.js';
 
@@ -79,6 +86,27 @@ describe('watch deps builders thread RunOptions', () => {
   it('buildGithubDeps carries every option field', async () => {
     const deps = await buildGithubDeps(watchCommand(), undefined, ctx);
     expect(deps).toMatchObject(RUN_OPTIONS);
+  });
+
+  it('buildGithubDeps hands the worker\'s sandbox context, with its egress hooks, to each run', async () => {
+    const calls: string[] = [];
+    const withHooks = {
+      ...ctx,
+      proxyMode: false,
+      proxyUrl: 'http://vg-proxy:3128',
+      egressRefusals: async () => [],
+      egressAllowRun: async (_run: unknown, hosts: readonly string[]) => { calls.push(`allow ${hosts.join(',')}`); },
+      egressUsedHosts: async () => { calls.push('used'); return []; },
+      egressReleaseRun: async () => { calls.push('release'); },
+    } as SandboxContext;
+    const deps = await buildGithubDeps(watchCommand(), undefined, withHooks);
+    expect(deps.sandboxContext).toBe(withHooks);
+    // What runSourcedIssue does with it for each run: scope to a run credential and use the hooks.
+    const run = scopeToRun(deps.sandboxContext!);
+    await run.runProject!.allow(['cdn.example']);
+    await run.runProject!.used();
+    await run.runProject!.release();
+    expect(calls).toEqual(['allow cdn.example', 'used', 'release']);
   });
 
   it('watchGitlabSource carries every option field', async () => {
@@ -162,6 +190,35 @@ describe('watchCommand', () => {
       await runWatchCommand(watchCommand({ source: 'github', repoSlug: 'acme/widgets' }));
       expect(setRunTrigger).toHaveBeenCalledWith('watch');
       expect(vi.mocked(setRunTrigger).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(watchGithub).mock.invocationCallOrder[0]!);
+    } finally {
+      log.mockRestore();
+      once.mockRestore();
+    }
+  });
+
+  it('hands the sandbox context it opened, with its per-run egress hooks, to the watch runner', async () => {
+    const calls: string[] = [];
+    const sandbox = {
+      proxyMode: false,
+      proxyUrl: 'http://vg-proxy:3128',
+      egressRefusals: async () => [],
+      egressAllowRun: async (_run: unknown, hosts: readonly string[]) => { calls.push(`allow ${hosts.join(',')}`); },
+      egressUsedHosts: async () => { calls.push('used'); return []; },
+      egressReleaseRun: async () => { calls.push('release'); },
+    };
+    vi.mocked(openRunEnvironment).mockResolvedValueOnce({ sandbox, close: async () => {} } as never);
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'token');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const once = vi.spyOn(process, 'once').mockImplementation(() => process);
+    try {
+      await runWatchCommand(watchCommand({ source: 'github', repoSlug: 'acme/widgets' }));
+      const deps = vi.mocked(watchGithub).mock.calls[0]![0].deps;
+      // What each run does with it (runSourcedIssue): scope it to a run credential and use the hooks.
+      const run = scopeToRun(deps.sandboxContext!);
+      await run.runProject!.allow(['cdn.example']);
+      await run.runProject!.used();
+      await run.runProject!.release();
+      expect(calls).toEqual(['allow cdn.example', 'used', 'release']);
     } finally {
       log.mockRestore();
       once.mockRestore();

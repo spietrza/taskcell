@@ -24,6 +24,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   UPSTREAMS,
+  CODEX_IDP_HOST,
   CONTROL_CHARS,
   CREDENTIAL_NOTE_PREFIX,
   isPlanLimit,
@@ -63,7 +64,7 @@ const DEFAULT_REFRESH_BACKOFF_BASE_MS = 30_000; // first wait after a failed ref
 const DEFAULT_REFRESH_BACKOFF_MAX_MS = 30 * 60_000; // backoff growth is capped here
 const DEFAULT_MAX_REFRESHES_PER_RUN = 20; // hard ceiling on real IdP refresh exchanges for the life of this process
 const MAX_CONCURRENT = 8;
-const CODEX_IDP_BASE_URL = 'https://auth.openai.com';
+const CODEX_IDP_BASE_URL = `https://${CODEX_IDP_HOST}`;
 // The sidecar's own credential directory: the in-RAM tmpfs holding its secret file, and the ONLY
 // place the rotated real credential may be written. Keep in sync with SECRET_FILE in llm-proxy.ts;
 // the CLI bootstrap below derives it from LLM_PROXY_SECRET_FILE, so this is only the fallback.

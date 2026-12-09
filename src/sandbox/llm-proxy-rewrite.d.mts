@@ -66,6 +66,7 @@ export declare const CODEX_CLIENT_ID: string;
 
 /** Path CODEX_REFRESH_TOKEN_URL_OVERRIDE is pointed at. */
 export declare const CODEX_REFRESH_PATH: string;
+export declare const CODEX_IDP_HOST: string;
 /** Path CODEX_REVOKE_TOKEN_URL_OVERRIDE is pointed at. */
 export declare const CODEX_REVOKE_PATH: string;
 export declare const REFRESH_REFUSED_PREFIX: string;
