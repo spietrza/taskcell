@@ -4,7 +4,7 @@
 import { failureReason } from '../core/errors.js';
 import { hasInFlightLabel, hasLabel, labelForms, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 import { DEFAULT_PR_REVIEWED_LABEL, DEFAULT_PR_REVIEWING_LABEL } from '../cli/flags.js';
-import { GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
+import { GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import { editPullRequestLabels } from '../runners/pr-watch.js';
 import { DEFAULT_TRIGGER_LABELS, resumeRateLimited } from '../runners/resume-rate-limited.js';
 import { watchCiFailures } from '../runners/ci-watch.js';
@@ -26,6 +26,8 @@ export interface PrLoopHost {
   labelled?: Set<string>;
   /** Label writes that failed, replayed at the start of the next sweep. */
   pending?: PendingLabels;
+  /** Failed review runs by `${slug}#${n}@${headSha}`: the second on one head goes to a person instead of the trigger. */
+  failures?: Map<string, number>;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
   active?: () => Promise<boolean>;
   /** Exact bot logins trusted as factory PR authors and revise requesters (`github-actions[bot]`, the hub's App bot). Never a name heuristic. */
@@ -229,9 +231,25 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
       if (error === undefined && outcome?.kind === 'parked') return;
       const reviewed = error === undefined && outcome?.kind === 'reviewed';
       // The head the review actually read: a push between listing and the run leaves the listed head eligible.
-      if (reviewed) host.seen.add(outcome.headSha !== undefined && outcome.headSha !== '' ? `${key}@${outcome.headSha}` : dedupe);
-      // A review that did not publish (or ended without saying so) hands the trigger back: retried on this head.
-      await settle(reviewed ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
+      const head = outcome?.headSha !== undefined && outcome.headSha !== '' ? outcome.headSha : pr.headRefOid ?? '';
+      // Only this head's count is kept: a new head starts from zero.
+      for (const k of [...(host.failures?.keys() ?? [])]) if (k.startsWith(`${slug}#${pr.number}@`) && k !== `${slug}#${pr.number}@${head}`) host.failures?.delete(k);
+      if (reviewed) {
+        host.seen.add(`${key}@${head}`);
+        host.failures?.delete(`${slug}#${pr.number}@${head}`);
+        await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] });
+        return;
+      }
+      // A review that did not publish (or ended without saying so) hands the trigger back, once per head: a second
+      // failure on the same head goes to a person (re-applying the trigger is one more try), so it never loops paid runs.
+      const failed = (host.failures?.get(`${slug}#${pr.number}@${head}`) ?? 0) + 1;
+      host.failures?.set(`${slug}#${pr.number}@${head}`, failed);
+      if (host.failures === undefined || failed < 2) {
+        await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
+        return;
+      }
+      await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] });
+      await host.error(`PR #${pr.number}: review failed twice on ${head.slice(0, 7)}, needs a person`);
     });
     if (!started) await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
   }

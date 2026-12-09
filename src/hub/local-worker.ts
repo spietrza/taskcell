@@ -180,8 +180,10 @@ export interface LocalWorkerMemory {
   labelled?: Set<string>;
   /** PR label writes that failed, replayed by the PR loop's next sweep (in memory: a restart loses them). */
   pending?: PendingLabels;
+  /** Failed PR review runs per head: the PR loop stops handing the trigger back after the second. */
+  failures?: Map<string, number>;
 }
-export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set(), labelled: new Set(), pending: new Map() });
+export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set(), labelled: new Set(), pending: new Map(), failures: new Map() });
 
 export interface LocalWorkerContext {
   configDir: string;
@@ -322,6 +324,7 @@ export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slu
     gh, live, seen, repoPath, slug,
     labelled: ctx.memory.labelled ??= new Set(),
     pending: ctx.memory.pending ??= new Map(),
+    failures: ctx.memory.failures ??= new Map(),
     ...(identityError !== undefined ? { identityUnknown: true } : {}),
     ciGh: ctx.deps?.gh ?? userGhRunner(env),
     issueGh: ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { issues: true }),

@@ -435,3 +435,28 @@ test('review: a published review whose final label edit failed is replayed next 
   expect(started).toHaveLength(1);
   expect(edits().filter((e) => e.includes('taskcell:reviewed'))).toHaveLength(1); // the replay (the failed write never reached the fake)
 });
+
+test('review: two failed runs on one head go to a person instead of the trigger; a re-apply is one more try; a new head runs again', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'abcdef1234' }];
+  const { gh } = fake(prs);
+  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).toEqual(['ready for taskcell review']);
+  await sweepPullRequests(h);
+  ends[1]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:needs-human-review']);
+  expect(errors).toContain('PR #5: review failed twice on abcdef1, needs a person');
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(2);
+  prs[0]!.labels.push('ready for taskcell review'); // a person re-applies the trigger: one more try
+  await sweepPullRequests(h);
+  ends[2]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).not.toContain('ready for taskcell review');
+  prs[0]!.headRefOid = 'fedcba9876';
+  prs[0]!.labels = ['ready for taskcell review'];
+  await sweepPullRequests(h);
+  ends[3]!(new Error('HTTP 502')); await tick();
+  expect(started).toHaveLength(4);
+  expect(prs[0]!.labels).toEqual(['ready for taskcell review']); // the new head's first failure hands the trigger back
+});
