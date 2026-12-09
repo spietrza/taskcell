@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.17.10](https://github.com/spietrza/taskcell/compare/v1.17.9...v1.17.10) (2026-12-09)
+
+
+### Features
+
+* Approver: signal check suppressions added by the PR; treat ast-grep config as gate config (spietrza/taskcell[#1644](https://github.com/spietrza/taskcell/issues/1644)) ([#1645](https://github.com/spietrza/taskcell/issues/1645)) ([4388f43](https://github.com/spietrza/taskcell/commit/4388f43b36400d84e99d72a9d01a795e3d091722))
+* Sandbox egress: deadline on the refused-host snapshot read (spietrza/taskcell[#1641](https://github.com/spietrza/taskcell/issues/1641)) ([#1643](https://github.com/spietrza/taskcell/issues/1643)) ([47b9a02](https://github.com/spietrza/taskcell/commit/47b9a02a2f6524e55f4ee1683303f77ed3166002))
+
+
+### Miscellaneous
+
+* release 1.17.10 ([#1648](https://github.com/spietrza/taskcell/issues/1648)) ([9f11590](https://github.com/spietrza/taskcell/commit/9f1159078b4242e93af1de6728e774493eac7ead))
+
 ## [1.17.9](https://github.com/spietrza/taskcell/compare/v1.17.8...v1.17.9) (2026-12-08)
 
 
