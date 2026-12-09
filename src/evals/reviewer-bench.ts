@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import type { Finding } from '../wire.js';
 
@@ -16,6 +18,9 @@ export interface BenchIssue {
   startLine: number;
   endLine: number;
   text: string;
+  /** `right` lines are anchors in the head; `left` lines are in the base. Absent for the per-PR shape. */
+  side?: string;
+  category?: string;
 }
 
 export interface BenchPr {
@@ -25,6 +30,9 @@ export interface BenchPr {
   body: string;
   diff: string;
   issues: BenchIssue[];
+  /** v2 records carry no diff: it is fetched between these commits. */
+  baseSha?: string;
+  headSha?: string;
 }
 
 /** A reviewer finding plus the file/line it points at, read from its title/evidence (the findings schema has no location field). */
@@ -83,7 +91,14 @@ export interface BenchReport {
   version: string;
   datasetHash: string;
   sampleSize: number;
+  /** Sampled PRs dropped before review (e.g. diff fetch failed), with the reason. */
+  skipped?: SkippedPr[];
   models: ModelScore[];
+}
+
+export interface SkippedPr {
+  prId: string;
+  reason: string;
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
@@ -103,10 +118,41 @@ function parseIssue(raw: unknown): BenchIssue | undefined {
   return { file: normalizePath(file), startLine: Math.min(start, end), endLine: Math.max(start, end), text };
 }
 
+const PR_URL_RE = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
+
+/** One v2 record (a single review comment, no diff) joins its PR, keyed by `pr_url`; id = `owner/repo#number`. */
+function addFlatRecord(prs: Map<string, BenchPr>, r: Record<string, unknown>): void {
+  const m = PR_URL_RE.exec(str(r.pr_url) ?? '');
+  const file = str(r.path);
+  const from = num(r.from_line);
+  if (m === null || file === undefined || from === undefined) return;
+  const to = num(r.to_line) ?? from;
+  const repo = `${m[1]}/${m[2]}`;
+  const id = `${repo}#${m[3]}`;
+  let pr = prs.get(id);
+  if (pr === undefined) {
+    const baseSha = str(r.pr_target_commit);
+    const headSha = str(r.pr_source_commit);
+    pr = { id, repo, title: '', body: '', diff: '', issues: [], ...(baseSha !== undefined ? { baseSha } : {}), ...(headSha !== undefined ? { headSha } : {}) };
+    prs.set(id, pr);
+  }
+  const side = str(r.side);
+  const category = str(r.category);
+  pr.issues.push({
+    file: normalizePath(file),
+    startLine: Math.min(from, to),
+    endLine: Math.max(from, to),
+    text: str(r.note) ?? '',
+    ...(side !== undefined ? { side } : {}),
+    ...(category !== undefined ? { category } : {}),
+  });
+}
+
 /**
  * Read AACR-Bench records (a JSON array or JSONL). Field names are matched tolerantly
  * (`diff`|`patch`, `issues`|`comments`|`annotations`) because the schema is read from the dataset, not owned here.
- * A record without a diff or without any parseable issue is dropped.
+ * A per-PR record without a diff or without any parseable issue is dropped. The real v2 shape is flat (one
+ * record per review comment, no diff): those are grouped by `pr_url` and their diff is fetched later.
  */
 export function parseAacrDataset(text: string): BenchPr[] {
   const trimmed = text.trim();
@@ -114,9 +160,14 @@ export function parseAacrDataset(text: string): BenchPr[] {
     ? (JSON.parse(trimmed) as unknown[])
     : trimmed.split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l) as unknown);
   const prs: BenchPr[] = [];
+  const flat = new Map<string, BenchPr>();
   for (const rec of records) {
     if (typeof rec !== 'object' || rec === null) continue;
     const r = rec as Record<string, unknown>;
+    if (str(r.pr_url) !== undefined && ![r.issues, r.comments, r.annotations].some(Array.isArray)) {
+      addFlatRecord(flat, r);
+      continue;
+    }
     const diff = str(r.diff) ?? str(r.patch);
     const rawIssues = [r.issues, r.comments, r.annotations].find(Array.isArray) as unknown[] | undefined;
     const issues = (rawIssues ?? []).map(parseIssue).filter((i): i is BenchIssue => i !== undefined);
@@ -132,7 +183,7 @@ export function parseAacrDataset(text: string): BenchPr[] {
       issues,
     });
   }
-  return prs;
+  return [...prs, ...flat.values()];
 }
 
 /** Hash of the fetched dataset bytes: the report's proof of which corpus the numbers came from. */
@@ -180,6 +231,8 @@ const lineDistance = (line: number, issue: BenchIssue): number =>
  * JUDGE_WINDOW) or with no line cited — the judge decides. `none`: other file, or no file cited.
  */
 export function classifyMatch(f: LocatedFinding, issue: BenchIssue): MatchKind {
+  // Findings point into the head; a base-side (`left`) annotation is not a head anchor.
+  if (issue.side === 'left') return 'none';
   if (f.file === undefined || !samePath(f.file, issue.file)) return 'none';
   if (f.line === undefined) return 'close';
   const d = lineDistance(f.line, issue);
@@ -300,6 +353,46 @@ export async function runReviewerBench(opts: RunBenchOptions): Promise<ModelScor
   return scores;
 }
 
+export interface DiffDeps {
+  /** Unified diff of `baseSha...headSha` in `repo` (`owner/name`). */
+  fetchDiff: (repo: string, baseSha: string, headSha: string) => Promise<string>;
+  cacheDir: string;
+}
+
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Fill in `diff` for PRs that have none, from `<cacheDir>/<headSha>.diff` or else a fetch that is then cached.
+ * A PR whose diff cannot be had is skipped with a reason; the run goes on.
+ */
+export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: BenchPr[]; skipped: SkippedPr[] }> {
+  const out: BenchPr[] = [];
+  const skipped: SkippedPr[] = [];
+  for (const pr of prs) {
+    if (pr.diff !== '') {
+      out.push(pr);
+      continue;
+    }
+    try {
+      if (pr.baseSha === undefined || pr.headSha === undefined || !SHA_RE.test(pr.baseSha) || !SHA_RE.test(pr.headSha)) {
+        throw new Error('missing or invalid pr_target_commit/pr_source_commit');
+      }
+      const file = join(deps.cacheDir, `${pr.headSha}.diff`);
+      let diff = await readFile(file, 'utf8').catch(() => '');
+      if (diff === '') {
+        diff = await deps.fetchDiff(pr.repo, pr.baseSha, pr.headSha);
+        if (diff.trim() === '') throw new Error('empty diff');
+        await mkdir(deps.cacheDir, { recursive: true });
+        await writeFile(file, diff);
+      }
+      out.push({ ...pr, diff });
+    } catch (e) {
+      skipped.push({ prId: pr.id, reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { prs: out, skipped };
+}
+
 const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
 
 /** Human-readable report: dataset version/hash, then one row per model. */
@@ -308,6 +401,8 @@ export function formatBenchReport(report: BenchReport): string {
     `Reviewer benchmark: ${report.dataset} @ ${report.version}`,
     `Dataset hash: ${report.datasetHash}`,
     `Sample: ${report.sampleSize} PRs`,
+    'Dataset is positive-only (expert-verified issues): recall is the primary number; precision is a lower bound, since unmatched findings may be valid issues the annotators did not list.',
+    ...(report.skipped ?? []).map((k) => `Skipped ${k.prId}: ${k.reason}`),
     '',
   ];
   for (const m of report.models) {

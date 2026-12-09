@@ -1,7 +1,10 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   aggregateScores, classifyMatch, datasetHash, findingsOfReply, formatBenchReport, locateFinding, matchFindings,
-  parseAacrDataset, runReviewerBench, samePath, samplePrs, scorePr, JUDGE_WINDOW, LINE_TOLERANCE,
+  parseAacrDataset, runReviewerBench, samePath, samplePrs, scorePr, withDiffs, JUDGE_WINDOW, LINE_TOLERANCE,
 } from './reviewer-bench.js';
 import type { BenchIssue, BenchPr } from './reviewer-bench.js';
 import type { Finding } from '../wire.js';
@@ -117,5 +120,52 @@ describe('runReviewerBench / formatBenchReport', () => {
     expect(out).toContain('data/v2');
     expect(out).toContain('precision 100.0%');
     expect(out).toContain('claude/opus');
+  });
+});
+
+describe('v2 flat schema and diff fetching', () => {
+  // All 16 fields of the live v2 record. The sandbox had no network, so the values are modelled on the live file, not copied from it.
+  const rec = (url: string, path: string, from: number, to: number) => ({
+    project_main_language: 'Java', pr_url: url, pr_source_commit: url.endsWith('7') ? 'abc1234'.padEnd(40, '0') : 'abc5678'.padEnd(40, '0'),
+    pr_target_commit: 'def5678'.padEnd(40, '0'), pr_change_line_count: 120, pr_category: 'feature', is_ai_comment: false, note: `n ${path}`,
+    path, side: 'right', source_model: 'human', from_line: from, to_line: to, category: 'Bug', context: 'ctx', label: 1,
+  });
+  const text = JSON.stringify([
+    rec('https://github.com/o/r/pull/7', 'a.ts', 3, 5), rec('https://github.com/o/r/pull/7', 'b.ts', 9, 9), rec('https://github.com/o/s/pull/8', 'c.ts', 1, 2),
+  ]);
+  it('groups records by PR', () => {
+    const prs = parseAacrDataset(text);
+    expect(prs.map((p) => p.id)).toEqual(['o/r#7', 'o/s#8']);
+    expect(prs[0]).toMatchObject({ repo: 'o/r', baseSha: 'def5678'.padEnd(40, '0'), headSha: 'abc1234'.padEnd(40, '0'), diff: '' });
+    expect(prs[0]?.issues[0]).toMatchObject({ file: 'a.ts', startLine: 3, endLine: 5, text: 'n a.ts', side: 'right', category: 'Bug' });
+    expect(prs[0]?.issues).toHaveLength(2);
+  });
+  it('fetches once, reuses the cache, and skips failures', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const calls: string[] = [];
+    const fetchDiff = async (repo: string): Promise<string> => {
+      calls.push(repo);
+      if (repo === 'o/s') throw new Error('HTTP 404');
+      return 'diff --git';
+    };
+    const first = await withDiffs(parseAacrDataset(text), { fetchDiff, cacheDir: dir });
+    expect(first.prs.map((p) => p.diff)).toEqual(['diff --git']);
+    expect(first.skipped).toEqual([{ prId: 'o/s#8', reason: 'HTTP 404' }]);
+    const second = await withDiffs(parseAacrDataset(text).slice(0, 1), { fetchDiff, cacheDir: dir });
+    expect(second.prs.map((p) => [p.id, p.diff])).toEqual([['o/r#7', 'diff --git']]);
+    expect(second.skipped).toEqual([]);
+    expect(calls).toEqual(['o/r', 'o/s']);
+    await rm(dir, { recursive: true });
+  });
+});
+
+describe('legacy and side handling', () => {
+  it('keeps legacy records that carry pr_url with an annotations array', () => {
+    const rec = { pr_url: 'https://github.com/o/r/pull/1', diff: 'd', annotations: [{ path: 'a.ts', line: 2, text: 'x' }] };
+    expect(parseAacrDataset(JSON.stringify([rec])).map((p) => [p.diff, p.issues.length])).toEqual([['d', 1]]);
+  });
+  it('does not match a head-side finding against a base-side annotation', () => {
+    const issue: BenchIssue = { file: 'a.ts', startLine: 3, endLine: 3, text: '', side: 'left' };
+    expect(classifyMatch({ severity: 'low', kind: 'style', title: 't', evidence: '', file: 'a.ts', line: 3 }, issue)).toBe('none');
   });
 });
