@@ -7,7 +7,7 @@ import { SandboxError } from '../core/errors.js';
 // imports (see egress-allow.mjs). Re-exported below so existing import sites keep working.
 import { isAllowed, DEFAULT_EGRESS_ALLOWLIST, resolveConnectTarget, connectOptions, createRefusalLog } from './egress-allow.mjs';
 import type { EgressRefusal } from './egress-refusals.js';
-import { UPSTREAMS, buildCodexAuthJson, CODEX_REFRESH_PATH, CODEX_REVOKE_PATH } from './llm-proxy-rewrite.mjs';
+import { UPSTREAMS, buildCodexAuthJson, CODEX_IDP_HOST, CODEX_REFRESH_PATH, CODEX_REVOKE_PATH } from './llm-proxy-rewrite.mjs';
 
 export { isAllowed, DEFAULT_EGRESS_ALLOWLIST };
 
@@ -114,6 +114,9 @@ export function allowlistWithout(list: readonly string[], host: string): string[
  *  (the sidecars reach these directly; the sandbox reaches the sidecars by name via NO_PROXY). Derived
  *  from the single UPSTREAMS source so adding an upstream there drops its host from the allowlist too. */
 export const LLM_PROXY_UPSTREAM_HOSTS = Object.values(UPSTREAMS).map((u) => u.host);
+
+/** Every host an LLM-proxy sidecar contacts (model upstreams plus the Codex IdP): no project egress allowance opens these. */
+export const LLM_PROXY_SIDECAR_HOSTS = [...LLM_PROXY_UPSTREAM_HOSTS, CODEX_IDP_HOST];
 
 /** The sandbox egress allowlist under --llm-proxy: the base allowlist minus every sidecar-owned upstream host. */
 export function llmProxyEgressAllowlist(base: readonly string[] = DEFAULT_EGRESS_ALLOWLIST): string[] {

@@ -3,7 +3,7 @@ import { claudeCliKeyEnv, providerUpstream, requiresApiKey } from '../agents/reg
 import { CliUsageError } from '../core/errors.js';
 import { startLlmProxy } from './llm-proxy.js';
 import type { EgressRefusal, RunProxyCredential } from './egress-refusals.js';
-import { llmProxyEgressAllowlist, LLM_PROXY_UPSTREAM_HOSTS } from './egress-proxy.js';
+import { llmProxyEgressAllowlist, LLM_PROXY_SIDECAR_HOSTS } from './egress-proxy.js';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-allow.mjs';
 import { resolveSandboxProfile } from './limits.js';
 import { llmProxyAuth } from '../agents/auth.js';
@@ -112,7 +112,7 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
   const baseAllowlist = opts.llmProxy ? llmProxyEgressAllowlist() : DEFAULT_EGRESS_ALLOWLIST;
   const enclave = await startEgressEnclave(
     // Customs are explicitly configured endpoints: exempt them from the 443/public-address rule.
-    extras.length > 0 || opts.llmProxy ? { allowlist: [...baseAllowlist, ...extras], ...(extras.length > 0 ? { trusted: extras } : {}), ...(opts.llmProxy ? { reserved: LLM_PROXY_UPSTREAM_HOSTS } : {}) } : {},
+    extras.length > 0 || opts.llmProxy ? { allowlist: [...baseAllowlist, ...extras], ...(extras.length > 0 ? { trusted: extras } : {}), ...(opts.llmProxy ? { reserved: LLM_PROXY_SIDECAR_HOSTS } : {}) } : {},
   );
   console.log('egress: sandbox confined to an internal network; only the allowlist proxy can reach out.');
   // Hardened: this note only runs on the --egress/--llm-proxy path, the same signal the runners

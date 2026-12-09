@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_EGRESS_ALLOWLIST } from './egress-allow.mjs';
-import { llmProxyEgressAllowlist, LLM_PROXY_UPSTREAM_HOSTS } from './egress-proxy.js';
+import { llmProxyEgressAllowlist, LLM_PROXY_SIDECAR_HOSTS } from './egress-proxy.js';
 
 const enclaveDestroy = vi.fn(async (): Promise<void> => {});
 const startEgressEnclave = vi.fn(async (_opts?: { allowlist?: readonly string[] }) => ({
@@ -45,7 +45,7 @@ describe('startSandboxContext extraEgressHosts (S6)', () => {
     expect(startEgressEnclave).toHaveBeenCalledWith({
       allowlist: [...llmProxyEgressAllowlist(), 'llm.example.com'],
       trusted: ['llm.example.com'],
-      reserved: LLM_PROXY_UPSTREAM_HOSTS,
+      reserved: LLM_PROXY_SIDECAR_HOSTS,
     });
   });
 

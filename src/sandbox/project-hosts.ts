@@ -17,6 +17,9 @@ export const INVALID_HOST_MARKER = '[invalid host]';
 /** A host nobody connected through for this long (or, never used, that was granted this long ago) is flagged. */
 export const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
+const RELEASE_ATTEMPTS = 3;
+const RELEASE_BACKOFF_MS = 200;
+
 export interface ProjectEgressHost {
   host: string;
   addedAt: string;
@@ -150,9 +153,17 @@ export async function stampRunProjectEgress(ctx: Pick<SandboxWiring, 'runProject
 export async function finishRunProjectEgress(ctx: Pick<SandboxWiring, 'runProject'> | undefined, repoPath: string, configDir = defaultHubConfigDir()): Promise<void> {
   if (ctx?.runProject === undefined) return;
   await stampRunProjectEgress(ctx, repoPath, configDir);
-  try {
-    await ctx.runProject.release();
-  } catch (err) {
-    console.warn(`egress: project hosts not released: ${err instanceof Error ? err.message : String(err)}`);
+  // A lost release would hold a proxy slot until the proxy's max-run-age reclaim: retry briefly first.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await ctx.runProject.release();
+      return;
+    } catch (err) {
+      if (attempt >= RELEASE_ATTEMPTS) {
+        console.warn(`egress: project hosts not released: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, RELEASE_BACKOFF_MS * attempt));
+    }
   }
 }

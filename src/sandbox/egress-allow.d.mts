@@ -38,6 +38,7 @@ export declare function projectEntryFor(host: string, projectHosts?: readonly st
 
 /** Path where the host registers one run's project allowances and reads back the ones it used (proxy loopback only). */
 export declare const RUN_ALLOW_PATH: string;
+export declare const MAX_RUN_AGE_MS: number;
 
 /** A tunnel destination; `addresses` (the checked ones) is absent for a trusted host dialled by name. */
 export interface ConnectTarget {

@@ -176,6 +176,13 @@ const MAX_EVICTED_RUNS = 1024;
 export const MAX_RUNS = 64;
 
 /**
+ * A run's project allowances older than this may be reclaimed when the proxy is full: the safety net for a run whose
+ * release never arrived. Far beyond the longest run (taskcell-implement.yml caps a job at 180 minutes; the gc default
+ * treats 6 hours as abandoned), so no live run loses its grants.
+ */
+export const MAX_RUN_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
  * `host:port` of a refused destination, or undefined when it is not a plain hostname/IP. `target` is a CONNECT
  * authority (`host:port`, default port 443) or, with `httpUrl`, an absolute proxy-request URL (default port 80).
  * Only host and port survive: never a path, query, userinfo or header, and nothing outside [a-z0-9.:_-] is kept.

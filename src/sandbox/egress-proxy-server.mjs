@@ -7,7 +7,7 @@
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { writeSync } from 'node:fs';
-import { resolveConnectTarget, connectOptions, createRunRefusals, proxyRunKey, normalizeEgressHost, MAX_RUNS, RUN_ALLOW_PATH, SNAPSHOT_PATH } from './egress-allow.mjs';
+import { resolveConnectTarget, connectOptions, createRunRefusals, proxyRunKey, normalizeEgressHost, MAX_RUNS, MAX_RUN_AGE_MS, RUN_ALLOW_PATH, SNAPSHOT_PATH } from './egress-allow.mjs';
 
 // Synchronous stdout: `docker logs` reads a pipe, and async console.log buffers can be dropped by
 // process.exit — the crash evidence is the point, so it must flush before death (PR #353 review).
@@ -39,9 +39,11 @@ const PORT = Number(process.env.PORT ?? '8080');
 
 // Project allowances per run (registered by the host on the loopback, see RUN_ALLOW_PATH) and the ones a run actually
 // used: an entry is stamped only after the upstream connection succeeded. A run's entries live until the host releases
-// them (DELETE) when the run ends. At MAX_RUNS live registrations a new one is refused, never a live run's evicted:
-// the refused run stays on the base allowlist and the host warns.
-const runAllow = new Map();
+// them (DELETE) when the run ends. At MAX_RUNS registrations a new one is refused, never a live run's evicted (the
+// refused run stays on the base allowlist and the host warns), unless the oldest is past the maximum run age: a run
+// whose release was lost. RUN_ALLOW_MAX_AGE_MS overrides that age (tests).
+const MAX_AGE_MS = Number(process.env.RUN_ALLOW_MAX_AGE_MS ?? MAX_RUN_AGE_MS);
+const runAllow = new Map(); // run -> { hosts, at }
 const runUsed = new Map();
 const release = (run) => {
   runAllow.delete(run);
@@ -132,11 +134,17 @@ createServer((req, res) => {
         // An empty list registers nothing (it only clears this run's entry), so it never takes a slot.
         if (list.length === 0) {
           release(run);
-        } else if (!runAllow.has(run) && runAllow.size >= MAX_RUNS) {
-          res.writeHead(503, CLOSE).end();
-          return;
         } else {
-          runAllow.set(run, list);
+          if (!runAllow.has(run) && runAllow.size >= MAX_RUNS) {
+            // Map order is insertion order and a run registers once, so the first entry is the oldest.
+            const [oldest, entry] = runAllow.entries().next().value;
+            if (Date.now() - entry.at <= MAX_AGE_MS) {
+              res.writeHead(503, CLOSE).end();
+              return;
+            }
+            release(oldest);
+          }
+          runAllow.set(run, { hosts: list, at: runAllow.get(run)?.at ?? Date.now() });
         }
         res.writeHead(200, CLOSE).end('{}');
       } catch {
@@ -183,7 +191,7 @@ createServer((req, res) => {
     clientSocket[RESOLVING] = true;
     // The 'data' that carried this request may not have been seen yet: it must count as undecided until the verdict.
     if (!clientSocket[DECIDED]) undecided.add(sequence(clientSocket));
-    resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED, undefined, { projectHosts: run === undefined ? [] : (runAllow.get(run) ?? []), reserved: RESERVED }).then((dest) => {
+    resolveConnectTarget(req.url ?? '', ALLOW, TRUSTED, undefined, { projectHosts: run === undefined ? [] : (runAllow.get(run)?.hosts ?? []), reserved: RESERVED }).then((dest) => {
       if (dest === undefined && run !== undefined) refused.record(run, req.url ?? '');
       decide(clientSocket);
       if (dest === undefined) {

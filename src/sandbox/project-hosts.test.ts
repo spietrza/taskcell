@@ -9,7 +9,7 @@ import {
   allowProjectHost, applyProjectEgress, listProjectHostNames, listProjectHosts, removeProjectHost,
   finishRunProjectEgress, stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS,
 } from './project-hosts.js';
-import { LLM_PROXY_UPSTREAM_HOSTS } from './egress-proxy.js';
+import { LLM_PROXY_SIDECAR_HOSTS } from './egress-proxy.js';
 import { scopeToRun } from './egress-refusals.js';
 import { localEgressEnclave, proxyAuthOf, rawProxyRequest } from './egress-sidecar.fixture.js';
 
@@ -25,9 +25,9 @@ test('hostnames are validated and normalized before storage', () => {
 });
 
 test('a parent-domain allowance never re-opens a proxy-owned upstream, in any spelling', async () => {
-  const reserved = LLM_PROXY_UPSTREAM_HOSTS;
-  expect(reserved).toContain('api.openai.com');
-  for (const host of ['api.openai.com', 'API.OpenAI.com', 'api.openai.com.', 'x.api.openai.com']) {
+  const reserved = LLM_PROXY_SIDECAR_HOSTS;
+  expect(reserved).toEqual(expect.arrayContaining(['api.openai.com', 'chatgpt.com', 'auth.openai.com']));
+  for (const host of ['api.openai.com', 'API.OpenAI.com', 'api.openai.com.', 'x.api.openai.com', 'auth.openai.com', 'Auth.OpenAI.com.']) {
     expect(projectEntryFor(host, ['openai.com'], reserved), host).toBeUndefined();
     expect(projectEntryFor(host, ['api.openai.com'], reserved), host).toBeUndefined();
     expect(await resolveConnectTarget(`${host}:443`, ['github.com'], [], publicDns, { projectHosts: ['openai.com'], reserved }), host).toBeUndefined();
@@ -191,6 +191,44 @@ test('the proxy keeps a live run\'s grants until it is released, refuses new run
     expect(await rawProxyRequest(open.port, 'CONNECT cdn.example:443', proxyAuthOf(live.proxyUrl!))).toMatch(/403/);
     await scopeToRun(open.wiring).runProject!.allow(['y.example']);
     await Promise.all(fillers.map((r) => r.runProject!.release()));
+  } finally {
+    await open.stop();
+    upstream.close();
+  }
+}, 60_000);
+
+test('a failed release is retried, and warns only once every attempt failed', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  let calls = 0;
+  const flaky = { runProject: { allow: async () => {}, used: async () => [], release: async () => { calls += 1; if (calls < 3) throw new Error('busy'); } } };
+  await finishRunProjectEgress(flaky, '/r', await tmp());
+  expect([calls, warn.mock.calls.length]).toEqual([3, 0]);
+  let dead = 0;
+  await finishRunProjectEgress({ runProject: { ...flaky.runProject, release: async () => { dead += 1; throw new Error('down'); } } }, '/r', await tmp());
+  expect([dead, warn.mock.calls.length]).toEqual([3, 1]);
+  warn.mockRestore();
+});
+
+test('a full proxy reclaims only a registration older than the maximum run age, oldest first', async () => {
+  const fixture = join(dirname(fileURLToPath(import.meta.url)), 'upstream-redirect.fixture.mjs');
+  const upstream = createServer((sock) => sock.destroy());
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  const open = await localEgressEnclave({ ALLOW: 'ok.example', RUN_ALLOW_MAX_AGE_MS: '6000', NODE_OPTIONS: `--import=${pathToFileURL(fixture).href}`, UPSTREAM_PORT: String((upstream.address() as { port: number }).port) });
+  try {
+    const leaked = scopeToRun(open.wiring);
+    await leaked.runProject!.allow(['cdn.example']);
+    const t0 = Date.now();
+    await Promise.all(Array.from({ length: 63 }, () => scopeToRun(open.wiring).runProject!.allow(['x.example'])));
+    expect(Date.now() - t0).toBeLessThan(5000);
+    // Young registrations are never reclaimed.
+    await expect(scopeToRun(open.wiring).runProject!.allow(['y.example'])).rejects.toThrow(/project hosts/);
+    expect(await rawProxyRequest(open.port, 'CONNECT cdn.example:443', proxyAuthOf(leaked.proxyUrl!))).not.toMatch(/403/);
+    await new Promise((r) => setTimeout(r, Math.max(0, t0 + 6100 - Date.now())));
+    // Past the age, the oldest (the leaked one) gives its slot to the new run.
+    const late = scopeToRun(open.wiring);
+    await late.runProject!.allow(['y.example']);
+    expect(await rawProxyRequest(open.port, 'CONNECT cdn.example:443', proxyAuthOf(leaked.proxyUrl!))).toMatch(/403/);
+    expect(await rawProxyRequest(open.port, 'CONNECT y.example:443', proxyAuthOf(late.proxyUrl!))).not.toMatch(/403/);
   } finally {
     await open.stop();
     upstream.close();
