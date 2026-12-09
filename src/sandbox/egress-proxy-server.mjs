@@ -38,13 +38,14 @@ const RESERVED = (process.env.RESERVED ?? '')
 const PORT = Number(process.env.PORT ?? '8080');
 
 // Project allowances per run (registered by the host on the loopback, see RUN_ALLOW_PATH) and the ones a run actually
-// used: an entry is stamped only after the upstream connection succeeded. Bounded to MAX_RUNS runs, oldest dropped first.
+// used: an entry is stamped only after the upstream connection succeeded. A run's entries live until the host releases
+// them (DELETE) when the run ends. At MAX_RUNS live registrations a new one is refused, never a live run's evicted:
+// the refused run stays on the base allowlist and the host warns.
 const runAllow = new Map();
 const runUsed = new Map();
-const remember = (map, run, value) => {
-  map.delete(run);
-  if (map.size >= MAX_RUNS) map.delete(map.keys().next().value);
-  map.set(run, value);
+const release = (run) => {
+  runAllow.delete(run);
+  runUsed.delete(run);
 };
 const MAX_ALLOW_BODY = 64 * 1024;
 
@@ -115,6 +116,11 @@ createServer((req, res) => {
       res.writeHead(200, { ...CLOSE, 'content-type': 'application/json' }).end(JSON.stringify({ used: [...(runUsed.get(run) ?? [])] }));
       return;
     }
+    if (req.method === 'DELETE') {
+      release(run);
+      res.writeHead(200, CLOSE).end('{}');
+      return;
+    }
     let body = '';
     req.on('data', (c) => {
       if (body.length <= MAX_ALLOW_BODY) body += c;
@@ -122,7 +128,16 @@ createServer((req, res) => {
     req.on('end', () => {
       try {
         const { hosts } = JSON.parse(body);
-        remember(runAllow, run, [...new Set((Array.isArray(hosts) ? hosts : []).map(normalizeEgressHost).filter((h) => h !== undefined))]);
+        const list = [...new Set((Array.isArray(hosts) ? hosts : []).map(normalizeEgressHost).filter((h) => h !== undefined))];
+        // An empty list registers nothing (it only clears this run's entry), so it never takes a slot.
+        if (list.length === 0) {
+          release(run);
+        } else if (!runAllow.has(run) && runAllow.size >= MAX_RUNS) {
+          res.writeHead(503, CLOSE).end();
+          return;
+        } else {
+          runAllow.set(run, list);
+        }
         res.writeHead(200, CLOSE).end('{}');
       } catch {
         res.writeHead(400, CLOSE).end();
@@ -180,7 +195,7 @@ createServer((req, res) => {
       if (clientSocket.destroyed) return;
       const upstream = connect(connectOptions(dest), () => {
         // Counts only a real connection, and only for a host the project allowance (not the base list) opened.
-        if (dest.projectEntry !== undefined && run !== undefined) remember(runUsed, run, new Set([...(runUsed.get(run) ?? []), dest.projectEntry]));
+        if (dest.projectEntry !== undefined && run !== undefined && runAllow.has(run)) runUsed.set(run, new Set([...(runUsed.get(run) ?? []), dest.projectEntry]));
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         upstream.write(head);
         upstream.pipe(clientSocket);

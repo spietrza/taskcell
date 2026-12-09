@@ -39,8 +39,10 @@ export interface SandboxContext {
   egressAllowRun?: (run: RunProxyCredential, hosts: readonly string[]) => Promise<void>;
   /** The project allowance entries one run's credential connected through. */
   egressUsedHosts?: (run: RunProxyCredential) => Promise<string[]>;
+  /** Drops one run's project allowances from the proxy when the run ends. */
+  egressReleaseRun?: (run: RunProxyCredential) => Promise<void>;
   /** This run's project-allowance hooks: set by `scopeToRun`. */
-  runProject?: { allow: (hosts: readonly string[]) => Promise<void>; used: () => Promise<string[]> };
+  runProject?: { allow: (hosts: readonly string[]) => Promise<void>; used: () => Promise<string[]>; release: () => Promise<void> };
   destroy: () => Promise<void>;
 }
 
@@ -118,12 +120,12 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
   logRootfsNote(resolveSandboxProfile(process.env).note);
 
   if (!opts.llmProxy) {
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: false, egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts, egressReleaseRun: enclave.releaseRun, destroy: enclave.destroy };
   }
 
   if (opts.auth === undefined) {
     // skipPrimarySidecar: the caller starts the per-provider sidecars (Codex's); nothing to hold here.
-    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts, destroy: enclave.destroy };
+    return { proxyUrl: enclave.proxyUrl, network: enclave.network, proxyMode: true, egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts, egressReleaseRun: enclave.releaseRun, destroy: enclave.destroy };
   }
   const upstream: Upstream = providerUpstream(opts.provider);
   const auth = llmProxyAuth(opts.auth);
@@ -143,7 +145,7 @@ export async function startSandboxContext(opts: SandboxContextOptions): Promise<
     network: enclave.network,
     llmProxy: { url: llmProxy.url, nonce: llmProxy.nonce, host: llmProxy.host },
     proxyMode: true,
-    egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts,
+    egressRefusals: enclave.refusals, egressAllowRun: enclave.allowRun, egressUsedHosts: enclave.usedRunHosts, egressReleaseRun: enclave.releaseRun,
     // Destroy the llm-proxy before the enclave (it lives on the enclave's network).
     destroy: async (): Promise<void> => {
       await llmProxy.destroy();

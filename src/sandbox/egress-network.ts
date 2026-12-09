@@ -53,6 +53,8 @@ export interface EgressEnclave {
   allowRun: (run: RunProxyCredential, hosts: readonly string[]) => Promise<void>;
   /** The allowance entries this run actually connected through (after the upstream connection succeeded). */
   usedRunHosts: (run: RunProxyCredential) => Promise<string[]>;
+  /** Drop this run's allowances and usage from the proxy (the run ended); frees its slot. */
+  releaseRun: (run: RunProxyCredential) => Promise<void>;
   destroy: () => Promise<void>;
 }
 
@@ -117,7 +119,7 @@ export async function startEgressEnclave(
     const runAuth = (run: RunProxyCredential): string => `Basic ${Buffer.from(`${run.runId}:${run.tag}`).toString('base64')}`;
     const allowRun = async (run: RunProxyCredential, hosts: readonly string[]): Promise<void> => {
       const r = await docker(['exec', proxy, 'node', '-e', RUN_ALLOW_CLIENT, RUN_ALLOW_PATH, runAuth(run), 'POST', JSON.stringify({ hosts })], { timeoutMs: SNAPSHOT_DEADLINE_MS });
-      if (r.exitCode !== 0) throw new SandboxError(`Cannot give the egress proxy this run's project hosts: ${r.stderr.trim() || `exit ${r.exitCode}`}`);
+      if (r.exitCode !== 0) throw new SandboxError(`Cannot give the egress proxy this run's project hosts (it refuses new runs when it holds the maximum it keeps): ${r.stderr.trim() || `exit ${r.exitCode}`}`);
     };
     const usedRunHosts = async (run: RunProxyCredential): Promise<string[]> => {
       const r = await docker(['exec', proxy, 'node', '-e', RUN_ALLOW_CLIENT, RUN_ALLOW_PATH, runAuth(run), 'GET'], { timeoutMs: SNAPSHOT_DEADLINE_MS });
@@ -125,7 +127,11 @@ export async function startEgressEnclave(
       const { used } = JSON.parse(r.stdout) as { used?: unknown };
       return Array.isArray(used) ? used.filter((h): h is string => typeof h === 'string') : [];
     };
-    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, allowRun, usedRunHosts, destroy: sidecar.destroy };
+    const releaseRun = async (run: RunProxyCredential): Promise<void> => {
+      const r = await docker(['exec', proxy, 'node', '-e', RUN_ALLOW_CLIENT, RUN_ALLOW_PATH, runAuth(run), 'DELETE'], { timeoutMs: SNAPSHOT_DEADLINE_MS });
+      if (r.exitCode !== 0) throw new SandboxError(`Cannot release this run's project hosts: ${r.stderr.trim() || `exit ${r.exitCode}`}`);
+    };
+    return { network, proxyUrl: `http://${proxy}:${PROXY_PORT}`, refusals, allowRun, usedRunHosts, releaseRun, destroy: sidecar.destroy };
   } catch (cause) {
     // startSidecar's teardown already removed the proxy container and (via alsoDestroy) the network.
     throw new SandboxError(`Failed to start egress enclave ${id}`, { cause });

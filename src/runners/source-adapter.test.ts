@@ -1,9 +1,9 @@
 import { writeStageMarker, clearStageMarker } from '../core/run-stage-marker.js';
 vi.mock('../core/run-stage-marker.js', () => ({ writeStageMarker: vi.fn(async () => {}), clearStageMarker: vi.fn(async () => {}) }));
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { proxyCredential, startProviderProxies } from '../sandbox/llm-proxy.js';
 import { ProviderLimitError } from '../core/errors.js';
 import { isRateLimitHold } from '../core/rate-limit-marker.js';
@@ -14,6 +14,7 @@ import { loadRetrospectiveMemory } from '../core/retrospective-memory.js';
 import { pickRunOptions, runSourcedIssue as runWith, conventionalCommitMessage } from './source-adapter.js';
 import { runCredentialContext } from './agent-session.js';
 import { runHubTask } from './hub.js';
+import { allowProjectHost, listProjectHosts } from '../sandbox/project-hosts.js';
 import type { AgentAuth } from '../agents/auth.js';
 import type { RunIssueDeps, Tracker, ReviewHost } from './source-adapter.js';
 import { extractPrBodyItemsBlock } from '../pipeline/conformance-gate.js';
@@ -1015,6 +1016,40 @@ describe('runSourcedIssue', () => {
     await runSourcedIssue('group/project#1', { repoPath: '/repo', sandboxContext }, fakeAdapter([], STAGES));
     expect(vi.mocked(proxyCredential)).toHaveBeenLastCalledWith('vg-llm-run1');
     expect((writeStages.mock.calls.at(-1) as unknown[] | undefined)?.[1]).toEqual(expect.objectContaining({ llmCredential: { index: 2, of: 2, note: 'switched' } }));
+  });
+
+  it('a watch worker\'s consecutive runs on one proxy each register the current grants (relative --repo) and release them', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'taskcell-egress-cfg-'));
+    const repo = await realpath(await mkdtemp(join(tmpdir(), 'taskcell-egress-repo-')));
+    const prev = process.env.TASKCELL_HUB_CONFIG_DIR;
+    process.env.TASKCELL_HUB_CONFIG_DIR = configDir;
+    const calls: Array<[string, string, string[]?]> = [];
+    // One enclave proxy shared by every run of the worker, as `watch` wires it.
+    const sandboxContext = {
+      proxyMode: false,
+      proxyUrl: 'http://vg-proxy-x:8080',
+      egressRefusals: async () => [],
+      egressAllowRun: async (run: { runId: string }, hosts: readonly string[]) => { calls.push(['allow', run.runId, [...hosts]]); },
+      egressUsedHosts: async (run: { runId: string }) => (calls.some(([k, id, h]) => k === 'allow' && id === run.runId && h?.includes('cdn.example')) ? ['cdn.example'] : []),
+      egressReleaseRun: async (run: { runId: string }) => { calls.push(['release', run.runId]); },
+    };
+    try {
+      const deps = { repoPath: relative(process.cwd(), repo), sandboxContext };
+      commitStage.mockResolvedValueOnce({ committed: false, branch: 'b' });
+      await runSourcedIssue('group/project#1', deps, fakeAdapter([], STAGES));
+      // The owner approves a host through the hub, which keys the project by its realpath.
+      await allowProjectHost(configDir, repo, 'cdn.example');
+      commitStage.mockResolvedValueOnce({ committed: false, branch: 'b' });
+      await runSourcedIssue('group/project#2', deps, fakeAdapter([], STAGES));
+      const [a1, r1, a2, r2] = calls;
+      expect([a1?.[0], a1?.[2], r1?.[0], a2?.[0], a2?.[2], r2?.[0]]).toEqual(['allow', [], 'release', 'allow', ['cdn.example'], 'release']);
+      expect(a1?.[1]).toBe(r1?.[1]);
+      expect(a2?.[1]).toBe(r2?.[1]);
+      expect(a1?.[1]).not.toBe(a2?.[1]);
+      expect((await listProjectHosts(configDir, repo))[0]?.lastUsedAt).toBeDefined();
+    } finally {
+      if (prev === undefined) delete process.env.TASKCELL_HUB_CONFIG_DIR; else process.env.TASKCELL_HUB_CONFIG_DIR = prev;
+    }
   });
 
   it('injects --spec-file content as a virtual comment without mutating the fetched task', async () => {

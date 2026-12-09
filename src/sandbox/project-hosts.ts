@@ -1,10 +1,10 @@
 // Per-project egress allowances an owner granted for hosts a run's proxy refused. Stored in the hub config dir as
-// one file per (project, host) — `<dir>/<project hash>/<host>.json` (the permission) and `<host>.used` (the last-used
-// stamp) — so an owner's add or removal is a single create/unlink and a run's usage stamp never rewrites it: no
+// one file per (project, host) — `<dir>/<project hash>/<host hash>.json` (the permission, naming its host) and
+// `<host hash>.used` (the last-used stamp); fixed-length names, so a 253-character hostname still fits a filename — so an owner's add or removal is a single create/unlink and a run's usage stamp never rewrites it: no
 // read-modify-write cycle exists for a stale snapshot to win. Nothing here is added or removed without a human.
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { defaultHubConfigDir } from '../hub/audit.js';
 import { normalizeEgressHost } from './egress-allow.mjs';
 import type { SandboxWiring } from './sandbox-context.js';
@@ -27,8 +27,17 @@ export interface ProjectEgressHost {
   stale: boolean;
 }
 
-const projectDir = (configDir: string, repoPath: string): string =>
-  join(configDir, 'egress-hosts', createHash('sha256').update(repoPath).digest('hex').slice(0, 24));
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/**
+ * The project's directory, keyed by its canonical path: the hub passes the realpath its `allow()` guard returns, a
+ * `watch` worker may pass a relative or symlinked `--repo`; both must land on the same grants.
+ */
+const projectDir = async (configDir: string, repoPath: string): Promise<string> =>
+  join(configDir, 'egress-hosts', sha256(await realpath(repoPath).catch(() => resolve(repoPath))).slice(0, 24));
+
+/** Storage name of a host's files: a hash, so its length never depends on the hostname's. */
+const hostFile = (dir: string, host: string, ext: 'json' | 'used'): string => join(dir, `${sha256(host)}.${ext}`);
 
 /** Atomic write, so a concurrent reader never sees a half-written file. */
 async function writeAtomic(file: string, text: string): Promise<void> {
@@ -41,10 +50,10 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 export async function allowProjectHost(configDir: string, repoPath: string, host: string, addedBy = '', now = new Date()): Promise<void> {
   const normalized = normalizeEgressHost(host);
   if (normalized === undefined) throw new Error('invalid host');
-  const dir = projectDir(configDir, repoPath);
+  const dir = await projectDir(configDir, repoPath);
   await mkdir(dir, { recursive: true });
   try {
-    await writeFile(join(dir, `${normalized}.json`), JSON.stringify({ addedAt: now.toISOString(), addedBy }), { flag: 'wx' });
+    await writeFile(hostFile(dir, normalized, 'json'), JSON.stringify({ host: normalized, addedAt: now.toISOString(), addedBy }), { flag: 'wx' });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
@@ -54,21 +63,9 @@ export async function allowProjectHost(configDir: string, repoPath: string, host
 export async function removeProjectHost(configDir: string, repoPath: string, host: string): Promise<void> {
   const normalized = normalizeEgressHost(host);
   if (normalized === undefined) return;
-  const dir = projectDir(configDir, repoPath);
-  await rm(join(dir, `${normalized}.json`), { force: true });
-  await rm(join(dir, `${normalized}.used`), { force: true });
-}
-
-/** The project's allowed hostnames, read fresh from disk (a run calls this at its start, so a change applies to the next run). */
-export async function listProjectHostNames(configDir: string, repoPath: string): Promise<string[]> {
-  let names: string[];
-  try {
-    names = await readdir(projectDir(configDir, repoPath));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw e;
-  }
-  return names.filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).filter((h) => normalizeEgressHost(h) === h).sort();
+  const dir = await projectDir(configDir, repoPath);
+  await rm(hostFile(dir, normalized, 'json'), { force: true });
+  await rm(hostFile(dir, normalized, 'used'), { force: true });
 }
 
 const readJson = async (file: string): Promise<Record<string, unknown> | undefined> => {
@@ -79,19 +76,40 @@ const readJson = async (file: string): Promise<Record<string, unknown> | undefin
   }
 };
 
+/** The project's grants: only a record whose host is valid as stored and whose filename is that host's hash. */
+async function readGrants(dir: string): Promise<Array<{ host: string; record: Record<string, unknown> }>> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw e;
+  }
+  const grants = await Promise.all(names.filter((n) => n.endsWith('.json')).map(async (n) => {
+    const record = await readJson(join(dir, n));
+    const host = record?.host;
+    return typeof host === 'string' && normalizeEgressHost(host) === host && `${sha256(host)}.json` === n ? { host, record: record! } : undefined;
+  }));
+  return grants.filter((g) => g !== undefined).sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0));
+}
+
+/** The project's allowed hostnames, read fresh from disk (a run calls this at its start, so a change applies to the next run). */
+export async function listProjectHostNames(configDir: string, repoPath: string): Promise<string[]> {
+  return (await readGrants(await projectDir(configDir, repoPath))).map((g) => g.host);
+}
+
 /** The project's allowed hosts with who added them, when they were last used, and whether that is long enough ago to flag. */
 export async function listProjectHosts(configDir: string, repoPath: string, now = new Date()): Promise<ProjectEgressHost[]> {
-  const dir = projectDir(configDir, repoPath);
-  return Promise.all((await listProjectHostNames(configDir, repoPath)).map(async (host) => {
-    const record = await readJson(join(dir, `${host}.json`));
-    const used = await readJson(join(dir, `${host}.used`));
-    const addedAt = typeof record?.addedAt === 'string' ? record.addedAt : new Date(0).toISOString();
+  const dir = await projectDir(configDir, repoPath);
+  return Promise.all((await readGrants(dir)).map(async ({ host, record }) => {
+    const used = await readJson(hostFile(dir, host, 'used'));
+    const addedAt = typeof record.addedAt === 'string' ? record.addedAt : new Date(0).toISOString();
     const lastUsedAt = typeof used?.at === 'string' ? used.at : undefined;
     const since = Date.parse(lastUsedAt ?? addedAt);
     return {
       host,
       addedAt,
-      addedBy: typeof record?.addedBy === 'string' ? record.addedBy : '',
+      addedBy: typeof record.addedBy === 'string' ? record.addedBy : '',
       ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
       stale: !(now.getTime() - since < STALE_AFTER_MS),
     };
@@ -100,9 +118,9 @@ export async function listProjectHosts(configDir: string, repoPath: string, now 
 
 /** Stamp hosts as used now. Only a host that is currently allowed is stamped, and only its own `.used` file is written. */
 export async function stampProjectHostsUsed(configDir: string, repoPath: string, hosts: readonly string[], now = new Date()): Promise<void> {
-  const allowed = new Set(await listProjectHostNames(configDir, repoPath));
-  const dir = projectDir(configDir, repoPath);
-  await Promise.all(hosts.filter((h) => allowed.has(h)).map((h) => writeAtomic(join(dir, `${h}.used`), JSON.stringify({ at: now.toISOString() }))));
+  const dir = await projectDir(configDir, repoPath);
+  const allowed = new Set((await readGrants(dir)).map((g) => g.host));
+  await Promise.all(hosts.filter((h) => allowed.has(h)).map((h) => writeAtomic(hostFile(dir, h, 'used'), JSON.stringify({ at: now.toISOString() }))));
 }
 
 /**
@@ -125,5 +143,16 @@ export async function stampRunProjectEgress(ctx: Pick<SandboxWiring, 'runProject
     await stampProjectHostsUsed(configDir, repoPath, await ctx.runProject.used());
   } catch (err) {
     console.warn(`egress: project host usage not recorded: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** When a run ends: stamp its usage, then drop its allowances from the shared proxy (a later run cannot be evicted by it). Best effort. */
+export async function finishRunProjectEgress(ctx: Pick<SandboxWiring, 'runProject'> | undefined, repoPath: string, configDir = defaultHubConfigDir()): Promise<void> {
+  if (ctx?.runProject === undefined) return;
+  await stampRunProjectEgress(ctx, repoPath, configDir);
+  try {
+    await ctx.runProject.release();
+  } catch (err) {
+    console.warn(`egress: project hosts not released: ${err instanceof Error ? err.message : String(err)}`);
   }
 }

@@ -1,13 +1,13 @@
 import { test, expect, vi } from 'vitest';
 import { createServer } from 'node:net';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdtemp, readdir, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { normalizeEgressHost, projectEntryFor, resolveConnectTarget } from './egress-allow.mjs';
 import {
   allowProjectHost, applyProjectEgress, listProjectHostNames, listProjectHosts, removeProjectHost,
-  stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS,
+  finishRunProjectEgress, stampProjectHostsUsed, stampRunProjectEgress, STALE_AFTER_MS,
 } from './project-hosts.js';
 import { LLM_PROXY_UPSTREAM_HOSTS } from './egress-proxy.js';
 import { scopeToRun } from './egress-refusals.js';
@@ -74,7 +74,7 @@ test('hosts no run used for a while are flagged, never removed', async () => {
 test('each run reads the current permissions: an approval and a removal apply to the next run', async () => {
   const dir = await tmp();
   const seen: string[][] = [];
-  const ctx = { runProject: { allow: async (hosts: readonly string[]) => { seen.push([...hosts]); }, used: async () => [] } };
+  const ctx = { runProject: { allow: async (hosts: readonly string[]) => { seen.push([...hosts]); }, used: async () => [], release: async () => {} } };
   await applyProjectEgress(ctx, '/r', dir);
   await allowProjectHost(dir, '/r', 'cdn.example');
   await applyProjectEgress(ctx, '/r', dir);
@@ -87,10 +87,11 @@ test('a failing proxy leaves the run on the base allowlist and the usage stamp b
   const dir = await tmp();
   await allowProjectHost(dir, '/r', 'cdn.example');
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const ctx = { runProject: { allow: async () => { throw new Error('down'); }, used: async () => { throw new Error('down'); } } };
+  const ctx = { runProject: { allow: async () => { throw new Error('down'); }, used: async () => { throw new Error('down'); }, release: async () => { throw new Error('down'); } } };
   await applyProjectEgress(ctx, '/r', dir);
   await stampRunProjectEgress(ctx, '/r', dir);
-  expect(warn).toHaveBeenCalledTimes(2);
+  await finishRunProjectEgress(ctx, '/r', dir);
+  expect(warn).toHaveBeenCalledTimes(4);
   warn.mockRestore();
   await applyProjectEgress(undefined, '/r', dir);
 });
@@ -140,3 +141,58 @@ test('the proxy: two consecutive runs on one worker see the permission change be
   }
   expect((await readdir(dir)).length).toBeGreaterThan(0);
 });
+
+test('the hub (realpath) and a worker (relative or symlinked --repo) read and stamp the same grants', async () => {
+  const dir = await tmp();
+  const repo = await realpath(await tmp());
+  const link = join(await tmp(), 'link');
+  await symlink(repo, link);
+  await allowProjectHost(dir, repo, 'cdn.example');
+  expect(await listProjectHostNames(dir, relative(process.cwd(), repo))).toEqual(['cdn.example']);
+  expect(await listProjectHostNames(dir, link)).toEqual(['cdn.example']);
+  await stampProjectHostsUsed(dir, link, ['cdn.example'], new Date('2026-01-02T00:00:00Z'));
+  expect((await listProjectHosts(dir, repo))[0]?.lastUsedAt).toBe('2026-01-02T00:00:00.000Z');
+});
+
+test('a 253-character hostname is stored, listed, stamped and removed (fixed-length file names)', async () => {
+  const dir = await tmp();
+  const host = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`;
+  expect(host).toHaveLength(253);
+  expect(normalizeEgressHost(host)).toBe(host);
+  await allowProjectHost(dir, '/r', host);
+  expect(await listProjectHostNames(dir, '/r')).toEqual([host]);
+  await stampProjectHostsUsed(dir, '/r', [host]);
+  expect((await listProjectHosts(dir, '/r'))[0]).toMatchObject({ host, stale: false });
+  await removeProjectHost(dir, '/r', host);
+  expect(await listProjectHostNames(dir, '/r')).toEqual([]);
+});
+
+test('the proxy keeps a live run\'s grants until it is released, refuses new runs when full, and empty lists take no slot', async () => {
+  const fixture = join(dirname(fileURLToPath(import.meta.url)), 'upstream-redirect.fixture.mjs');
+  const upstream = createServer((sock) => sock.destroy());
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  const open = await localEgressEnclave({ ALLOW: 'ok.example', NODE_OPTIONS: `--import=${pathToFileURL(fixture).href}`, UPSTREAM_PORT: String((upstream.address() as { port: number }).port) });
+  try {
+    const live = scopeToRun(open.wiring);
+    await live.runProject!.allow(['cdn.example']);
+    // Many later runs that need no allowance never evict it.
+    for (let i = 0; i < 70; i += 1) await scopeToRun(open.wiring).runProject!.allow([]);
+    // Fill the remaining slots with runs that do have allowances; the next one is refused, not the live one evicted.
+    const fillers = [];
+    for (let i = 0; i < 63; i += 1) {
+      const r = scopeToRun(open.wiring);
+      await r.runProject!.allow(['x.example']);
+      fillers.push(r);
+    }
+    await expect(scopeToRun(open.wiring).runProject!.allow(['y.example'])).rejects.toThrow(/project hosts/);
+    expect(await rawProxyRequest(open.port, 'CONNECT cdn.example:443', proxyAuthOf(live.proxyUrl!))).not.toMatch(/403/);
+    // Releasing frees a slot and drops that run's grants.
+    await live.runProject!.release();
+    expect(await rawProxyRequest(open.port, 'CONNECT cdn.example:443', proxyAuthOf(live.proxyUrl!))).toMatch(/403/);
+    await scopeToRun(open.wiring).runProject!.allow(['y.example']);
+    await Promise.all(fillers.map((r) => r.runProject!.release()));
+  } finally {
+    await open.stop();
+    upstream.close();
+  }
+}, 60_000);
