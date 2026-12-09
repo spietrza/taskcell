@@ -72,9 +72,8 @@ annotators did not list.
 | Claude Opus 5.5 | 168 | 65 | 38.7% | 49.2% | 43.3% | 19/29 | $5.67 | 1536 s |
 
 Codex reports few findings, most of them annotated; Opus finds about twice as many annotated issues at about
-3.5x the findings and 3x the estimated cost. Both match the same number of their blocking findings. Codex stays
-the default reviewer (high precision keeps the review signal clean); Opus is the higher-recall option. One run,
-n=24: treat differences under ~10 points as noise.
+3.5x the findings and 3x the estimated cost. Both match 19 of their blocking findings. One run, n=24: treat
+differences under ~10 points as noise.
 
 ## Library API grounding
 
