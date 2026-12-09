@@ -20,8 +20,6 @@ export interface PrLoopHost {
   gh: GhRunner;
   /** The CI watch's runner: a user identity (its `needs revision` must be one the reviser trusts). Default `gh`. */
   ciGh?: GhRunner;
-  /** The CI watch's fallback without a user identity: the hub's App (its runner, and its bot login the revise sweep trusts). */
-  ciApp?: { gh: GhRunner; login: string };
   /** The resume sweep's runner: it edits issue labels and comments too. Default `gh`. */
   issueGh?: GhRunner;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
@@ -137,9 +135,6 @@ async function runJob(host: PrLoopHost, kind: PrJobKind, pr: PrRow, dedupe: stri
   return true;
 }
 
-/** A refused GitHub call (no access to the repo or the operation), as opposed to a transient failure. */
-const PERMISSION_DENIED = /\b(403|404)\b|Resource not accessible|Not Found/i;
-
 const isActive = (host: PrLoopHost): Promise<boolean> => host.active?.() ?? Promise.resolve(true);
 
 /**
@@ -240,31 +235,18 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
     });
     if (!(await isActive(host))) return skipped;
     await guard('ci watch', async () => {
-      // Per-PR failures are reported, not thrown: they reach the card. A user identity goes first; the hub's App (this hub's
-      // revise sweep trusts its bot) runs instead, once, when there is no user, or the user cannot read the repo or its PRs.
-      let failures: string[] = [];
-      const run = async (gh: GhRunner, trustedBot?: string): Promise<{ failed: number; noUser: boolean }> => {
-        const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] as string[] };
-        let noUser = false;
-        failures = [];
-        await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh, ...(trustedBot !== undefined ? { trustedBot } : {}), report, log: (line) => {
-          if (/ci-watch: skipped/.test(line)) noUser = true;
-          if (/ci-watch failed ->/.test(line)) failures.push(line.replace(/^resume-rate-limited /, ''));
-          log(line);
-        } });
-        return { failed: report.failed.length, noUser };
-      };
-      let user: { failed: number; noUser: boolean } | undefined;
-      try {
-        user = await run(host.ciGh ?? host.gh);
-      } catch (e) {
-        if (host.ciApp === undefined) throw e;
-        log(`ci watch: user credential refused (${failureReason(e)}); using the hub's App`);
-      }
-      const denied = user !== undefined && user.failed > 0 && failures.some((l) => PERMISSION_DENIED.test(l));
-      if (host.ciApp !== undefined && (user === undefined || user.noUser || denied)) user = await run(host.ciApp.gh, host.ciApp.login);
-      else if (user?.noUser === true) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login, or the hub\'s GitHub App with TASKCELL_APP_SLUG)');
-      if (user !== undefined && user.failed > 0) await host.error(`ci watch: ${failures.join('; ')}`);
+      // Per-PR failures are reported, not thrown: they reach the card.
+      const failures: string[] = [];
+      const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] as string[] };
+      let noUser = false;
+      await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, report, log: (line) => {
+        if (/ci-watch: skipped/.test(line)) noUser = true;
+        if (/ci-watch failed ->/.test(line)) failures.push(line.replace(/^resume-rate-limited /, ''));
+        log(line);
+      } });
+      // Said on the project card: without a user token the CI watch cannot ask the reviser for a revision.
+      if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login)');
+      if (report.failed.length > 0) await host.error(`ci watch: ${failures.length > 0 ? failures.join('; ') : report.failed.join(', ')}`);
     });
   }
   return skipped;

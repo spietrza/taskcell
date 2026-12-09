@@ -304,20 +304,6 @@ test('resume: without an ambient login the issue side fails alone; parked PRs ar
   expect(errors).toEqual([expect.stringMatching(/^resume sweep: .*issues unlistable -> .*not logged in/)]); // the issue side only, said on the card
 });
 
-test('ci watch: with no user token and no login it runs as the hub App; a user identity still goes first', async () => {
-  const prs: Pr[] = [{ number: 11, labels: [] }];
-  const app = fake(prs, { merge: 'DIRTY' });
-  const noLogin = async (): Promise<string> => { throw new Error('gh: not logged in'); };
-  const { h } = host(app.gh, { ciGh: noLogin, ciApp: { gh: app.gh, login: 'taskcell[bot]' } });
-  expect(await sweepPullRequests(h)).toEqual([]);
-  expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
-  expect(app.calls.some((a) => a.join(' ') === 'api user --jq .login')).toBe(false); // the App is not asked for a user
-  const user = fake([{ number: 11, labels: [] }], { merge: 'DIRTY' });
-  const appUnused = fake([{ number: 11, labels: [] }], { merge: 'DIRTY' });
-  await sweepPullRequests(host(user.gh, { ciGh: user.gh, ciApp: { gh: appUnused.gh, login: 'taskcell[bot]' } }).h);
-  expect(user.calls.some((a) => a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
-  expect(appUnused.calls.some((a) => a[1] === 'edit')).toBe(false);
-});
 
 test('review: the head the review actually read is the one remembered; a head it never read stays eligible', async () => {
   const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaa' }];
@@ -352,29 +338,16 @@ test('resume: a failed issue list reaches the project card while parked PRs are 
   expect(errors).toEqual([expect.stringMatching(/^resume sweep: .*parked issues unlistable -> .*403/)]);
 });
 
-test('ci watch: a user who is known but cannot read the repository falls back to the hub App', async () => {
+
+test('ci watch: per-PR failures reach the project card', async () => {
   const prs: Pr[] = [{ number: 11, labels: [] }];
-  const app = fake(prs, { merge: 'DIRTY' });
-  const user = async (a: string[]): Promise<string> => { if (a.join(' ') === 'api user --jq .login') return 'alice'; throw new Error('HTTP 404: Not Found'); };
-  const { h, errors } = host(app.gh, { ciGh: user, ciApp: { gh: app.gh, login: 'taskcell[bot]' } });
-  expect(await sweepPullRequests(h)).toEqual([]);
-  expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
-  expect(errors).toEqual([]);
+  const user = fake(prs, { merge: 'DIRTY' });
+  const refused: PrLoopHost['gh'] = async (a) => {
+    if ((a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'edit')) || (a[0] === 'api' && a.includes('POST'))) throw new Error('HTTP 403: Resource not accessible by personal access token');
+    return user.gh(a);
+  };
+  const { h, errors } = host(user.gh, { ciGh: refused });
+  await sweepPullRequests(h);
+  expect(errors).toEqual([expect.stringMatching(/^ci watch: .*#11: ci-watch failed -> .*403/)]);
 });
 
-test('ci watch: per-PR failures reach the card; refused writes as the user run the hub App once', async () => {
-  const prs = (): Pr[] => [{ number: 11, labels: [] }];
-  const refused = (gh: PrLoopHost['gh']): PrLoopHost['gh'] => async (a) => {
-    if ((a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'edit')) || (a[0] === 'api' && a.includes('POST'))) throw new Error('HTTP 403: Resource not accessible by personal access token');
-    return gh(a);
-  };
-  const user = fake(prs(), { merge: 'DIRTY' });
-  const alone = host(user.gh, { ciGh: refused(user.gh) });
-  await sweepPullRequests(alone.h);
-  expect(alone.errors).toEqual([expect.stringMatching(/^ci watch: .*#11: ci-watch failed -> .*403/)]);
-  const app = fake(prs(), { merge: 'DIRTY' });
-  const withApp = host(app.gh, { ciGh: refused(fake(prs(), { merge: 'DIRTY' }).gh), ciApp: { gh: app.gh, login: 'taskcell[bot]' } });
-  await sweepPullRequests(withApp.h);
-  expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
-  expect(withApp.errors).toEqual([]);
-});

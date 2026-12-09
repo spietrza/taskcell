@@ -316,8 +316,6 @@ export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slu
     gh, live, seen, repoPath, slug,
     ciGh: ctx.deps?.gh ?? userGhRunner(env),
     issueGh: ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { issues: true }),
-    // An App with a known bot login (TASKCELL_APP_SLUG) runs the CI watch when the hub has no user token or login.
-    ...(identity !== undefined && identity.endsWith('[bot]') ? { ciApp: { gh: ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { ci: true }), login: identity } } : {}),
     active: async () => (await readLocalWorker(ctx.configDir, repoPath)).enabled === true,
     botLogins: ['github-actions[bot]', ...(identity !== undefined && identity.endsWith('[bot]') ? [identity] : [])],
     trigger: config.label?.trim() || DEFAULT_GITHUB_AGENT_LABEL,
