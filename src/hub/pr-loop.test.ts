@@ -537,3 +537,43 @@ test('review: a failed escalation write is not replayed blindly; a push before t
   ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
   expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
 });
+
+test('review: a PR whose label settlement is in flight is skipped by the next sweep; once the escalation edit fails, a pushed head gets the trigger, never a stale escalation', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaaaaaa111' }];
+  const { gh: base, calls } = fake(prs);
+  let fail: (e: Error) => void = () => undefined;
+  let holdEscalation = false;
+  const gh: PrLoopHost['gh'] = async (a) => {
+    if (holdEscalation && a[1] === 'edit' && a.includes('taskcell:needs-human-review')) {
+      calls.push(a);
+      return new Promise<string>((_, reject) => { fail = reject; });
+    }
+    return base(a);
+  };
+  const { h, started, ends } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map(), settling: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('HTTP 502')); await tick();
+  await sweepPullRequests(h);
+  holdEscalation = true;
+  ends[1]!(new Error('HTTP 502')); await tick(); // the escalation edit is now open on GitHub
+  expect(h.settling?.has('acme/widgets#5')).toBe(true);
+  prs[0]!.headRefOid = 'bbbbbbb222';
+  prs[0]!.labels = ['ready for taskcell review']; // even a re-applied trigger waits while the PR is being settled
+  const before = calls.length;
+  await sweepPullRequests(h);
+  // No claim, no head re-read, no label write for #5 (the CI watch's own read of the PR is not the loop's settlement).
+  expect(calls.slice(before).filter((a) => a[0] === 'pr' && a[2] === '5' && (a[1] === 'edit' || a.join(' ').endsWith('--json headRefOid')))).toEqual([]);
+  expect(started).toHaveLength(2);
+  expect(h.deferred?.size).toBe(0); // set only once the edit has failed
+  prs[0]!.labels = ['taskcell:reviewing'];
+  holdEscalation = false;
+  fail(new Error('HTTP 502')); await tick();
+  expect(h.deferred?.get('acme/widgets#5')).toBe('aaaaaaa111');
+  expect(h.settling?.size).toBe(0);
+  await sweepPullRequests(h);
+  expect(prs[0]!.labels).not.toContain('taskcell:needs-human-review');
+  expect(h.deferred?.size).toBe(0);
+  expect(started).toHaveLength(3);
+  ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
+});

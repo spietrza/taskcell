@@ -30,6 +30,8 @@ export interface PrLoopHost {
   failures?: Map<string, number>;
   /** Second failures whose PR head could not be read, by `${slug}#${n}` (the counted head): decided at the next sweep. */
   deferred?: Map<string, string>;
+  /** Label settlement in flight per `${slug}#${n}`: one at a time per PR; a sweep leaves a busy PR for the next tick. */
+  settling?: Map<string, Promise<void>>;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
   active?: () => Promise<boolean>;
   /** Exact bot logins trusted as factory PR authors and revise requesters (`github-actions[bot]`, the hub's App bot). Never a name heuristic. */
@@ -87,15 +89,28 @@ export async function writePrLabels(
   }
 }
 
-/** Replay the project's waiting label writes; each one that lands is dropped. */
+/** Run `fn` after any settlement already in flight for the PR `key` (`${slug}#${n}`), one at a time. */
+function serial(host: PrLoopHost, key: string, fn: () => Promise<void>): Promise<void> {
+  const map = host.settling;
+  if (map === undefined) return fn();
+  const run = (map.get(key) ?? Promise.resolve()).then(fn, fn);
+  const tail = run.catch(() => undefined);
+  map.set(key, tail);
+  void tail.then(() => { if (map.get(key) === tail) map.delete(key); });
+  return run;
+}
+
+/** Replay the project's waiting label writes; each one that lands is dropped. A PR being settled is left for the next tick. */
 async function replayPending(host: PrLoopHost): Promise<void> {
   const { pending, slug } = host;
   if (pending === undefined) return;
   for (const [key, write] of [...pending]) {
-    if (!key.startsWith(`${slug}#`)) continue;
-    pending.delete(key);
-    // A write that fails again is put back by the helper.
-    await writePrLabels(host.gh, slug, Number(key.slice(slug.length + 1)), { ...write, ensure: write.add }, pending, host.error, host.log);
+    if (!key.startsWith(`${slug}#`) || host.settling?.has(key) === true) continue;
+    await serial(host, key, async () => {
+      pending.delete(key);
+      // A write that fails again is put back by the helper.
+      await writePrLabels(host.gh, slug, Number(key.slice(slug.length + 1)), { ...write, ensure: write.add }, pending, host.error, host.log);
+    });
   }
 }
 
@@ -125,8 +140,13 @@ async function escalate(host: PrLoopHost, number: number, head: string): Promise
     return;
   }
   // Never queued for a blind replay (a push meanwhile must not be escalated): the next sweep decides again from the head.
-  host.deferred?.set(key, head);
-  if (!(await writePrLabels(gh, slug, number, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] }, undefined, host.error, host.log))) return;
+  try {
+    await editPullRequestLabels(gh, slug, number, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] }, host.log);
+  } catch (e) {
+    host.deferred?.set(key, head);
+    await host.error(`PR #${number}: escalating to ${GITHUB_REVIEW_LABEL} failed, decided again next tick: ${failureReason(e)}`).catch(() => undefined);
+    return;
+  }
   host.deferred?.delete(key);
   await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}, needs a person`).catch(() => undefined);
 }
@@ -240,7 +260,7 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
     const labels = names(pr);
     const key = `${repoPath}\n#${pr.number}:review`;
     const dedupe = `${key}@${pr.headRefOid ?? ''}`;
-    if (host.live.has(key) || host.seen.has(dedupe) || hasInFlightLabel(labels) || hasLabel(labels, GITHUB_RATE_LIMITED_LABEL)) continue;
+    if (host.live.has(key) || host.seen.has(dedupe) || host.settling?.has(`${slug}#${pr.number}`) === true || hasInFlightLabel(labels) || hasLabel(labels, GITHUB_RATE_LIMITED_LABEL)) continue;
     const trust = await trustedPr(host, pr);
     if (trust === 'failed') continue;
     if (!(await isActive(host))) return;
@@ -259,7 +279,7 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
       await host.error(`PR #${pr.number}: review claim failed: ${failureReason(e)}`);
       continue;
     }
-    const started = await runJob(host, 'review', pr, dedupe, async (error, outcome) => {
+    const started = await runJob(host, 'review', pr, dedupe, (error, outcome) => serial(host, `${slug}#${pr.number}`, async () => {
       // The job parked a provider limit itself (rate-limited label + marker): the labels are its. Only a review the
       // runner confirms marks the head reviewed; any other end leaves it for a new head or a re-label.
       if (error === undefined && outcome?.kind === 'parked') return;
@@ -283,7 +303,7 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
         return;
       }
       await escalate(host, pr.number, head);
-    });
+    }));
     if (!started) await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
   }
 }
@@ -331,7 +351,10 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
   // Label writes that failed on an earlier tick land first: the review sweep below then sees the PR as it should be.
   if (await isActive(host)) {
     await guard('label replay', () => replayPending(host));
-    for (const [key, head] of [...(host.deferred ?? [])]) if (key.startsWith(`${host.slug}#`)) await guard('deferred review decision', () => escalate(host, Number(key.slice(host.slug.length + 1)), head));
+    for (const [key, head] of [...(host.deferred ?? [])]) {
+      if (!key.startsWith(`${host.slug}#`) || host.settling?.has(key) === true) continue;
+      await guard('deferred review decision', () => serial(host, key, () => escalate(host, Number(key.slice(host.slug.length + 1)), head)));
+    }
   }
   // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).
   if (!skipped.includes('review') && (await isActive(host))) await guard('review sweep', () => reviewSweep(host));
