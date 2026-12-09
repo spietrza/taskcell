@@ -304,7 +304,8 @@ test('a failing issue pick-up does not stop the PR sweep; a failed review-trigge
       for (let i = 0; i < a.length; i++) if (a[i] === '--add-label') labels9.add(a[i + 1]!);
       return '';
     }
-    if (a[0] === 'pr' && a[1] === 'list') return a[a.indexOf('--label') + 1] === 'ready for taskcell review' && labels9.has('ready for taskcell review') ? JSON.stringify([{ ...pr9, labels: [...labels9].map((name) => ({ name })) }]) : '[]';
+    if (a[0] === 'pr' && a[1] === 'list') return a.includes('--label') && labels9.has(a[a.indexOf('--label') + 1]!) ? JSON.stringify([{ ...pr9, labels: [...labels9].map((name) => ({ name })) }]) : '[]';
+    if (a[0] === 'label' && a[1] === 'list') return JSON.stringify([{ name: 'ready for taskcell review' }, { name: 'taskcell:reviewing' }]);
     if (a[0] === 'pr') return '';
     if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
     return '[]';

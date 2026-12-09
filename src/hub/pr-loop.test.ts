@@ -460,3 +460,21 @@ test('review: two failed runs on one head go to a person instead of the trigger;
   expect(started).toHaveLength(4);
   expect(prs[0]!.labels).toEqual(['ready for taskcell review']); // the new head's first failure hands the trigger back
 });
+
+test('review: a push during the second failed run is not escalated; the new head gets the trigger back and is reviewed', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaaaaaa111' }];
+  const { gh } = fake(prs);
+  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('HTTP 502')); await tick();
+  await sweepPullRequests(h);
+  prs[0]!.headRefOid = 'bbbbbbb222'; // pushed while the second attempt ran
+  ends[1]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).toEqual(['ready for taskcell review']);
+  expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
+  expect([...h.failures!.keys()]).toEqual([]);
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(3);
+  ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
+});

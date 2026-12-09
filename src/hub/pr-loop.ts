@@ -248,6 +248,15 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
         await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
         return;
       }
+      // A push during the run moves the PR past the counted head: the new head gets its own tries, not a person.
+      // Unreadable, the PR goes to a person: a re-apply is the retry, never a paid loop.
+      const now = await gh(['pr', 'view', String(pr.number), '--repo', slug, '--json', 'headRefOid'])
+        .then((out) => String((JSON.parse(out) as { headRefOid?: unknown }).headRefOid ?? ''), () => head);
+      if (now !== '' && now !== head) {
+        host.failures.delete(`${slug}#${pr.number}@${head}`);
+        await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
+        return;
+      }
       await settle({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] });
       await host.error(`PR #${pr.number}: review failed twice on ${head.slice(0, 7)}, needs a person`);
     });
