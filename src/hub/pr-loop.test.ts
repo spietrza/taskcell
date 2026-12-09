@@ -512,7 +512,8 @@ test('review: a failed escalation write is not replayed blindly; a push before t
   const gh: PrLoopHost['gh'] = async (a) => { if (escalationDown && a[1] === 'edit' && a.includes('taskcell:needs-human-review')) throw new Error('HTTP 502'); return base(a); };
   let release: () => void = () => undefined;
   const held = new Promise<void>((r) => { release = r; });
-  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map() });
+  const calls: string[][] = [];
+  const { h, started, ends, errors } = host(async (a) => { calls.push(a); return gh(a); }, { pending: new Map(), failures: new Map(), deferred: new Map(), settling: new Map() });
   const record = h.error;
   // The card write for the failed escalation stays open while the next sweep runs.
   h.error = async (m) => { await record(m); if (m.includes('taskcell:needs-human-review')) await held; };
@@ -528,9 +529,16 @@ test('review: a failed escalation write is not replayed blindly; a push before t
   expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
   escalationDown = false; // GitHub is back: a blind replay would now land the escalation
   prs[0]!.headRefOid = 'bbbbbbb222';
+  // While the card report is held the PR is still being settled: this sweep leaves it alone.
+  const before = calls.length;
   await sweepPullRequests(h);
+  expect(calls.slice(before).filter((a) => a[0] === 'pr' && a[2] === '5' && (a[1] === 'edit' || a.join(' ').endsWith('--json headRefOid')))).toEqual([]);
+  expect(started).toHaveLength(2);
   release();
   await tick();
+  expect(h.settling?.size).toBe(0);
+  // The first sweep after the release decides from the head: B gets the trigger and is reviewed.
+  await sweepPullRequests(h);
   expect(prs[0]!.labels).not.toContain('taskcell:needs-human-review');
   expect(h.deferred?.size).toBe(0);
   expect(started).toHaveLength(3);
@@ -576,4 +584,26 @@ test('review: a PR whose label settlement is in flight is skipped by the next sw
   expect(started).toHaveLength(3);
   ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
   expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
+});
+
+test('review: a push while a successful escalation edit was in flight undoes it; the new head gets the trigger', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaaaaaa111' }];
+  const { gh: base } = fake(prs);
+  let pushDuringEscalation = false;
+  const gh: PrLoopHost['gh'] = async (a) => {
+    const out = await base(a);
+    if (pushDuringEscalation && a[1] === 'edit' && a.includes('taskcell:needs-human-review')) prs[0]!.headRefOid = 'bbbbbbb222';
+    return out;
+  };
+  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map(), settling: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('HTTP 502')); await tick();
+  await sweepPullRequests(h);
+  pushDuringEscalation = true;
+  ends[1]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).toEqual(['ready for taskcell review']);
+  expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
+  expect(h.failures?.size).toBe(0);
+  await sweepPullRequests(h);
+  expect(started).toHaveLength(3);
 });

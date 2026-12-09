@@ -148,6 +148,14 @@ async function escalate(host: PrLoopHost, number: number, head: string): Promise
     return;
   }
   host.deferred?.delete(key);
+  // A push while the edit was in flight: undone, the new head gets its own tries. (A push after this read is not caught.)
+  const after = await gh(['pr', 'view', String(number), '--repo', slug, '--json', 'headRefOid'])
+    .then((out) => String((JSON.parse(out) as { headRefOid?: unknown }).headRefOid ?? ''), () => '');
+  if (after !== '' && after !== head) {
+    host.failures?.delete(`${key}@${head}`);
+    await writePrLabels(gh, slug, number, { remove: [GITHUB_REVIEW_LABEL], add: [REVIEW_TRIGGER_LABEL] }, host.pending, host.error, host.log);
+    return;
+  }
   await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}, needs a person`).catch(() => undefined);
 }
 
