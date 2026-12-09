@@ -137,8 +137,10 @@ function addFlatRecord(prs: Map<string, BenchPr>, r: Record<string, unknown>): v
   const id = `${repo}#${m[3]}`;
   let pr = prs.get(id);
   if (pr === undefined) {
-    const baseSha = str(r.pr_target_commit);
-    const headSha = str(r.pr_source_commit);
+    // v2 naming is inverted: pr_source_commit is the PR base, pr_target_commit the reviewed PR commit
+    // (checked against the GitHub API for elastic/elasticsearch#127697 and ClickHouse/ClickHouse#80597).
+    const baseSha = str(r.pr_source_commit);
+    const headSha = str(r.pr_target_commit);
     pr = { id, repo, title: '', body: '', diff: '', issues: [], ...(baseSha !== undefined ? { baseSha } : {}), ...(headSha !== undefined ? { headSha } : {}) };
     prs.set(id, pr);
   }
@@ -385,7 +387,7 @@ export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: 
     }
     try {
       if (pr.baseSha === undefined || pr.headSha === undefined || !SHA_RE.test(pr.baseSha) || !SHA_RE.test(pr.headSha)) {
-        throw new Error('missing or invalid pr_target_commit/pr_source_commit');
+        throw new Error('missing or invalid pr_source_commit/pr_target_commit');
       }
       if (!REPO_RE.test(pr.repo)) throw new Error(`invalid repository "${pr.repo}"`);
       // The repo is part of the key: abbreviated SHAs can collide across repositories.

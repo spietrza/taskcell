@@ -128,8 +128,9 @@ describe('runReviewerBench / formatBenchReport', () => {
 describe('v2 flat schema and diff fetching', () => {
   // Four records from two PRs, verbatim from the live data/v2/dataset.json (944 records, sha256 98ef74e4…4129).
   const text = readFileSync(fileURLToPath(new URL('./fixtures/aacr-bench-v2-sample.json', import.meta.url)), 'utf8');
-  const head1 = '8a04621f436a36b35346ff474fb980469b61647d';
-  const base1 = 'd67628cd7e7aeeba2a60bea273c5cfc08714120c';
+  // v2: pr_source_commit is the PR base, pr_target_commit the reviewed head.
+  const base1 = '8a04621f436a36b35346ff474fb980469b61647d';
+  const head1 = 'd67628cd7e7aeeba2a60bea273c5cfc08714120c';
   it('groups live records by PR', () => {
     const prs = parseAacrDataset(text);
     expect(prs.map((p) => [p.id, p.issues.length])).toEqual([['ClickHouse/ClickHouse#72920', 2], ['ClickHouse/ClickHouse#74715', 2]]);
@@ -152,7 +153,7 @@ describe('v2 flat schema and diff fetching', () => {
     expect(first.skipped).toEqual([{ prId: 'ClickHouse/ClickHouse#74715', reason: 'HTTP 404' }]);
     const second = await withDiffs(parseAacrDataset(text).slice(0, 1), { fetchDiff, cacheDir: dir });
     expect(second.prs.map((p) => p.diff)).toEqual(['diff --git']);
-    expect(calls).toEqual([head1, 'cb7d649b965c4049bf97942db7125cce1154ca38']);
+    expect(calls).toEqual([head1, '79224f240cf020f73a9f492ce293d046fc0b7949']);
     await rm(dir, { recursive: true });
   });
   it('keys the cache by base and head, so a different base refetches', async () => {

@@ -50,10 +50,11 @@ so it sees only the diff, not this checkout or its review rules. Findings match 
 the same file within 5 lines; same-file near misses go to a judge (`--judge-model`).
 
 The v2 file (`data/v2/dataset.json`) is a flat array with one record per review comment and no diff; records are
-grouped by `pr_url` into one PR each. Each sampled PR's diff (`pr_target_commit...pr_source_commit`) is fetched
+grouped by `pr_url` into one PR each. Each sampled PR's diff (`pr_source_commit...pr_target_commit`: in v2 the source commit is the PR base and the
+target commit is the reviewed PR commit) is fetched
 from the public `https://github.com/<owner>/<repo>/compare/<target>...<source>.diff` without credentials (the
 dataset picks the repo, so a private repository is never fetched) and cached at
-`.vanguard/eval-cache/aacr-public/<owner>__<repo>__<target-sha>..<source-sha>.diff`. Cache hits make no GitHub
+`.vanguard/eval-cache/aacr-public/<owner>__<repo>__<source-sha>..<target-sha>.diff`. Cache hits make no GitHub
 requests; the default dataset URL is still downloaded on every run, so pass `--bench-dataset <file>` for a fully
 offline, deterministic rerun. Only sampled
 PRs are fetched, and a PR whose fetch fails is skipped with the reason in the report. Base-side (`side: "left"`)
