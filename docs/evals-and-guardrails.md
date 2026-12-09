@@ -42,17 +42,38 @@ Prompt injection cannot be fully prevented, so the weight is on limiting what th
 
 ## Reviewer benchmark (AACR-Bench)
 
-`pnpm eval -- --reviewer-bench --bench-models codex/gpt-6-sol,claude/claude-opus-5-5 [--bench-sample 25] [--bench-dataset <file|url>]`
+`pnpm eval --reviewer-bench --bench-models codex/gpt-6-sol,claude/claude-opus-5-5 [--bench-sample 25] [--bench-dataset <file|url>]`
 runs the PR reviewer (the `review-pr` agent path, read-only, never posting) over a deterministic sample of
 AACR-Bench (`data/v2`) PRs and prints precision, recall, F1, blocking vs non-blocking matches, tokens, cost and
 wall time per model, with the dataset version and content hash. The reviewer runs in an empty scratch git repo,
 so it sees only the diff, not this checkout or its review rules. Findings match an annotated issue when they cite
 the same file within 5 lines; same-file near misses go to a judge (`--judge-model`).
 
-**Status: the first Codex gpt-6-sol vs Claude Opus 5.5 comparison has not been run.** It needs provider
-credentials, network access and subscription usage that the implementing sandbox did not have; a maintainer runs
-the command above on the default sample and attaches the report to the PR. The dataset file name and field
-names are unverified against the live dataset: check `parseAacrDataset` on the first real run.
+The v2 file (`data/v2/dataset.json`) is a flat array with one record per review comment and no diff; records are
+grouped by `pr_url` into one PR each. Each sampled PR's diff (`pr_source_commit...pr_target_commit`: in v2 the source commit is the PR base and the
+target commit is the reviewed PR commit) is fetched
+from the public `https://github.com/<owner>/<repo>/compare/<source>...<target>.diff` without credentials (the
+dataset picks the repo, so a private repository is never fetched) and cached at
+`.vanguard/eval-cache/aacr-public/<owner>__<repo>__<source-sha>..<target-sha>.diff`. Cache hits make no GitHub
+requests; the default dataset URL is still downloaded on every run, so pass `--bench-dataset <file>` for a fully
+offline, deterministic rerun. Only sampled
+PRs are fetched, and a PR whose fetch fails is skipped with the reason in the report. Base-side (`side: "left"`)
+annotations cannot be matched by head-anchored findings, so they are left out of the recall denominator and their
+count is reported (the live v2 file has none). The dataset is positive-only (all comments are expert-verified), so
+recall is the primary number and precision is a lower bound: an unmatched finding may be a valid issue the
+annotators did not list.
+
+**Result (2026-12-09, default sample, dataset sha256 `98ef74e4…4129`):** 24 PRs, 132 annotated issues
+(keycloak/keycloak#37465 skipped: compare returned HTTP 404).
+
+| Model | Findings | Matched | Precision (lower bound) | Recall | F1 | Blocking matched | Cost | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Codex gpt-6-sol | 47 | 30 | 63.8% | 22.7% | 33.5% | 19/27 | $1.84 | 1669 s |
+| Claude Opus 5.5 | 168 | 65 | 38.7% | 49.2% | 43.3% | 19/29 | $5.67 | 1536 s |
+
+Codex reports few findings, most of them annotated; Opus finds about twice as many annotated issues at about
+3.5x the findings and 3x the estimated cost. Both match 19 of their blocking findings. One run, n=24: treat
+differences under ~10 points as noise.
 
 ## Library API grounding
 

@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
 import {
   aggregateScores, classifyMatch, datasetHash, findingsOfReply, formatBenchReport, locateFinding, matchFindings,
-  parseAacrDataset, runReviewerBench, samePath, samplePrs, scorePr, JUDGE_WINDOW, LINE_TOLERANCE,
+  parseAacrDataset, runReviewerBench, samePath, samplePrs, scorePr, withDiffs, JUDGE_WINDOW, LINE_TOLERANCE,
 } from './reviewer-bench.js';
 import type { BenchIssue, BenchPr } from './reviewer-bench.js';
 import type { Finding } from '../wire.js';
@@ -117,5 +122,87 @@ describe('runReviewerBench / formatBenchReport', () => {
     expect(out).toContain('data/v2');
     expect(out).toContain('precision 100.0%');
     expect(out).toContain('claude/opus');
+  });
+});
+
+describe('v2 flat schema and diff fetching', () => {
+  // Four records from two PRs, verbatim from the live data/v2/dataset.json (944 records, sha256 98ef74e4…4129).
+  const text = readFileSync(fileURLToPath(new URL('./fixtures/aacr-bench-v2-sample.json', import.meta.url)), 'utf8');
+  // v2: pr_source_commit is the PR base, pr_target_commit the reviewed head.
+  const base1 = '8a04621f436a36b35346ff474fb980469b61647d';
+  const head1 = 'd67628cd7e7aeeba2a60bea273c5cfc08714120c';
+  it('groups live records by PR', () => {
+    const prs = parseAacrDataset(text);
+    expect(prs.map((p) => [p.id, p.issues.length])).toEqual([['ClickHouse/ClickHouse#72920', 2], ['ClickHouse/ClickHouse#74715', 2]]);
+    expect(prs[0]).toMatchObject({ repo: 'ClickHouse/ClickHouse', baseSha: base1, headSha: head1, diff: '' });
+    expect(prs[0]?.issues[0]).toMatchObject({
+      file: 'src/Processors/Executors/PipelineExecutor.cpp', startLine: 381, endLine: 386, side: 'right', category: 'Code Defect',
+    });
+    expect(prs[1]?.issues[1]?.text).toContain('```suggestion');
+  });
+  it('fetches once, reuses the cache, and skips failures', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const calls: string[] = [];
+    const fetchDiff = async (_repo: string, _base: string, head: string): Promise<string> => {
+      calls.push(head);
+      if (head !== head1) throw new Error('HTTP 404');
+      return 'diff --git';
+    };
+    const first = await withDiffs(parseAacrDataset(text), { fetchDiff, cacheDir: dir });
+    expect(first.prs.map((p) => p.diff)).toEqual(['diff --git']);
+    expect(first.skipped).toEqual([{ prId: 'ClickHouse/ClickHouse#74715', reason: 'HTTP 404' }]);
+    const second = await withDiffs(parseAacrDataset(text).slice(0, 1), { fetchDiff, cacheDir: dir });
+    expect(second.prs.map((p) => p.diff)).toEqual(['diff --git']);
+    expect(calls).toEqual([head1, '79224f240cf020f73a9f492ce293d046fc0b7949']);
+    await rm(dir, { recursive: true });
+  });
+  it('keys the cache by base and head, so a different base refetches', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const fetchDiff = async (_repo: string, base: string): Promise<string> => `diff from ${base}`;
+    const [p] = parseAacrDataset(text);
+    const other = 'f'.repeat(40);
+    const a = await withDiffs([p!], { fetchDiff, cacheDir: dir });
+    const b = await withDiffs([{ ...p!, baseSha: other }], { fetchDiff, cacheDir: dir });
+    expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual([`diff from ${base1}`, `diff from ${other}`]);
+    await rm(dir, { recursive: true });
+  });
+  it('keys the cache by repository too, so identical short SHAs in two repos fetch separately', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const fetchDiff = async (repo: string): Promise<string> => `diff of ${repo}`;
+    const pr = { id: 'x', title: '', body: '', diff: '', issues: [], baseSha: 'abcdef1', headSha: '1234567' };
+    const a = await withDiffs([{ ...pr, repo: 'a/one' }], { fetchDiff, cacheDir: dir });
+    const b = await withDiffs([{ ...pr, repo: 'b/two' }], { fetchDiff, cacheDir: dir });
+    expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual(['diff of a/one', 'diff of b/two']);
+    await rm(dir, { recursive: true });
+  });
+  it('accepts only github.com PR URLs and skips a repo that is not a plain owner/name', async () => {
+    const rec = { path: 'a.ts', from_line: 1, pr_source_commit: 'a'.repeat(40), pr_target_commit: 'b'.repeat(40) };
+    const bad = ['https://evil.example/o/r/pull/1', 'https://github.com/o/r?x=/pull/1', 'https://github.com/o/r/pull/1x', 'http://github.com/o/r/pull/1'];
+    expect(parseAacrDataset(JSON.stringify(bad.map((pr_url) => ({ ...rec, pr_url }))))).toEqual([]);
+    expect(parseAacrDataset(JSON.stringify([{ ...rec, pr_url: 'https://github.com/o/r/pull/1' }])).map((p) => p.id)).toEqual(['o/r#1']);
+    const fetchDiff = vi.fn(async () => 'd');
+    const { skipped } = await withDiffs([{ id: 'x', repo: 'o/..', title: '', body: '', diff: '', issues: [], baseSha: 'abcdef1', headSha: '1234567' }], { fetchDiff, cacheDir: tmpdir() });
+    expect(skipped[0]?.reason).toMatch(/invalid repository/);
+    expect(fetchDiff).not.toHaveBeenCalled();
+  });
+});
+
+describe('legacy and side handling', () => {
+  it('keeps legacy records that carry pr_url with an annotations array', () => {
+    const rec = { pr_url: 'https://github.com/o/r/pull/1', diff: 'd', annotations: [{ path: 'a.ts', line: 2, text: 'x' }] };
+    expect(parseAacrDataset(JSON.stringify([rec])).map((p) => [p.diff, p.issues.length])).toEqual([['d', 1]]);
+  });
+  it('does not match a head-side finding against a base-side annotation', () => {
+    const issue: BenchIssue = { file: 'a.ts', startLine: 3, endLine: 3, text: '', side: 'left' };
+    expect(classifyMatch({ severity: 'low', kind: 'style', title: 't', evidence: '', file: 'a.ts', line: 3 }, issue)).toBe('none');
+  });
+  it('leaves base-side annotations out of the recall denominator and reports them', async () => {
+    const p = pr('p', [issue('a.ts', 3), { ...issue('b.ts', 5), side: 'left' }]);
+    const s = await scorePr(p, { findings: [finding('a.ts:3')], completed: true, tokens: 0, durationMs: 0 });
+    expect(s).toMatchObject({ issues: 1, excludedIssues: 1, matchedIssues: 1 });
+    const m = aggregateScores('m', [s]);
+    expect(m).toMatchObject({ recall: 1, excludedIssues: 1 });
+    const out = formatBenchReport({ dataset: 'd', version: 'v', datasetHash: 'h', sampleSize: 1, models: [m] });
+    expect(out).toContain('1 base-side (left) issues excluded from recall');
   });
 });
