@@ -504,3 +504,27 @@ test('review: a second failure whose PR head cannot be read is neither escalated
   ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
   expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
 });
+
+test('review: a failed escalation write is not replayed blindly; a push before the next sweep gives the new head the trigger', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaaaaaa111' }];
+  const { gh: base } = fake(prs);
+  let escalationDown = false;
+  const gh: PrLoopHost['gh'] = async (a) => { if (escalationDown && a[1] === 'edit' && a.includes('taskcell:needs-human-review')) throw new Error('HTTP 502'); return base(a); };
+  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('HTTP 502')); await tick();
+  await sweepPullRequests(h);
+  escalationDown = true;
+  ends[1]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  expect(h.pending?.size).toBe(0);
+  expect(h.deferred?.get('acme/widgets#5')).toBe('aaaaaaa111');
+  expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
+  prs[0]!.headRefOid = 'bbbbbbb222';
+  await sweepPullRequests(h);
+  expect(prs[0]!.labels).not.toContain('taskcell:needs-human-review');
+  expect(h.deferred?.size).toBe(0);
+  expect(started).toHaveLength(3);
+  ends[2]!(undefined, { kind: 'reviewed', headSha: 'bbbbbbb222' }); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewed']);
+});

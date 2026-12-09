@@ -116,14 +116,21 @@ async function escalate(host: PrLoopHost, number: number, head: string): Promise
     await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}; its head could not be read, decided next tick: ${failureReason(e)}`).catch(() => undefined);
     return;
   }
-  host.deferred?.delete(key);
   const write = (w: { add: string[]; remove: string[] }): Promise<boolean> => writePrLabels(gh, slug, number, w, host.pending, host.error, host.log);
   if (now !== head) {
+    // Handing the trigger back is safe to replay blindly: a failed write stays in `pending`.
+    host.deferred?.delete(key);
     host.failures?.delete(`${key}@${head}`);
     await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
     return;
   }
-  await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] });
+  if (!(await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] }))) {
+    // Never replayed blindly (a push meanwhile must not be escalated): the next sweep decides again from the head.
+    host.pending?.delete(key);
+    host.deferred?.set(key, head);
+    return;
+  }
+  host.deferred?.delete(key);
   await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}, needs a person`).catch(() => undefined);
 }
 
