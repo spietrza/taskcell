@@ -52,7 +52,7 @@ the same file within 5 lines; same-file near misses go to a judge (`--judge-mode
 The v2 file (`data/v2/dataset.json`) is a flat array with one record per review comment and no diff; records are
 grouped by `pr_url` into one PR each. Each sampled PR's diff (`pr_source_commit...pr_target_commit`: in v2 the source commit is the PR base and the
 target commit is the reviewed PR commit) is fetched
-from the public `https://github.com/<owner>/<repo>/compare/<target>...<source>.diff` without credentials (the
+from the public `https://github.com/<owner>/<repo>/compare/<source>...<target>.diff` without credentials (the
 dataset picks the repo, so a private repository is never fetched) and cached at
 `.vanguard/eval-cache/aacr-public/<owner>__<repo>__<source-sha>..<target-sha>.diff`. Cache hits make no GitHub
 requests; the default dataset URL is still downloaded on every run, so pass `--bench-dataset <file>` for a fully
@@ -63,9 +63,18 @@ count is reported (the live v2 file has none). The dataset is positive-only (all
 recall is the primary number and precision is a lower bound: an unmatched finding may be a valid issue the
 annotators did not list.
 
-**Status: the first Codex gpt-6-sol vs Claude Opus 5.5 comparison has not been run.** It needs provider
-credentials, network access and subscription usage that the implementing sandbox did not have; a maintainer runs
-the command above on the default sample and attaches the report to the PR.
+**Result (2026-12-09, default sample, dataset sha256 `98ef74e4…4129`):** 24 PRs, 132 annotated issues
+(keycloak/keycloak#37465 skipped: compare returned HTTP 404).
+
+| Model | Findings | Matched | Precision (lower bound) | Recall | F1 | Blocking matched | Cost | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Codex gpt-6-sol | 47 | 30 | 63.8% | 22.7% | 33.5% | 19/27 | $1.84 | 1669 s |
+| Claude Opus 5.5 | 168 | 65 | 38.7% | 49.2% | 43.3% | 19/29 | $5.67 | 1536 s |
+
+Codex reports few findings, most of them annotated; Opus finds about twice as many annotated issues at about
+3.5x the findings and 3x the estimated cost. Both match the same number of their blocking findings. Codex stays
+the default reviewer (high precision keeps the review signal clean); Opus is the higher-recall option. One run,
+n=24: treat differences under ~10 points as noise.
 
 ## Library API grounding
 
