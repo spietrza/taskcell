@@ -43,7 +43,7 @@ const run = (prs: Pr[], extra: { dryRun?: boolean; ciWatch?: boolean; login?: st
 };
 
 describe('ci-watch conflicts', () => {
-  const bodyOf = (calls: string[][]): string => { const w = writes(calls)[0]; return w?.[w.indexOf('--body') + 1] ?? ''; };
+  const bodyOf = (calls: string[][]): string => { const w = writes(calls).find((c) => c[1] === 'comment'); return w?.[w.indexOf('--body') + 1] ?? ''; };
   it('DIRTY gets one conflict comment with a per-head marker and needs revision', async () => {
     const { calls, report } = await run([{ number: 5, merge: ['DIRTY'], checks: [{ name: 'a', bucket: 'pass' }] }]);
     const w = writes(calls);
@@ -162,17 +162,17 @@ describe('ci-watch cap escalation', () => {
 });
 
 describe('ci-watch', () => {
-  it('comments once and adds needs revision', async () => {
+  it('adds needs revision, then comments once (the marker only after the label landed)', async () => {
     const { calls, report } = await run([{ number: 5 }]);
     const w = writes(calls);
     expect(w).toHaveLength(2);
-    expect(w[0]).toContain('--body');
-    const body = w[0]?.[w[0].indexOf('--body') + 1] ?? '';
+    expect(w[1]).toContain('--body');
+    const body = w[1]?.[w[1].indexOf('--body') + 1] ?? '';
     expect(body).toMatch(/^## CI failed on abcdef1/);
     expect(body).toContain('- test: https://github.com/o/r/actions/runs/42/job/7');
     expect(body).toContain('<!-- taskcell-ci-failed: abcdef1234 -->');
     expect(body).toContain('<\\!-- x -->');
-    expect(w[1]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']);
+    expect(w[0]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']);
     expect(report.ciFailed).toHaveLength(1);
   });
 
@@ -183,16 +183,15 @@ describe('ci-watch', () => {
     expect(w[0]?.[w[0].indexOf('--body') + 1]).not.toContain('zz-cancelled');
   });
 
-  it('does not comment twice on the same head but re-adds a missing label, and stops at two comments', async () => {
-    expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']]);
-    expect(writes((await run([{ number: 5, labels: ['needs revision'], comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([]);
+  it('does not repeat on the same head, and stops at two comments', async () => {
+    expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([]);
     const two = ['<!-- taskcell-ci-failed: a -->', '<!-- taskcell-ci-failed: b -->'];
     expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([]);
     expect(writes((await run([{ number: 5, comments: [two[0] ?? ''] }])).calls)).toHaveLength(2);
   });
 
   it('creates `needs revision` when the repo lacks it, then adds it', async () => {
-    const { gh: base, calls } = fake([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }]);
+    const { gh: base, calls } = fake([{ number: 5 }]);
     let created = false;
     const gh: GhRunner = async (args) => {
       if (args[0] === 'label' && args[1] === 'create') { calls.push(args); created = true; return ''; }
@@ -200,7 +199,24 @@ describe('ci-watch', () => {
       return base(args);
     };
     await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, sleep: async () => {} });
-    expect(calls.filter((c) => c[0] === 'label' || c[1] === 'edit').map((c) => c.slice(0, 3).join(' '))).toEqual(['pr edit 5', 'label create needs revision', 'pr edit 5']);
+    expect(calls.filter((c) => c[0] === 'label' || c[1] === 'edit' || c[1] === 'comment').map((c) => c.slice(0, 3).join(' '))).toEqual(['pr edit 5', 'label create needs revision', 'pr edit 5', 'pr comment 5']);
+  });
+
+  it('a failed label write posts no marker, so the next tick labels and comments', async () => {
+    const pr: Pr = { number: 5, comments: [] };
+    const { gh: base, calls } = fake([pr]);
+    let down = true;
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'edit' && down) throw new Error('HTTP 502');
+      if (args[0] === 'pr' && args[1] === 'comment') pr.comments!.push(args[args.indexOf('--body') + 1]!);
+      return base(args);
+    };
+    const first = await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, sleep: async () => {} });
+    expect(first.failed).toEqual(['o/r#5']);
+    expect(writes(calls)).toEqual([]);
+    down = false;
+    await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, sleep: async () => {} });
+    expect(writes(calls).map((c) => c[1])).toEqual(['edit', 'comment']);
   });
 
   const quiet: [string, Pr][] = [

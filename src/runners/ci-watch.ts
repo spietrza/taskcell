@@ -251,14 +251,17 @@ export async function watchCiFailures(ctx: CiWatchContext): Promise<void> {
         report.ciFailed.push(`${line} (dry-run)`);
         continue;
       }
+      // A marked head is never labelled again (a revise round that pushed nothing must not be re-run every tick).
+      if (bodies.some((b) => b.includes(ciFailedMarker(head)))) {
+        say('skip -> already commented on this head');
+        continue;
+      }
       const body = await commentBody(repoSlug, head, checks.filter((c) => c.bucket === 'fail'), gh);
-      // Already commented on this head, but the PR lacks the label (a PR carrying it is skipped above): the add failed or
-      // was undone before the reviser took it, so it is added again.
-      const posted = await commentOnce(gh, repoSlug, pr.number, ciFailedMarker(head), body);
-      if (!posted) say('already commented on this head -> re-adding the label');
+      // Label first, marker second: a failed label write leaves no marker, so the next tick retries the head.
       const label = await addNeedsRevision(gh, repoSlug, pr.number);
-      log(`resume-rate-limited ${id}: ci-watch ${posted ? 'commented and ' : ''}added ${label}`);
-      if (posted) report.ciFailed.push(line);
+      await commentOnce(gh, repoSlug, pr.number, ciFailedMarker(head), body);
+      log(`resume-rate-limited ${id}: ci-watch added ${label} and commented`);
+      report.ciFailed.push(line);
     } catch (error) {
       log(`resume-rate-limited ${id}: ci-watch failed -> ${failureReason(error)}`);
       report.failed.push(id);
