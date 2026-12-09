@@ -28,8 +28,11 @@ export interface PrLoopHost {
   pending?: PendingLabels;
   /** Failed review runs by `${slug}#${n}@${headSha}`: the second on one head goes to a person instead of the trigger. */
   failures?: Map<string, number>;
-  /** Second failures whose PR head could not be read, by `${slug}#${n}` (the counted head): decided at the next sweep. */
-  deferred?: Map<string, string>;
+  /**
+   * Second failures whose PR head could not be read, by `${slug}#${n}`: the counted head, and whether the PR was already
+   * escalated (then only the check for a push during the escalation is left). Decided at the next sweep.
+   */
+  deferred?: Map<string, DeferredDecision>;
   /** Label settlement in flight per `${slug}#${n}`: one at a time per PR; a sweep leaves a busy PR for the next tick. */
   settling?: Map<string, Promise<void>>;
   /** The project's switch, re-read before each pass and before claiming new work. Default: always on. */
@@ -119,44 +122,69 @@ async function replayPending(host: PrLoopHost): Promise<void> {
  * back), not a person. Same head: `taskcell:needs-human-review`. Head unreadable: decided next sweep, `taskcell:reviewing`
  * stays on, so nothing is started meanwhile.
  */
-async function escalate(host: PrLoopHost, number: number, head: string): Promise<void> {
+export interface DeferredDecision {
+  head: string;
+  escalated?: boolean;
+}
+
+/** The PR's current head; throws when it cannot be read. */
+async function currentHead(gh: GhRunner, slug: string, number: number): Promise<string> {
+  const now = String((JSON.parse(await gh(['pr', 'view', String(number), '--repo', slug, '--json', 'headRefOid'])) as { headRefOid?: unknown }).headRefOid ?? '');
+  if (now === '') throw new Error('no head in the PR view');
+  return now;
+}
+
+async function escalate(host: PrLoopHost, number: number, head: string, escalated = false): Promise<void> {
   const { gh, slug } = host;
   const key = `${slug}#${number}`;
-  let now: string;
+  if (!escalated && !(await escalateHead(host, number, head))) return;
+  // A push while the edit was in flight: undone, the new head gets its own tries. Unreadable, it is checked next sweep.
+  // (A push after this read is not caught.)
+  let after: string;
   try {
-    now = String((JSON.parse(await gh(['pr', 'view', String(number), '--repo', slug, '--json', 'headRefOid'])) as { headRefOid?: unknown }).headRefOid ?? '');
-    if (now === '') throw new Error('no head in the PR view');
+    after = await currentHead(gh, slug, number);
   } catch (e) {
-    host.deferred?.set(key, head);
-    await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}; its head could not be read, decided next tick: ${failureReason(e)}`).catch(() => undefined);
-    return;
-  }
-  const write = (w: { add: string[]; remove: string[] }): Promise<boolean> => writePrLabels(gh, slug, number, w, host.pending, host.error, host.log);
-  if (now !== head) {
-    // Handing the trigger back is safe to replay blindly: a failed write stays in `pending`.
-    host.deferred?.delete(key);
-    host.failures?.delete(`${key}@${head}`);
-    await write({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] });
-    return;
-  }
-  // Never queued for a blind replay (a push meanwhile must not be escalated): the next sweep decides again from the head.
-  try {
-    await editPullRequestLabels(gh, slug, number, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] }, host.log);
-  } catch (e) {
-    host.deferred?.set(key, head);
-    await host.error(`PR #${number}: escalating to ${GITHUB_REVIEW_LABEL} failed, decided again next tick: ${failureReason(e)}`).catch(() => undefined);
+    host.deferred?.set(key, { head, escalated: true });
+    await host.error(`PR #${number}: escalated on ${head.slice(0, 7)}, but its head could not be read to confirm, checked next tick: ${failureReason(e)}`).catch(() => undefined);
     return;
   }
   host.deferred?.delete(key);
-  // A push while the edit was in flight: undone, the new head gets its own tries. (A push after this read is not caught.)
-  const after = await gh(['pr', 'view', String(number), '--repo', slug, '--json', 'headRefOid'])
-    .then((out) => String((JSON.parse(out) as { headRefOid?: unknown }).headRefOid ?? ''), () => '');
-  if (after !== '' && after !== head) {
+  if (after !== head) {
     host.failures?.delete(`${key}@${head}`);
     await writePrLabels(gh, slug, number, { remove: [GITHUB_REVIEW_LABEL], add: [REVIEW_TRIGGER_LABEL] }, host.pending, host.error, host.log);
     return;
   }
   await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}, needs a person`).catch(() => undefined);
+}
+
+/** Puts the PR on `needs-human-review` unless its head moved past `head`; true once it did (the edit landed). */
+async function escalateHead(host: PrLoopHost, number: number, head: string): Promise<boolean> {
+  const { gh, slug } = host;
+  const key = `${slug}#${number}`;
+  let now: string;
+  try {
+    now = await currentHead(gh, slug, number);
+  } catch (e) {
+    host.deferred?.set(key, { head });
+    await host.error(`PR #${number}: review failed twice on ${head.slice(0, 7)}; its head could not be read, decided next tick: ${failureReason(e)}`).catch(() => undefined);
+    return false;
+  }
+  if (now !== head) {
+    // Handing the trigger back is safe to replay blindly: a failed write stays in `pending`.
+    host.deferred?.delete(key);
+    host.failures?.delete(`${key}@${head}`);
+    await writePrLabels(gh, slug, number, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }, host.pending, host.error, host.log);
+    return false;
+  }
+  // Never queued for a blind replay (a push meanwhile must not be escalated): the next sweep decides again from the head.
+  try {
+    await editPullRequestLabels(gh, slug, number, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_REVIEW_LABEL] }, host.log);
+  } catch (e) {
+    host.deferred?.set(key, { head });
+    await host.error(`PR #${number}: escalating to ${GITHUB_REVIEW_LABEL} failed, decided again next tick: ${failureReason(e)}`).catch(() => undefined);
+    return false;
+  }
+  return true;
 }
 
 interface PrRow {
@@ -359,9 +387,9 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
   // Label writes that failed on an earlier tick land first: the review sweep below then sees the PR as it should be.
   if (await isActive(host)) {
     await guard('label replay', () => replayPending(host));
-    for (const [key, head] of [...(host.deferred ?? [])]) {
+    for (const [key, { head, escalated }] of [...(host.deferred ?? [])]) {
       if (!key.startsWith(`${host.slug}#`) || host.settling?.has(key) === true) continue;
-      await guard('deferred review decision', () => serial(host, key, () => escalate(host, Number(key.slice(host.slug.length + 1)), head)));
+      await guard('deferred review decision', () => serial(host, key, () => escalate(host, Number(key.slice(host.slug.length + 1)), head, escalated)));
     }
   }
   // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).

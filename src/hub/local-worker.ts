@@ -25,7 +25,7 @@ import type { ProjectAllowlist } from './allowlist.js';
 import type { RunSession } from './run-session.js';
 import { STARTED_LABELS } from './start-task.js';
 import { hubGhRunner, hubIdentity, userGhRunner } from './hub-gh.js';
-import { sweepPullRequests, writePrLabels, type PendingLabels } from './pr-loop.js';
+import { sweepPullRequests, writePrLabels, type DeferredDecision, type PendingLabels } from './pr-loop.js';
 import { auditActorOf, reportAuditFailure, type AuditAction, type AuditLog, type AuditOutcome } from './audit.js';
 import { REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 
@@ -183,7 +183,7 @@ export interface LocalWorkerMemory {
   /** Failed PR review runs per head: the PR loop stops handing the trigger back after the second. */
   failures?: Map<string, number>;
   /** Second review failures waiting on an unreadable PR head, decided by the PR loop's next sweep. */
-  deferred?: Map<string, string>;
+  deferred?: Map<string, DeferredDecision>;
   /** PR label settlements in flight: one at a time per PR. */
   settling?: Map<string, Promise<void>>;
 }

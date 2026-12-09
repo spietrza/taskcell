@@ -525,7 +525,7 @@ test('review: a failed escalation write is not replayed blindly; a push before t
   expect(errors.some((e) => e.includes('taskcell:needs-human-review'))).toBe(true);
   expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
   expect(h.pending?.size).toBe(0);
-  expect(h.deferred?.get('acme/widgets#5')).toBe('aaaaaaa111');
+  expect(h.deferred?.get('acme/widgets#5')).toEqual({ head: 'aaaaaaa111' });
   expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
   escalationDown = false; // GitHub is back: a blind replay would now land the escalation
   prs[0]!.headRefOid = 'bbbbbbb222';
@@ -576,7 +576,7 @@ test('review: a PR whose label settlement is in flight is skipped by the next sw
   prs[0]!.labels = ['taskcell:reviewing'];
   holdEscalation = false;
   fail(new Error('HTTP 502')); await tick();
-  expect(h.deferred?.get('acme/widgets#5')).toBe('aaaaaaa111');
+  expect(h.deferred?.get('acme/widgets#5')).toEqual({ head: 'aaaaaaa111' });
   expect(h.settling?.size).toBe(0);
   await sweepPullRequests(h);
   expect(prs[0]!.labels).not.toContain('taskcell:needs-human-review');
@@ -605,5 +605,34 @@ test('review: a push while a successful escalation edit was in flight undoes it;
   expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
   expect(h.failures?.size).toBe(0);
   await sweepPullRequests(h);
+  expect(started).toHaveLength(3);
+});
+
+test('review: a successful escalation whose confirming head read fails is checked next sweep; a push meanwhile gives the new head the trigger', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaaaaaa111' }];
+  const { gh: base } = fake(prs);
+  let pushDuringEscalation = false;
+  let viewDown = false;
+  const gh: PrLoopHost['gh'] = async (a) => {
+    if (viewDown && a[1] === 'view') throw new Error('HTTP 502');
+    const out = await base(a);
+    if (pushDuringEscalation && a[1] === 'edit' && a.includes('taskcell:needs-human-review')) { prs[0]!.headRefOid = 'bbbbbbb222'; viewDown = true; }
+    return out;
+  };
+  const { h, started, ends, errors } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map(), settling: new Map() });
+  await sweepPullRequests(h);
+  ends[0]!(new Error('HTTP 502')); await tick();
+  await sweepPullRequests(h);
+  pushDuringEscalation = true;
+  ends[1]!(new Error('HTTP 502')); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:needs-human-review']);
+  expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
+  expect(h.deferred?.get('acme/widgets#5')).toEqual({ head: 'aaaaaaa111', escalated: true });
+  viewDown = false;
+  pushDuringEscalation = false;
+  await sweepPullRequests(h); // the check undoes the escalation, and the same sweep takes the new head
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  expect(h.deferred?.size).toBe(0);
+  expect(errors.some((e) => e.includes('needs a person'))).toBe(false);
   expect(started).toHaveLength(3);
 });
