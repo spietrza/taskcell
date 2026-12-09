@@ -73,7 +73,7 @@ export async function runPrJob(job: NonNullable<CreateRunParams['prJob']>, deps:
       ...(deps.reviewAuthors !== undefined ? { reviewAuthors: deps.reviewAuthors } : {}),
       reviewer: (pr, opts) => runDefaultReviewer(pr, cmd, deps.auth, deps.sandboxContext, opts, outcomes, deps.gh, openAgentSession),
     });
-    return { prUrl: result.pr.url, prJobOutcome: 'reviewed' };
+    return { prUrl: result.pr.url, prJobOutcome: 'reviewed', ...(result.pr.headRefOid !== '' ? { prJobHeadSha: result.pr.headRefOid } : {}) };
   } catch (error) {
     // A provider limit parks the PR for the scheduled resume, as the watch loop does; any other failure is the caller's.
     if (!isRateLimitHold(error)) throw error;

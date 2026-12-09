@@ -137,6 +137,8 @@ export interface CreateRunResult {
   implementerIncomplete?: boolean;
   /** A Local hub PR review (`prJob`): `reviewed` once the review completed (or the head already had one), `parked` when a provider limit parked it for a resume. */
   prJobOutcome?: 'reviewed' | 'parked';
+  /** With `prJobOutcome: 'reviewed'`: the head SHA the review read (the PR loop's per-head dedupe key). */
+  prJobHeadSha?: string;
 }
 
 /** Per-stage routing/budget overrides expressible in HCL (snake_case keys map to these camelCase fields). */

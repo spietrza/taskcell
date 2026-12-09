@@ -323,7 +323,7 @@ export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slu
     trigger: config.label?.trim() || DEFAULT_GITHUB_AGENT_LABEL,
     room: async () => (await parallelLimit(repoPath)) - [...live].filter((k) => k.startsWith(prefix)).length,
     // Re-read the switch at every admission: turning it off stops new runs mid-sweep and leaves running ones alone.
-    start: async (job, end) => !(await readLocalWorker(ctx.configDir, repoPath)).enabled ? new Error('auto-run was switched off') : startRun(ctx, repoPath, job.pr, { ...job, repoSlug: slug }, (r) => (r instanceof Error ? end(r) : end(undefined, r.prJobOutcome))),
+    start: async (job, end) => !(await readLocalWorker(ctx.configDir, repoPath)).enabled ? new Error('auto-run was switched off') : startRun(ctx, repoPath, job.pr, { ...job, repoSlug: slug }, (r) => (r instanceof Error ? end(r) : end(undefined, r.prJobOutcome === undefined ? undefined : { kind: r.prJobOutcome, ...(r.prJobHeadSha !== undefined ? { headSha: r.prJobHeadSha } : {}) }))),
     error: (lastError) => updateLocalWorker(ctx.configDir, repoPath, (r) => ({ ...r, lastError })),
     pickup: (what) => recordPickup(ctx, repoPath, what),
   });

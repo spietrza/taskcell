@@ -72,7 +72,7 @@ test('review: a labelled PR is reviewed once per head SHA, with the label transi
   await sweepPullRequests(h);
   expect(started).toEqual([{ kind: 'review', pr: 5 }]);
   expect(edits()[0]).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'ready for taskcell review', '--add-label', 'taskcell:reviewing']);
-  ends[0]!(undefined, 'reviewed'); await tick();
+  ends[0]!(undefined, { kind: 'reviewed' }); await tick();
   expect(edits().at(-1)).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'taskcell:reviewed']);
   expect(h.live.size).toBe(0);
   prs[0]!.labels = ['ready for taskcell review'];
@@ -240,7 +240,7 @@ test('review: a review parked on a provider limit is taken again on the same hea
   await sweepPullRequests(h);
   expect(started).toHaveLength(1);
   prs[0]!.labels = ['taskcell:rate-limited']; // the job parked itself, and says so
-  ends[0]!(undefined, 'parked'); await tick();
+  ends[0]!(undefined, { kind: 'parked' }); await tick();
   await sweepPullRequests(h);
   expect(started).toHaveLength(1);
   prs[0]!.labels = ['ready for taskcell review']; // the repository's resume workflow, not this hub, gave the trigger back
@@ -272,7 +272,7 @@ test('review: a parked review is never marked reviewed, even when the PR cannot 
   await sweepPullRequests(h);
   viewDown = true;
   prs[0]!.labels = ['taskcell:rate-limited'];
-  ends[0]!(undefined, 'parked'); await tick();
+  ends[0]!(undefined, { kind: 'parked' }); await tick();
   expect(edits().some((e) => e.includes('taskcell:reviewed'))).toBe(false);
   viewDown = false;
   prs[0]!.labels = ['ready for taskcell review']; // an external resume gave the trigger back
@@ -301,7 +301,7 @@ test('resume: without an ambient login the issue side fails alone; parked PRs ar
   await sweepPullRequests(h);
   const edits = calls.filter((a) => a[0] === 'pr' && a[1] === 'edit').map((a) => a.slice(5).join(' '));
   expect(edits).toEqual(expect.arrayContaining([expect.stringContaining('--remove-label taskcell:rate-limited'), '--add-label ready for taskcell review']));
-  expect(errors).toEqual([]);
+  expect(errors).toEqual([expect.stringMatching(/^resume sweep: .*issues unlistable -> .*not logged in/)]); // the issue side only, said on the card
 });
 
 test('ci watch: with no user token and no login it runs as the hub App; a user identity still goes first', async () => {
@@ -317,4 +317,47 @@ test('ci watch: with no user token and no login it runs as the hub App; a user i
   await sweepPullRequests(host(user.gh, { ciGh: user.gh, ciApp: { gh: appUnused.gh, login: 'taskcell[bot]' } }).h);
   expect(user.calls.some((a) => a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
   expect(appUnused.calls.some((a) => a[1] === 'edit')).toBe(false);
+});
+
+test('review: the head the review actually read is the one remembered; a head it never read stays eligible', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'], headRefOid: 'aaa' }];
+  const { gh } = fake(prs);
+  const { h, started, ends } = host(gh);
+  await sweepPullRequests(h);
+  ends[0]!(undefined, { kind: 'reviewed', headSha: 'bbb' }); await tick(); // pushed between listing and the run
+  prs[0]!.labels = ['ready for taskcell review'];
+  await sweepPullRequests(h); // still listed at aaa, never reviewed
+  expect(started).toHaveLength(2);
+  ends[1]!(undefined, { kind: 'reviewed', headSha: 'aaa' }); await tick();
+  prs[0]!.headRefOid = 'bbb';
+  prs[0]!.labels = ['ready for taskcell review'];
+  await sweepPullRequests(h); // bbb was reviewed by the first run
+  expect(started).toHaveLength(2);
+});
+
+test('resume: a failed issue list reaches the project card while parked PRs are still resumed', async () => {
+  const marker = rateLimitedComment(new Date(Date.now() - 60_000), 'ready for taskcell review');
+  const calls: string[][] = [];
+  const prGh = async (a: string[]): Promise<string> => {
+    calls.push(a);
+    if (a[0] === 'api' && a[1]!.includes('contents')) return '';
+    if (a[0] === 'pr' && a[1] === 'list') return a.includes('taskcell:rate-limited') ? JSON.stringify([{ number: 8 }]) : '[]';
+    if (a[0] === 'pr' && a[1] === 'view') return JSON.stringify({ labels: [{ name: 'taskcell:rate-limited' }], comments: [{ body: marker, author: { login: 'github-actions' }, authorAssociation: 'NONE' }], reviews: [] });
+    return a[1] === 'edit' ? '' : '[]';
+  };
+  const denied = async (): Promise<string> => { throw new Error('HTTP 403: Resource not accessible by integration'); };
+  const { h, errors } = host(prGh, { issueGh: denied, ciGh: prGh });
+  await sweepPullRequests(h);
+  expect(calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('--add-label'))).toBe(true);
+  expect(errors).toEqual([expect.stringMatching(/^resume sweep: .*parked issues unlistable -> .*403/)]);
+});
+
+test('ci watch: a user who is known but cannot read the repository falls back to the hub App', async () => {
+  const prs: Pr[] = [{ number: 11, labels: [] }];
+  const app = fake(prs, { merge: 'DIRTY' });
+  const user = async (a: string[]): Promise<string> => { if (a.join(' ') === 'api user --jq .login') return 'alice'; throw new Error('HTTP 404: Not Found'); };
+  const { h, errors } = host(app.gh, { ciGh: user, ciApp: { gh: app.gh, login: 'taskcell[bot]' } });
+  expect(await sweepPullRequests(h)).toEqual([]);
+  expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('needs revision'))).toBe(true);
+  expect(errors).toEqual([]);
 });

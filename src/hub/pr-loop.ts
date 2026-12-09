@@ -13,7 +13,7 @@ import { isFactoryBranch } from '../worktree/manager.js';
 
 export type PrJobKind = 'review' | 'revise';
 /** What a finished job reports (CreateRunResult.prJobOutcome): only `reviewed` marks a head reviewed. */
-export type PrJobOutcome = 'reviewed' | 'parked';
+export interface PrJobOutcome { kind: 'reviewed' | 'parked'; headSha?: string }
 
 /** What the loop needs from the Local hub worker (src/hub/local-worker.ts), so the two modules do not import each other. */
 export interface PrLoopHost {
@@ -168,9 +168,10 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
     const started = await runJob(host, 'review', pr, dedupe, async (error, outcome) => {
       // The job parked a provider limit itself (rate-limited label + marker): the labels are its. Only a review the
       // runner confirms marks the head reviewed; any other end leaves it for a new head or a re-label.
-      if (error === undefined && outcome === 'parked') return;
-      const reviewed = error === undefined && outcome === 'reviewed';
-      if (reviewed) host.seen.add(dedupe);
+      if (error === undefined && outcome?.kind === 'parked') return;
+      const reviewed = error === undefined && outcome?.kind === 'reviewed';
+      // The head the review actually read: a push between listing and the run leaves the listed head eligible.
+      if (reviewed) host.seen.add(outcome.headSha !== undefined && outcome.headSha !== '' ? `${key}@${outcome.headSha}` : dedupe);
       await edit(reviewed ? { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [DEFAULT_PR_REVIEWED_LABEL] } : { remove: [DEFAULT_PR_REVIEWING_LABEL] });
     });
     if (!started) await edit({ remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }).catch(() => undefined);
@@ -223,7 +224,10 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
   if (!skipped.includes('resume')) {
     if (!(await isActive(host))) return skipped;
     await guard('resume sweep', async () => {
-      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.issueGh ?? host.gh, prGh: host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log });
+      // Failures are per item (an issue list the credential cannot read does not stop the PRs): each still reaches the card.
+      const failures: string[] = [];
+      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.issueGh ?? host.gh, prGh: host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log: (line) => { if (/(failed|unlistable) ->/.test(line)) failures.push(line.replace(/^resume-rate-limited /, '')); log(line); } });
+      if (report.failed.length > 0) await host.error(`resume sweep: ${failures.length > 0 ? failures.join('; ') : report.failed.join(', ')}`);
       // A resumed item may be picked up again by this process.
       for (const id of report.resumed) {
         const n = id.slice(id.lastIndexOf('#') + 1);
@@ -235,7 +239,14 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
     await guard('ci watch', async () => {
       const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] };
       let noUser = false;
-      await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, report, log: (line) => { if (/ci-watch: skipped/.test(line)) noUser = true; log(line); } });
+      try {
+        await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, report, log: (line) => { if (/ci-watch: skipped/.test(line)) noUser = true; log(line); } });
+      } catch (e) {
+        // A user that cannot read this repo (a PAT for other repos, a login without access): the App, when there is one.
+        if (host.ciApp === undefined) throw e;
+        log(`ci watch: user credential refused (${failureReason(e)}); using the hub's App`);
+        noUser = true;
+      }
       // No user identity: the hub's App asks instead (this hub's revise sweep trusts its bot). Said on the card when neither is there.
       if (noUser && host.ciApp !== undefined) await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciApp.gh, trustedBot: host.ciApp.login, report, log });
       else if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login, or the hub\'s GitHub App with TASKCELL_APP_SLUG)');
