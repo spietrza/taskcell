@@ -24,6 +24,13 @@ describe('reviewerBenchCommand', () => {
     expect(out).toMatch(/sha256:[0-9a-f]{64}/);
     expect(out).toContain('precision 100.0%');
   });
+  it('fails with no results when every sampled PR is skipped', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const flat = JSON.stringify([{ pr_url: 'https://github.com/o/r/pull/1', path: 'a.ts', from_line: 1, pr_source_commit: 'a'.repeat(40), pr_target_commit: 'b'.repeat(40) }]);
+    await expect(reviewerBenchCommand(cmd, { readDataset: async () => flat, fetchDiff: async () => { throw new Error('HTTP 404'); }, cacheDir: '/nonexistent-aacr-cache', review: async () => { throw new Error('no review expected'); } })).rejects.toThrow(/all 1 sampled PRs were skipped/);
+    expect(log).not.toHaveBeenCalled();
+  });
   it('requires --bench-models', async () => {
     await expect(reviewerBenchCommand({ kind: 'eval', json: false, suggest: false, repoPath: '.', reviewerBench: true }, { readDataset: async () => dataset })).rejects.toThrow(/bench-models/);
   });

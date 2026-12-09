@@ -42,17 +42,29 @@ Prompt injection cannot be fully prevented, so the weight is on limiting what th
 
 ## Reviewer benchmark (AACR-Bench)
 
-`pnpm eval -- --reviewer-bench --bench-models codex/gpt-6-sol,claude/claude-opus-5-5 [--bench-sample 25] [--bench-dataset <file|url>]`
+`pnpm eval --reviewer-bench --bench-models codex/gpt-6-sol,claude/claude-opus-5-5 [--bench-sample 25] [--bench-dataset <file|url>]`
 runs the PR reviewer (the `review-pr` agent path, read-only, never posting) over a deterministic sample of
 AACR-Bench (`data/v2`) PRs and prints precision, recall, F1, blocking vs non-blocking matches, tokens, cost and
 wall time per model, with the dataset version and content hash. The reviewer runs in an empty scratch git repo,
 so it sees only the diff, not this checkout or its review rules. Findings match an annotated issue when they cite
 the same file within 5 lines; same-file near misses go to a judge (`--judge-model`).
 
+The v2 file (`data/v2/dataset.json`) is a flat array with one record per review comment and no diff; records are
+grouped by `pr_url` into one PR each. Each sampled PR's diff (`pr_target_commit...pr_source_commit`) is fetched
+from the public `https://github.com/<owner>/<repo>/compare/<target>...<source>.diff` without credentials (the
+dataset picks the repo, so a private repository is never fetched) and cached at
+`.vanguard/eval-cache/aacr-public/<owner>__<repo>__<target-sha>..<source-sha>.diff`. Cache hits make no GitHub
+requests; the default dataset URL is still downloaded on every run, so pass `--bench-dataset <file>` for a fully
+offline, deterministic rerun. Only sampled
+PRs are fetched, and a PR whose fetch fails is skipped with the reason in the report. Base-side (`side: "left"`)
+annotations cannot be matched by head-anchored findings, so they are left out of the recall denominator and their
+count is reported (the live v2 file has none). The dataset is positive-only (all comments are expert-verified), so
+recall is the primary number and precision is a lower bound: an unmatched finding may be a valid issue the
+annotators did not list.
+
 **Status: the first Codex gpt-6-sol vs Claude Opus 5.5 comparison has not been run.** It needs provider
 credentials, network access and subscription usage that the implementing sandbox did not have; a maintainer runs
-the command above on the default sample and attaches the report to the PR. The dataset file name and field
-names are unverified against the live dataset: check `parseAacrDataset` on the first real run.
+the command above on the default sample and attaches the report to the PR.
 
 ## Library API grounding
 

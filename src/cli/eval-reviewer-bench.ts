@@ -9,7 +9,7 @@ import type { RunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import {
   AACR_DATASET, AACR_DEFAULT_SAMPLE, AACR_VERSION, datasetHash, findingsOfReply, formatBenchReport, parseAacrDataset,
-  runReviewerBench, samplePrs,
+  runReviewerBench, samplePrs, withDiffs,
 } from '../evals/reviewer-bench.js';
 import type { BenchPr, BenchReport, CloseCallJudge, ReviewRun } from '../evals/reviewer-bench.js';
 import type { ProviderName } from '../agents/registry.js';
@@ -22,7 +22,7 @@ import type { Command } from './args.js';
 type EvalCommand = Extract<Command, { kind: 'eval' }>;
 
 /** Dataset file pinned to the `data/v2` directory; override with --bench-dataset (a local path or URL). */
-export const AACR_DEFAULT_URL = `https://huggingface.co/datasets/${AACR_DATASET}/resolve/main/${AACR_VERSION}/data.jsonl`;
+export const AACR_DEFAULT_URL = `https://huggingface.co/datasets/${AACR_DATASET}/resolve/main/${AACR_VERSION}/dataset.json`;
 
 /**
  * The PR-review prompt asks for a Markdown review only, which `findingsOfReply` cannot score: without this
@@ -38,6 +38,20 @@ export interface ReviewerBenchDeps {
   /** Review one PR on one `provider/model`; default runs the real read-only reviewer in a sandbox. */
   review?: (model: string, pr: BenchPr) => Promise<ReviewRun>;
   judge?: CloseCallJudge;
+  /** Diff of `base...head` in `owner/name`; default uses `gh api`. */
+  fetchDiff?: (repo: string, baseSha: string, headSha: string) => Promise<string>;
+  /** Where fetched diffs are cached; default `.vanguard/eval-cache/aacr`. */
+  cacheDir?: string;
+}
+
+/**
+ * Public compare diff, fetched without credentials: the dataset picks the repo, so an authenticated
+ * call could pull a private repository's diff into a model prompt. A private repo is a 404 here.
+ */
+async function publicCompareDiff(repo: string, baseSha: string, headSha: string): Promise<string> {
+  const res = await fetch(`https://github.com/${repo}/compare/${baseSha}...${headSha}.diff`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
 }
 
 async function readDatasetSource(source: string): Promise<string> {
@@ -98,8 +112,16 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
   const parsed = new Map(specs.map((s) => [s, parseBenchModel(s)]));
 
   const text = await (deps.readDataset ?? readDatasetSource)(cmd.benchDataset ?? AACR_DEFAULT_URL);
-  const sample = samplePrs(parseAacrDataset(text), cmd.benchSample ?? AACR_DEFAULT_SAMPLE);
-  if (sample.length === 0) throw new Error('reviewer-bench: the dataset yielded no usable PRs (schema mismatch?)');
+  const { prs: sample, skipped } = await withDiffs(samplePrs(parseAacrDataset(text), cmd.benchSample ?? AACR_DEFAULT_SAMPLE), {
+    fetchDiff: deps.fetchDiff ?? publicCompareDiff,
+    cacheDir: deps.cacheDir ?? join('.vanguard', 'eval-cache', 'aacr-public'),
+  });
+  for (const k of skipped) process.stderr.write(`reviewer-bench: skipping ${k.prId}: ${k.reason}\n`);
+  if (sample.length === 0) {
+    throw new Error(skipped.length > 0
+      ? `reviewer-bench: all ${skipped.length} sampled PRs were skipped (reasons above); no results`
+      : 'reviewer-bench: the dataset yielded no usable PRs (schema mismatch?)');
+  }
 
   let review = deps.review;
   let cleanup: (() => Promise<void>) | undefined;
@@ -142,7 +164,7 @@ export async function reviewerBenchCommand(cmd: EvalCommand, deps: ReviewerBench
   try {
     const judge = deps.judge ?? makeCloseCallJudge(makeCliComplete(cmd.judgeModel ?? 'claude-haiku-5-5'));
     const models = await runReviewerBench({ prs: sample, models: specs, review, judge, log: (l) => process.stderr.write(`${l}\n`) });
-    const report: BenchReport = { dataset: AACR_DATASET, version: AACR_VERSION, datasetHash: datasetHash(text), sampleSize: sample.length, models };
+    const report: BenchReport = { dataset: AACR_DATASET, version: AACR_VERSION, datasetHash: datasetHash(text), sampleSize: sample.length, skipped, models };
     console.log(cmd.json ? JSON.stringify(report, null, 2) : formatBenchReport(report));
   } finally {
     await cleanup?.();
