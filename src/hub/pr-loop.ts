@@ -138,7 +138,7 @@ async function runJob(host: PrLoopHost, kind: PrJobKind, pr: PrRow, dedupe: stri
 const isActive = (host: PrLoopHost): Promise<boolean> => host.active?.() ?? Promise.resolve(true);
 
 /**
- * Review PRs carrying the review trigger, once per head SHA. `seen` holds heads reviewed (or denied) by this process only:
+ * Review PRs carrying the review trigger, once per head SHA. `seen` holds heads reviewed by this process only:
  * a review parked on a provider limit is not, so its trigger restored by any resume (this hub's or a workflow's) is taken again.
  */
 async function reviewSweep(host: PrLoopHost): Promise<void> {
@@ -151,12 +151,14 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
     if (host.live.has(key) || host.seen.has(dedupe) || hasInFlightLabel(labels) || hasLabel(labels, GITHUB_RATE_LIMITED_LABEL)) continue;
     const trust = await trustedPr(host, pr);
     if (trust === 'failed') continue;
-    if (trust === 'denied') {
-      host.seen.add(dedupe);
-      continue;
-    }
     if (!(await isActive(host))) return;
     const edit = (e: { add?: string[]; remove?: string[] }): Promise<string> => editPullRequestLabels(gh, slug, pr.number, e, host.log);
+    if (trust === 'denied') {
+      // Not remembered (`seen` holds confirmed reviews only): the trigger comes off, so a maintainer's re-apply, once the
+      // author is eligible, is the retry. A failed removal is retried next tick.
+      await edit({ remove: [REVIEW_TRIGGER_LABEL] }).catch((e: unknown) => host.error(`PR #${pr.number}: removing the review trigger from an untrusted author's PR failed: ${failureReason(e)}`));
+      continue;
+    }
     try {
       await edit({ remove: [REVIEW_TRIGGER_LABEL], add: [DEFAULT_PR_REVIEWING_LABEL] });
     } catch (e) {

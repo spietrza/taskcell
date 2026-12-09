@@ -351,3 +351,19 @@ test('ci watch: per-PR failures reach the project card', async () => {
   expect(errors).toEqual([expect.stringMatching(/^ci watch: .*#11: ci-watch failed -> .*403/)]);
 });
 
+
+test('review: a denied author is not remembered; the trigger comes off, and a re-apply once the author is a collaborator reviews the same head', async () => {
+  const prs: Pr[] = [{ number: 4, labels: ['ready for taskcell review'], headRefName: 'feat/x' }];
+  const opts: Opts = { assoc: 'NONE' };
+  const { gh, edits } = fake(prs, opts);
+  const { h, started } = host(gh);
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(edits()).toEqual([['4', '--repo', 'acme/widgets', '--remove-label', 'ready for taskcell review']]);
+  expect(prs[0]!.labels).toEqual([]);
+  expect(h.seen.size).toBe(0);
+  opts.assoc = 'COLLABORATOR';
+  prs[0]!.labels = ['ready for taskcell review']; // a maintainer re-applies the trigger on the same head
+  await sweepPullRequests(h);
+  expect(started).toEqual([{ kind: 'review', pr: 4 }]);
+});
