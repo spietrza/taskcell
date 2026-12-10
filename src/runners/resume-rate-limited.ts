@@ -119,24 +119,39 @@ async function latestMarker(kind: ParkedKind, repoSlug: string, number: number, 
 const labelsOfView = (view: { labels?: { name?: string }[] }): string[] => (view.labels ?? []).flatMap((label) => (label.name === undefined ? [] : [label.name]));
 const removeFlags = (labels: readonly string[]): string[] => labels.flatMap((l) => ['--remove-label', l]);
 
+/** Whether the trigger label was applied at or after `since`; an unreadable timeline counts as not fired. */
+async function firedSince(item: { repoSlug: string; number: number }, trigger: string, since: Date, gh: GhRunner): Promise<boolean> {
+  try {
+    const out = await gh(['api', `repos/${item.repoSlug}/issues/${item.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name)\\t\\(.created_at)"']);
+    return out.split('\n').some((line) => {
+      const [name, at] = line.split('\t');
+      return name !== undefined && at !== undefined && sameLabel(name, trigger) && Date.parse(at) >= since.getTime();
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Release the hold, then re-trigger the stage. The trigger label is removed and added back rather
  * than just added: GitHub fires `labeled` only for a label that was not already there, and a parked
  * PR still carries its trigger label (revise-pr drops only `taskcell:revising`). The hold label goes
- * first, so a sweep never fires the same marker twice.
+ * last: a failed trigger write leaves the hold for the next sweep to retry.
  */
-async function retrigger(item: { kind: ParkedKind; repoSlug: string; number: number }, trigger: string, hold: string, gh: GhRunner, labels?: readonly string[]): Promise<void> {
+async function retrigger(item: { kind: ParkedKind; repoSlug: string; number: number }, trigger: string, hold: string, gh: GhRunner, labels?: readonly string[], since?: Date): Promise<void> {
   const edit = (labels: string[]): Promise<string> => gh([item.kind, 'edit', String(item.number), '--repo', item.repoSlug, ...labels]);
-  // Hold first: if releasing it fails nothing has fired, and once it is gone no later sweep can
-  // re-trigger the same marker even if the trigger edits below fail.
   const present = async (): Promise<readonly string[]> => labels ?? labelsOfView(JSON.parse(await gh([item.kind, 'view', String(item.number), '--repo', item.repoSlug, '--json', 'labels'])) as { labels?: { name?: string }[] });
+  // The marker may name a spelling this repo never created; both edits fail on a label the repo lacks.
+  const [name = trigger] = await resolveAdds([trigger], item.repoSlug, gh);
+  // A trigger event already fired since the reset (an earlier sweep whose hold removal failed): firing again would queue a second run.
+  if (since === undefined || !(await firedSince(item, trigger, since, gh))) {
+    await edit(['--remove-label', name]);
+    await edit(['--add-label', name]);
+  }
+  // Hold last: while the trigger has not landed the hold (and its marker) keeps the item for the next sweep.
   // Already released (nothing to remove): `gh ... edit` without a field flag fails, so skip it.
   const held = await resolveRemovals([hold], present);
   if (held.length > 0) await edit(removeFlags(held));
-  // The marker may name a spelling this repo never created; both edits fail on a label the repo lacks.
-  const [name = trigger] = await resolveAdds([trigger], item.repoSlug, gh);
-  await edit(['--remove-label', name]);
-  await edit(['--add-label', name]);
 }
 
 /**
@@ -268,7 +283,7 @@ export async function resumeRateLimited(opts: ResumeRateLimitedOptions): Promise
         } else if (opts.dryRun === true) {
           record('resumed', `would re-apply "${marker.trigger}" and drop ${GITHUB_RATE_LIMITED_LABEL} (dry-run)`);
         } else {
-          await retrigger({ kind, repoSlug: opts.repoSlug, number }, marker.trigger, GITHUB_RATE_LIMITED_LABEL, kindGh);
+          await retrigger({ kind, repoSlug: opts.repoSlug, number }, marker.trigger, GITHUB_RATE_LIMITED_LABEL, kindGh, undefined, marker.until);
           record('resumed', `resumed -> re-applied "${marker.trigger}", dropped ${GITHUB_RATE_LIMITED_LABEL}`);
         }
       } catch (error) {

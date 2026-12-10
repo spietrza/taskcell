@@ -714,3 +714,19 @@ test('resume: an expired marker behind 100 still-waiting parked PRs is resumed (
   expect(new Set(edits.map((a) => a[2]))).toEqual(new Set(['200'])); // only the expired one, none of the waiting
   expect(edits.some((a) => a.includes('--add-label') && a.includes('ready for taskcell review'))).toBe(true);
 });
+
+test('review: a stale claim left by a failed hand-back (no run, no pending write) gets its trigger back and is then reviewed; a fresh claim is left alone', async () => {
+  const old = '2020-01-01T00:00:00Z';
+  const prs: Pr[] = [{ number: 5, labels: ['taskcell:reviewing'] }];
+  const first = fake(prs, { events: `taskcell:reviewing ${new Date().toISOString()}` });
+  const { h, started } = host(first.gh);
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  const stale = fake(prs, { events: `taskcell:reviewing ${old}` });
+  const second = host(stale.gh);
+  await sweepPullRequests(second.h);
+  // The trigger went back, and the review sweep of the same pass claims it.
+  expect(second.started).toEqual([{ kind: 'review', pr: 5 }]);
+  expect(stale.edits()[0]).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'ready for taskcell review']);
+});

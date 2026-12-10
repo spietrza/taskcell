@@ -1175,8 +1175,15 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       if (isRateLimitHold(error) && deps.out === undefined) {
         const { until, comment } = rateLimitHold(error, NEEDS_REVISION_LABEL);
         log(`revise-pr ${id}: ${error instanceof UsageCapError ? 'at the usage cap' : 'provider rate-limited'}, marking rate-limited until ${until.toISOString()}`);
-        await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).catch(() => undefined);
-        await forge.notice(comment).catch(() => undefined);
+        // Marker first, hold second: a hold without its marker is never resumed. A failed marker leaves
+        // `needs revision` in place with no hold, so the request stays eligible for the next watch tick.
+        const posted = await forge.notice(comment).then(() => true, () => false);
+        await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).catch(() => undefined);
+        // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
+        if (!posted) {
+          await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).catch(() => undefined);
+          await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).catch(() => undefined);
+        }
       }
       throw error;
     } finally {

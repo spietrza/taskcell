@@ -2,7 +2,7 @@
 // PRs, revises `needs revision` factory PRs, watches CI, and retries rate-limited items, as the Taskcell caller workflows
 // would. Review and revise are run-session runs (`prJob`), so the parallel-run limit, credential policy and audit apply.
 import { failureReason } from '../core/errors.js';
-import { hasInFlightLabel, hasLabel, labelForms, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL } from '../core/labels.js';
+import { hasInFlightLabel, hasLabel, labelForms, sameLabel, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 import { DEFAULT_PR_REVIEWED_LABEL, DEFAULT_PR_REVIEWING_LABEL } from '../cli/flags.js';
 import { GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import { editPullRequestLabels } from '../runners/pr-watch.js';
@@ -366,6 +366,26 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
   }
 }
 
+/** A `taskcell:reviewing` claim older than this has no live run behind it (a review is capped well below). */
+const STALE_REVIEWING_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * A PR still labelled `taskcell:reviewing` with no run of this hub behind it, no write waiting and no hold: a park or
+ * hand-back whose label writes (and their replay, lost with a restart) failed. Once the claim is stale the trigger goes
+ * back, so the review sweep finds the PR again.
+ */
+async function recoverStaleReviewing(host: PrLoopHost): Promise<void> {
+  const { gh, slug, repoPath } = host;
+  for (const pr of await list(gh, slug, DEFAULT_PR_REVIEWING_LABEL)) {
+    const key = `${slug}#${pr.number}`;
+    if (host.live.has(`${repoPath}\n#${pr.number}:review`) || host.settling?.has(key) === true || host.pending?.has(key) === true || hasLabel(names(pr), GITHUB_RATE_LIMITED_LABEL)) continue;
+    const out = await gh(['api', `repos/${slug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
+    const claimed = out.trim().split('\n').flatMap((line) => { const [name, at] = line.split(' '); return name !== undefined && at !== undefined && sameLabel(name, DEFAULT_PR_REVIEWING_LABEL) ? [Date.parse(at)] : []; }).at(-1);
+    if (claimed === undefined || Number.isNaN(claimed) || Date.now() - claimed < STALE_REVIEWING_MS) continue;
+    await writePrLabels(gh, slug, pr.number, { add: [REVIEW_TRIGGER_LABEL], remove: [DEFAULT_PR_REVIEWING_LABEL] }, host.pending, host.error, host.log);
+  }
+}
+
 /** Revise factory PRs labelled `needs revision` (the reviser applies the feedback-author rules), once per head SHA. */
 async function reviseSweep(host: PrLoopHost): Promise<void> {
   const { gh, slug, repoPath } = host;
@@ -416,6 +436,7 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
     }
   }
   // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).
+  if (!skipped.includes('review') && (await isActive(host))) await guard('stale review recovery', () => recoverStaleReviewing(host));
   if (!skipped.includes('review') && (await isActive(host))) await guard('review sweep', () => reviewSweep(host));
   if (!skipped.includes('revise') && (await isActive(host))) await guard('revise sweep', () => reviseSweep(host));
   if (!skipped.includes('resume')) {

@@ -3713,3 +3713,28 @@ describe('revisionStagePick', () => {
     expect(revisionStagePick('implementer', { implementer, reviewer }, 'claude', 'codex')).toBe(implementer);
   });
 });
+
+it('a rate-limited provider whose marker cannot be posted applies no hold and re-fires `needs revision`, so the request is retried', async () => {
+  const gh = vi.fn(async (args: string[]) => {
+    if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+    if (args[0] === 'pr' && args[1] === 'diff') return '';
+    if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+    if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
+    if (args[0] === 'pr' && args[1] === 'edit') return '';
+    throw new Error('Unexpected mutation: ' + args.join(' '));
+  });
+  const rateLimited: AgentProvider = {
+    name: 'claude-code',
+    async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      yield { text: 'starting' };
+      throw new AgentError('claude exited 1: API error 429 rate_limit_error');
+    },
+  };
+  await expect(
+    runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: rateLimited, _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude' }),
+  ).rejects.toThrow(/429/);
+  const edits = gh.mock.calls.map(([args]) => args.join(' ')).filter((a) => a.startsWith('pr edit'));
+  expect(edits.join('\n')).not.toContain('--add-label taskcell:rate-limited');
+  expect(edits.at(-2)).toContain('--remove-label needs revision');
+  expect(edits.at(-1)).toContain('--add-label needs revision');
+});
