@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import type { Finding } from '../wire.js';
@@ -373,6 +373,10 @@ export interface DiffDeps {
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
+/** A git unified diff opens with a `diff --git` header followed by an extended header line; HTML error pages and the like do not. */
+const DIFF_START_RE = /^diff --git \S+ \S+\r?\n(?:index |old mode |new mode |deleted file mode |new file mode |similarity index |rename from |copy from |--- |Binary files )/;
+const isUnifiedDiff = (text: string): boolean => DIFF_START_RE.test(text);
+
 /**
  * Fill in `diff` for PRs that have none, from `<cacheDir>/<owner>__<name>__<baseSha>..<headSha>.diff` or else a fetch that is then cached.
  * A PR whose diff cannot be had is skipped with a reason; the run goes on.
@@ -393,11 +397,20 @@ export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: 
       // The repo is part of the key: abbreviated SHAs can collide across repositories.
       const file = join(deps.cacheDir, `${pr.repo.replace('/', '__')}__${pr.baseSha}..${pr.headSha}.diff`);
       let diff = await readFile(file, 'utf8').catch(() => '');
-      if (diff === '') {
+      if (!isUnifiedDiff(diff)) {
         diff = await deps.fetchDiff(pr.repo, pr.baseSha, pr.headSha);
         if (diff.trim() === '') throw new Error('empty diff');
+        if (!isUnifiedDiff(diff)) throw new Error('response is not a unified diff');
         await mkdir(deps.cacheDir, { recursive: true });
-        await writeFile(file, diff);
+        // Unique temp file in the same directory, then rename: readers never see a partial entry.
+        const tmp = `${file}.${randomUUID()}.tmp`;
+        try {
+          await writeFile(tmp, diff);
+          await rename(tmp, file);
+        } catch (e) {
+          await rm(tmp, { force: true });
+          throw e;
+        }
       }
       out.push({ ...pr, diff });
     } catch (e) {

@@ -44,14 +44,45 @@ export interface ReviewerBenchDeps {
   cacheDir?: string;
 }
 
+const DIFF_TIMEOUT_MS = 60_000;
+const DIFF_MAX_BYTES = 20 * 1024 * 1024;
+
 /**
  * Public compare diff, fetched without credentials: the dataset picks the repo, so an authenticated
  * call could pull a private repository's diff into a model prompt. A private repo is a 404 here.
  */
-async function publicCompareDiff(repo: string, baseSha: string, headSha: string): Promise<string> {
-  const res = await fetch(`https://github.com/${repo}/compare/${baseSha}...${headSha}.diff`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.text();
+export async function publicCompareDiff(
+  repo: string, baseSha: string, headSha: string,
+  opts: { fetchImpl?: typeof fetch; timeoutMs?: number; maxBytes?: number } = {},
+): Promise<string> {
+  const { fetchImpl = fetch, timeoutMs = DIFF_TIMEOUT_MS, maxBytes = DIFF_MAX_BYTES } = opts;
+  // One deadline for headers and body: the signal also aborts a stalled body read.
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const res = await fetchImpl(`https://github.com/${repo}/compare/${baseSha}...${headSha}.diff`, { signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (res.body === null) throw new Error('empty response body');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > maxBytes) throw new Error(`diff larger than ${maxBytes} bytes`);
+        text += decoder.decode(value, { stream: true });
+      }
+    } catch (e) {
+      await reader.cancel().catch(() => undefined);
+      throw e;
+    }
+    return text + decoder.decode();
+  } catch (e) {
+    if (signal.aborted) throw new Error(`diff download timed out after ${timeoutMs}ms`);
+    throw e;
+  }
 }
 
 async function readDatasetSource(source: string): Promise<string> {
