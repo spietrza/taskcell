@@ -255,6 +255,7 @@ const tabs = [...flow.querySelectorAll('[role="tab"]')];
 const now = flow.querySelector('.flow-now');
 const runs = [...flow.querySelectorAll('.ticket-run')];
 let run = 0;
+let swap = 0;
 const openStep = (n) => {
   tabs.forEach((tab, i) => {
     tab.setAttribute('aria-selected', i === n);
@@ -273,18 +274,27 @@ const openStep = (n) => {
 /** After the verdict the run slides up and out, and the next sample run slides in at step one: the loop never rewinds. */
 const nextRun = () => {
   const box = runs[run].parentElement;
-  box.classList.add('out');
-  setTimeout(() => {
+  box.classList.add('leaving');
+  swap = setTimeout(() => {
+    swap = 0;
     runs[run].hidden = true;
     run = (run + 1) % runs.length;
     runs[run].hidden = false;
     openStep(0);
-    box.classList.replace('out', 'in');
-    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.remove('in')));
+    box.classList.replace('leaving', 'entering');
+    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.remove('entering')));
   }, 420);
 };
 tabs.forEach((tab, i) => {
-  tab.addEventListener('click', () => openStep(i));
+  tab.addEventListener('click', () => {
+    // A step picked during the swap wins: the current run stays.
+    if (swap) {
+      clearTimeout(swap);
+      swap = 0;
+      runs[run].parentElement.classList.remove('leaving');
+    }
+    openStep(i);
+  });
   tab.addEventListener('keydown', (e) => {
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
     if (to === undefined) return;

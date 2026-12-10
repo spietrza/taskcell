@@ -185,6 +185,9 @@ p { max-width: 62ch; }
 .flow.playing [aria-selected="true"]:nth-child(4) i { animation-duration: 2.2s; }
 .flow.playing [aria-selected="true"]:nth-child(5) i { animation-duration: 3.6s; }
 @keyframes flow-fill { from { width: 0; } }
+/* Pointing at it or focus inside it holds the open step; the loop goes on when the pointer or focus leaves. */
+.flow.playing:focus-within [aria-selected="true"] i { animation-play-state: paused; }
+@media (hover: hover) { .flow.playing:hover [aria-selected="true"] i { animation-play-state: paused; } }
 .flow-track .n { font-family: var(--font-mono); font-size: 13px; color: var(--accent-2); }
 .flow-track .past .n::after { content: " · done"; }
 :lang(pl) .flow-track .past .n::after { content: " · gotowe"; }
@@ -195,6 +198,10 @@ p { max-width: 62ch; }
 .flow-panels h3 { font-size: 24px; letter-spacing: -0.02em; line-height: 1.1; }
 .flow-panels p { margin-top: 12px; max-width: 44ch; }
 .flow-panels > div + div { margin-top: 32px; }
+/* With the tabs working, the panels share one cell: the box keeps the tallest panel's height, so nothing below moves per step. */
+.js .flow-panels { display: grid; }
+.js .flow-panels > [role="tabpanel"] { grid-area: 1 / 1; margin-top: 0; }
+.js .flow-panels > [role="tabpanel"][hidden] { display: block !important; visibility: hidden; }
 /* Phones only (below): the open step's name and caption under a track of numbers. */
 .flow-now { display: none; }
 
@@ -222,8 +229,8 @@ p { max-width: 62ch; }
 /* After the verdict the run slides up and out and the next one comes in from below (site.js). */
 .ticket-runs { overflow: hidden; }
 .ticket-runs > * { transition: opacity 420ms var(--ease-out), transform 520ms var(--ease-out); }
-.ticket-runs.out > * { opacity: 0; transform: translateY(-16px); }
-.ticket-runs.in > * { opacity: 0; transform: translateY(16px); transition: none; }
+.ticket-runs.leaving > * { opacity: 0; transform: translateY(-16px); }
+.ticket-runs.entering > * { opacity: 0; transform: translateY(16px); transition: none; }
 .ticket p { max-width: none; }
 .ticket .num { margin-right: 10px; font-family: var(--font-mono); font-size: 13px; color: var(--muted); }
 .ticket .meta { margin-top: 4px; color: var(--muted); }
