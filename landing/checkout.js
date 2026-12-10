@@ -3,6 +3,8 @@
 // who gets one: unset, nobody (the request page answers instead); "test", only links that carry test=1, against
 // the Stripe sandbox; "live", everybody, against the live account. Hosting is not open, so it is not "live".
 
+import { CONSENT_TEXT } from './i18n/pl.mjs';
+
 const EUROPE = new Set('AD AL AT AX BA BE BG BY CH CY CZ DE DK EE ES FI FO FR GB GG GI GR HR HU IE IM IS IT JE LI LT LU LV MC MD ME MK MT NL NO PT RO RS SE SI SK SM UA VA XK'.split(' '));
 const PLANS = ['solo', 'team', 'pro'];
 const PASS_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
@@ -45,6 +47,10 @@ export async function handleCheckout(request, env, url) {
     // The pass comes back with its session id, which lets the later subscription use the pass's currency.
     success_url: plan === 'pass' ? `${back}&session={CHECKOUT_SESSION_ID}` : back,
     cancel_url: `${url.origin}${home}/#pricing`,
+    // The required terms box carries the consent text; the webhook stores the acceptance with the order.
+    'consent_collection[terms_of_service]': 'required',
+    'custom_text[terms_of_service_acceptance][message]': CONSENT_TEXT[home ? 'pl' : 'en'][plan === 'pass' ? 'pass' : 'start'],
+    locale: home ? 'pl' : 'en',
   };
   if (plan === 'pass') form.customer_creation = 'always';
   // Coming from a paid pass: the pass's currency, so the webhook can credit the pass to this subscription (it matches the

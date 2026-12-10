@@ -32,4 +32,12 @@
     <loc>https://taskcell.dev/pl/terms/</loc>
     <xhtml:link rel="alternate" hreflang="en" href="https://taskcell.dev/terms/"/>
   </url>
+  <url>
+    <loc>https://taskcell.dev/withdraw/</loc>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://taskcell.dev/pl/withdraw/"/>
+  </url>
+  <url>
+    <loc>https://taskcell.dev/pl/withdraw/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://taskcell.dev/withdraw/"/>
+  </url>
 </urlset>

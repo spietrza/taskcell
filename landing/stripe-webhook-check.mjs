@@ -11,8 +11,9 @@ const ORDERS = {
   prepare: (sql) => ({
     bind: (...args) => ({
       run: async () => {
-        if (sql.startsWith('INSERT') && !rows.has(args[0])) rows.set(args[0], { pass_credited: 0, livemode: args[2], customer: args[3], email: args[4], price: args[5], subscription: args[6], amount_total: args[7], currency: args[8] });
+        if (sql.startsWith('INSERT') && !rows.has(args[0])) rows.set(args[0], { pass_credited: 0, livemode: args[2], customer: args[3], email: args[4], price: args[5], subscription: args[6], consent_at: args[9], consent_scope: args[10], amount_total: args[7], currency: args[8] });
         if (sql.startsWith('UPDATE orders SET pass_credited')) for (const id of args) rows.get(id).pass_credited = 2;
+        if (sql.startsWith('UPDATE orders SET consent_mail_sent')) rows.get(args[0]).consent_mail_sent = 1;
         if (sql.startsWith('UPDATE orders SET paid_amount')) Object.assign(rows.get(args[3]), { paid: args[0], payout: args[1], payoutCurrency: args[2] });
       },
       first: async () => {
@@ -105,3 +106,23 @@ assert.equal(rows.get('cs_used_pass').pass_credited, 2);
 await Promise.all(pending);
 assert.deepEqual([rows.get('cs_1').paid, rows.get('cs_1').payout, rows.get('cs_1').payoutCurrency], [800, 3150, 'pln'], 'charged and paid-out amounts are kept side by side');
 console.log('stripe-webhook-check: ok');
+
+// The accepted terms box is stored with the order, with its time; a checkout without it stores nothing.
+const consented = JSON.stringify({ id: 'evt_c', created: 1796983200, type: 'checkout.session.completed', livemode: false, data: { object: { id: 'cs_c', payment_status: 'paid', consent: { terms_of_service: 'accepted' }, amount_total: 800, currency: 'eur', customer_details: { email: 'cy@example.com' } } } });
+await post(consented);
+assert.deepEqual([rows.get('cs_c').consent_at, rows.get('cs_c').consent_scope], ['2026-12-11T10:00:00.000Z', 'start+waiver']);
+assert.equal(rows.get('cs_1').consent_at, null);
+console.log('stripe-webhook-check: consent ok');
+
+// The consent email is retried by redelivery until the provider accepts it, then sent once.
+const mails = [];
+let mailOk = false;
+const plain = globalThis.fetch;
+globalThis.fetch = async (url, init) => (String(url).includes('resend') ? (mails.push(1), mailOk ? Response.json({}) : new Response('no', { status: 500 })) : plain(url, init));
+const mailEnv = { ...env, RESEND_API_KEY: 're_x' };
+const deliver = () => handleStripeWebhook(new Request('https://taskcell.dev/stripe/webhook', { method: 'POST', body: consented.replace('cs_c', 'cs_m').replace('evt_c', 'evt_m'), headers: { 'stripe-signature': sign(consented.replace('cs_c', 'cs_m').replace('evt_c', 'evt_m')) } }), mailEnv, ctx);
+await assert.rejects(deliver(), 'a failed consent mail fails the event so Stripe redelivers it');
+mailOk = true;
+assert.equal((await deliver()).status, 200);
+assert.equal((await deliver()).status, 200);
+assert.equal(mails.length, 2, 'one failed send, one retry, none after');

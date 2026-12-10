@@ -1,5 +1,8 @@
 -- Orders recorded by stripe-webhook.js. A database made before the payout columns needs, once:
 -- ALTER TABLE orders ADD COLUMN paid_amount INTEGER; ALTER TABLE orders ADD COLUMN payout_amount INTEGER; ALTER TABLE orders ADD COLUMN payout_currency TEXT;
+-- A database made before the consent columns needs, once:
+-- ALTER TABLE orders ADD COLUMN consent_at TEXT; ALTER TABLE orders ADD COLUMN consent_scope TEXT; ALTER TABLE orders ADD COLUMN consent_mail_sent INTEGER NOT NULL DEFAULT 0;
+-- (the withdrawals and rate_limits tables below are new).
 -- Apply with: pnpm dlx wrangler@4 d1 execute taskcell-orders --remote --file orders.sql
 CREATE TABLE IF NOT EXISTS orders (
   session_id TEXT PRIMARY KEY,
@@ -18,5 +21,29 @@ CREATE TABLE IF NOT EXISTS orders (
   paid_amount INTEGER,
   payout_amount INTEGER,
   payout_currency TEXT,
+  -- Set when the buyer accepted the terms at checkout (Stripe consent): when, and what they agreed to: 'start' = asked for the
+  -- service to start within the 14-day withdrawal period, 'start+waiver' = also acknowledged losing the right once the pass is fully provided.
+  consent_at TEXT,
+  consent_scope TEXT,
+  -- 1 once our consent confirmation email was accepted by the mail provider; until then a redelivered event sends it again.
+  consent_mail_sent INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Withdrawals requested on /withdraw (withdraw.js), one per order, for us to process the refund by hand.
+CREATE TABLE IF NOT EXISTS withdrawals (
+  session_id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  livemode INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'requested',
+  -- 1 once the confirmation email was accepted by the mail provider; a repeat request retries it until then.
+  mail_sent INTEGER NOT NULL DEFAULT 0,
+  requested_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Attempts on /withdraw per hashed client address, for the rate limit; rows older than an hour are deleted on the next attempt.
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS rate_limits_key ON rate_limits (key, at);

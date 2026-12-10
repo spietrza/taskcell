@@ -4,6 +4,8 @@
 // (after any credit) and what Stripe pays out for it, in which currency: that currency is the bank account the money lands on.
 // Starting a server for the order is not built yet: orders stay `paid`.
 
+import { sendMail } from './mail.js';
+
 const TOLERANCE_S = 300;
 const PAID_EVENTS = ['checkout.session.completed', 'checkout.session.async_payment_succeeded'];
 const encoder = new TextEncoder();
@@ -93,6 +95,20 @@ async function creditPass(env, key, pass, sub, currency) {
   await env.ORDERS.prepare('UPDATE orders SET pass_credited = 2 WHERE session_id IN (?, ?)').bind(pass.session_id, sub.session_id).run();
 }
 
+/** Subject and text of the email that repeats what the buyer agreed to at checkout. */
+export function consentMail(scope, at, sessionId, locale) {
+  const date = at.slice(0, 10);
+  const pl = locale?.startsWith('pl');
+  const lines = pl
+    ? [`Dziękujemy za zamówienie w Taskcell (numer zamówienia: ${sessionId}).`, `Dnia ${date} poprosiłeś o rozpoczęcie usługi przed upływem 14-dniowego terminu na odstąpienie od umowy.`,
+      ...(scope === 'start+waiver' ? ['Przyjąłeś do wiadomości, że po pełnym wykonaniu 7-dniowego dostępu tracisz prawo odstąpienia od umowy.'] : []),
+      'Do tego czasu możesz odstąpić od umowy na https://taskcell.dev/pl/withdraw/ albo e-mailem na billing@taskcell.dev.']
+    : [`Thank you for your Taskcell order (order id: ${sessionId}).`, `On ${date} you asked us to start the service before the 14-day withdrawal period ends.`,
+      ...(scope === 'start+waiver' ? ['You acknowledged that you lose the right of withdrawal once the 7-day pass has been fully provided.'] : []),
+      'You can withdraw from the contract until then at https://taskcell.dev/withdraw/ or by email to billing@taskcell.dev.'];
+  return [pl ? 'Potwierdzenie zamówienia Taskcell' : 'Your Taskcell order confirmation', lines.join('\n\n')];
+}
+
 export async function handleStripeWebhook(request, env, ctx) {
   if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
   const body = await request.text();
@@ -115,16 +131,20 @@ export async function handleStripeWebhook(request, env, ctx) {
   const items = await stripe(key, `checkout/sessions/${session.id}/line_items?limit=1`);
   const price = items.data?.[0]?.price?.lookup_key ?? null;
   // The session id is the key, so a second delivery of the same checkout adds nothing.
+  // The consent is the accepted terms box, whose text asks for the service to start (and, for the pass, acknowledges the loss of the right).
+  const accepted = session.consent?.terms_of_service === 'accepted';
+  const consentAt = accepted ? new Date((event.created ?? Date.now() / 1000) * 1000).toISOString() : null;
+  const consentScope = accepted ? (price === 'solo_pass' ? 'start+waiver' : 'start') : null;
   await env.ORDERS.prepare(
-    'INSERT OR IGNORE INTO orders (session_id, event_id, livemode, customer, email, price, subscription, amount_total, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).bind(session.id, event.id, live ? 1 : 0, session.customer ?? null, session.customer_details?.email ?? null, price, session.subscription ?? null, session.amount_total ?? null, session.currency ?? null).run();
+    'INSERT OR IGNORE INTO orders (session_id, event_id, livemode, customer, email, price, subscription, amount_total, currency, consent_at, consent_scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).bind(session.id, event.id, live ? 1 : 0, session.customer ?? null, session.customer_details?.email ?? null, price, session.subscription ?? null, session.amount_total ?? null, session.currency ?? null, consentAt, consentScope).run();
 
   // A paid pass is credited to the subscription bought with the same email, in the same currency, within 30 days.
   // Matching here, instead of the pass link selecting the pass's customer, keeps that link from opening the customer.
   // Either event may arrive first, so each looks for the other. pass_credited: 0 open, 1 credited to the pass's own
   // customer (before passes were matched by email), 2 used up by a subscription.
   const email = session.customer_details?.email;
-  const order = await env.ORDERS.prepare('SELECT pass_credited FROM orders WHERE session_id = ?').bind(session.id).first();
+  const order = await env.ORDERS.prepare('SELECT pass_credited, consent_mail_sent FROM orders WHERE session_id = ?').bind(session.id).first();
   const open = email && !order.pass_credited;
   let pass = null;
   let sub = null;
@@ -143,5 +163,12 @@ export async function handleStripeWebhook(request, env, ctx) {
   // The payout is read after Stripe has its answer: a card charge's balance transaction can appear a second or two
   // after the checkout event, so recordPayout waits for it without holding the event.
   if (session.customer) ctx?.waitUntil(recordPayout(env, key, session));
+  // Our confirmation of the consent, next to Stripe's receipt. A failed send answers 500, so Stripe redelivers the event and
+  // the send is tried again (the order and the credit above are idempotent); consent_mail_sent stops a second email.
+  const to = session.customer_details?.email;
+  if (consentAt && to && env.RESEND_API_KEY && !order.consent_mail_sent) {
+    if (!(await sendMail(env, to, ...consentMail(consentScope, consentAt, session.id, session.locale)))) throw new Error(`consent mail for ${session.id} not sent`);
+    await env.ORDERS.prepare('UPDATE orders SET consent_mail_sent = 1 WHERE session_id = ?').bind(session.id).run();
+  }
   return new Response('recorded');
 }
