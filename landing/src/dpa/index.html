@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data processing agreement · Taskcell</title>
+<meta name="description" content="The data processing agreement (GDPR Article 28) for Taskcell hosted plans: what we process on your server, security, sub-processors, breaches and deletion.">
+<link rel="canonical" href="https://taskcell.dev/dpa/">
+<link rel="alternate" hreflang="en" href="https://taskcell.dev/dpa/">
+<link rel="alternate" hreflang="pl" href="https://taskcell.dev/pl/dpa/">
+<link rel="alternate" hreflang="x-default" href="https://taskcell.dev/dpa/">
+<meta name="theme-color" content="#0d1013">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <a class="brand" href="/" aria-label="Taskcell home"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path class="wall" d="M2 2h28v16h-4V6H6v20h20v-4h4v8H2z"/><rect class="card" x="12" y="12" width="8" height="8"/></svg><span>Taskcell</span></a>
+  <nav class="links" aria-label="Main">
+    <a href="/#how">How it works</a>
+    <a href="/#hub">Hub</a>
+    <a href="/#security">Security</a>
+    <a href="/#self-host">Self-host</a>
+    <a href="/#pricing">Pricing</a>
+    <a href="/#faq">FAQ</a>
+    <a class="btn small" href="https://github.com/spietrza/taskcell/releases/tag/desktop-latest">Download</a>
+  </nav>
+  <nav class="langs" aria-label="Language"><a href="/dpa/" hreflang="en" lang="en" aria-current="page">EN</a><a href="/pl/dpa/" hreflang="pl" lang="pl">PL</a></nav>
+  <button class="theme" id="theme" type="button" aria-label="Light theme" aria-pressed="false" hidden><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+</header>
+
+<main id="main" class="request policy wrap">
+<h1>Data processing agreement</h1>
+<p class="lede">This agreement is part of the <a href="/terms/">terms of service</a> for hosted plans. It covers the personal data on your hosted server, which we process on your behalf.<span data-planned> Hosting is not open yet: the agreement applies from the first hosted plan.</span></p>
+<p>Last updated: 10 December 2026.</p>
+<h2>Parties and roles</h2>
+<p>The controller is you, the customer who buys a hosted plan (“you”). The processor is Code Precision sp. z o.o., osiedle Piastowskie 109/14, 61-165 Poznań, Poland, KRS 0000605845 (“we”). We process personal data for you under Article 28 of the GDPR. This agreement is made when your hosted plan starts and lasts as long as we hold any of your data.</p>
+<h2>What we do with the data</h2>
+<p>We run a dedicated server with Taskcell for you: we set it up, keep it running, back it up, update it, put it behind Cloudflare, help you when you ask, and delete it when the plan ends. We process personal data only for that. We do not use it for our own purposes, analyse it, sell it, or use it to train any model.</p>
+<h2>Whose data and what data</h2>
+<ul>
+  <li>People who sign in to your Hub: name, email address, profile picture, their login at GitHub, GitLab or Google, sessions (IP address, browser) and the Hub’s audit log of their actions.</li>
+  <li>People named in your repositories, issues and pull requests: names, user names, email addresses in commits, and any personal data in the code, issues, comments and run logs.</li>
+  <li>Anyone else whose personal data you put on the server.</li>
+</ul>
+<p>Taskcell is not meant for special categories of personal data (Article 9 GDPR) or data on criminal convictions. Do not put them on the server; if you do, you must have a legal basis for it.</p>
+<h2>Your instructions</h2>
+<p>We process the data only on your documented instructions: these terms, this agreement and what you set in your Hub. If the law requires us to process it in another way, we tell you first, unless the law forbids that. If we think an instruction breaks data protection law, we tell you.</p>
+<p>Your server sends data to the model providers and code hosts you connect, with your own keys and accounts (for example Anthropic, OpenAI, OpenRouter, Z.ai, GitHub or GitLab). That happens on your instruction and under your own agreements with them; they are not our sub-processors.</p>
+<h2>Confidentiality and our access</h2>
+<p>Only people who need it to run the service have access to your server, and each of them is bound to confidentiality. We sign in to your server only to set it up, keep it running, back it up, update it, fix a failure, or when you ask us for help. We do not look at your code or data unless one of these needs it.</p>
+<h2>Security</h2>
+<p>We keep technical and organisational measures that fit the risk (Article 32 GDPR), at least:</p>
+<ul>
+  <li>a separate server for each customer, with no other customer’s data on it;</li>
+  <li>traffic only over HTTPS through Cloudflare, with the server accepting web traffic only from Cloudflare;</li>
+  <li>sign-in required for every page of the Hub;</li>
+  <li>model keys kept on your server only, never sent to us;</li>
+  <li>administrator access only with personal SSH keys;</li>
+  <li>regular updates of the system and of Taskcell, and daily backups kept in the European Union.</li>
+</ul>
+<h2>Sub-processors</h2>
+<p>You give us general authorisation to use sub-processors. Today they are:</p>
+<ul>
+  <li><b>OVHcloud</b> (OVH SAS, France): the servers and their backups, in data centres in the European Union.</li>
+  <li><b>Cloudflare</b> (Cloudflare, Inc., United States): the proxy in front of your server, which handles TLS and protects it from attacks; traffic to and from your Hub passes through it.</li>
+</ul>
+<p>Each sub-processor is bound by contract to the same data protection duties as we are, and we remain liable to you for it. We email you at least 14 days before we add or replace one. You may object; if we cannot resolve the objection, you may end the plan before the change takes effect, and we refund the unused part of the period you paid for.</p>
+<h2>Transfers outside the EEA</h2>
+<p>Cloudflare may process data in the United States and other countries outside the European Economic Area. Those transfers rely on the EU–US Data Privacy Framework and on the European Commission’s standard contractual clauses in Cloudflare’s data processing addendum.</p>
+<h2>Helping you</h2>
+<p>As far as we can, and taking into account what we process, we help you answer requests from the people whose data it is (most of them you can handle yourself in your Hub), keep the data secure, handle a personal data breach, and carry out a data protection impact assessment or consult a supervisory authority if you need to.</p>
+<h2>Personal data breaches</h2>
+<p>If we become aware of a personal data breach affecting your data, we email you without undue delay and no later than 48 hours after: what happened, which data and people it concerns, the likely consequences and what we have done. We add details as we learn them.</p>
+<h2>Audits</h2>
+<p>We give you the information you need to show that we meet Article 28 GDPR. You, or an auditor bound to confidentiality, may audit us once a year, and after a breach, with at least 14 days’ notice, during business hours and without access to other customers’ data. You bear the cost of your audit.</p>
+<h2>When the plan ends</h2>
+<p>When your plan ends, we keep your server and its data for 30 days so you can export them, as the terms say. Then we delete the server and its data, and the last backups within a further 7 days. If you ask us to delete them earlier, we do. We keep no copy unless the law requires it, and we confirm the deletion by email if you ask.</p>
+<h2>Liability and precedence</h2>
+<p>Liability under this agreement follows the Liability section of the terms, except where data protection law does not allow it to be limited. Where this agreement and the terms differ on personal data, this agreement prevails. It is governed by Polish law. Questions go to <a href="mailto:support@taskcell.dev">support@taskcell.dev</a>.</p>
+</main>
+
+<footer class="foot">
+  <p class="name" aria-hidden="true"><svg class="mark" viewBox="0 0 32 32"><path class="wall" d="M2 2h28v16h-4V6H6v20h20v-4h4v8H2z"/><rect class="card" x="12" y="12" width="8" height="8"/></svg>Taskcell</p>
+  <nav aria-label="Footer">
+    <a href="https://github.com/spietrza/taskcell">GitHub</a>
+    <a href="https://github.com/spietrza/taskcell#readme">Documentation</a>
+    <a href="https://github.com/spietrza/taskcell/blob/main/docs/hub.md">Hub guide</a>
+    <a href="https://github.com/spietrza/taskcell/blob/main/SECURITY.md">Security policy</a>
+    <a href="https://github.com/spietrza/taskcell/blob/main/LICENSE">MIT license</a>
+    <a href="/privacy/">Privacy policy</a>
+    <a href="/terms/">Terms of service</a>
+    <a href="mailto:support@taskcell.dev">Contact: support@taskcell.dev</a>
+  </nav>
+  <div class="row"><span>taskcell.dev · self-hosted software factory</span><span>Fonts: Schibsted Grotesk, Atkinson Hyperlegible, IBM Plex Mono (OFL).</span></div>
+</footer>
+</body>
+</html>
