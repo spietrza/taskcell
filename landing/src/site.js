@@ -1,5 +1,5 @@
 // taskcell.dev page script: entrance reveals, and the factory scene loaded after first paint.
-// Phones get the poster and a button; reduced motion gets one still frame; no WebGL keeps the poster.
+// Every preview plays on its own while it is on screen, phones included; reduced motion gets one still frame; no WebGL keeps the poster.
 import { STEPS, hubAnimator } from './hub-data.js';
 import { PRICES, YEARLY, localise, money } from './prices.js';
 import { evaluate } from './quiz.js';
@@ -65,22 +65,6 @@ function webgl() {
   }
 }
 
-/** WCAG 2.2.2: motion that runs past five seconds gets a pause control. */
-function pauseButton(host, floor) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'pause';
-  b.textContent = 'Pause';
-  b.addEventListener('click', () => {
-    const on = floor.running;
-    if (on) floor.stop();
-    else floor.start();
-    b.textContent = on ? 'Play' : 'Pause';
-    if (host === heroHost) root.classList.toggle('factory-on', !on);
-  });
-  host.append(b);
-}
-
 /** Builds the scene into a .floor host; `run` animates it, otherwise it renders one still frame. */
 async function mount(host, options, run) {
   if (!webgl()) return null;
@@ -90,17 +74,15 @@ async function mount(host, options, run) {
     const onLost = () => {
       lost = true;
       host.classList.remove('live');
-      host.querySelector('.pause')?.remove();
     };
     const floor = createFactoryScene(host.querySelector('.stage'), { ...SCENE, ...PALETTES[root.dataset.theme === 'light' ? 'light' : 'dark'], onLost, ...options });
     if (lost) {
       floor.destroy();
       return null;
     }
-    if (run && !reduced) {
-      floor.start();
-      pauseButton(host, floor);
-    } else floor.still();
+    // No pause control, by the owner's choice (WCAG 2.2.2 knowingly traded): the scene stops by itself off screen.
+    if (run && !reduced) floor.start();
+    else floor.still();
     requestAnimationFrame(() => !lost && host.classList.add('live'));
     return floor;
   } catch (err) {
@@ -118,39 +100,27 @@ const onFollow = (info) => {
   chip.hidden = !info;
   if (info) chipText.textContent = 'Following ' + info;
 };
+// Phones: the scene sits under the buttons, zoomed in on the sandbox cells, without the captions along the floor's edges.
+const PHONE_SCENE = phone ? { fit: 5.6, target: [-4.2, -0.6], edgeLabels: false, modules: false } : {};
 const mountHero = async () => {
-  hero = await mount(heroHost, { mode: 'hero', onFollow }, true);
+  hero = await mount(heroHost, { mode: 'hero', onFollow, ...PHONE_SCENE }, true);
   // The card in the logo breathes while the hero factory runs (site.css turns it off for reduced motion).
   if (hero && !reduced) root.classList.add('factory-on');
 };
 chip.querySelector('button').addEventListener('click', () => hero && hero.follow(null));
-// The theme toggle (or the system, when nothing is stored) repaints the scene: it is built again in the other palette,
-// paused if it was paused. Rebuilds run one after another, so a quick double toggle cannot leave two scenes.
+// The theme toggle (or the system, when nothing is stored) repaints the scene: it is built again in the other palette.
+// Rebuilds run one after another, so a quick double toggle cannot leave two scenes.
 let rebuild = Promise.resolve();
 new MutationObserver(() => {
   rebuild = rebuild.then(async () => {
     if (!hero) return;
-    const was = hero.running;
     hero.destroy();
     hero = null;
-    heroHost.querySelector('.pause')?.remove();
     chip.hidden = true;
     await mountHero();
-    if (!was && hero?.running) heroHost.querySelector('.pause').click();
   });
 }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-
-const play = document.getElementById('play');
-if (phone) {
-  play.hidden = false;
-  play.addEventListener('click', async () => {
-    play.disabled = true;
-    await mountHero();
-    play.hidden = true;
-  });
-} else {
-  afterPaint(mountHero);
-}
+afterPaint(mountHero);
 
 // ---------- copy buttons on the command blocks (clipboard needs a secure context) ----------
 if (navigator.clipboard) {
@@ -273,31 +243,19 @@ showStep(false);
 const text = (el, t) => {
   if (el.textContent !== t) el.textContent = t;
 };
-/** Plays a preview while it is on screen and the visitor has not paused it. Phones and reduced motion start paused. */
-const playOnScreen = (host, button, play, labels = ['Play', 'Pause']) => {
-  let wanted = !phone && !reduced;
-  let playing = false;
-  const set = (on) => {
-    playing = on;
-    button.textContent = on ? labels[1] : labels[0];
-    play(on);
-  };
-  button.hidden = false;
-  button.addEventListener('click', () => {
-    wanted = !playing;
-    set(wanted);
-  });
-  // Without the observer the preview stays paused, with its Play button.
-  if ('IntersectionObserver' in window) new IntersectionObserver((entries) => set(wanted && entries.at(-1).isIntersecting)).observe(host);
-  return () => {
-    wanted = false;
-    set(false);
-  };
+/** Plays a preview while it is on screen, phones included; never under reduced motion, which keeps one still frame. */
+const playOnScreen = (host, play) => {
+  if (reduced || !('IntersectionObserver' in window)) return;
+  new IntersectionObserver((entries) => play(entries.at(-1).isIntersecting)).observe(host);
 };
 
 // ---------- how it works: five steps as tabs; the sample run beside them fills in up to the open step ----------
 const flow = byId('flow');
 const tabs = [...flow.querySelectorAll('[role="tab"]')];
+const now = flow.querySelector('.flow-now');
+const runs = [...flow.querySelectorAll('.ticket-run')];
+let run = 0;
+let swap = 0;
 const openStep = (n) => {
   tabs.forEach((tab, i) => {
     tab.setAttribute('aria-selected', i === n);
@@ -305,13 +263,36 @@ const openStep = (n) => {
     tab.classList.toggle('past', i < n);
     byId(tab.getAttribute('aria-controls')).hidden = i !== n;
   });
-  for (const part of flow.querySelectorAll('[data-at]')) part.classList.toggle('lit', Number(part.dataset.at) <= n + 1);
+  for (const part of flow.querySelectorAll('[data-at]')) {
+    part.classList.toggle('lit', Number(part.dataset.at) <= n + 1);
+    part.classList.toggle('now', Number(part.dataset.at) === n + 1);
+  }
+  // Phones show only the numbers on the track; the open step's name and caption sit under it.
+  text(now.querySelector('b'), tabs[n].querySelector('b').textContent);
+  text(now.querySelector('small'), tabs[n].querySelector('small').textContent);
 };
-// Under reduced motion the track never plays: its timing is a CSS animation, which that setting cuts to nothing.
-const stopFlow = reduced ? () => {} : playOnScreen(flow, byId('flow-pause'), (on) => flow.classList.toggle('playing', on));
+/** After the verdict the run slides up and out, and the next sample run slides in at step one: the loop never rewinds. */
+const nextRun = () => {
+  const box = runs[run].parentElement;
+  box.classList.add('leaving');
+  swap = setTimeout(() => {
+    swap = 0;
+    runs[run].hidden = true;
+    run = (run + 1) % runs.length;
+    runs[run].hidden = false;
+    openStep(0);
+    box.classList.replace('leaving', 'entering');
+    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.remove('entering')));
+  }, 420);
+};
 tabs.forEach((tab, i) => {
   tab.addEventListener('click', () => {
-    stopFlow();
+    // A step picked during the swap wins: the current run stays.
+    if (swap) {
+      clearTimeout(swap);
+      swap = 0;
+      runs[run].parentElement.classList.remove('leaving');
+    }
     openStep(i);
   });
   tab.addEventListener('keydown', (e) => {
@@ -323,11 +304,17 @@ tabs.forEach((tab, i) => {
     next.focus();
   });
 });
-// The open step's line has filled: the next step opens, and the first after the last.
+// The open step's line has filled (site.css times each step; the verdict holds longest): the next step opens, and after
+// the last a new run. Its timing is a CSS animation, which reduced motion cuts to nothing, so it never plays there.
 flow.addEventListener('animationend', (e) => {
-  if (e.animationName === 'flow-fill') openStep((tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true') + 1) % tabs.length);
+  if (e.animationName !== 'flow-fill') return;
+  const n = tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+  if (n === tabs.length - 1) nextRun();
+  else openStep(n + 1);
 });
-openStep(0);
+// The still frame, and the poster before it plays, is the finished run with its verdict.
+openStep(reduced ? tabs.length - 1 : 0);
+playOnScreen(flow, (on) => flow.classList.toggle('playing', on));
 
 // ---------- the keys headline assembles from its letters; the heading keeps its text as its label ----------
 for (const heading of document.querySelectorAll('[data-letters]')) {
@@ -355,7 +342,9 @@ const hub = hubAnimator(byId('hub-app'));
 if (hub) {
   let step = hub.from;
   let timer = 0;
-  playOnScreen(byId('hub-app'), byId('hub-pause'), (on) => {
+  // The still frame is the card in Review with its pull request open.
+  if (reduced) hub.paint(STEPS - 1);
+  playOnScreen(byId('hub-app'), (on) => {
     clearInterval(timer);
     timer = on
       ? setInterval(() => {
@@ -363,5 +352,5 @@ if (hub) {
           hub.paint(Math.min(step, STEPS - 1));
         }, 2200)
       : 0;
-  }, ['Play preview', 'Pause preview']);
-} else byId('hub-pause').remove();
+  });
+}

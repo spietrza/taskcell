@@ -46,15 +46,13 @@ for (const [lang, html] of Object.entries(pages)) {
   // Production render: no dev-only overlay (TailwindDebugScreens' viewport badge is `fixed`, and would pin to the visitor's viewport).
   const fixed = [...hub.matchAll(/class="([^"]*)"/g)].filter((m) => m[1].split(/\s+/).includes('fixed'));
   assert.deepEqual(fixed.map((m) => m[1]), [], `${lang}: no fixed (dev debug) element in the Hub section`);
-  // The control and the sample label sit on the page; the app's own demo banner says it is sample data.
-  assert.match(html, /id="hub-pause"[^>]*>(Play preview|Odtwórz podgląd)</);
+  // The sample label sits on the page, and no play or pause control (every preview plays on its own, by the owner's
+  // choice); the app's own demo banner says it is sample data.
+  assert.match(html, /<div class="hub-top"><b>Taskcell Hub<\/b><span>(Sample data|Przykładowe dane)<\/span><\/div>/);
+  assert.doesNotMatch(html, /id="(hub-pause|flow-pause|play)"/, `${lang}: no play or pause control`);
   assert.match(hub, /Demo project — sample data, read-only/);
 }
-assert.match(pages.en, /<button class="pause" id="hub-pause" type="button" hidden>Play preview<\/button>/);
-assert.match(read('./src/site.js'), /'Pause preview'/, 'the pause control reads "Pause preview"');
-assert.match(read('./dist/pl/site.js'), /'Pauza podglądu'/);
-// /pl/ stays Polish around the app's (English) markup: every English string the page itself writes in the Hub section, and
-// both pause controls' labels in site.js, have a pl.mjs pair.
+// /pl/ stays Polish around the app's (English) markup: every English string the page itself writes in the Hub section has a pl.mjs pair.
 {
   const { PL } = await import('./i18n/pl.mjs');
   const english = [...PL['index.html'], ...PL['*.html']].map(([en]) => en);
@@ -64,7 +62,6 @@ assert.match(read('./dist/pl/site.js'), /'Pauza podglądu'/);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) strings.push(n.textContent.trim());
   for (const el of section.querySelectorAll('[aria-label], [title], [alt]')) strings.push(...['aria-label', 'title', 'alt'].map((a) => el.getAttribute(a)));
   for (const s of strings.filter(Boolean)) assert.ok(english.some((en) => en.includes(s)), `pl.mjs: no pair for the Hub section's "${s}"`);
-  assert.doesNotMatch(read('./dist/pl/site.js'), /'(Play|Pause)( preview)?'/, 'pl: a pause control label is English');
 }
 assert.doesNotMatch(read('./src/hub-data.js') + read('./src/site.js'), /from 'react|react-dom/, 'no React on the page');
 
