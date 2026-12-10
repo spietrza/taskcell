@@ -423,7 +423,7 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
     await guard('resume sweep', async () => {
       // Failures are per item (an issue list the credential cannot read does not stop the PRs): each still reaches the card.
       const failures: string[] = [];
-      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.issueGh ?? host.gh, prGh: host.gh, ciWatch: false, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log: (line) => { if (/(failed|unlistable) ->/.test(line)) failures.push(line.replace(/^resume-rate-limited /, '')); log(line); } });
+      const report = await resumeRateLimited({ repoSlug: host.slug, gh: host.issueGh ?? host.gh, prGh: host.gh, ciWatch: false, listLimit: LIST_LIMIT, triggerLabels: [...DEFAULT_TRIGGER_LABELS, host.trigger], log: (line) => { if (/(failed|unlistable) ->/.test(line)) failures.push(line.replace(/^resume-rate-limited /, '')); log(line); } });
       if (report.failed.length > 0) await host.error(`resume sweep: ${failures.length > 0 ? failures.join('; ') : report.failed.join(', ')}`);
       // A resumed item may be picked up again by this process.
       for (const id of report.resumed) {

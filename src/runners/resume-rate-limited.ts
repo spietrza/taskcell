@@ -39,6 +39,8 @@ export interface ResumeRateLimitedOptions {
   gh?: GhRunner;
   /** The runner for PRs (their hold, marker and trigger, and the CI watch) when it differs from `gh` (the Local hub: its App token has no Issues access). Default `gh`. */
   prGh?: GhRunner;
+  /** `--limit` of the parked and waiting listings. Default '100' (the Actions CLI); the Local hub lists further. */
+  listLimit?: string;
   log?: (line: string) => void;
 }
 
@@ -83,19 +85,19 @@ export function trustedBodies(entries: readonly GhCommentBody[]): string[] {
 }
 
 /** Open issues (or PRs) carrying the hold label. `gh issue list` never returns PRs, so both are swept. */
-async function listParked(kind: ParkedKind, repoSlug: string, gh: GhRunner): Promise<number[]> {
-  return listLabeled(kind, repoSlug, GITHUB_RATE_LIMITED_LABEL, gh);
+async function listParked(kind: ParkedKind, repoSlug: string, gh: GhRunner, limit = LIST_LIMIT): Promise<number[]> {
+  return listLabeled(kind, repoSlug, GITHUB_RATE_LIMITED_LABEL, gh, limit);
 }
 
 /** Open issues/PRs carrying a label under either spelling (a repo may still hold the pre-rename `vanguard:*` form). */
-async function listLabeled(kind: ParkedKind, repoSlug: string, label: string, gh: GhRunner): Promise<number[]> {
-  return (await listLabeledItems<{ number: number }>(kind, repoSlug, label, gh, 'number')).map((item) => item.number);
+async function listLabeled(kind: ParkedKind, repoSlug: string, label: string, gh: GhRunner, limit = LIST_LIMIT): Promise<number[]> {
+  return (await listLabeledItems<{ number: number }>(kind, repoSlug, label, gh, 'number', limit)).map((item) => item.number);
 }
 
 /** `listLabeled` with the `--json` fields the caller needs (always including `number`), one item per number. */
-export async function listLabeledItems<T extends { number: number }>(kind: ParkedKind, repoSlug: string, label: string, gh: GhRunner, fields: string): Promise<T[]> {
+export async function listLabeledItems<T extends { number: number }>(kind: ParkedKind, repoSlug: string, label: string, gh: GhRunner, fields: string, limit = LIST_LIMIT): Promise<T[]> {
   const items = new Map<number, T>();
-  const outs = await Promise.all(labelForms(label).map((form) => gh([kind, 'list', '--repo', repoSlug, '--state', 'open', '--label', form, '--limit', LIST_LIMIT, '--json', fields])));
+  const outs = await Promise.all(labelForms(label).map((form) => gh([kind, 'list', '--repo', repoSlug, '--state', 'open', '--label', form, '--limit', limit, '--json', fields])));
   for (const out of outs) for (const item of JSON.parse(out) as Partial<T>[]) if (item.number !== undefined) items.set(item.number, item as T);
   return [...items.values()];
 }
@@ -162,7 +164,7 @@ async function overlapStillHolds(repo: string, bodies: string[], gh: GhRunner, n
 async function resumeWaiting(ctx: { opts: ResumeRateLimitedOptions; gh: GhRunner; log: (line: string) => void; now: Date; allowed: ReadonlySet<string>; report: ResumeRateLimitedReport }): Promise<void> {
   const { opts, gh, log, now, allowed, report } = ctx;
   const started = opts.startedLabels ?? [GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SPEC_CLAIMED_LABEL];
-  const waiting = await listLabeled('issue', opts.repoSlug, GITHUB_WAITING_LABEL, gh).catch((error: unknown) => {
+  const waiting = await listLabeled('issue', opts.repoSlug, GITHUB_WAITING_LABEL, gh, opts.listLimit).catch((error: unknown) => {
     log(`resume-rate-limited ${opts.repoSlug}: waiting issues unlistable -> ${failureReason(error)}`);
     report.failed.push(`${opts.repoSlug} (waiting issues)`);
     return [];
@@ -244,7 +246,7 @@ export async function resumeRateLimited(opts: ResumeRateLimitedOptions): Promise
   for (const kind of ['issue', 'pr'] as const) {
     const kindGh = kind === 'pr' ? (opts.prGh ?? gh) : gh;
     // Per kind: an issue list the credential cannot read must not keep the PRs from being resumed (and the reverse).
-    const parked = await listParked(kind, opts.repoSlug, kindGh).catch((error: unknown) => {
+    const parked = await listParked(kind, opts.repoSlug, kindGh, opts.listLimit).catch((error: unknown) => {
       log(`resume-rate-limited ${opts.repoSlug}: parked ${kind}s unlistable -> ${failureReason(error)}`);
       report.failed.push(`${opts.repoSlug} (${kind} list)`);
       return [];

@@ -690,3 +690,27 @@ test('review: neither 100 drafts nor 100 already-reviewed PRs hide a ready PR (d
   await sweepPullRequests(busy.h);
   expect(busy.started).toEqual([{ kind: 'review', pr: 200 }]);
 });
+
+test('resume: an expired marker behind 100 still-waiting parked PRs is resumed (the listing goes past 100)', async () => {
+  const waiting = rateLimitedComment(new Date(Date.now() + 3_600_000), 'ready for taskcell review');
+  const expired = rateLimitedComment(new Date(Date.now() - 60_000), 'ready for taskcell review');
+  const parked = [...Array.from({ length: 100 }, (_, i) => i + 1), 200];
+  const calls: string[][] = [];
+  const gh = async (a: string[]): Promise<string> => {
+    calls.push(a);
+    if (a[0] === 'api' && a[1]!.includes('contents')) return '';
+    if (a[0] === 'pr' && a[1] === 'list' && a.includes('taskcell:rate-limited')) return JSON.stringify(parked.slice(0, Number(a[a.indexOf('--limit') + 1])).map((number) => ({ number })));
+    if (a[0] === 'pr' && a[1] === 'view') {
+      const body = a[2] === '200' ? expired : waiting;
+      return JSON.stringify({ labels: [{ name: 'taskcell:rate-limited' }], comments: [{ body, author: { login: 'github-actions' }, authorAssociation: 'NONE' }], reviews: [] });
+    }
+    if (a[0] === 'api' && a[1] === 'user') return 'github-actions[bot]';
+    return a[1] === 'edit' ? '' : '[]';
+  };
+  const { h } = host(gh);
+  await sweepPullRequests(h);
+  const edits = calls.filter((a) => a[0] === 'pr' && a[1] === 'edit');
+  expect(edits.length).toBeGreaterThan(0);
+  expect(new Set(edits.map((a) => a[2]))).toEqual(new Set(['200'])); // only the expired one, none of the waiting
+  expect(edits.some((a) => a.includes('--add-label') && a.includes('ready for taskcell review'))).toBe(true);
+});
