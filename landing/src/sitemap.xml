@@ -40,4 +40,12 @@
     <loc>https://taskcell.dev/pl/withdraw/</loc>
     <xhtml:link rel="alternate" hreflang="en" href="https://taskcell.dev/withdraw/"/>
   </url>
+  <url>
+    <loc>https://taskcell.dev/dpa/</loc>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://taskcell.dev/pl/dpa/"/>
+  </url>
+  <url>
+    <loc>https://taskcell.dev/pl/dpa/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://taskcell.dev/dpa/"/>
+  </url>
 </urlset>

@@ -1,6 +1,7 @@
 // Online withdrawal (POST /withdraw, JSON {email, session, lang}): the buyer gives the order email and the order (Stripe checkout
 // session) id; a match is stored in `withdrawals` for us to refund by hand and confirmed on screen and by email. No other
 // authentication: the session id is the proof. Attempts are limited per client address (hashed, kept one hour).
+// A confirmation email that fails is sent again by the Worker's cron (retryWithdrawalMails), not only on a repeat request.
 import { sendMail } from './mail.js';
 
 const LIMIT = 8;
@@ -40,14 +41,23 @@ export async function handleWithdraw(request, env) {
   const order = await env.ORDERS.prepare('SELECT session_id, livemode FROM orders WHERE session_id = ? AND lower(email) = lower(?)').bind(session, email).first();
   if (!order) return json({ error: 'not_found' }, 404);
   // One request per order: a repeat returns the first one, with its date.
-  await env.ORDERS.prepare('INSERT OR IGNORE INTO withdrawals (session_id, email, livemode) VALUES (?, ?, ?)').bind(session, email, order.livemode).run();
+  await env.ORDERS.prepare('INSERT OR IGNORE INTO withdrawals (session_id, email, livemode, lang) VALUES (?, ?, ?, ?)').bind(session, email, order.livemode, lang).run();
   const row = await env.ORDERS.prepare('SELECT requested_at, mail_sent FROM withdrawals WHERE session_id = ?').bind(session).first();
   const date = row.requested_at.slice(0, 10);
-  // The email is tried again on every repeat until the provider accepts it; the page says only what really happened.
-  let emailed = Boolean(row.mail_sent);
-  if (!emailed && env.RESEND_API_KEY && (await sendMail(env, email, ...withdrawalMail(lang, date, session)))) {
-    await env.ORDERS.prepare('UPDATE withdrawals SET mail_sent = 1 WHERE session_id = ?').bind(session).run();
-    emailed = true;
-  }
+  // The email is tried now and, until the provider accepts it, again by the cron and on every repeat; the page says only what really happened.
+  const emailed = Boolean(row.mail_sent) || (await sendWithdrawalMail(env, session, email, lang, date));
   return json({ ok: true, date, emailed });
+}
+
+/** Sends the confirmation of one withdrawal and marks it sent once the provider accepts it; true when it was. */
+async function sendWithdrawalMail(env, session, email, lang, date) {
+  if (!(await sendMail(env, email, ...withdrawalMail(lang, date, session)))) return false;
+  await env.ORDERS.prepare('UPDATE withdrawals SET mail_sent = 1 WHERE session_id = ?').bind(session).run();
+  return true;
+}
+
+/** Cron: sends every withdrawal confirmation the provider has not accepted yet, to the email and in the language of the request. */
+export async function retryWithdrawalMails(env) {
+  const { results = [] } = await env.ORDERS.prepare('SELECT session_id, email, lang, requested_at FROM withdrawals WHERE mail_sent = 0 LIMIT 50').all();
+  for (const w of results) await sendWithdrawalMail(env, w.session_id, w.email, w.lang, w.requested_at.slice(0, 10));
 }

@@ -34,8 +34,10 @@ assert.deepEqual([calls[1].form.mode, calls[1].form.currency, calls[1].form['aut
 
 res = await go('plan=pass&lang=pl&test=1', { CHECKOUT: 'test' });
 assert.deepEqual([calls[3].form.mode, calls[3].form.currency, calls[3].form.customer_creation], ['payment', 'pln', 'always']);
-assert.deepEqual([calls[1].form['consent_collection[terms_of_service]'], calls[1].form.locale], ['required', 'en']);
-assert.deepEqual([calls[3].form['consent_collection[terms_of_service]'], calls[3].form.locale], ['required', 'pl']);
+// The disclosure shown is named in the session metadata; Stripe keeps its own UI language (no locale is forced).
+const disclosure = (form) => [form['consent_collection[terms_of_service]'], form['metadata[consent_scope]'], form['metadata[consent_lang]'], form.locale];
+assert.deepEqual(disclosure(calls[1].form), ['required', 'start', 'en', undefined]);
+assert.deepEqual(disclosure(calls[3].form), ['required', 'start+waiver', 'pl', undefined]);
 assert.equal(calls[3].form.success_url, 'https://taskcell.dev/pl/hosting/?paid=pass&test=1&session={CHECKOUT_SESSION_ID}');
 
 await go('plan=solo&pass=cs_pass&test=1', { CHECKOUT: 'test' }, 'DE');

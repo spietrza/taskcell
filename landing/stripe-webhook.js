@@ -8,6 +8,7 @@ import { sendMail } from './mail.js';
 
 const TOLERANCE_S = 300;
 const PAID_EVENTS = ['checkout.session.completed', 'checkout.session.async_payment_succeeded'];
+const SCOPES = ['start', 'start+waiver'];
 const encoder = new TextEncoder();
 
 async function hmacHex(secret, payload) {
@@ -95,10 +96,10 @@ async function creditPass(env, key, pass, sub, currency) {
   await env.ORDERS.prepare('UPDATE orders SET pass_credited = 2 WHERE session_id IN (?, ?)').bind(pass.session_id, sub.session_id).run();
 }
 
-/** Subject and text of the email that repeats what the buyer agreed to at checkout. */
-export function consentMail(scope, at, sessionId, locale) {
+/** Subject and text of the email that repeats what the buyer agreed to at checkout, in the language the consent text was shown in. */
+export function consentMail(scope, at, sessionId, lang) {
   const date = at.slice(0, 10);
-  const pl = locale?.startsWith('pl');
+  const pl = lang === 'pl';
   const lines = pl
     ? [`Dziękujemy za zamówienie w Taskcell (numer zamówienia: ${sessionId}).`, `Dnia ${date} poprosiłeś o rozpoczęcie usługi przed upływem 14-dniowego terminu na odstąpienie od umowy.`,
       ...(scope === 'start+waiver' ? ['Przyjąłeś do wiadomości, że po pełnym wykonaniu 7-dniowego dostępu tracisz prawo odstąpienia od umowy.'] : []),
@@ -125,16 +126,27 @@ export async function handleStripeWebhook(request, env, ctx) {
     return new Response('Bad signature', { status: 400 });
   }
   const session = event.data?.object;
-  if (!PAID_EVENTS.includes(event.type) || !session?.id || session.payment_status === 'unpaid') return new Response('ignored');
+  if (!PAID_EVENTS.includes(event.type) || !session?.id) return new Response('ignored');
+
+  // The consent is the accepted terms box, whose text asks for the service to start (and, for the pass, acknowledges the loss of
+  // the right). Which text the buyer saw is the session metadata checkout.js wrote next to it; a session without it records no consent.
+  const scope = session.metadata?.consent_scope;
+  const consentScope = session.consent?.terms_of_service === 'accepted' && SCOPES.includes(scope) ? scope : null;
+  const consentLang = session.metadata?.consent_lang === 'pl' ? 'pl' : 'en';
+  // The buyer accepts when the checkout completes, which for a delayed payment (bank debit) is days before the payment succeeds:
+  // the completion event's time is kept in `consents`, paid or not, and the order takes it from there.
+  if (consentScope && event.type === 'checkout.session.completed') {
+    await env.ORDERS.prepare('INSERT OR IGNORE INTO consents (session_id, consent_at) VALUES (?, ?)').bind(session.id, new Date((event.created ?? Date.now() / 1000) * 1000).toISOString()).run();
+  }
+  if (session.payment_status === 'unpaid') return new Response('ignored');
+  const consentAt = consentScope ? (await env.ORDERS.prepare('SELECT consent_at FROM consents WHERE session_id = ?').bind(session.id).first())?.consent_at : null;
+  // A payment event delivered before its completion event: 500, so Stripe redelivers it once the completion time is stored.
+  if (consentScope && !consentAt) throw new Error(`consent time of ${session.id} not recorded yet`);
 
   const key = live ? env.STRIPE_KEY_LIVE : env.STRIPE_KEY_TEST;
   const items = await stripe(key, `checkout/sessions/${session.id}/line_items?limit=1`);
   const price = items.data?.[0]?.price?.lookup_key ?? null;
   // The session id is the key, so a second delivery of the same checkout adds nothing.
-  // The consent is the accepted terms box, whose text asks for the service to start (and, for the pass, acknowledges the loss of the right).
-  const accepted = session.consent?.terms_of_service === 'accepted';
-  const consentAt = accepted ? new Date((event.created ?? Date.now() / 1000) * 1000).toISOString() : null;
-  const consentScope = accepted ? (price === 'solo_pass' ? 'start+waiver' : 'start') : null;
   await env.ORDERS.prepare(
     'INSERT OR IGNORE INTO orders (session_id, event_id, livemode, customer, email, price, subscription, amount_total, currency, consent_at, consent_scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).bind(session.id, event.id, live ? 1 : 0, session.customer ?? null, session.customer_details?.email ?? null, price, session.subscription ?? null, session.amount_total ?? null, session.currency ?? null, consentAt, consentScope).run();
@@ -165,9 +177,10 @@ export async function handleStripeWebhook(request, env, ctx) {
   if (session.customer) ctx?.waitUntil(recordPayout(env, key, session));
   // Our confirmation of the consent, next to Stripe's receipt. A failed send answers 500, so Stripe redelivers the event and
   // the send is tried again (the order and the credit above are idempotent); consent_mail_sent stops a second email.
+  // A missing MAIL binding fails the same way, so the email is never skipped silently.
   const to = session.customer_details?.email;
-  if (consentAt && to && env.RESEND_API_KEY && !order.consent_mail_sent) {
-    if (!(await sendMail(env, to, ...consentMail(consentScope, consentAt, session.id, session.locale)))) throw new Error(`consent mail for ${session.id} not sent`);
+  if (consentAt && to && !order.consent_mail_sent) {
+    if (!(await sendMail(env, to, ...consentMail(consentScope, consentAt, session.id, consentLang)))) throw new Error(`consent mail for ${session.id} not sent`);
     await env.ORDERS.prepare('UPDATE orders SET consent_mail_sent = 1 WHERE session_id = ?').bind(session.id).run();
   }
   return new Response('recorded');

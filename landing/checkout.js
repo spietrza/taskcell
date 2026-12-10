@@ -36,6 +36,7 @@ export async function handleCheckout(request, env, url) {
 
   const live = mode === 'live';
   const key = live ? env.STRIPE_KEY_LIVE : env.STRIPE_KEY_TEST;
+  const lang = home ? 'pl' : 'en';
   const back = `${url.origin}${home}/hosting/?paid=${plan}${live ? '' : '&test=1'}`;
   const form = {
     mode: plan === 'pass' ? 'payment' : 'subscription',
@@ -47,10 +48,12 @@ export async function handleCheckout(request, env, url) {
     // The pass comes back with its session id, which lets the later subscription use the pass's currency.
     success_url: plan === 'pass' ? `${back}&session={CHECKOUT_SESSION_ID}` : back,
     cancel_url: `${url.origin}${home}/#pricing`,
-    // The required terms box carries the consent text; the webhook stores the acceptance with the order.
+    // The required terms box carries the consent text; the metadata names which text it was (scope and language), and the
+    // webhook stores the acceptance with the order only for a session that carries it.
     'consent_collection[terms_of_service]': 'required',
-    'custom_text[terms_of_service_acceptance][message]': CONSENT_TEXT[home ? 'pl' : 'en'][plan === 'pass' ? 'pass' : 'start'],
-    locale: home ? 'pl' : 'en',
+    'custom_text[terms_of_service_acceptance][message]': CONSENT_TEXT[lang][plan === 'pass' ? 'pass' : 'start'],
+    'metadata[consent_scope]': plan === 'pass' ? 'start+waiver' : 'start',
+    'metadata[consent_lang]': lang,
   };
   if (plan === 'pass') form.customer_creation = 'always';
   // Coming from a paid pass: the pass's currency, so the webhook can credit the pass to this subscription (it matches the

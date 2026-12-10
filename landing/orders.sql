@@ -2,7 +2,8 @@
 -- ALTER TABLE orders ADD COLUMN paid_amount INTEGER; ALTER TABLE orders ADD COLUMN payout_amount INTEGER; ALTER TABLE orders ADD COLUMN payout_currency TEXT;
 -- A database made before the consent columns needs, once:
 -- ALTER TABLE orders ADD COLUMN consent_at TEXT; ALTER TABLE orders ADD COLUMN consent_scope TEXT; ALTER TABLE orders ADD COLUMN consent_mail_sent INTEGER NOT NULL DEFAULT 0;
--- (the withdrawals and rate_limits tables below are new).
+-- (the withdrawals, rate_limits and consents tables below are new). A withdrawals table made before its lang column needs, once:
+-- ALTER TABLE withdrawals ADD COLUMN lang TEXT NOT NULL DEFAULT 'en';
 -- Apply with: pnpm dlx wrangler@4 d1 execute taskcell-orders --remote --file orders.sql
 CREATE TABLE IF NOT EXISTS orders (
   session_id TEXT PRIMARY KEY,
@@ -36,9 +37,18 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   email TEXT NOT NULL,
   livemode INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'requested',
-  -- 1 once the confirmation email was accepted by the mail provider; a repeat request retries it until then.
+  -- Language of the request ('en' or 'pl'), for the confirmation email.
+  lang TEXT NOT NULL DEFAULT 'en',
+  -- 1 once the confirmation email was accepted by the mail provider; the cron and a repeat request retry it until then.
   mail_sent INTEGER NOT NULL DEFAULT 0,
   requested_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- When the buyer accepted the terms box: the time of the checkout.session.completed event, stored before the payment may have
+-- succeeded (a delayed payment succeeds days later); the order's consent_at is taken from here.
+CREATE TABLE IF NOT EXISTS consents (
+  session_id TEXT PRIMARY KEY,
+  consent_at TEXT NOT NULL
 );
 
 -- Attempts on /withdraw per hashed client address, for the rate limit; rows older than an hour are deleted on the next attempt.

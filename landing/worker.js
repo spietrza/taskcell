@@ -2,11 +2,11 @@
 // answers agents that ask for Markdown on the home page with llms.txt,
 // writes the visitor's country on <html data-country> for the language detection in theme.js,
 // writes the visitor's currency on <html data-currency> and, when a checkout is open, data-checkout (checkout.js),
-// writes the live security scores into <span data-score> (badges.js), opens a Stripe checkout on /checkout, takes withdrawals on /withdraw (withdraw.js), takes Stripe's payment events on /stripe/webhook (stripe-webhook.js),
+// writes the live security scores into <span data-score> (badges.js), opens a Stripe checkout on /checkout, takes withdrawals on /withdraw (withdraw.js) and resends their unsent confirmations on a cron, takes Stripe's payment events on /stripe/webhook (stripe-webhook.js),
 // shows the Product Hunt bar during the launch window, logs each page view with its source (no cookies),
 // and serves everything else from dist/, where _headers sets the security and cache headers.
 import { checkoutMode, currencyFor, handleCheckout } from './checkout.js';
-import { handleWithdraw } from './withdraw.js';
+import { handleWithdraw, retryWithdrawalMails } from './withdraw.js';
 import { handleStripeWebhook } from './stripe-webhook.js';
 import { scoreValue } from './badges.js';
 
@@ -26,6 +26,9 @@ const sourceOf = (request, url) => {
 };
 
 export default {
+  async scheduled(_controller, env) {
+    await retryWithdrawalMails(env);
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.hostname === 'www.taskcell.dev') {

@@ -1,14 +1,12 @@
-// Sends a plain-text email through Resend. Without RESEND_API_KEY nothing is sent (the order and the withdrawal are stored either way).
-// Secrets: RESEND_API_KEY; optional MAIL_FROM (default "Taskcell <billing@taskcell.dev>").
+// Sends a plain-text email through Cloudflare Email Service (the `send_email` binding MAIL in wrangler.jsonc). False when the
+// binding is missing or the send fails: the caller keeps the email marked unsent and tries again (the order and the withdrawal are stored either way).
 export async function sendMail(env, to, subject, text) {
-  if (!env.RESEND_API_KEY) return false;
+  if (!env.MAIL) {
+    console.error('mail to an order email not sent: no MAIL binding');
+    return false;
+  }
   try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.MAIL_FROM ?? 'Taskcell <billing@taskcell.dev>', to: [to], subject, text }),
-    });
-    if (!res.ok) throw new Error(`Resend answered ${res.status}`);
+    await env.MAIL.send({ from: 'billing@taskcell.dev', to, subject, text });
     return true;
   } catch (err) {
     console.error(`mail to an order email failed: ${err.message}`);
