@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { MAX_INLINE_DIFF_CHARS } from '../context/diff-summary.js';
 import { describe, it, expect, vi } from 'vitest';
-import { postPullRequestReview, soleReviewRunStampSha } from './pr-review.js';
+import { postPullRequestReview, pullRequestReviewMarker, soleReviewRunStampSha } from './pr-review.js';
 import {
   buildPullRequestReviewComment,
   buildPullRequestReviewIncompleteComment,
@@ -27,6 +27,9 @@ import {
 import type { GhRunner } from '../tasks/github.js';
 import type { PullRequestForReview } from './pr-review.js';
 import { mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
+
+/** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
+const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/main...'));
 
 /** Raw `gh pr view --json` payload, defaulted to the "Fix auth" PR used throughout this file. */
 function ghPrView(overrides: Record<string, unknown> = {}): string {
@@ -82,6 +85,7 @@ describe('parsePullRequestRef', () => {
 
 describe('head checks', () => {
   const checkGh = (checks: () => string, paths: string[] = [], body = '', headNow?: string): GhRunner => async (args) => {
+    if (isPrDiffRead(args)) return `diff of ${args[1]}`;
     if (args[0] === 'api') {
       paths.push(args[1] as string);
       return body !== '' ? body : checks();
@@ -108,9 +112,18 @@ describe('head checks', () => {
     expect(prompt).toContain('A claim the diff or the checks contradict is a finding');
   });
 
-  it('does not pair checks with a head that moved after the diff was read', async () => {
+  it('pairs the diff and the checks with the head read, even when the head moves after it', async () => {
     const paths: string[] = [];
     const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, checkGh(() => '{"check_runs":[]}', paths, '', 'f'.repeat(40)));
+    expect(pr.diff).toBe('diff of repos/o/r/compare/main...abc123');
+    expect(paths).toEqual(['repos/o/r/commits/abc123/check-runs?per_page=100']);
+    expect(checksNote(pr)).toContain('CI checks read for abc123');
+  });
+
+  it('marks checks unreadable when the PR reports no head SHA', async () => {
+    const paths: string[] = [];
+    const gh: GhRunner = async (args) => (args[1] === 'view' ? ghPrView({ headRefOid: '' }) : checkGh(() => '{"check_runs":[]}', paths)(args));
+    const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh);
     expect(pr.checks).toBe('unreadable');
     expect(paths).toEqual([]);
     expect(checksNote(pr)).toContain('not readable');
@@ -145,7 +158,7 @@ describe('fetchPullRequestForReview', () => {
     const gh: GhRunner = async (args) => {
       calls.push(args);
       if (args[0] === 'pr' && args[1] === 'view') return ghPrView();
-      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/auth.ts b/auth.ts';
+      if (isPrDiffRead(args)) return 'diff --git a/auth.ts b/auth.ts';
       throw new Error(`unexpected gh call: ${args.join(' ')}`);
     };
 
@@ -161,7 +174,7 @@ describe('fetchPullRequestForReview', () => {
       '--json',
       'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments',
     ]);
-    expect(calls[1]).toEqual(['pr', 'diff', '12', '--repo', 'o/r']);
+    expect(calls[1]).toEqual(['api', 'repos/o/r/compare/main...abc123', '-H', 'Accept: application/vnd.github.diff']);
   });
 
   it('stores the diff with generated files omitted, so the prompt and the size notice see the same diff', async () => {
@@ -181,7 +194,7 @@ function makeGh(diff = 'diff'): { calls: string[][]; gh: GhRunner } {
   const gh: GhRunner = async (args) => {
     calls.push(args);
     if (args[0] === 'pr' && args[1] === 'view') return ghPrView({ body: '', headRefName: 'h', headRefOid: 'def456' });
-    if (args[0] === 'pr' && args[1] === 'diff') return diff;
+    if (isPrDiffRead(args)) return diff;
     if (args[0] === 'pr' && args[1] === 'review') return '';
     throw new Error(`unexpected gh call: ${args.join(' ')}`);
   };
@@ -200,7 +213,7 @@ describe('re-review on a factory PR (host retrieval -> prompt -> reply)', () => 
         reviews: [{ body: previous, author: { login: 'github-actions' }, submittedAt: '2025-11-21T10:00:00Z', state: 'COMMENTED' }],
       });
     }
-    if ((args[0] === 'pr' && args[1] === 'diff') || args[0] === 'api') return 'diff --git a/src/cli/preflight.ts b/src/cli/preflight.ts\n+x\n';
+    if ((isPrDiffRead(args)) || args[0] === 'api') return 'diff --git a/src/cli/preflight.ts b/src/cli/preflight.ts\n+x\n';
     if (args[0] === 'pr' && args[1] === 'review') return '';
     throw new Error(`unexpected gh call: ${args.join(' ')}`);
   };
@@ -234,6 +247,33 @@ describe('re-review on a factory PR (host retrieval -> prompt -> reply)', () => 
 });
 
 describe('reviewPullRequest', () => {
+  it('stamps the marker of the head whose diff was reviewed when a push lands between the head read and the diff read', async () => {
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    let head = shaA;
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'view') {
+        const view = ghPrView({ headRefOid: head });
+        head = shaB; // the push lands right after the head was read
+        return view;
+      }
+      // An unpinned `gh pr diff` would read the head as it is now (B); the compare read names its SHA.
+      if (args[0] === 'pr' && args[1] === 'diff') return `diff --git a/${head}.ts b/${head}.ts\n+x\n`;
+      const pinned = /\/compare\/main\.\.\.([0-9a-f]+)$/.exec(args[1] ?? '');
+      if (args[0] === 'api' && pinned !== null) return `diff --git a/${pinned[1]}.ts b/${pinned[1]}.ts\n+x\n`;
+      if (args[0] === 'api') return '{"check_runs":[]}';
+      return '';
+    };
+    const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
+    const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, publish: false, log: () => {} });
+    const reviewed = reviewer.mock.calls[0]![0] as PullRequestForReview;
+    expect(head).toBe(shaB);
+    expect(reviewed.diff).toContain(`${shaA}.ts`);
+    expect(reviewed.diff).not.toContain(shaB);
+    expect(result.commentBody).toContain(pullRequestReviewMarker(shaA));
+    expect(result.commentBody).not.toContain(pullRequestReviewMarker(shaB));
+  });
+
   it('completed first attempt posts as a normal review', async () => {
     const { calls, gh } = makeGh();
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS\nNo blocking findings.\n<promise>COMPLETE</promise>', completed: true });
@@ -700,6 +740,7 @@ describe('buildPullRequestReviewIncompleteComment', () => {
 });
 
 import { instructionSourceNote } from './review-prompt.js';
+
 it('places trusted instruction disclosure in the first authoritative block only when supplied', () => {
   const change = prForReview();
   const instructions = { ref: 'main', sha: 'abcdef012345', written: [], removed: [], differing: ['src/<odd>/CLAUDE.md'] };
@@ -732,7 +773,7 @@ describe('incremental re-review', () => {
           ],
         });
       }
-      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/auth.ts b/auth.ts\n+x\ndiff --git a/other.ts b/other.ts\n+y';
+      if (isPrDiffRead(args)) return 'diff --git a/auth.ts b/auth.ts\n+x\ndiff --git a/other.ts b/other.ts\n+y';
       if (args[0] === 'api') {
         if (opts.since instanceof Error) throw opts.since;
         return opts.since ?? 'diff --git a/auth.ts b/auth.ts\n+fix';
@@ -763,7 +804,7 @@ describe('incremental re-review', () => {
     expect(pr.reReview?.previousBody).toContain('null deref');
     expect(pr.reReview?.revisionSummaries).toEqual(['## Revision Summary — o/r#12\nfixed']);
     expect(pr.reReview?.sinceDiff).toContain('+fix');
-    expect(calls.find((a) => a[0] === 'api')?.[1]).toBe('repos/o/r/compare/aaa111...bbb222');
+    expect(calls.find((a) => a[0] === 'api' && !isPrDiffRead(a))?.[1]).toBe('repos/o/r/compare/aaa111...bbb222');
     const prompt = buildPullRequestReviewPrompt(pr);
     expect(prompt).toContain('RE-REVIEW');
     expect(prompt).toContain('<previous_review>');

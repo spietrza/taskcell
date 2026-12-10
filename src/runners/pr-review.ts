@@ -195,7 +195,13 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
   const view = JSON.parse(
     await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
   ) as GhPullRequestView;
-  const diff = omitGeneratedFiles(await gh(['pr', 'diff', number, '--repo', target.repoSlug]));
+  const head = view.headRefOid ?? '';
+  // The diff is pinned to the head just read, so the head-SHA marker the verdict carries names the diff the reviewer saw:
+  // `gh pr diff` reads whatever the head is by then, and a push between the reads would mark an unread head as reviewed.
+  // With no head SHA there is no marker to stamp, so the unpinned diff is safe.
+  const diff = omitGeneratedFiles(await gh(head !== '' && view.baseRefName !== undefined && view.baseRefName !== ''
+    ? ['api', `repos/${target.repoSlug}/compare/${view.baseRefName}...${head}`, '-H', 'Accept: application/vnd.github.diff']
+    : ['pr', 'diff', number, '--repo', target.repoSlug]));
   const reReview = await fetchReReviewContext(target, view, gh, log, opts.reviewAuthors);
   const linkedIssue = opts.linkedIssue === false
     ? undefined
@@ -203,9 +209,8 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
         { repoSlug: target.repoSlug, body: view.body ?? '', headRefName: view.headRefName ?? '' },
         { gh, botLogins: ownFactoryBot(target.repoSlug, view), ...(allowedAuthors !== undefined ? { allowedAuthors } : {}), ...(log !== undefined ? { log } : {}) },
       );
-  // The checks must belong to the head the diff came from: a push between the reads makes them unreadable.
-  const stillHead = await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'headRefOid', '--jq', '.headRefOid']).then((o) => o.trim(), () => '');
-  const checks = stillHead !== '' && stillHead === (view.headRefOid ?? '') ? await fetchHeadChecks(target, stillHead, gh, log) : 'unreadable';
+  // The checks are read for the same pinned head the diff came from.
+  const checks = head !== '' ? await fetchHeadChecks(target, head, gh, log) : 'unreadable';
   const checksReadAt = new Date().toISOString();
   return {
     repoSlug: target.repoSlug,

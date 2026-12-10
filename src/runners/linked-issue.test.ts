@@ -4,6 +4,9 @@ import { buildPullRequestReviewPrompt, fetchPullRequestForReview, reviewPullRequ
 import type { PullRequestForReview } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 
+/** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
+const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/main...'));
+
 const pr = { repoSlug: 'o/r', body: '', headRefName: 'fix' };
 
 interface StubOpts { pull?: boolean; login?: string; association?: string; title?: string; body?: string | null; fail?: boolean; calls?: string[][] }
@@ -66,7 +69,7 @@ describe('linked issue steering', () => {
   it('the posted review states the issue checked, stamped by the host', async () => {
     const prGh: GhRunner = async (args) => {
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, title: 'T', body: 'Closes #5', url: 'u', author: { login: 'a' }, headRefName: branch, headRefOid: 'abc', baseRefName: 'main' });
-      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/x b/x';
+      if (isPrDiffRead(args)) return 'diff --git a/x b/x';
       return ghStub()(args);
     };
     const reviewer = async (): Promise<string> => 'Verdict: NO BLOCKING FINDINGS\nNo blocking findings.\n<promise>COMPLETE</promise>';
@@ -110,7 +113,7 @@ describe('wiring', () => {
   const view = (body: string): string => JSON.stringify({ number: 12, title: 'T', body, url: 'u', author: { login: 'a' }, headRefName: 'fix', headRefOid: 'abc', baseRefName: 'main' });
   const prGh = (body: string, issue: GhRunner): GhRunner => async (args) => {
     if (args[0] === 'pr' && args[1] === 'view') return view(body);
-    if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/x b/x';
+    if (isPrDiffRead(args)) return 'diff --git a/x b/x';
     return issue(args);
   };
 
@@ -125,7 +128,7 @@ describe('wiring', () => {
     const byBot = ghStub({ association: 'NONE', login: 'taskcell[bot]' });
     const prView = (login: string, headRefName: string, cross = false): GhRunner => async (args) => {
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, title: 'T', body: 'Closes #774', url: 'u', author: { login }, headRefName, headRefOid: 'abc', baseRefName: 'main', isCrossRepository: cross });
-      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/x b/x';
+      if (isPrDiffRead(args)) return 'diff --git a/x b/x';
       return byBot(args);
     };
     const factoryBranch = 'chore/vanguard-gh-o-r-774-abcd1234';
