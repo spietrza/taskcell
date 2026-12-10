@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.17.11](https://github.com/spietrza/taskcell/compare/v1.17.10...v1.17.11) (2026-12-10)
+
+
+### Features
+
+* hub: Local hub worker runs the GitHub PR loop (review, revise, CI watch, resume) (spietrza/taskcell[#1655](https://github.com/spietrza/taskcell/issues/1655)) ([#1657](https://github.com/spietrza/taskcell/issues/1657)) ([2966868](https://github.com/spietrza/taskcell/commit/29668688907af581b5baffdcf4f113814342df67))
+* Reviewer benchmark: parse the real AACR-Bench v2 schema and fetch PR diffs (spietrza/taskcell[#1649](https://github.com/spietrza/taskcell/issues/1649)) ([#1650](https://github.com/spietrza/taskcell/issues/1650)) ([9e41834](https://github.com/spietrza/taskcell/commit/9e418347bf6cc24e06f58f1af431be865b41e576))
+* Sandbox egress: owner allows a refused host per project (spietrza/taskcell[#1637](https://github.com/spietrza/taskcell/issues/1637)) ([#1651](https://github.com/spietrza/taskcell/issues/1651)) ([d962127](https://github.com/spietrza/taskcell/commit/d962127486a671a21b4ec0b07043eb3955f75143))
+
+
+### Bug Fixes
+
+* reviewer benchmark fetches the AACR v2 diff in the right direction ([#1654](https://github.com/spietrza/taskcell/issues/1654)) ([a407e89](https://github.com/spietrza/taskcell/commit/a407e89a6fc93a2384e0b6989d103dea882ae72d))
+
+
+### Miscellaneous
+
+* release 1.17.11 ([#1662](https://github.com/spietrza/taskcell/issues/1662)) ([61a0879](https://github.com/spietrza/taskcell/commit/61a0879985f0a63fbfd53b23df957d11f34781ad))
+
 ## [1.17.10](https://github.com/spietrza/taskcell/compare/v1.17.9...v1.17.10) (2026-12-09)
 
 
