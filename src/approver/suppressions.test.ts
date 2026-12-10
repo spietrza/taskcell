@@ -155,6 +155,61 @@ describe('suppression scanner hardening', () => {
   });
 });
 
+describe('token-based scan', () => {
+  it('counts an any annotation split across lines', () => {
+    expect(count('a.ts', ['function f(value:', '  any) {}'])).toBe(1);
+  });
+  it('reads a directive after a // inside a block comment', () => {
+    expect(count('a.ts', ['/* see http://x */ /* eslint-disable no-a,', ' no-b */'], ['/* see http://x */ /* eslint-disable no-a,', ' */'])).toBe(1);
+  });
+  it('reads a block directive key past 2 KB', () => {
+    const rules = (n: number): string => Array.from({ length: n }, (_, i) => `rule-${i}`).join(', ');
+    expect(count('a.ts', [`/* eslint-disable ${rules(400)}, extra */`], [`/* eslint-disable ${rules(400)} */`])).toBe(1);
+  });
+  it('counts an empty catch whose binding nests parentheses deeply', () => {
+    expect(count('a.ts', ['try { x(); } catch ({ m = f(g()) }) {}'])).toBe(1);
+    expect(count('a.ts', ['try { x(); } catch ({ m = f(g(h())) }) { log(m); }'])).toBe(0);
+  });
+  it('is not thrown off by a backtick in a regex literal or nested templates', () => {
+    expect(count('a.ts', ['const r = /`/;', '// @ts-ignore'])).toBe(1);
+    expect(count('a.ts', ['const s = `a ${`b ${x}`} c`;', 'const t = "// @ts-ignore";'])).toBe(0);
+    expect(count('a.ts', ['const s = `a ${`b`} c`;', 'let v = y as any;'])).toBe(1);
+  });
+  it('finishes fast on a long line with thousands of any annotations', () => {
+    const line = `function f(${Array.from({ length: 5000 }, (_, i) => `a${i}: any`).join(', ')}) {}`;
+    const started = Date.now();
+    expect(count('a.ts', [line], [line.replace('a0: any', 'a0: string')])).toBe(1);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+  it('finishes fast on hostile regex-looking input', () => {
+    const started = Date.now();
+    count('a.ts', ['x = /['.repeat(30_000)]);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('token scan review fixes', () => {
+  it('does not rescan the file on failed regex probes', () => {
+    const started = Date.now();
+    count('a.ts', Array.from({ length: 20_000 }, () => 'x = /[\\'));
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+  it('finishes fast with one any hit per line', () => {
+    const started = Date.now();
+    count('a.ts', Array.from({ length: 50_000 }, () => 'let a: any;'));
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+  it('reads a directive after a postfix division', () => {
+    expect(count('a.ts', ['x++ / y; // @ts-ignore'])).toBe(1);
+  });
+  it('does not call a catch holding a string expression empty', () => {
+    expect(count('a.ts', ["try { f(); } catch { 'ignored' }"])).toBe(0);
+  });
+  it('does not count a directive quoted in a nested template', () => {
+    expect(count('a.ts', ['const s = `a ${`b // @ts-ignore`} c`;'])).toBe(0);
+  });
+});
+
 describe('ast-grep gate config', () => {
   it('classifies sgconfig.yml and .ast-grep rules as gate config', () => {
     const diff = `${diffOf('sgconfig.yml', ['a'])}${diffOf('.ast-grep/rules/x.yml', ['b'])}`;
