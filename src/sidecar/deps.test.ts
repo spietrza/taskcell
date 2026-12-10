@@ -38,6 +38,11 @@ vi.mock('../runners/github.js', () => ({
     runGithubIssue(...(args as [string, Record<string, unknown>])),
 }));
 
+// The Local hub's PR jobs: no real reviewer and no real `gh` (the hub identity lookup).
+const runPrJob = vi.fn(async (job: { pr: number }) => ({ prUrl: `https://example/pull/${job.pr}` }));
+vi.mock('./pr-job.js', () => ({ runPrJob: (job: { pr: number }): Promise<unknown> => runPrJob(job) }));
+vi.mock('../hub/hub-gh.js', () => ({ hubGhRunner: () => async (): Promise<string> => '', hubIdentity: async (): Promise<undefined> => undefined }));
+
 const { productionDeps, credentialEnv } = await import('./deps.js');
 const { injectedSecretValues } = await import('../core/secret-scan.js');
 const { BadRequestError } = await import('./sidecar.js');
@@ -186,6 +191,20 @@ describe('createRun always runs with the LLM proxy (#584)', () => {
     await expect(deps.checkRun!({ issueRef: 'o/r#1', repoPath, provider: 'claude' })).rejects.toMatchObject({ name: 'BadRequestError', message: expect.stringContaining('before running') });
     setEnv({ ...NO_CLAUDE, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' });
     await expect(deps.checkRun!({ issueRef: 'o/r#1', repoPath, provider: 'claude' })).resolves.toBeUndefined();
+  });
+
+  it('a Local hub PR review on Codex alone (API key) is read-only: the proxy holds the key, with no primary sidecar', async () => {
+    const repoPath = await plainRepo();
+    const deps = productionDeps(process.env);
+    setEnv({ ...NO_CLAUDE, CODEX_AUTH_JSON: undefined, CODEX_API_KEY: 'ck-REAL' });
+    const params: CreateRunParams = { issueRef: '5', repoPath, provider: 'codex', transport: 'github', prJob: { kind: 'review', pr: 5, repoSlug: 'o/r' } };
+    await expect(deps.checkRun!(params)).resolves.toBeUndefined();
+    await expect(deps.createRun(params, () => {})).resolves.toEqual({ prUrl: 'https://example/pull/5' });
+    expect(startSandboxContext).toHaveBeenCalledWith(expect.objectContaining({ egress: true, llmProxy: true, skipPrimarySidecar: true }));
+    // An implement run on the same credential is unchanged: direct, no proxy.
+    startSandboxContext.mockClear();
+    await deps.createRun({ issueRef: 'o/r#1', repoPath, provider: 'codex' }, () => {});
+    expect(startSandboxContext).toHaveBeenCalledWith(expect.objectContaining({ llmProxy: false }));
   });
 
   it('a Claude subscription run is proxied: the runner gets the nonce dep, never the token', async () => {

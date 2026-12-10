@@ -911,6 +911,15 @@ describe('incremental re-review', () => {
     expect(logs).toContain('review-pr o/r#12: already reviewed at aaa111');
   });
 
+  it('a review posted by the hub identity counts for the per-head dedupe only when that identity is a review author', async () => {
+    const reviews = [{ author: { login: 'taskcell[bot]' }, body: prevBody, submittedAt: '2024-01-01T10:00:00Z' }];
+    const hub = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { reviews }).gh, reviewer: vi.fn(), log: () => {}, reviewAuthors: ['github-actions', 'taskcell[bot]'] });
+    expect(hub.skipped).toBe(true);
+    const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
+    const ci = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { reviews }).gh, reviewer, log: () => {} });
+    expect(ci.skipped).toBeUndefined();
+  });
+
   it('falls back to the full diff when the since-diff cannot be fetched', async () => {
     const { gh } = reGh('bbb222', { since: new Error('404') });
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });

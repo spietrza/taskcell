@@ -20,6 +20,8 @@ export interface PushTokenDeps {
   now?: () => number;
   /** Where a mint failure that falls back to TASKCELL_PUSH_TOKEN is reported; default stderr. */
   warn?: (msg: string) => void;
+  /** Permissions for a minted App token instead of the push default (the Local hub's PR loop also edits issue labels). */
+  permissions?: Record<string, string>;
 }
 
 const DEFAULT_API = 'https://api.github.com';
@@ -122,7 +124,7 @@ async function mintAppToken(repoSlug: string, clientId: string, privateKey: stri
   // Scoped to this one repo and the permissions the factory uses, whatever the App is granted.
   const tok = await call(`${api}/app/installations/${id}/access_tokens`, 'POST', {
     repositories: [repoSlug.split('/')[1]],
-    permissions: PERMISSIONS,
+    permissions: deps.permissions ?? PERMISSIONS,
   });
   const token = tok.body.token;
   if (tok.status !== 201 || typeof token !== 'string' || token === '') {
@@ -163,6 +165,18 @@ export async function repoSlugOf(repoPath: string, env: NodeJS.ProcessEnv = proc
     if (slug !== undefined) return slug;
   } catch { /* not a checkout, or no origin */ }
   return env.GITHUB_REPOSITORY || undefined;
+}
+
+/** The configured App's slug (`GET /app` with its JWT), so its bot login (`<slug>[bot]`) need not be configured. Throws on any failure. */
+export async function appSlug(deps: Pick<PushTokenDeps, 'env' | 'fetch' | 'now'> = {}): Promise<string> {
+  const env = deps.env ?? process.env;
+  const clientId = env.TASKCELL_APP_CLIENT_ID;
+  const key = clientId ? appKeyOf(env) : undefined;
+  if (!clientId || !key) throw new Error('no GitHub App configured (TASKCELL_APP_CLIENT_ID and TASKCELL_APP_PRIVATE_KEY)');
+  const res = await githubJson(deps.fetch ?? fetch, `${apiBase(env)}/app`, 'GET', signAppJwt(clientId, key, (deps.now ?? Date.now)()));
+  const slug = res.body.slug;
+  if (res.status !== 200 || typeof slug !== 'string' || slug === '') throw new Error(`GET /app answered HTTP ${res.status}${ghMessage(res.body)}`);
+  return slug;
 }
 
 /** See file header. `repoSlug` is `owner/repo`. */

@@ -39,6 +39,7 @@ function fakeSession(): { session: RunSession; refs: string[]; end: (i: number, 
 const issues = (...n: number[]): string => JSON.stringify(n.map((number) => ({ number, labels: [{ name: 'ready for agent' }] })));
 /** The author lookup (`gh api repos/…/issues/n`) answers a repo member unless `authors` says otherwise; everything else goes to `gh`. */
 const withAuthors = (gh: (a: string[]) => Promise<string>, authors: Record<number, string | Error> = {}) => async (a: string[]): Promise<string> => {
+  if (a[0] === 'pr' && a[1] === 'list') return '[]'; // the PR loop's lists: nothing labelled
   if (a[0] !== 'api') return gh(a);
   const assoc = authors[Number(a[1]!.split('/').at(-1))] ?? 'MEMBER';
   if (assoc instanceof Error) throw assoc;
@@ -216,4 +217,160 @@ test('a pick-up carries the project\'s fallback chain (--fallback-provider / --f
   // The hub's own keys (injected through the credential service) fund the chain.
   await sweepLocalWorkers({ ...ctxOf(repo, session, async () => issues(5)), userCredentials: { hostEnv: { CODEX_API_KEY: 'h', CURSOR_API_KEY: 'h' }, resolveForRun: async () => ({ source: 'instance', env: {} }), rotationFor: () => undefined } as never });
   expect(params[0]).toEqual(expect.objectContaining({ issueRef: '5', fallbackProvider: 'codex,cursor', fallbackModel: ',m1' }));
+});
+
+test('the PR loop runs in the same tick through the run session; callers on the default branch are skipped and shown, and off sweeps nothing', async () => {
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const params: Array<{ prJob?: unknown }> = [];
+  const session = { createRun: (p: { prJob?: unknown }, hooks?: { onStarted?: (id: string) => void }) => { params.push(p); hooks?.onStarted?.('r'); return new Promise<CreateRunResult>(() => undefined); } } as unknown as RunSession;
+  const pr = { number: 4, isDraft: false, headRefOid: 'a', headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: 'github-actions[bot]' }, labels: [{ name: 'ready for taskcell review' }] };
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'list') return a[a.indexOf('--label') + 1] === 'ready for taskcell review' ? JSON.stringify([pr]) : '[]';
+    if (a[0] === 'pr') return '';
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return '[]';
+  };
+  const raw = (m = localWorkerMemory()): LocalWorkerContext => ({ ...ctxOf(repo, session, gh, m), deps: deps(gh) });
+  await sweepLocalWorkers(raw());
+  expect(params).toMatchObject([{ prJob: { kind: 'review', pr: 4, repoSlug: 'acme/widgets' } }]);
+  expect((await localWorkerState(cfg, repo, undefined, deps())).skipped).toEqual(['resume']);
+  await setLocalWorker(cfg, repo, false, undefined, deps());
+  await sweepLocalWorkers(raw());
+  expect(params).toHaveLength(1);
+});
+
+test('an issue run that opens a PR puts the review trigger on that PR; a switch turned off during the issue pick-up starts no PR sweep; an overlapping tick skips a busy project', async () => {
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const { session, end } = fakeSession();
+  const calls: string[][] = [];
+  let offDuringPickup = false;
+  const gh = async (a: string[]): Promise<string> => {
+    calls.push(a);
+    if (a[0] === 'issue' && a[1] === 'list') {
+      if (offDuringPickup && a.includes('ready for agent')) await setLocalWorker(cfg, repo, false, undefined, deps());
+      return a.includes('ready for agent') ? issues(1) : '[]';
+    }
+    if (a[0] === 'label' && a[1] === 'list') return JSON.stringify([{ name: 'ready for taskcell review' }]);
+    return a[0] === 'pr' && a[1] === 'list' ? '[]' : '';
+  };
+  const ctx = ctxOf(repo, session, gh);
+  await Promise.all([sweepLocalWorkers(ctx), sweepLocalWorkers(ctx)]);
+  expect(calls.filter((a) => a[0] === 'issue' && a[1] === 'list' && a.includes('ready for agent'))).toHaveLength(1); // the second tick left the busy project alone
+  end(0, { prUrl: 'https://github.com/acme/widgets/pull/9' } as CreateRunResult);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a[2] === '9' && a.includes('ready for taskcell review'))).toBe(true);
+  offDuringPickup = true;
+  calls.length = 0;
+  await sweepLocalWorkers(ctxOf(repo, session, gh));
+  expect(calls.some((a) => a[0] === 'pr' && a[1] === 'list')).toBe(false);
+});
+
+test('a failing issue pick-up does not stop the PR sweep; a failed review-trigger add on the new PR is recorded, and the next healthy tick adds it and reviews the PR', async () => {
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const params: Array<{ prJob?: unknown }> = [];
+  const session = { createRun: (p: { prJob?: unknown }, hooks?: { onStarted?: (id: string) => void }) => { params.push(p); hooks?.onStarted?.('r'); return new Promise<CreateRunResult>(() => undefined); } } as unknown as RunSession;
+  const pr = { number: 4, isDraft: false, headRefOid: 'a', headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: 'app/github-actions' }, labels: [{ name: 'ready for taskcell review' }] };
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'issue' && a[1] === 'list' && a.includes('ready for agent')) throw new Error('HTTP 403: Resource not accessible by integration');
+    if (a[0] === 'pr' && a[1] === 'list') return a[a.indexOf('--label') + 1] === 'ready for taskcell review' ? JSON.stringify([pr]) : '[]';
+    if (a[0] === 'pr') return '';
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return '[]';
+  };
+  await sweepLocalWorkers({ ...ctxOf(repo, session, gh), deps: deps(gh) });
+  expect(params).toMatchObject([{ prJob: { kind: 'review', pr: 4 } }]);
+
+  const issueRun = fakeSession();
+  const failing = async (a: string[]): Promise<string> => {
+    if (a[0] === 'issue' && a[1] === 'list') return a.includes('ready for agent') ? issues(1) : '[]';
+    if (a[0] === 'pr' && a[1] === 'edit') throw new Error('HTTP 502');
+    return a[0] === 'pr' && a[1] === 'list' ? '[]' : '';
+  };
+  const memory = localWorkerMemory();
+  await sweepLocalWorkers(ctxOf(repo, issueRun.session, failing, memory));
+  issueRun.end(0, { prUrl: 'https://github.com/acme/widgets/pull/9' } as CreateRunResult);
+  await new Promise((r) => setTimeout(r, 20));
+  expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/PR #9: label write \(\+ready for taskcell review\) failed, retried next tick: HTTP 502/);
+
+  // GitHub is back: the waiting add lands first, then the review sweep takes the PR.
+  params.length = 0;
+  const labels9 = new Set<string>();
+  const pr9 = { ...pr, number: 9, headRefOid: 'b', headRefName: 'chore/taskcell-1' };
+  const healthy = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'edit' && a[2] === '9') {
+      for (let i = 0; i < a.length; i++) if (a[i] === '--add-label') labels9.add(a[i + 1]!);
+      return '';
+    }
+    if (a[0] === 'pr' && a[1] === 'list') return a.includes('--label') && labels9.has(a[a.indexOf('--label') + 1]!) ? JSON.stringify([{ ...pr9, labels: [...labels9].map((name) => ({ name })) }]) : '[]';
+    if (a[0] === 'label' && a[1] === 'list') return JSON.stringify([{ name: 'ready for taskcell review' }, { name: 'taskcell:reviewing' }]);
+    if (a[0] === 'pr') return '';
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return '[]';
+  };
+  await sweepLocalWorkers({ ...ctxOf(repo, session, healthy, memory), deps: deps(healthy) });
+  expect(labels9.has('ready for taskcell review')).toBe(true);
+  expect(params).toMatchObject([{ prJob: { kind: 'review', pr: 9 } }]);
+  expect(memory.pending?.size).toBe(0);
+});
+
+test('scheduled PR runs are audited like api_create_run; a start-time refusal is audited and hands the review trigger back', async () => {
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const records: Array<{ login: string; action: string; target?: string; outcome: string; subject?: { repo?: string } }> = [];
+  const audit = { record: async (r: (typeof records)[number]) => { records.push(r); } } as never;
+  const session = { createRun: (_p: unknown, hooks?: { onStarted?: (id: string) => void; onQueued?: (id: string) => void }) => { hooks?.onQueued?.('run-7'); return new Promise<CreateRunResult>(() => undefined); } } as unknown as RunSession;
+  const labels = ['ready for taskcell review'];
+  const pr = () => ({ number: 4, isDraft: false, headRefOid: 'a', headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: 'app/github-actions' }, labels: labels.map((name) => ({ name })) });
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'list') return labels.includes(a[a.indexOf('--label') + 1]!) ? JSON.stringify([pr()]) : '[]';
+    if (a[0] === 'pr' && a[1] === 'edit') {
+      a.forEach((v, i) => { if (v === '--remove-label') labels.splice(labels.indexOf(a[i + 1]!), 1); if (v === '--add-label') labels.push(a[i + 1]!); });
+      return '';
+    }
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return a[0] === 'pr' ? '' : '[]';
+  };
+  const refuse = async (): Promise<void> => { throw new BadRequestError('A read-only codex review keeps its model credential in the LLM proxy'); };
+  await sweepLocalWorkers({ ...ctxOf(repo, session, gh), deps: deps(gh), audit, checkRun: refuse });
+  expect(labels).toEqual(['ready for taskcell review']); // the claim was handed back
+  expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/read-only codex review/);
+  expect(records).toMatchObject([{ login: 'local-worker', action: 'run-start', outcome: 'refused', subject: { repo } }]);
+  records.length = 0;
+  await sweepLocalWorkers({ ...ctxOf(repo, session, gh), deps: deps(gh), audit });
+  expect(records).toMatchObject([{ login: 'local-worker', action: 'run-queue', target: 'run-7 PR #4 review', outcome: 'ok', subject: { repo } }]);
+});
+
+test('the hub App\'s bot login is read from GET /app when TASKCELL_APP_SLUG is unset; a failed read refuses nothing and says so', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  const repo = await githubRepo();
+  await setLocalWorker(cfg, repo, true, undefined, deps());
+  const params: Array<{ prJob?: unknown }> = [];
+  const session = { createRun: (p: { prJob?: unknown }, hooks?: { onStarted?: (id: string) => void }) => { params.push(p); hooks?.onStarted?.('r'); return new Promise<CreateRunResult>(() => undefined); } } as unknown as RunSession;
+  const labels = ['ready for taskcell review'];
+  const pr = () => ({ number: 4, isDraft: false, headRefOid: 'a', headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: 'app/myapp' }, labels: labels.map((name) => ({ name })) });
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'list') return labels.includes(a[a.indexOf('--label') + 1]!) ? JSON.stringify([pr()]) : '[]';
+    if (a[0] === 'pr' && a[1] === 'edit') { a.forEach((v, i) => { if (v === '--remove-label') labels.splice(labels.indexOf(a[i + 1]!), 1); if (v === '--add-label') labels.push(a[i + 1]!); }); return ''; }
+    if (a[0] === 'api' && a[1]!.includes('contents')) return 'taskcell-resume.yml';
+    return a[0] === 'pr' ? '' : '[]';
+  };
+  let down = true;
+  vi.stubGlobal('fetch', async (url: string) => (down ? new Response('{"message":"Bad credentials"}', { status: 401 }) : new Response(JSON.stringify({ slug: url.endsWith('/app') ? 'myapp' : '' }), { status: 200 })));
+  try {
+    const env = { ...ENV, TASKCELL_APP_CLIENT_ID: 'Iv1.slugtest', TASKCELL_APP_PRIVATE_KEY: privateKey };
+    const ctx = (): LocalWorkerContext => ({ ...ctxOf(repo, session, gh), deps: deps(gh, env) });
+    await sweepLocalWorkers(ctx());
+    expect(params).toEqual([]);
+    expect(labels).toEqual(['ready for taskcell review']); // not refused: the trigger stays
+    expect((await readLocalWorker(cfg, repo)).lastError).toMatch(/cannot resolve the hub App identity/);
+    down = false;
+    await sweepLocalWorkers(ctx());
+    expect(params).toMatchObject([{ prJob: { kind: 'review', pr: 4 } }]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

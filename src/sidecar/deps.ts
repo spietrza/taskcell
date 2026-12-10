@@ -19,12 +19,16 @@ import {
 } from '../agents/registry.js';
 import { createGithubIssue, createGitlabIssue, createLinearIssue } from '../tasks/create.js';
 import { beginRun, endRun } from './cancel.js';
-import { resolveRunAuth, startRunSandbox } from '../runners/run-environment.js';
+import { readOnlyRunEnvRequest, resolveRunAuth, startRunSandbox, type RunEnvRequest } from '../runners/run-environment.js';
 import { SANDBOX_STAGE, withSandboxStage } from './sandbox-stage.js';
 import { githubDepsFromEnv, runGithubIssue } from '../runners/github.js';
 import { gitlabDepsFromEnv, runGitlabIssue } from '../runners/gitlab.js';
 import { runLinearIssue } from '../runners/linear.js';
 import { runHubTask } from '../runners/hub.js';
+import { runPrJob } from './pr-job.js';
+import { FACTORY_REVIEW_AUTHOR } from '../runners/pr-review.js';
+import type { CredentialDeps } from '../runners/agent-session.js';
+import { hubGhRunner, hubIdentity } from '../hub/hub-gh.js';
 import { assertSkillsInstalled } from '../context/named-skills.js';
 import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
 import { readAppConfig, runAppSettings, type RunAppSettings } from '../hub/app-config.js';
@@ -121,6 +125,22 @@ async function resolveRunChoice(params: CreateRunParams, { reviewProvider }: Run
 }
 
 /** {@link recheckFunding}, with a malformed fallback list classified bad-request. */
+/**
+ * The sandbox request for a run. A Local hub PR review is read-only, as `taskcell review-pr`: a Codex reviewer keeps its
+ * shell there, so its credential must sit in the LLM proxy (forced on, no primary sidecar needed for Codex alone).
+ * Refused as a bad request, before anything runs, when no sidecar can hold it.
+ */
+function runEnvRequest(params: CreateRunParams, choice: ProviderChoice, llmProxy: boolean, env: NodeJS.ProcessEnv): RunEnvRequest {
+  const req: RunEnvRequest = { choice, egress: true, llmProxy, env };
+  const reviewer = choice.reviewProvider ?? choice.provider;
+  if (params.prJob?.kind !== 'review' || reviewer !== 'codex') return req;
+  try {
+    return readOnlyRunEnvRequest({ ...req, choice: { provider: reviewer, ...(choice.customProviders !== undefined ? { customProviders: choice.customProviders } : {}) } });
+  } catch (error) {
+    throw new BadRequestError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 async function recheckedFunding(params: CreateRunParams, credential: RunCredential | undefined, reviewProvider: string | undefined, hostEnv: NodeJS.ProcessEnv): ReturnType<typeof recheckFunding> {
   try {
     return await recheckFunding(params, credential, reviewProvider, hostEnv);
@@ -271,7 +291,9 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
       const { params, credential: funded } = await recheckedFunding(raw, credential, appSettings.reviewProvider, hostEnv);
       const choice = await resolveRunChoice(params, appSettings);
       try {
-        resolveRunAuth({ choice, egress: true, llmProxy: false, env: credentialEnv(funded, choice) });
+        const env = credentialEnv(funded, choice);
+        resolveRunAuth({ choice, egress: true, llmProxy: false, env });
+        runEnvRequest(params, choice, false, env);
       } catch (error) {
         throw error instanceof BadRequestError ? error : new BadRequestError(error instanceof Error ? error.message : String(error));
       }
@@ -366,7 +388,8 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // same slot) it would hold. Without it startSandboxContext refuses, so a run that consumes no such
       // credential — codex or cursor on their own API key, with or without a Claude token exported, since
       // needsAnthropicAuth is false there — must run direct rather than not at all.
-      const llmProxy = proxySupported && auth !== undefined;
+      const sandboxRequest = runEnvRequest(params, choice, proxySupported && auth !== undefined, authEnv);
+      const llmProxy = sandboxRequest.llmProxy;
       // A used provider's subscription credential (Codex's CODEX_AUTH_JSON) that `providerSecrets`
       // still cannot route to a sidecar lands in the sandbox verbatim — e.g. llmProxy off, or a
       // non-chatgpt-shaped auth.json even with it on. A ChatGPT-plan credential under an active proxy
@@ -388,7 +411,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       onEvent({ type: 'stage-start', name: SANDBOX_STAGE, index: 0, of: 1 });
       try {
         // The hub's difference, explicit: always egress, and --llm-proxy only where it can hold `auth` (decided above).
-        ctx = await startRunSandbox({ choice, egress: true, llmProxy, env: authEnv }, auth);
+        ctx = await startRunSandbox(sandboxRequest, auth);
       } catch (error) {
         // The controller is armed from beginRun() on, and the `finally` below only covers the region
         // after the context exists: a throw while provisioning must disarm it too, so no stale armed
@@ -460,6 +483,41 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(choice.reviewProvider !== undefined ? { reviewProvider: choice.reviewProvider } : {}),
           ...(customProviders !== undefined ? { customProviders } : {}),
         };
+        // The Local hub's PR loop: review or revise an open PR in this run's sandbox (a client cannot set `prJob`; validateCreateRun refuses it).
+        // It streams run-start / run-end like an issue run, so the run log, history and audit record it the same way.
+        if (params.prJob !== undefined) {
+          const job = params.prJob;
+          const gh = hubGhRunner(job.repoSlug, hostEnv);
+          const { credentialSource, providerEnv, credentialName, codexWriteBack, paidFallback, credentialRotation, onCredentialCooled } = common as CredentialDeps;
+          const credentialDeps: CredentialDeps = {
+            ...(credentialSource !== undefined ? { credentialSource } : {}),
+            ...(providerEnv !== undefined ? { providerEnv } : {}),
+            ...(credentialName !== undefined ? { credentialName } : {}),
+            ...(codexWriteBack !== undefined ? { codexWriteBack } : {}),
+            ...(paidFallback !== undefined ? { paidFallback } : {}),
+            ...(credentialRotation !== undefined ? { credentialRotation } : {}),
+            ...(onCredentialCooled !== undefined ? { onCredentialCooled } : {}),
+          };
+          const taskId = `pr-${job.kind}-${job.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${job.pr}`;
+          onEvent({ type: 'run-start', taskId, flow: `pr-${job.kind}`, provider: (job.kind === 'review' ? authChoice.reviewProvider : undefined) ?? provider ?? 'claude', stages: [job.kind === 'review' ? 'pr-review' : 'revise'] });
+          const identity = job.kind === 'review' ? await hubIdentity(gh, hostEnv).catch(() => undefined) : undefined;
+          const result = await runPrJob(job, {
+            choice: { ...authChoice, ...credentialDeps },
+            ...(identity !== undefined ? { reviewAuthors: [FACTORY_REVIEW_AUTHOR, identity] } : {}),
+            sandboxContext: ctx,
+            repoPath,
+            gh,
+            signal,
+            ...(auth !== undefined ? { auth } : {}),
+            ...(skillsDir !== undefined ? { skillsDir } : {}),
+            ...(params.maxTurns !== undefined ? { maxTurns: params.maxTurns } : {}),
+            ...(params.fallbackModel !== undefined ? { fallbackModel: params.fallbackModel } : {}),
+            log: (line) => onEvent({ type: 'warning', message: line }),
+          });
+          onEvent({ type: 'run-end', ...(result.prUrl !== undefined ? { prUrl: result.prUrl } : {}), ...(result.secretBlocked === true ? { secretBlocked: true } : {}) });
+          // result.prJobOutcome rides back to the PR loop: only a confirmed review marks the head reviewed.
+          return result;
+        }
         if (transport === 'gitlab') {
           const deps = await gitlabDepsFromEnv(repoPath, undefined, authChoice, authEnv, { ...(auth !== undefined ? { auth } : {}) });
           return await runGitlabIssue(params.issueRef, { ...deps, ...common });

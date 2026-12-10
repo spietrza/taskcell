@@ -189,6 +189,7 @@ function validateCreateRun(params: unknown): void {
   if (p.fallbackProvider !== undefined || p.fallbackModel !== undefined || p.fundingWarnings !== undefined) {
     throw new BadRequestError('fallbackProvider, fallbackModel and fundingWarnings are set by the hub from Settings, not by the caller');
   }
+  if (p.prJob !== undefined) throw new BadRequestError('prJob is set by the hub\'s PR loop, not by the caller');
   if (p.transport !== undefined && !(TRANSPORTS as readonly unknown[]).includes(p.transport)) {
     throw new BadRequestError(`unknown transport "${String(p.transport)}" — choose one of: ${TRANSPORTS.join(', ')}`);
   }
