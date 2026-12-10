@@ -162,9 +162,6 @@ p { max-width: 62ch; }
 .follow { position: absolute; left: 16px; bottom: 16px; display: flex; gap: 12px; align-items: center; background: color-mix(in srgb, var(--bg) 90%, transparent); border: 1px solid var(--line-strong); padding: 8px 8px 8px 14px; font-size: 16px; z-index: 3; }
 .follow button { background: var(--surface-2); padding: 6px 10px; font-size: 14px; }
 .follow button:hover { background: var(--accent); color: var(--accent-ink); }
-.pause { position: absolute; right: 16px; bottom: 16px; z-index: 3; font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase; padding: 6px 10px; color: var(--muted); background: color-mix(in srgb, var(--bg) 85%, transparent); border: 1px solid var(--line-strong); }
-.pause:hover, .pause:focus-visible { color: var(--ink); border-color: var(--accent); }
-.play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3; }
 
 /* ---------- sections: one hairline above each ---------- */
 .section { margin-top: var(--gap); border-top: 1px solid var(--line); padding-top: 40px; }
@@ -181,8 +178,12 @@ p { max-width: 62ch; }
 .flow-track i { position: absolute; left: 0; top: 0; width: 0; height: 2px; background: var(--accent-2); }
 .flow-track .past i, .flow-track [aria-selected="true"] i { width: 100%; }
 .flow-track [aria-selected="true"] i { background: var(--accent); }
-/* While it plays, the open step's line fills and its end moves the track on (site.js). */
-.flow.playing [aria-selected="true"] i { animation: flow-fill 5s linear forwards; }
+/* While it plays, the open step's line fills and its end moves the track on (site.js); the verdict holds longest. */
+.flow.playing [aria-selected="true"] i { animation: flow-fill 2.4s linear forwards; }
+.flow.playing [aria-selected="true"]:nth-child(2) i { animation-duration: 3.4s; }
+.flow.playing [aria-selected="true"]:nth-child(3) i { animation-duration: 2.6s; }
+.flow.playing [aria-selected="true"]:nth-child(4) i { animation-duration: 2.2s; }
+.flow.playing [aria-selected="true"]:nth-child(5) i { animation-duration: 3.6s; }
 @keyframes flow-fill { from { width: 0; } }
 .flow-track .n { font-family: var(--font-mono); font-size: 13px; color: var(--accent-2); }
 .flow-track .past .n::after { content: " · done"; }
@@ -194,16 +195,35 @@ p { max-width: 62ch; }
 .flow-panels h3 { font-size: 24px; letter-spacing: -0.02em; line-height: 1.1; }
 .flow-panels p { margin-top: 12px; max-width: 44ch; }
 .flow-panels > div + div { margin-top: 32px; }
-.flow-panels .pause { position: static; margin-top: 24px; }
+/* Phones only (below): the open step's name and caption under a track of numbers. */
+.flow-now { display: none; }
 
 /* ---------- a sample record: the run in How it works, the planned server panel ---------- */
 .ticket { min-width: 0; background: var(--surface); border: 1px solid var(--line-strong); font-size: 14px; line-height: 1.45; }
 .ticket-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .ticket-head b { font-family: var(--font-display); font-size: 15px; }
-.ticket > [data-at], .ticket > dl { padding: 12px 16px; border-bottom: 1px solid var(--line); transition: opacity 400ms var(--ease-out); }
-.ticket > :last-child { border-bottom: 0; }
-/* Steps the track has not reached yet stay in place, dimmed. */
-.js .ticket > [data-at]:not(.lit) { opacity: 0.3; }
+.ticket > dl { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+/* The run's rows: the open step's row is marked, the steps the track has not reached yet are grey bars of the same size. */
+.ticket-run > * { position: relative; padding: 12px 16px; border-bottom: 1px solid var(--line); transition: background 320ms var(--ease-out); }
+.ticket-run > :last-child { border-bottom: 0; }
+.ticket-run > ::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); transform: scaleY(0); transition: transform 320ms var(--ease-out); }
+.ticket-run > .now { background: color-mix(in srgb, var(--ink) 4%, var(--surface)); }
+:root[data-theme="light"] .ticket-run > .now { background: color-mix(in srgb, var(--surface) 40%, #fff); }
+.ticket-run > .now::before { transform: none; }
+.ticket-run > * > * { transition: opacity 320ms var(--ease-out); }
+.js .ticket-run > :not(.lit) > * { opacity: 0; }
+.js .ticket-run > :not(.lit)::after {
+  --bar: linear-gradient(color-mix(in srgb, var(--ink) 10%, transparent) 0 0);
+  content: ""; position: absolute; inset: 18px 16px 12px; pointer-events: none;
+  background: var(--bar) 0 0 / 62% 8px no-repeat, var(--bar) 0 20px / 40% 8px no-repeat, var(--bar) 0 40px / 52% 8px no-repeat,
+    var(--bar) 0 60px / 70% 8px no-repeat, var(--bar) 0 80px / 46% 8px no-repeat, var(--bar) 0 100px / 64% 8px no-repeat,
+    var(--bar) 0 120px / 38% 8px no-repeat, var(--bar) 0 140px / 58% 8px no-repeat, var(--bar) 0 160px / 44% 8px no-repeat;
+}
+/* After the verdict the run slides up and out and the next one comes in from below (site.js). */
+.ticket-runs { overflow: hidden; }
+.ticket-runs > * { transition: opacity 420ms var(--ease-out), transform 520ms var(--ease-out); }
+.ticket-runs.out > * { opacity: 0; transform: translateY(-16px); }
+.ticket-runs.in > * { opacity: 0; transform: translateY(16px); transition: none; }
 .ticket p { max-width: none; }
 .ticket .num { margin-right: 10px; font-family: var(--font-mono); font-size: 13px; color: var(--muted); }
 .ticket .meta { margin-top: 4px; color: var(--muted); }
@@ -305,7 +325,6 @@ p { max-width: 62ch; }
 /* One title bar: over the app's own top bar on desktop (its banner and the page's strip are folded in), its own row on a phone. */
 .hub-top { position: absolute; top: 0; right: 0; z-index: 2; height: 57px; display: flex; align-items: center; gap: 16px; padding: 0 16px; border-bottom: 1px solid transparent; }
 .hub-top b { display: none; font-family: var(--font-display); font-size: 15px; }
-.hub-top .pause { position: static; }
 .hub-top span { margin-left: auto; font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 /* Kept from the old preview: the plans' tags. */
 .tag { display: inline-block; font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 8px; border: 1px solid var(--accent-2); color: var(--accent-2); }
@@ -313,14 +332,22 @@ p { max-width: 62ch; }
 .hub-app { height: 640px; overflow: hidden; }
 .hub-app > div { height: 100%; }
 .hub-gone { display: none !important; }
-/* The page's bar carries "Sample data" and the pause control: the app's demo banner is hidden, and its header leaves room. */
+/* The page's bar carries "Sample data": the app's demo banner is hidden, and its header leaves room. */
 .hub-app > div > [role="status"] { display: none; }
-.hub-app > div > header { height: 57px; padding-right: 360px; } /* room for the longer Polish labels too */
-/* Six columns beside the drawer: a narrower drawer, columns that may shrink to fit (they only fit from 1360px). */
+.hub-app > div > header { height: 57px; padding-right: 200px; } /* room for the longer Polish label too */
+/* Six columns beside the drawer: a narrower drawer with its own room, so it covers no card, and columns that shrink to fit.
+   The window is not boxed: it runs past the page's left edge to the viewport's (at the page cap a fixed overhang, as the
+   hero's floor does), the queue column is cut there, and it fades out at the bottom. The bar and toolbar keep the page's edge. */
 @media (min-width: 1024px) {
+  .hub { --bleed: clamp(var(--m), (100vw - var(--page)) / 2, 2 * var(--m)); margin-left: calc(-1 * var(--bleed)); border-width: 1px 1px 0 0; border-top-right-radius: 10px; box-shadow: 0 18px 50px -20px rgb(0 0 0 / 0.5); -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 120px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 120px), transparent); }
+  .hub-app { height: 720px; border-top-right-radius: 10px; }
+  .hub-app > div > header { padding-left: var(--bleed); }
+  .hub-app main > div { padding-left: calc(var(--bleed) + 8px); }
+  .hub-app [data-hub-lanes] { margin-left: calc(-1 * var(--bleed) - 56px); margin-right: calc(17rem + 12px); }
   .hub-app [data-hub-drawer] { width: 17rem; }
   .hub-app [data-hub-col] { width: auto; min-width: 0; max-width: none; flex: 1 1 0; }
 }
+@media (min-width: 1488px) { .hub { border-left-width: 1px; border-top-left-radius: 10px; } }
 /* Between 1024px and 1359px (a 13" laptop, or any laptop with the browser zoomed in) the same desktop layout, scaled
    down so the six columns still fit: the Board stayed hidden here before and visitors asked where it was.
    The page's bar and the room the app's header leaves for it follow the scale. */
@@ -328,7 +355,7 @@ p { max-width: 62ch; }
   .hub { --hub-zoom: 0.74; }
   .hub-app { zoom: var(--hub-zoom); }
   .hub-top { height: calc(57px * var(--hub-zoom)); }
-  .hub-app > div > header { padding-right: calc(360px / var(--hub-zoom)); }
+  .hub-app > div > header { padding-right: calc(200px / var(--hub-zoom)); }
 }
 @media (min-width: 1200px) and (max-width: 1359px) {
   .hub { --hub-zoom: 0.87; }
@@ -520,9 +547,37 @@ p { max-width: 62ch; }
   .fs-label[data-station="cells"] { translate: 0 12px; }
 }
 
+@media (max-width: 640px) {
+  /* The scene sits right under the buttons, taller and zoomed in on the cells (site.js); the chips follow it. */
+  .hero { display: flex; flex-direction: column; }
+  .hero-copy { display: contents; }
+  .hero h1 { margin-top: 24px; }
+  .floor-hero { order: 1; margin-top: 28px; aspect-ratio: 4 / 5; }
+  .hero .chips { order: 2; margin-top: 20px; }
+  /* Five names do not fit across: the track shows the numbers (the names stay for screen readers), the open step under it. */
+  .flow-track b, .flow-track small { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .flow-track button { padding-top: 12px; }
+  .flow-now { display: flex; align-items: baseline; gap: 10px; margin-top: 4px; }
+  .flow-now b { flex: none; font-family: var(--font-display); font-weight: 800; font-size: 22px; letter-spacing: -0.015em; line-height: 1.1; }
+  .flow-now small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+  /* Long diff lines fade out at the right edge instead of being cut mid-text; they still scroll. */
+  .diff { font-size: 11.5px; -webkit-mask-image: linear-gradient(to right, #000 85%, transparent); mask-image: linear-gradient(to right, #000 85%, transparent); }
+  /* The Hub on a phone: the bar on one line, then only the moving card in its column and its drawer's progress list under it. */
+  .hub-top { white-space: nowrap; }
+  .hub-app, .hub-app > div { height: auto; }
+  .hub-app main { padding-bottom: 0; } /* the app's room for its bottom tab bar, which the page hides */
+  .hub-app main > div { padding: 12px; }
+  .hub-app main > div > div > :not(:has(> [data-hub-lanes])) { display: none; }
+  .hub-app main > div > div > :has(> [data-hub-lanes]) { flex-direction: column; padding-bottom: 0; }
+  .hub-app [data-hub-col]:not(:has([data-hub-open])), .hub-app [data-hub-card]:not([data-hub-open]), .hub-app [data-hub-empty] { display: none; }
+  .hub-app [data-hub-col] { width: auto; flex: 1 1 auto; }
+  .hub-app [data-hub-drawer] { display: flex; position: static; width: auto; }
+  .hub-app [data-hub-drawer] > :not(:has([aria-label="Progress"])), .hub-app [data-hub-drawer] section:not([aria-label="Progress"]) { display: none; }
+}
+
 /* Touch: every control in the scene and on the command blocks is at least 44 px. */
 @media (pointer: coarse) {
-  .fs-label, .fs-module, .pause, .copy, .follow button { min-height: 44px; min-width: 44px; justify-content: center; }
+  .fs-label, .fs-module, .copy, .follow button { min-height: 44px; min-width: 44px; justify-content: center; }
 }
 
 @media (prefers-reduced-motion: reduce) {
