@@ -74,7 +74,6 @@
   <div class="floor floor-hero" id="floor-hero">
     <img class="poster" src="/img/floor-1600.jpg" srcset="/img/floor-800.jpg 800w, /img/floor-1600.jpg 1600w" sizes="(max-width: 900px) 100vw, 58vw" width="1600" height="1100" alt="An isometric factory floor: an intake dock, four glass sandbox cells with cards inside, gates labelled tests, types, secrets and spec, a review tower and an outbound dock stacked with pull requests." fetchpriority="high">
     <div class="stage"></div>
-    <button class="btn play" id="play" type="button" hidden>Start the factory</button>
     <p class="follow" id="follow" hidden aria-live="polite"><span></span><button type="button">Stop following</button></p>
   </div>
 </section>
@@ -94,6 +93,7 @@
       <button type="button" role="tab" id="flow-t4" aria-controls="flow-p4" aria-selected="false"><i></i><span class="n">04</span><b>Pull request</b><small>ready or draft</small></button>
       <button type="button" role="tab" id="flow-t5" aria-controls="flow-p5" aria-selected="false"><i></i><span class="n">05</span><b>Review</b><small>a verdict</small></button>
     </div>
+    <p class="flow-now" aria-hidden="true"><b></b><small></small></p>
     <div class="flow-body">
       <div class="flow-panels">
         <div role="tabpanel" id="flow-p1" aria-labelledby="flow-t1">
@@ -119,16 +119,17 @@
           <p>A reviewer on a second model, for example Codex on Claude's work, reads the open pull request without changing it and posts a verdict: <code>taskcell review-pr</code>, or the review workflow in CI.</p>
           <p>On GitHub, your own review comments go back for a revision. Nothing merges on its own: you merge.</p>
         </div>
-        <button class="pause" id="flow-pause" type="button" hidden>Pause</button>
       </div>
-      <div class="ticket" id="flow-ticket" role="img" aria-label="A sample run: issue 214 with the label ready for agent becomes pull request 215. The gates passed, the pull request opens with a guided review in three chapters, the run cost 42 cents and the review verdict is no blocking findings.">
+      <div class="ticket" id="flow-ticket" role="img" aria-label="Sample runs, one after another: an issue with the label ready for agent becomes a pull request. The gates pass, the pull request opens with a guided review and the cost of the run, and a second model gives the verdict no blocking findings.">
         <div class="ticket-head"><b>taskcell/billing</b><span class="tag">Sample run</span></div>
-        <div data-at="1">
-          <p><span class="num">#214</span>CSV export skips credit notes</p>
-          <p class="meta"><span class="label">ready for agent</span> spec posted: 4 acceptance criteria</p>
-        </div>
-        <div data-at="2">
-          <p class="meta">Agent in a sealed cell, 11 min 40 s</p>
+        <div class="ticket-runs">
+          <div class="ticket-run">
+            <div data-at="1">
+              <p><span class="num">#214</span>CSV export skips credit notes</p>
+              <p class="meta"><span class="label">ready for agent</span> spec posted: 4 acceptance criteria</p>
+            </div>
+            <div data-at="2">
+              <p class="meta">Agent in a sealed cell, 11 min 40 s</p>
 <pre class="diff"><span class="f">src/export/csv.ts</span>
 <span>  const rows = invoices</span>
 <span class="d">-   .filter(i =&gt; i.type === 'invoice')</span>
@@ -139,19 +140,52 @@
 <span class="a">+ it('exports credit notes', () =&gt; {</span>
 <span class="a">+   expect(exportCsv(invoices)).toContain('CN/7');</span>
 <span class="a">+ });</span></pre>
+            </div>
+            <dl data-at="3">
+              <dt>Verify</dt><dd>128 of 128 tests passed</dd>
+              <dt>Secret scan</dt><dd>clean</dd>
+            </dl>
+            <div data-at="4">
+              <p><span class="num">#215</span>Pull request: export with credit notes</p>
+              <p class="meta">ready for review · guided review in 3 chapters · $0.42, 186k tokens</p>
+            </div>
+            <dl data-at="5">
+              <dt>Review</dt><dd>second model, 0 blocking, 2 non-blocking</dd>
+              <dt>Verdict</dt><dd><b>NO BLOCKING FINDINGS</b></dd>
+            </dl>
+          </div>
+          <div class="ticket-run" hidden>
+            <div data-at="1">
+              <p><span class="num">#216</span>Stripe webhook refunds twice</p>
+              <p class="meta"><span class="label">ready for agent</span> spec posted: 3 acceptance criteria</p>
+            </div>
+            <div data-at="2">
+              <p class="meta">Agent in a sealed cell, 8 min 12 s</p>
+<pre class="diff"><span class="f">src/webhooks/stripe.ts</span>
+<span>  export async function onRefund(evt) {</span>
+<span class="a">+   if (await seen(evt.id)) return;</span>
+<span>    await refund(evt.data);</span>
+<span class="a">+   await remember(evt.id);</span>
+<span>  }</span>
+<span class="f">src/webhooks/stripe.test.ts</span>
+<span class="a">+ it('ignores a replayed event', async () =&gt; {</span>
+<span class="a">+   expect(await replay(evt)).toBe(0);</span>
+<span class="a">+ });</span></pre>
+            </div>
+            <dl data-at="3">
+              <dt>Verify</dt><dd>131 of 131 tests passed</dd>
+              <dt>Secret scan</dt><dd>clean</dd>
+            </dl>
+            <div data-at="4">
+              <p><span class="num">#217</span>Pull request: idempotent refund webhook</p>
+              <p class="meta">ready for review · guided review in 2 chapters · $0.31, 142k tokens</p>
+            </div>
+            <dl data-at="5">
+              <dt>Review</dt><dd>second model, 0 blocking, 1 non-blocking</dd>
+              <dt>Verdict</dt><dd><b>NO BLOCKING FINDINGS</b></dd>
+            </dl>
+          </div>
         </div>
-        <dl data-at="3">
-          <dt>Verify</dt><dd>128 of 128 tests passed</dd>
-          <dt>Secret scan</dt><dd>clean</dd>
-        </dl>
-        <div data-at="4">
-          <p><span class="num">#215</span>Pull request: export with credit notes</p>
-          <p class="meta">ready for review · guided review in 3 chapters · $0.42, 186k tokens</p>
-        </div>
-        <dl data-at="5">
-          <dt>Review</dt><dd>second model, 0 blocking, 2 non-blocking</dd>
-          <dt>Verdict</dt><dd><b>NO BLOCKING FINDINGS</b></dd>
-        </dl>
       </div>
     </div>
   </div>
@@ -163,10 +197,10 @@
     <h2 id="hub-h" data-reveal class="d1">Your factory, on one screen</h2>
   </div>
   <p class="intro d2" data-reveal><code>taskcell hub</code> shows your projects, the Board with a card for every task, and each run with its stages, record and cost.</p>
-  <p class="preview-note d2" data-reveal>Preview with sample data, drawn by the same components as the app. A card moves from Queued to Review while its drawer steps through Card, Spec, Sealed cell, Gates, Review and Pull request. Pause preview holds it.</p>
+  <p class="preview-note d2" data-reveal>Preview with sample data, drawn by the same components as the app. A card moves from Queued to Review while its drawer steps through Card, Spec, Sealed cell, Gates, Review and Pull request.</p>
 
   <div class="hub d2" data-reveal>
-    <div class="hub-top"><b>Taskcell Hub</b><span>Sample data</span><button class="pause" id="hub-pause" type="button" hidden>Play preview</button></div>
+    <div class="hub-top"><b>Taskcell Hub</b><span>Sample data</span></div>
     <div class="hub-app" id="hub-app" role="img" aria-label="The Taskcell Hub with sample data: the Board in six columns and the quick view of a card stepping through its stages" inert><!--hub-app--></div>
   </div>
 
