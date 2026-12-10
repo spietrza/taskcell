@@ -26,6 +26,8 @@ export interface HubScene {
 }
 
 const REPO = '/demo/storefront';
+/** The landing's short name for the demo project. */
+const shop = (text: string): string => text.replace('storefront (demo)', 'shop').replaceAll('storefront', 'shop');
 const hook = (el: Element | null | undefined, name: string, value = ''): void => {
   if (!el) throw new Error(`landing scene: nothing to mark as ${name}; the app's markup changed`);
   el.setAttribute(`data-hub-${name}`, value);
@@ -148,8 +150,9 @@ export async function renderHubScene(): Promise<HubScene> {
   // The page names the sample project `shop`, short enough that the cards' project chips are not cut ("storefront (…").
   // Only the markup is renamed: the demo fixtures the app's demo mode and tests use stay as they are.
   for (const el of app.querySelectorAll('*')) {
-    for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE && node.textContent === 'storefront (demo)') node.textContent = 'shop';
-    if (el.getAttribute('title') === 'storefront (demo)') el.setAttribute('title', 'shop');
+    for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) node.textContent = shop(node.textContent ?? '');
+    const title = el.getAttribute('title');
+    if (title) el.setAttribute('title', shop(title));
   }
   const html = app.outerHTML;
   cleanup(); // unmount: the app's poll timers must not keep the build alive
