@@ -1,5 +1,6 @@
 import { REVIEW_TRIGGER_LABEL, resolveAdds, resolveRemovals } from '../core/labels.js';
 import { readEnv } from '../core/env.js';
+import { hubIdentity } from '../hub/hub-gh.js';
 import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -18,6 +19,8 @@ import {
   revisionCommitsFromFeedback,
   triedLines,
   revisionMarker,
+  hasCiFailedMarker,
+  hasConflictMarker,
   buildItemReply,
   isBaseMergeAsk,
   isConflictItem,
@@ -206,7 +209,7 @@ export interface ReviseForge {
   /** The repo's default branch: the trusted source of the reviser's instruction files. */
   defaultBranch(): Promise<string>;
   /** `ownLogin`: the login Taskcell's own notes carry, on a forge whose notes have no association (GitLab). */
-  fetch(log: (line: string) => void): Promise<{ pr: PullRequestForReview; fb: PullRequestFeedback; ownLogin?: string }>;
+  fetch(log: (line: string) => void): Promise<{ pr: PullRequestForReview; fb: PullRequestFeedback; ownLogin?: string; ciApp?: string }>;
   /** A hand-back notice (a review comment on GitHub, a note on GitLab). */
   notice(body: string): Promise<void>;
   comment(body: string): Promise<void>;
@@ -241,7 +244,10 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
         fetchPullRequestForReview(target, gh, undefined, undefined, { linkedIssue: false }),
         fetchPullRequestFeedback(target, gh, l),
       ]);
-      return { pr, fb };
+      // The hub App's login, when one is configured: the CI watch may have posted as it.
+      const botNote = fb.items.some((i) => i.author.toLowerCase().endsWith('[bot]') && (hasCiFailedMarker(i.body) || hasConflictMarker(i.body)));
+      const ciApp = botNote && readEnv('TASKCELL_APP_CLIENT_ID') ? await hubIdentity(gh).catch(() => undefined) : undefined;
+      return { pr, fb, ...(ciApp?.endsWith('[bot]') ? { ciApp } : {}) };
     },
     notice: (body) => postPullRequestReview(target, body, 'comment', gh),
     comment: (body) => commentPullRequest(target, body, gh),
@@ -465,7 +471,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
 
   const { id, labels: L } = forge;
   log(`revise-pr ${id}: fetch -> pr & feedback`);
-  const { pr, fb, ownLogin } = await forge.fetch(log);
+  const { pr, fb, ownLogin, ciApp } = await forge.fetch(log);
 
   // --out: a dry run that touches NEITHER the branch NOR the PR — the preview goes to the operator's
   // file and the absolute path comes back for `dryRunOut`.
@@ -481,6 +487,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     feedbackAuthors: deps.feedbackAuthors,
     headRefOid: pr.headRefOid,
     ...(ownLogin !== undefined ? { ownLogin } : {}),
+    ...(ciApp !== undefined ? { ciApp } : {}),
     ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}),
   });
 

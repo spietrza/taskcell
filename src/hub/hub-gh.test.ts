@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, expect, test, vi } from 'vitest';
-import { hubGhRunner } from './hub-gh.js';
+import { CI_WATCH_PERMISSIONS, hubGhRunner } from './hub-gh.js';
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const APP_ENV = { TASKCELL_APP_CLIENT_ID: 'Iv1.test', TASKCELL_APP_PRIVATE_KEY: privateKey };
@@ -45,4 +45,11 @@ test('issue calls: the App with Issues, else TASKCELL_PUSH_TOKEN, else the ambie
   const patOnly = hubGhRunner('acme/widgets', { TASKCELL_PUSH_TOKEN: 'ghp_pat' }, base, { issues: true });
   await patOnly(['issue', 'list']);
   expect(seen).toEqual(['ghp_pat', 'ghp_pat', undefined, 'ghp_pat']);
+});
+
+test('the CI watch runner mints with Checks and Commit statuses read beside Pull requests write', async () => {
+  const { asked } = documentedApp();
+  const gh = hubGhRunner('acme/widgets', { ...APP_ENV }, async () => 'ok', { permissions: CI_WATCH_PERMISSIONS });
+  await gh(['pr', 'checks', '1']);
+  expect(asked).toEqual([{ pull_requests: 'write', checks: 'read', statuses: 'read' }]);
 });
