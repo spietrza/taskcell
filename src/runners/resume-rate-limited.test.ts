@@ -113,23 +113,24 @@ describe('resumeRateLimited', () => {
   });
 
   /** A stateful PR: labels change with each edit, lists only return it for a label it carries, and label events are recorded. */
-  function statefulPr(labels: string[], marker: string): { gh: GhRunner; labels: string[]; fail: { edit?: (args: string[]) => boolean } } {
+  function statefulPr(labels: string[], marker: string): { gh: GhRunner; labels: string[]; events: string[]; fail: { edit?: (args: string[]) => boolean } } {
     const state = { labels: [...labels], events: [] as string[], fail: {} as { edit?: (args: string[]) => boolean } };
     const gh: GhRunner = async (args) => {
       if (args[1] === 'list') return JSON.stringify(args[0] === 'pr' && state.labels.includes(args[args.indexOf('--label') + 1]!) ? [{ number: 3 }] : []);
       if (args[1] === 'view') return JSON.stringify({ comments: [{ body: marker, author: { login: 'spietrza' }, authorAssociation: 'OWNER', createdAt: '2026-11-09T00:00:00Z' }], reviews: [], labels: state.labels.map((name) => ({ name })) });
+      if (args[0] === 'api' && args[1] === 'user') return 'factory-bot';
       if (args[0] === 'api') return state.events.join('\n');
       if (args[1] === 'edit') {
         if (state.fail.edit?.(args) === true) throw new Error('HTTP 502');
         args.forEach((v, i) => {
           if (v === '--remove-label') state.labels = state.labels.filter((l) => l !== args[i + 1]);
-          if (v === '--add-label') { state.labels.push(args[i + 1]!); state.events.push(`${args[i + 1]}\t${NOW.toISOString()}`); }
+          if (v === '--add-label') { state.labels.push(args[i + 1]!); state.events.push(`${args[i + 1]}\t${NOW.toISOString()}\tfactory-bot`); }
         });
         return '';
       }
       throw new Error(`unexpected gh ${args.join(' ')}`);
     };
-    return { gh, get labels() { return state.labels; }, fail: state.fail };
+    return { gh, get labels() { return state.labels; }, events: state.events, fail: state.fail };
   }
   const markerPast = rateLimitedMarker(PAST, 'needs revision');
 
@@ -156,6 +157,17 @@ describe('resumeRateLimited', () => {
     const second = await resumeRateLimited({ repoSlug: 'o/r', now: NOW, gh, log: () => {} });
     expect(second.resumed).toEqual(['o/r#3']);
     expect(fires).toEqual([]);
+    expect(pr.labels).toEqual(['needs revision']);
+  });
+
+  it('a trigger event by another actor after the reset (a GITHUB_TOKEN write starts no workflow) does not stand in for the re-trigger', async () => {
+    const pr = statefulPr(['needs revision', 'taskcell:rate-limited'], markerPast);
+    pr.events.push(`needs revision\t${NOW.toISOString()}\tgithub-actions[bot]`);
+    const fires: string[][] = [];
+    const gh: GhRunner = async (args) => { if (args[1] === 'edit' && args.includes('needs revision')) fires.push(args); return pr.gh(args); };
+    const report = await resumeRateLimited({ repoSlug: 'o/r', now: NOW, gh, log: () => {} });
+    expect(report.resumed).toEqual(['o/r#3']);
+    expect(fires.map((a) => a.slice(-2))).toEqual([['--remove-label', 'needs revision'], ['--add-label', 'needs revision']]);
     expect(pr.labels).toEqual(['needs revision']);
   });
 });

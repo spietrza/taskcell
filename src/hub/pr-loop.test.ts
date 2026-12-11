@@ -730,3 +730,22 @@ test('review: a stale claim left by a failed hand-back (no run, no pending write
   expect(second.started).toEqual([{ kind: 'review', pr: 5 }]);
   expect(stale.edits()[0]).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'ready for taskcell review']);
 });
+
+test('review: a park whose hand-back writes all failed is reviewed again on the first tick after a hub restart', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const before = new Date(Date.now() - 60_000).toISOString();
+  const first = fake(prs, { events: `taskcell:reviewing ${before}` });
+  let down = false;
+  const gh: PrLoopHost['gh'] = async (a) => { if (down && a[1] === 'edit') throw new Error('HTTP 502'); return first.gh(a); };
+  const { h, ends } = host(gh, { pending: new Map(), startedAt: Date.now() - 120_000 });
+  await sweepPullRequests(h);
+  down = true;
+  ends[0]!(new Error('parking PR #5 on the provider limit failed; restoring the review trigger failed too')); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  expect(h.pending?.size).toBe(1);
+  // The restart loses the pending replay; the claim predates the new process, so it is recovered at once.
+  down = false;
+  const second = host(gh, { pending: new Map(), startedAt: Date.now() });
+  await sweepPullRequests(second.h);
+  expect(second.started).toEqual([{ kind: 'review', pr: 5 }]);
+});

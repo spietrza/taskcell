@@ -1180,9 +1180,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const posted = await forge.notice(comment).then(() => true, () => false);
         await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).catch(() => undefined);
         // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
-        if (!posted) {
-          await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).catch(() => undefined);
-          await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).catch(() => undefined);
+        // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
+        if (!posted && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false))) {
+          let back = false;
+          for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
+          if (!back) log(`revise-pr ${id}: re-applying "${NEEDS_REVISION_LABEL}" failed; re-apply it to retry the request`);
         }
       }
       throw error;
