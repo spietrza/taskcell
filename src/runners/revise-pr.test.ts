@@ -21,6 +21,10 @@ import type { RunResult } from '../core/types.js';
 import type { IsolatedSandboxProvider, ExecResult, SandboxConfig } from '../sandbox/provider.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput } from '../agents/provider.js';
 
+// The rate-limit hand-off branches on Actions; default to off so tests do not depend on the host CI env.
+beforeEach(() => { vi.stubEnv('GITHUB_ACTIONS', ''); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
 const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
 
@@ -3786,6 +3790,36 @@ it('a rate-limited provider whose marker cannot be posted applies no hold and re
   expect(edits.at(-1)).toContain('--add-label needs revision');
   // The restored trigger also drops the in-flight claim, so the next sweep is not stopped by it.
   expect(edits.at(-1)).toContain('--remove-label taskcell:revising');
+});
+
+it('on Actions a rate limit goes through the hold and never removes `needs revision`, since a `github.token` re-add starts no workflow', async () => {
+  vi.stubEnv('GITHUB_ACTIONS', 'true');
+  let reviews = 0;
+  const gh = vi.fn(async (args: string[]) => {
+    if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+    if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
+    if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+    if (args[0] === 'pr' && args[1] === 'review') {
+      if (reviews++ === 0) throw new Error('HTTP 502');
+      return '';
+    }
+    if (args[0] === 'pr' && args[1] === 'edit') return '';
+    throw new Error('Unexpected mutation: ' + args.join(' '));
+  });
+  const rateLimited: AgentProvider = {
+    name: 'claude-code',
+    async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      yield { text: 'starting' };
+      throw new AgentError('claude exited 1: API error 429 rate_limit_error');
+    },
+  };
+  await expect(
+    runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: rateLimited, _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude' }),
+  ).rejects.toThrow(/429/);
+  const edits = gh.mock.calls.map(([args]) => args.join(' ')).filter((a) => a.startsWith('pr edit'));
+  expect(edits.some((a) => a.includes('--add-label taskcell:rate-limited'))).toBe(true);
+  expect(edits.some((a) => a.includes('--remove-label needs revision'))).toBe(false);
+  expect(edits.some((a) => a.includes('--add-label needs revision'))).toBe(false);
 });
 
 it('a posted marker whose hold write fails is retried, then re-fires `needs revision` if the hold never lands', async () => {

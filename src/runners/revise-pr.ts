@@ -1184,13 +1184,17 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         log(`revise-pr ${id}: ${error instanceof UsageCapError ? 'at the usage cap' : 'provider rate-limited'}, marking rate-limited until ${until.toISOString()}`);
         // Marker first, hold second: a hold without its marker is never resumed. A failed marker leaves
         // `needs revision` in place with no hold, so the request stays eligible for the next watch tick.
-        const posted = await forge.notice(comment).then(() => true, () => false);
+        // On Actions a `needs revision` restored by `github.token` starts no workflow, so the marker and hold (the
+        // `taskcell-resume` sweep) are the way back: the notice is retried, and the trigger cycle is only the last resort when no marker lands.
+        const onActions = process.env['GITHUB_ACTIONS'] === 'true';
+        let posted = false;
+        for (let attempt = 0; attempt < (onActions ? 3 : 1) && !posted; attempt++) posted = await forge.notice(comment).then(() => true, () => false);
         // A posted marker without its hold is found by no sweep, so the hold write is retried, then handled like no marker.
         let holdLanded = false;
         for (let attempt = 0; attempt < 3 && !holdLanded; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).then(() => true, () => false);
         // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
         // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
-        const triggerRemoved = (!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
+        const triggerRemoved = (!posted || (!holdLanded && !onActions)) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
         // The trigger could not be re-fired: the posted marker's hold stays the only way back, so keep trying it. Each hold
         // write also drops the in-flight claim, which the sweep would otherwise skip after the hold is released.
         for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
