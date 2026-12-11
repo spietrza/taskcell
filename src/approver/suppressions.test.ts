@@ -160,7 +160,7 @@ describe('token-based scan', () => {
     expect(count('a.ts', ['function f(value:', '  any) {}'])).toBe(1);
   });
   it('reads a directive after a // inside a block comment', () => {
-    expect(count('a.ts', ['/* see http://x */ /* eslint-disable no-a,', ' no-b */'], ['/* see http://x */ /* eslint-disable no-a,', ' */'])).toBe(1);
+    expect(count('a.ts', ['/* see http://x eslint-disable no-a,', ' no-b */'], ['/* see http://x eslint-disable no-a,', ' */'])).toBe(1);
   });
   it('reads a block directive key past 2 KB', () => {
     const rules = (n: number): string => Array.from({ length: n }, (_, i) => `rule-${i}`).join(', ');
@@ -189,6 +189,12 @@ describe('token-based scan', () => {
 });
 
 describe('token scan review fixes', () => {
+  it('treats a slash after a keyword-named property as a division', () => {
+    expect(count('a.ts', ['const x = obj.return / 2; // @ts-ignore'])).toBe(1);
+  });
+  it('does not treat an inline GENERATED comment as a header', () => {
+    expect(count('a.ts', ['init(); // GENERATED', '// @ts-ignore'])).toBe(1);
+  });
   it('does not rescan the file on failed regex probes', () => {
     const started = Date.now();
     count('a.ts', Array.from({ length: 20_000 }, () => 'x = /[\\'));

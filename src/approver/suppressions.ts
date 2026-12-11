@@ -21,8 +21,15 @@ export const isScannedPath = (path: string): boolean => JS_RE.test(path) || PY_R
 export function isGeneratedFile(path: string, text: string): boolean {
   // Only comments count: the marker in an early string literal does not.
   if (GENERATED_PATH_RE.test(path)) return true;
+  // Code is masked in place (not to spaces), so the anchored marker still needs its comment to open the line.
   const head = text.split('\n', 5).join('\n');
-  return GENERATED_HEADER_RE.test(scan(head, PY_RE.test(path)).comments.map((c) => head.slice(c.start, c.end)).join('\n'));
+  let last = 0;
+  let kept = '';
+  for (const c of scan(head, PY_RE.test(path)).comments) {
+    kept += head.slice(last, c.start).replace(/\S/g, '.') + head.slice(c.start, c.end);
+    last = c.end;
+  }
+  return GENERATED_HEADER_RE.test(kept);
 }
 
 interface Comment { start: number; end: number; closed: boolean; block: boolean }
@@ -41,6 +48,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
   let depth = 0;
   let prev = ''; // last significant code char; 'a' after a word or a literal
   let word = '';
+  let member = false; // the last word followed a `.`: a property name, so `obj.return / 2` divides
   let noRegexBefore = 0; // a regex scan failed on this line: skip regex detection until the next newline
   let i = 0;
   const n = text.length;
@@ -90,7 +98,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
       parts.push(' ');
       template();
       prev = ')';
-    } else if (!python && c === '/' && i >= noRegexBefore && (prev === '' || (prev === 'a' ? REGEX_WORDS.has(word) : !')]}'.includes(prev)))) {
+    } else if (!python && c === '/' && i >= noRegexBefore && (prev === '' || (prev === 'a' ? !member && REGEX_WORDS.has(word) : !')]}'.includes(prev)))) {
       let j = i + 1;
       let inClass = false;
       while (j < n && text[j] !== '\n' && (inClass || text[j] !== '/')) {
@@ -118,6 +126,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
       let j = i + 1;
       while (j < n && isWord(text[j]!)) j += 1;
       word = text.slice(i, j);
+      member = prev === '.';
       emit(j, 'code');
       prev = 'a';
     } else {
