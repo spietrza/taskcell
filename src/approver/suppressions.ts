@@ -234,19 +234,37 @@ export function countSuppressionsAdded(path: string, base: string, head: string,
     if (left > 0) bag.set(k, left - 1);
     return left > 0;
   };
-  // Grouped by line text first, so a long line with many hits is hashed once, not once per hit.
-  const exact = new Map<string, Map<string, number>>();
+  // Line text is interned once per line to a small id, so matching a hit compares numbers, never the full line text.
+  const ids = new Map<string, number>();
+  const idOf = (): ((h: { line: number; text: string }) => number) => {
+    const byLine = new Map<number, number>();
+    return ({ line, text }) => {
+      let id = byLine.get(line);
+      if (id === undefined) {
+        id = ids.get(text) ?? ids.size;
+        ids.set(text, id);
+        byLine.set(line, id);
+      }
+      return id;
+    };
+  };
+  const exact = new Map<number, Map<string, number>>();
   const byKey = new Map<string, number>();
-  for (const { key, text } of suppressionHits(path, base, isTest)) {
-    const bag = exact.get(text) ?? new Map<string, number>();
-    exact.set(text, bag);
+  const baseId = idOf();
+  for (const hit of suppressionHits(path, base, isTest)) {
+    const { key } = hit;
+    const id = baseId(hit);
+    const bag = exact.get(id) ?? new Map<string, number>();
+    exact.set(id, bag);
     bag.set(key, (bag.get(key) ?? 0) + 1);
     byKey.set(key, (byKey.get(key) ?? 0) + 1);
   }
   const headHits = suppressionHits(path, head, isTest);
   // Unchanged lines claim their base suppression first, so a new line above one cannot take its match.
-  const unmatched = headHits.filter(({ key, text }) => {
-    const bag = exact.get(text);
+  const headId = idOf();
+  const unmatched = headHits.filter((hit) => {
+    const { key } = hit;
+    const bag = exact.get(headId(hit));
     if (!bag || !take(bag, key)) return true;
     take(byKey, key);
     return false;
