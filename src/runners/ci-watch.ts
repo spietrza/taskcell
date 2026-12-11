@@ -164,9 +164,11 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
     ciWatchCapMarker(which),
   ].join('\n');
   // An existing cap comment means the hand-off happened: a human may since have removed the label on purpose, so it is not re-added.
-  if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) return false;
+  if (bodies.some((b) => b.includes(ciWatchCapMarker(which)))) return false;
+  // Label first, marker second: a failed label write leaves no marker, so the next tick retries both.
   const [label = GITHUB_REVIEW_LABEL] = await resolveAdds([GITHUB_REVIEW_LABEL], repoSlug, gh);
   await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
+  if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) return false;
   log(`resume-rate-limited ${id}: ci-watch commented and added ${label} (cap reached)`);
   report.escalated.push(line);
   return true;

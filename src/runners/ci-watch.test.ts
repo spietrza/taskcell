@@ -159,13 +159,26 @@ describe('ci-watch cap escalation', () => {
     const { calls, report } = await run([{ number: 5, comments: [...two, summary] }]);
     const w = writes(calls);
     expect(w).toHaveLength(2);
-    const body = w[0]?.[w[0].indexOf('--body') + 1] ?? '';
+    const body = w[1]?.[w[1].indexOf('--body') + 1] ?? '';
     expect(body).toContain('- test: https://github.com/o/r/actions/runs/42/job/7');
     expect(body).toContain('revision commit abc1234');
     expect(body).toContain('<!-- taskcell-ci-watch-cap: ci -->');
     expect(body.toLowerCase()).not.toContain('conflict');
-    expect(w[1]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']);
+    expect(w[0]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']);
     expect(report.escalated).toHaveLength(1);
+  });
+  it('a failed review-label write posts no cap marker, so the next tick retries the hand-off', async () => {
+    const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);
+    const gh: GhRunner = async (args) => {
+      if (args[1] === 'edit' && args.includes('taskcell:needs-human-review')) throw new Error('HTTP 502');
+      return inner(args);
+    };
+    const report = await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
+    expect(writes(calls).filter((c) => c[1] === 'comment')).toEqual([]);
+    expect(report.failed).toHaveLength(1);
+    // Next tick: no marker was posted, so the label and the cap comment are both written.
+    const next = await run([{ number: 5, comments: [...two, summary] }]);
+    expect(writes(next.calls).map((c) => c[1])).toEqual(['edit', 'comment']);
   });
   it('posts nothing on a second tick, and dry-run writes nothing', async () => {
     // A cap comment without the label is a human's removal: the label is not put back.
@@ -180,7 +193,7 @@ describe('ci-watch cap escalation', () => {
     const { calls } = await run([{ number: 5, merge: ['DIRTY'], checks: [{ name: 'a', bucket: 'pass' }], comments: c }]);
     const w = writes(calls);
     expect(w).toHaveLength(2);
-    expect(w[0]?.[w[0].indexOf('--body') + 1]).toContain('<!-- taskcell-ci-watch-cap: base -->');
+    expect(w[1]?.[w[1].indexOf('--body') + 1]).toContain('<!-- taskcell-ci-watch-cap: base -->');
   });
 });
 

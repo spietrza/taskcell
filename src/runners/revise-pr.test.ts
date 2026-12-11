@@ -10,6 +10,7 @@ import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { StagePick } from './model-pool-routing.js';
 import { conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
+import { watchCiFailures } from './ci-watch.js';
 import * as registry from '../agents/registry.js';
 import { selectAgents } from '../agents/registry.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
@@ -1195,7 +1196,25 @@ describe('runRevisePullRequest — no actionable feedback', () => {
     vi.stubEnv('TASKCELL_APP_PRIVATE_KEY', '');
     vi.stubEnv('TASKCELL_PUSH_TOKEN', '');
     try {
-      const note = { author: { login: 'hub', __typename: 'Bot' }, authorAssociation: 'NONE', body: '## CI failed on deadbee\n\n<!-- taskcell-ci-failed: deadbeef -->', createdAt: '2024-01-12T00:00:00Z' };
+      // The note and label come from a real CI-watch tick run as the App (no user token), not a hand-built body.
+      const watchWrites: string[][] = [];
+      const watchGh: GhRunner = async (args) => {
+        const [x, y] = args;
+        if (x === 'api' && args[1] === 'user') return 'hub[bot]\n';
+        if (x === 'label' || (x === 'api' && args[1] !== 'user')) return '[]';
+        if (x === 'pr' && y === 'list') return args.includes('--label') ? '[]' : JSON.stringify([{ number: 7, headRefName: 'chore/taskcell-1-x', headRefOid: 'deadbeef', isDraft: false, isCrossRepository: false, labels: [] }]);
+        if (x === 'pr' && y === 'checks') return JSON.stringify([{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }]);
+        if (x === 'pr' && y === 'view') return args.includes('comments') || args.includes('headRefOid,comments') ? JSON.stringify({ headRefOid: 'deadbeef', comments: [] }) : JSON.stringify({ number: 7, headRefOid: 'deadbeef', baseRefName: 'main', mergeStateStatus: 'CLEAN' });
+        if (x === 'run') return 'step failed';
+        if (x === 'pr' && (y === 'comment' || y === 'edit')) { watchWrites.push(args); return ''; }
+        throw new Error(`unexpected gh ${args.join(' ')}`);
+      };
+      const report = { ciFailed: [] as string[], conflicted: [] as string[], escalated: [] as string[], failed: [] as string[] };
+      await watchCiFailures({ repoSlug: 'o/r', dryRun: false, gh: watchGh, app: { gh: watchGh, login: 'hub[bot]' }, log: () => undefined, report, sleep: async () => {} });
+      expect(report.ciFailed).toHaveLength(1);
+      const posted = watchWrites.find((w) => w[1] === 'comment');
+      expect(watchWrites.find((w) => w[1] === 'edit')).toContain('needs revision');
+      const note = { author: { login: 'hub', __typename: 'Bot' }, authorAssociation: 'NONE', body: posted?.[posted.indexOf('--body') + 1] ?? '', createdAt: '2024-01-12T00:00:00Z' };
       const gh: GhRunner = async (args) => {
         if (args[0] === 'api' && args[1] === 'graphql' && (args.find((a) => a.startsWith('query=')) ?? '').includes('reviewThreads')) {
           return makeFeedbackJson({ reviewThreads: { nodes: [] }, comments: { nodes: [note] } });
@@ -1208,6 +1227,7 @@ describe('runRevisePullRequest — no actionable feedback', () => {
         _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
       });
       expect(received.length).toBeGreaterThan(0);
+      expect(JSON.stringify(received[0])).toContain('actions/runs/42/job/7');
     } finally {
       vi.unstubAllEnvs();
     }
