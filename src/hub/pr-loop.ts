@@ -20,6 +20,10 @@ export interface PrLoopHost {
   gh: GhRunner;
   /** The CI watch's runner: a user identity (its `needs revision` must be one the reviser trusts). Default `gh`. */
   ciGh?: GhRunner;
+  /** The hub App's login (`<slug>[bot]`), when one is configured: the CI watch runs as it when no user token exists (the App needs Checks and Commit statuses read). */
+  appLogin?: string;
+  /** The App runner for the CI watch, minted with Checks and Commit statuses read (the default push token has neither); `host.gh` when absent. */
+  appGh?: GhRunner;
   /** The resume sweep's runner: it edits issue labels and comments too. Default `gh`. */
   issueGh?: GhRunner;
   /** Projects whose `needs revision` label this hub process already ensured (the CI watch adds it; `--add-label` fails on a missing one). */
@@ -474,13 +478,13 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
       const failures: string[] = [];
       const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] as string[] };
       let noUser = false;
-      await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, report, log: (line) => {
+      await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, ...(host.appLogin !== undefined ? { app: { gh: host.appGh ?? host.gh, login: host.appLogin } } : {}), report, log: (line) => {
         if (/ci-watch: skipped/.test(line)) noUser = true;
         if (/ci-watch failed ->/.test(line)) failures.push(line.replace(/^resume-rate-limited /, ''));
         log(line);
       } });
       // Said on the project card: without a user token the CI watch cannot ask the reviser for a revision.
-      if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login)');
+      if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login, or the hub App)');
       if (report.failed.length > 0) await host.error(`ci watch: ${failures.length > 0 ? failures.join('; ') : report.failed.join(', ')}`);
     });
   }

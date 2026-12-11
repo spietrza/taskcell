@@ -24,6 +24,8 @@ export interface FeedbackItem {
   isResolved?: boolean;
   author: string;
   authorAssociation: string;
+  /** GitHub: the author's account is an App/bot (GraphQL `__typename`), which a user login cannot claim. Comments only. */
+  authorIsBot?: boolean;
   body: string;
   /** ISO timestamp; empty string when GitHub omits it. */
   createdAt: string;
@@ -56,6 +58,11 @@ export interface ActionableOptions {
    */
   ownLogin?: string;
   /**
+   * GitHub: the hub App's login (`<slug>[bot]`). Only its CI-failure and base-conflict notes are admitted (they are the CI watch's ask when
+   * it runs as the App); every other `[bot]` author stays dropped.
+   */
+  ciApp?: string;
+  /**
    * Override for the watermark timestamp. Defaults to PullRequestFeedback.headCommittedDate.
    * Pass '' to skip the watermark filter entirely (rely on resolve-state alone).
    */
@@ -72,14 +79,14 @@ const FEEDBACK_QUERY = [
   '        nodes{ id isResolved comments(first:50){ nodes{ author{ login } authorAssociation body createdAt } } }',
   '      }',
   '      reviews(first:100){ nodes{ author{ login } authorAssociation body state submittedAt } }',
-  '      comments(first:100){ nodes{ author{ login } authorAssociation body createdAt } }',
+  '      comments(first:100){ nodes{ author{ login __typename } authorAssociation body createdAt } }',
   '    }',
   '  }',
   '}',
 ].join('\n');
 
 interface GqlComment {
-  author?: { login?: string } | null;
+  author?: { login?: string; __typename?: string } | null;
   authorAssociation?: string;
   body?: string;
   createdAt?: string;
@@ -198,6 +205,7 @@ export async function fetchPullRequestFeedback(
       source: 'comment',
       author: comment?.author?.login ?? '',
       authorAssociation: comment?.authorAssociation ?? '',
+      ...(comment?.author?.__typename === 'Bot' ? { authorIsBot: true } : {}),
       body: comment?.body ?? '',
       createdAt: comment?.createdAt ?? '',
     });
@@ -224,12 +232,13 @@ export function partitionActionableFeedback(fb: PullRequestFeedback, opts: Actio
   const watermark = opts.headCommittedDate !== undefined ? opts.headCommittedDate : fb.headCommittedDate;
 
   const own = opts.ownLogin?.toLowerCase();
+  const app = opts.ciApp?.toLowerCase().replace(/\[bot\]$/, '');
   const actionable = fb.items.filter((item) => {
-    if (own !== undefined && item.author.toLowerCase() === own) {
-      // Own notes: only the CI watch's are asks; reviews, replies and notices are the factory talking.
-      if (!hasCiFailedMarker(item.body) && !hasConflictMarker(item.body)) return false;
-      return item.isResolved !== true && (watermark === '' || item.createdAt === '' || item.createdAt > watermark);
-    }
+    const ciNote = hasCiFailedMarker(item.body) || hasConflictMarker(item.body);
+    const fresh = (): boolean => item.isResolved !== true && (watermark === '' || item.createdAt === '' || item.createdAt > watermark);
+    // Own notes: only the CI watch's are asks; reviews, replies and notices are the factory talking.
+    if (own !== undefined && item.author.toLowerCase() === own) return ciNote && fresh();
+    if (app !== undefined && ciNote && item.authorIsBot === true && item.author.toLowerCase().replace(/\[bot\]$/, '') === app) return fresh();
     if (isBotLogin(item.author, extraBots)) return false;
     if (hasPullRequestReviewMarker(item.body, opts.headRefOid)) return false;
     if (hasPullRequestReviewIncompleteMarker(item.body)) return false;

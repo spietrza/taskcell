@@ -374,8 +374,9 @@ test('ci watch: `needs revision` is created once per project and process, before
   const { h } = host(gh, { labelled });
   await sweepPullRequests(h);
   await sweepPullRequests(h);
+  // The watch's own label add also ensures the label (`resolveAdds`), so only the hub's pre-create before the first watch is counted.
   const creates = calls.filter((a) => a[0] === 'label' && a[1] === 'create');
-  expect(creates).toEqual([['label', 'create', 'needs revision', '--repo', 'acme/widgets']]);
+  expect(creates[0]).toEqual(['label', 'create', 'needs revision', '--repo', 'acme/widgets']);
   const create = calls.indexOf(creates[0]!);
   expect(calls.findIndex((a, i) => i > create && a[0] === 'pr' && a[1] === 'list' && !a.includes('--label'))).toBeGreaterThan(create);
   const exists = host(async (a) => { if (a[0] === 'label') throw new Error('HTTP 422: already exists'); return gh(a); }, { labelled: new Set() });
@@ -760,4 +761,15 @@ test('review: a park whose hand-back writes all failed is reviewed again on the 
   const second = host(gh, { pending: new Map(), startedAt: Date.now() });
   await sweepPullRequests(second.h);
   expect(second.started).toEqual([{ kind: 'review', pr: 5 }]);
+});
+
+test('ci watch: with no user token the hub App runner (appGh) does the watch and writes', async () => {
+  const prs: Pr[] = [{ number: 11, labels: [] }];
+  const app = fake(prs, { merge: 'DIRTY' });
+  const noUser: PrLoopHost['gh'] = async () => { throw new Error('gh: not logged in'); };
+  const { h, errors } = host(app.gh, { ciGh: noUser, appLogin: 'hub[bot]', appGh: app.gh });
+  await sweepPullRequests(h);
+  expect(errors).toEqual([]);
+  expect(app.calls.some((a) => a[0] === 'pr' && a[1] === 'comment')).toBe(true);
+  expect(app.edits().some((e) => e.includes('needs revision'))).toBe(true);
 });
