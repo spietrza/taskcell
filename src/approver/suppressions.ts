@@ -27,14 +27,15 @@ export function isGeneratedFile(path: string, text: string): boolean {
   const head = text.split('\n', 5).join('\n');
   let last = 0;
   let kept = '';
-  for (const c of scan(head, PY_RE.test(path)).comments) {
+  // A comment inside a template interpolation is part of a string value, never a file header.
+  for (const c of scan(head, PY_RE.test(path)).comments.filter((x) => !x.interp)) {
     kept += head.slice(last, c.start).replace(/\S/g, '.') + head.slice(c.start, c.end);
     last = c.end;
   }
   return GENERATED_HEADER_RE.test(kept);
 }
 
-interface Comment { start: number; end: number; closed: boolean; block: boolean }
+interface Comment { start: number; end: number; closed: boolean; block: boolean; interp: boolean } // interp: inside a template `${}`
 
 const blank = (s: string): string => s.replace(/[^\n]/g, ' ');
 // shortcut: any surrogate half counts as a word char (the scan walks UTF-16 units), so astral identifiers stay operands.
@@ -81,12 +82,12 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     if (python ? c === '#' : text.startsWith('//', i)) {
       const end = text.indexOf('\n', i);
       const stop = end === -1 ? n : end;
-      comments.push({ start: i, end: stop, closed: true, block: false });
+      comments.push({ start: i, end: stop, closed: true, block: false, interp: tmpl.length > 0 });
       emit(stop, 'blank');
     } else if (!python && text.startsWith('/*', i)) {
       const end = text.indexOf('*/', i + 2);
       const stop = end === -1 ? n : end + 2;
-      comments.push({ start: i, end: stop, closed: end !== -1, block: true });
+      comments.push({ start: i, end: stop, closed: end !== -1, block: true, interp: tmpl.length > 0 });
       emit(stop, 'blank');
     } else if (c === '"' || c === "'") {
       const quote = python && text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;

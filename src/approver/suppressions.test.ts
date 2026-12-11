@@ -220,6 +220,9 @@ describe('token scan review fixes', () => {
     expect(count('a.ts', ["for await (const x of xs) !/'/.test(x); // @ts-ignore"])).toBe(1);
     expect(count('a.js', ['obj.for; await(x) / 2; // @ts-ignore'])).toBe(1);
   });
+  it('does not take a comment inside a template interpolation for a generated header', () => {
+    expect(count('a.ts', ['const label = `${/* do not edit this value */ value}`;', '// @ts-ignore'])).toBe(1);
+  });
   it('reads a directive after a division following a Unicode identifier', () => {
     expect(count('a.ts', ['const r = café / 2; // @ts-ignore'])).toBe(1);
     expect(count('a.ts', ["const s = `${/'/.test(x)}`; // @ts-ignore"])).toBe(1);
