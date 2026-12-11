@@ -52,7 +52,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
   let prev = ''; // last significant code char; 'a' after a word or a literal, 'c' after a control condition's `)`
   const parens: boolean[] = []; // per open `(`: does it start a control condition (`if (`, `while (`)?
   let word = '';
-  let wordBefore = ''; // the word before `word`, for `for await (`
+  let forAwait = false; // `word` is an `await` right after the keyword `for`
   let member = false; // the last word followed a `.`: a property name, so `obj.return / 2` divides
   let noRegexBefore = 0; // a regex scan failed on this line: skip regex detection until the next newline
   let i = 0;
@@ -130,7 +130,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     } else if (isWord(c)) {
       let j = i + 1;
       while (j < n && isWord(text[j]!)) j += 1;
-      wordBefore = word;
+      forAwait = prev === 'a' && !member && word === 'for' && text.slice(i, j) === 'await';
       word = text.slice(i, j);
       member = prev === '.';
       emit(j, 'code');
@@ -138,7 +138,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     } else {
       if (c === '{') depth += 1;
       else if (c === '}' && depth > 0) depth -= 1;
-      else if (c === '(') parens.push(prev === 'a' && !member && (CONTROL_WORDS.has(word) || (word === 'await' && wordBefore === 'for')));
+      else if (c === '(') parens.push(prev === 'a' && !member && (CONTROL_WORDS.has(word) || forAwait));
       const control = c === ')' && parens.pop() === true; // a statement follows, so `!` and `/` there are prefix
       // `++` / `--` is postfix as often as prefix; a `/` after it is a division. So is a `/` after a non-null `x!`.
       const postfixBang = c === '!' && (prev === 'a' ? member || !REGEX_WORDS.has(word) : ')]}'.includes(prev));

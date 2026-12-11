@@ -218,6 +218,7 @@ describe('token scan review fixes', () => {
     expect(count('a.ts', ["if (x) !/'/.test(s); // @ts-ignore"])).toBe(1);
     expect(count('a.ts', ["while (f(x)) !/'/.test(s); // @ts-ignore"])).toBe(1);
     expect(count('a.ts', ["for await (const x of xs) !/'/.test(x); // @ts-ignore"])).toBe(1);
+    expect(count('a.js', ['obj.for; await(x) / 2; // @ts-ignore'])).toBe(1);
   });
   it('reads a directive after a division following a Unicode identifier', () => {
     expect(count('a.ts', ['const r = café / 2; // @ts-ignore'])).toBe(1);
