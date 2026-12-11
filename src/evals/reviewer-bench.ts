@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import type { Finding } from '../wire.js';
 
@@ -373,6 +373,150 @@ export interface DiffDeps {
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
+/** `diff --git <a> <b>`: each path is C-quoted or bare, and bare paths may contain spaces. */
+const DIFF_HEADER_RE = /^diff --git (?:"(?:[^"\\]|\\.)+"|\S.*) (?:"(?:[^"\\]|\\.)+"|\S.*)$/;
+/** Extended header lines, captured as `[kind, value]` so paired lines can be matched up. */
+const META_RE = /^((?:old|new|deleted file|new file) mode|(?:dis)?similarity index|(?:rename|copy) (?:from|to)) (.+)$/;
+const MODE_RE = /^\d{6}$/;
+const PERCENT_RE = /^\d{1,3}%$/;
+const INDEX_RE = /^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/;
+const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const BINARY_RE = /^Binary files .+ differ$/;
+const BINARY_BLOCK_RE = /^(?:literal|delta) \d+$/;
+/** A base85 data line: a length char (A-Z = 1..26 bytes, a-z = 27..52) and then the encoded bytes. */
+const BASE85_RE = /^[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+$/;
+
+/** Whether `line` is a base85 line whose payload length matches its length char. */
+function isBase85Line(line: string): boolean {
+  if (!BASE85_RE.test(line)) return false;
+  const c = line.charCodeAt(0);
+  const bytes = c <= 90 ? c - 64 : c - 96 + 26;
+  return line.length - 1 === Math.ceil(bytes / 4) * 5;
+}
+
+/**
+ * Index just past a complete `GIT binary patch` payload that starts at line `i`, or -1. The payload is a forward block
+ * and an optional reverse block, each a `literal`/`delta` line, one or more base85 lines and a blank line.
+ */
+function binaryPatchEnd(lines: string[], i: number): number {
+  for (let block = 0; block < 2; block++) {
+    if (!BINARY_BLOCK_RE.test(lines[i] ?? '')) return block === 0 ? -1 : i;
+    const start = ++i;
+    while (i < lines.length && isBase85Line(lines[i]!)) i++;
+    if (i === start || lines[i] !== '') return -1;
+    i++;
+  }
+  return i;
+}
+
+/**
+ * Whether extended header lines `meta` (kind → value) are complete: `old mode`/`new mode`, `rename from`/`rename to`
+ * and `copy from`/`copy to` come in pairs, a similarity index comes with a rename or copy, and modes and percentages are
+ * well formed. A `headerOnly` section has nothing after its header, so the header itself must say what changed.
+ */
+function metaComplete(meta: Map<string, string>, headerOnly: boolean): boolean {
+  for (const [kind, value] of meta) {
+    if (kind.endsWith(' mode') && !MODE_RE.test(value)) return false;
+    if (kind.endsWith(' index') && !PERCENT_RE.test(value)) return false;
+  }
+  for (const [a, b] of [['old mode', 'new mode'], ['rename from', 'rename to'], ['copy from', 'copy to']] as const) {
+    if (meta.has(a) !== meta.has(b)) return false;
+  }
+  const moved = meta.has('rename from') || meta.has('copy from');
+  if (meta.has('similarity index') && !moved) return false;
+  if (meta.has('new file mode') && meta.has('deleted file mode')) return false;
+  if (!headerOnly) return true;
+  return moved || meta.has('old mode') || meta.has('new file mode') || meta.has('deleted file mode');
+}
+
+/** The only backslash line git writes inside a hunk. */
+const NO_EOL = '\\ No newline at end of file';
+
+/**
+ * Whether `text` is a well-formed git diff: one or more `diff --git` sections, each of extended header lines and then
+ * a `Binary files` line, a `GIT binary patch`, or `---`/`+++` and hunks whose line counts match their headers.
+ * HTML error pages, truncated downloads and a plausible prefix followed by anything else are all rejected.
+ */
+function isUnifiedDiff(text: string): boolean {
+  if (!text.endsWith('\n')) return false; // git ends every diff line with a newline; without one the download was cut
+  const lines = text.split('\n').map((l) => l.replace(/\r$/, ''));
+  if (lines.at(-1) === '') lines.pop();
+  if (lines.length === 0) return false;
+  let i = 0;
+  while (i < lines.length) {
+    if (!DIFF_HEADER_RE.test(lines[i]!)) return false;
+    i++;
+    const meta = new Map<string, string>();
+    for (; i < lines.length; i++) {
+      const m = META_RE.exec(lines[i]!);
+      if (m === null) {
+        if (!INDEX_RE.test(lines[i]!)) break;
+      } else {
+        if (meta.has(m[1]!)) return false;
+        meta.set(m[1]!, m[2]!);
+      }
+    }
+    const line = lines[i];
+    // A header-only section (mode change, pure rename, empty new file) needs complete metadata saying what changed.
+    const headerOnly = line === undefined || line.startsWith('diff --git ');
+    if (!metaComplete(meta, headerOnly)) return false;
+    if (headerOnly) continue;
+    if (BINARY_RE.test(line)) {
+      i++;
+      continue;
+    }
+    if (line === 'GIT binary patch') {
+      i = binaryPatchEnd(lines, i + 1);
+      if (i < 0) return false;
+      continue;
+    }
+    if (!line.startsWith('--- ') || !lines[i + 1]?.startsWith('+++ ')) return false;
+    i += 2;
+    let hunks = 0;
+    let oldEof = false; // a no-newline marker closed this side's last line: nothing may follow on it in this file
+    let newEof = false;
+    let last = ''; // the kind of the hunk line a marker annotates
+    const mark = (oldLeft: number, newLeft: number): boolean => {
+      if (last !== '+') oldEof = true;
+      if (last !== '-') newEof = true;
+      return (last === '+' || oldLeft === 0) && (last === '-' || newLeft === 0);
+    };
+    for (let m = HUNK_RE.exec(lines[i] ?? ''); m !== null; m = HUNK_RE.exec(lines[i] ?? '')) {
+      hunks++;
+      i++;
+      let oldLeft = Number(m[1] ?? 1);
+      let newLeft = Number(m[2] ?? 1);
+      if (oldLeft === 0 && newLeft === 0) return false; // git never writes a hunk with no lines
+      let annotated = true; // the marker annotates the hunk line just before it, so none may lead or repeat
+      while (oldLeft > 0 || newLeft > 0) {
+        const l = lines[i++];
+        if (l === undefined) return false;
+        if (l === NO_EOL) {
+          if (annotated || !mark(oldLeft, newLeft)) return false;
+          annotated = true;
+          continue;
+        }
+        annotated = false;
+        last = l === '' ? ' ' : l[0]!;
+        if ((last !== '+' && oldEof) || (last !== '-' && newEof)) return false;
+        if (l === '' || l.startsWith(' ')) {
+          oldLeft--;
+          newLeft--;
+        } else if (l.startsWith('-')) oldLeft--;
+        else if (l.startsWith('+')) newLeft--;
+        else return false;
+        if (oldLeft < 0 || newLeft < 0) return false;
+      }
+      if (lines[i] === NO_EOL && !annotated) {
+        mark(0, 0);
+        i++;
+      }
+    }
+    if (hunks === 0) return false;
+  }
+  return true;
+}
+
 /**
  * Fill in `diff` for PRs that have none, from `<cacheDir>/<owner>__<name>__<baseSha>..<headSha>.diff` or else a fetch that is then cached.
  * A PR whose diff cannot be had is skipped with a reason; the run goes on.
@@ -393,11 +537,20 @@ export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: 
       // The repo is part of the key: abbreviated SHAs can collide across repositories.
       const file = join(deps.cacheDir, `${pr.repo.replace('/', '__')}__${pr.baseSha}..${pr.headSha}.diff`);
       let diff = await readFile(file, 'utf8').catch(() => '');
-      if (diff === '') {
+      if (!isUnifiedDiff(diff)) {
         diff = await deps.fetchDiff(pr.repo, pr.baseSha, pr.headSha);
         if (diff.trim() === '') throw new Error('empty diff');
+        if (!isUnifiedDiff(diff)) throw new Error('response is not a unified diff');
         await mkdir(deps.cacheDir, { recursive: true });
-        await writeFile(file, diff);
+        // Unique temp file in the same directory, then rename: readers never see a partial entry.
+        const tmp = join(dirname(file), `.${randomUUID()}.tmp`); // short name: the cache key may already be near NAME_MAX
+        try {
+          await writeFile(tmp, diff, { flag: 'wx', mode: 0o600 }); // exclusive, owner-only: never follow a planted file
+          await rename(tmp, file);
+        } catch (e) {
+          await rm(tmp, { force: true });
+          throw e;
+        }
       }
       out.push({ ...pr, diff });
     } catch (e) {
