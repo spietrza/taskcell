@@ -373,9 +373,75 @@ export interface DiffDeps {
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
-/** A git unified diff opens with a `diff --git` header followed by an extended header line; HTML error pages and the like do not. */
-const DIFF_START_RE = /^diff --git \S+ \S+\r?\n(?:index |old mode |new mode |deleted file mode |new file mode |similarity index |rename from |copy from |--- |Binary files )/;
-const isUnifiedDiff = (text: string): boolean => DIFF_START_RE.test(text);
+/** `diff --git <a> <b>`: each path is C-quoted or bare, and bare paths may contain spaces. */
+const DIFF_HEADER_RE = /^diff --git (?:"(?:[^"\\]|\\.)+"|\S.*) (?:"(?:[^"\\]|\\.)+"|\S.*)$/;
+/** Extended header lines that describe a change on their own, with no `---`/`+++` needed. */
+const META_RE = /^(?:(?:old|new|deleted file|new file) mode \d+|(?:dis)?similarity index \d+%|(?:rename|copy) (?:from|to) .+)$/;
+const INDEX_RE = /^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/;
+const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const BINARY_RE = /^Binary files .+ differ$/;
+/** `GIT binary patch` payload: `literal`/`delta` lines, base85 lines and blank separators. */
+const BINARY_PATCH_RE = /^(?:(?:literal|delta) \d+|[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+|)$/;
+
+/**
+ * Whether `text` is a well-formed git diff: one or more `diff --git` sections, each of extended header lines and then
+ * a `Binary files` line, a `GIT binary patch`, or `---`/`+++` and hunks whose line counts match their headers.
+ * HTML error pages, truncated downloads and a plausible prefix followed by anything else are all rejected.
+ */
+function isUnifiedDiff(text: string): boolean {
+  const lines = text.split('\n').map((l) => l.replace(/\r$/, ''));
+  if (lines.at(-1) === '') lines.pop();
+  if (lines.length === 0) return false;
+  let i = 0;
+  while (i < lines.length) {
+    if (!DIFF_HEADER_RE.test(lines[i]!)) return false;
+    i++;
+    let meta = false;
+    for (; i < lines.length; i++) {
+      const isMeta = META_RE.test(lines[i]!);
+      if (!isMeta && !INDEX_RE.test(lines[i]!)) break;
+      meta ||= isMeta;
+    }
+    const line = lines[i];
+    if (line === undefined || line.startsWith('diff --git ')) {
+      // A header-only section (mode change, pure rename, empty new file) needs a line saying what changed.
+      if (!meta) return false;
+      continue;
+    }
+    if (BINARY_RE.test(line)) {
+      i++;
+      continue;
+    }
+    if (line === 'GIT binary patch') {
+      for (i++; i < lines.length && BINARY_PATCH_RE.test(lines[i]!); i++);
+      continue;
+    }
+    if (!line.startsWith('--- ') || !lines[i + 1]?.startsWith('+++ ')) return false;
+    i += 2;
+    let hunks = 0;
+    for (let m = HUNK_RE.exec(lines[i] ?? ''); m !== null; m = HUNK_RE.exec(lines[i] ?? '')) {
+      hunks++;
+      i++;
+      let oldLeft = Number(m[1] ?? 1);
+      let newLeft = Number(m[2] ?? 1);
+      while (oldLeft > 0 || newLeft > 0) {
+        const l = lines[i++];
+        if (l === undefined) return false;
+        if (l.startsWith('\\')) continue; // "\ No newline at end of file"
+        if (l === '' || l.startsWith(' ')) {
+          oldLeft--;
+          newLeft--;
+        } else if (l.startsWith('-')) oldLeft--;
+        else if (l.startsWith('+')) newLeft--;
+        else return false;
+        if (oldLeft < 0 || newLeft < 0) return false;
+      }
+      while (lines[i]?.startsWith('\\')) i++;
+    }
+    if (hunks === 0) return false;
+  }
+  return true;
+}
 
 /**
  * Fill in `diff` for PRs that have none, from `<cacheDir>/<owner>__<name>__<baseSha>..<headSha>.diff` or else a fetch that is then cached.

@@ -110,7 +110,7 @@ describe('publicCompareDiff', () => {
     ['stalled', { timeoutMs: 20 }, /timed out/],
   ] as const)('skips a PR whose download is %s and still fetches the next', async (_n, limits, reason) => {
     const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
-    const good = 'diff --git a/f b/f\nindex 1..2\n';
+    const good = 'diff --git a/f b/f\nindex 1..2\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n';
     const pr = (id: string, headSha: string): BenchPr => ({ id, repo: 'o/r', title: '', body: '', diff: '', issues: [], baseSha: 'abcdef1', headSha });
     const fetchDiff = (repo: string, base: string, head: string): Promise<string> => publicCompareDiff(repo, base, head, {
       ...limits,
