@@ -208,6 +208,17 @@ describe('token scan review fixes', () => {
   it('reads a directive after a postfix division', () => {
     expect(count('a.ts', ['x++ / y; // @ts-ignore'])).toBe(1);
   });
+  it('reads a directive after a division following a non-null assertion', () => {
+    expect(count('a.ts', ['const r = x! / 2; // @ts-ignore'])).toBe(1);
+    expect(count('a.ts', ['const r = f()! / 2; // @ts-ignore'])).toBe(1);
+    expect(count('a.ts', ['if (!/a/.test(s)) f(); // @ts-ignore'])).toBe(1);
+    expect(count('a.ts', ['return !/a/.test(s); // @ts-ignore'])).toBe(1);
+  });
+  it('finishes fast on a header full of non-LF line separators', () => {
+    const started = Date.now();
+    count('a.ts', [`// x${'\r \u2028'.repeat(30_000)}`]);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
   it('does not call a catch holding a string expression empty', () => {
     expect(count('a.ts', ["try { f(); } catch { 'ignored' }"])).toBe(0);
   });

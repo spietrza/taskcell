@@ -5,8 +5,9 @@ const TS_RE = /\.(?:[cm]?ts|tsx)$/;
 const PY_RE = /\.py$/;
 // Path-based: generated output is not the agent's own code. `.d.ts` and lockfiles are emitted by tools.
 const GENERATED_PATH_RE = /(?:^|\/)(?:generated|__generated__|gen)\/|\.(?:generated|gen|min)\.[^/]+$|\.d\.ts$|(?:^|\/)[^/]*\.lock$/;
-// A generator's header in the first lines (`// GENERATED from …`, `@generated`, "do not edit").
-const GENERATED_HEADER_RE = /@generated|do not edit|^\s*(?:\/\/|#|\/\*+)\s*GENERATED\b/im;
+// A generator's header in the first lines (`// GENERATED from …`, `@generated`, "do not edit"). The indent never crosses a
+// line terminator (`^` anchors after any of them), so each anchor scans only its own line: linear.
+const GENERATED_HEADER_RE = /@generated|do not edit|^[^\S\n\r\u2028\u2029]*(?:\/\/|#|\/\*+)\s*GENERATED\b/im;
 const CATCH_RE = /\bcatch\b/g;
 
 const JS_LINE_PATTERNS = [/eslint-disable/g, /@ts-(?:ignore|expect-error|nocheck)/g, /ast-grep-ignore/g];
@@ -132,8 +133,9 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     } else {
       if (c === '{') depth += 1;
       else if (c === '}' && depth > 0) depth -= 1;
-      // `++` / `--` is postfix as often as prefix; a `/` after it is a division.
-      if (!/\s/.test(c)) prev = (c === '+' || c === '-') && prev === c ? ')' : c;
+      // `++` / `--` is postfix as often as prefix; a `/` after it is a division. So is a `/` after a non-null `x!`.
+      const postfixBang = c === '!' && (prev === 'a' ? member || !REGEX_WORDS.has(word) : ')]}'.includes(prev));
+      if (!/\s/.test(c)) prev = ((c === '+' || c === '-') && prev === c) || postfixBang ? ')' : c;
       parts.push(c);
       i += 1;
     }
