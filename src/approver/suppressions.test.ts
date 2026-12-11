@@ -248,3 +248,30 @@ describe('ast-grep gate config', () => {
     expect(gateConfigPaths(diffFilesWithPatches(diff))).toEqual(expect.arrayContaining(['sgconfig.yml', '.ast-grep/rules/x.yml']));
   });
 });
+
+describe('countSuppressionsAdded on a long line with many hits', () => {
+  const long = (tail: string): string => `${'x as any; '.repeat(20_000)}${tail}`;
+  it('looks the full line text up per line, not per hit, and keeps exact-match priority', () => {
+    const lookups: number[] = [];
+    const wrap = <K extends 'get' | 'set' | 'has'>(name: K): (() => void) => {
+      const orig = Map.prototype[name] as (this: Map<unknown, unknown>, ...a: unknown[]) => unknown;
+      Map.prototype[name] = function (this: Map<unknown, unknown>, ...a: unknown[]): never {
+        if (typeof a[0] === 'string' && a[0].length > 100_000) lookups.push(1);
+        return orig.apply(this, a) as never;
+      } as never;
+      return () => { Map.prototype[name] = orig as never; };
+    };
+    const restore = [wrap('get'), wrap('set'), wrap('has')];
+    const started = Date.now();
+    try {
+      // A new line above an unchanged long one must not take its base matches.
+      expect(count('a.ts', ['let added: any = v as any;', long('a')], [long('a')])).toBe(1);
+      expect(count('a.ts', [long('a')], [long('a')])).toBe(0);
+    } finally {
+      restore.forEach((r) => r());
+    }
+    // 20k hits per line: per-hit lookups would be in the tens of thousands.
+    expect(lookups.length).toBeLessThan(50);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
