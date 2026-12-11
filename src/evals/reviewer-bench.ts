@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import type { Finding } from '../wire.js';
 
@@ -486,6 +486,7 @@ function isUnifiedDiff(text: string): boolean {
       i++;
       let oldLeft = Number(m[1] ?? 1);
       let newLeft = Number(m[2] ?? 1);
+      if (oldLeft === 0 && newLeft === 0) return false; // git never writes a hunk with no lines
       let annotated = true; // the marker annotates the hunk line just before it, so none may lead or repeat
       while (oldLeft > 0 || newLeft > 0) {
         const l = lines[i++];
@@ -542,7 +543,7 @@ export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: 
         if (!isUnifiedDiff(diff)) throw new Error('response is not a unified diff');
         await mkdir(deps.cacheDir, { recursive: true });
         // Unique temp file in the same directory, then rename: readers never see a partial entry.
-        const tmp = `${file}.${randomUUID()}.tmp`;
+        const tmp = join(dirname(file), `.${randomUUID()}.tmp`); // short name: the cache key may already be near NAME_MAX
         try {
           await writeFile(tmp, diff);
           await rename(tmp, file);
