@@ -21,7 +21,7 @@ import type { IsolatedSandboxProvider, ExecResult, SandboxConfig } from '../sand
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput } from '../agents/provider.js';
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
-const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/main...'));
+const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
 
 // Pass-through spy, so a test can assert the argv of a git call the runner makes on the host.
 vi.mock('execa', async (importActual) => {
@@ -140,7 +140,7 @@ function makePrViewJson(overrides: Record<string, unknown> = {}): string {
     author: { login: 'SebaBoler' },
     headRefName: 'feature-branch',
     headRefOid: 'deadbeef',
-    baseRefName: 'main',
+    baseRefName: 'main', baseRefOid: 'ba5e000',
     ...overrides,
   });
 }

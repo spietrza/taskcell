@@ -5,7 +5,7 @@ import type { PullRequestForReview } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
-const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/main...'));
+const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
 
 const pr = { repoSlug: 'o/r', body: '', headRefName: 'fix' };
 
@@ -68,7 +68,7 @@ describe('linked issue steering', () => {
   });
   it('the posted review states the issue checked, stamped by the host', async () => {
     const prGh: GhRunner = async (args) => {
-      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, title: 'T', body: 'Closes #5', url: 'u', author: { login: 'a' }, headRefName: branch, headRefOid: 'abc', baseRefName: 'main' });
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, title: 'T', body: 'Closes #5', url: 'u', author: { login: 'a' }, headRefName: branch, headRefOid: 'abc', baseRefName: 'main', baseRefOid: 'ba5e000' });
       if (isPrDiffRead(args)) return 'diff --git a/x b/x';
       return ghStub()(args);
     };
@@ -110,7 +110,7 @@ describe('resolveLinkedIssue', () => {
 });
 
 describe('wiring', () => {
-  const view = (body: string): string => JSON.stringify({ number: 12, title: 'T', body, url: 'u', author: { login: 'a' }, headRefName: 'fix', headRefOid: 'abc', baseRefName: 'main' });
+  const view = (body: string): string => JSON.stringify({ number: 12, title: 'T', body, url: 'u', author: { login: 'a' }, headRefName: 'fix', headRefOid: 'abc', baseRefName: 'main', baseRefOid: 'ba5e000' });
   const prGh = (body: string, issue: GhRunner): GhRunner => async (args) => {
     if (args[0] === 'pr' && args[1] === 'view') return view(body);
     if (isPrDiffRead(args)) return 'diff --git a/x b/x';
@@ -127,7 +127,7 @@ describe('wiring', () => {
   it('a factory PR opened by the App bot reads an issue that bot filed; other bots and other PRs do not', async () => {
     const byBot = ghStub({ association: 'NONE', login: 'taskcell[bot]' });
     const prView = (login: string, headRefName: string, cross = false): GhRunner => async (args) => {
-      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, title: 'T', body: 'Closes #774', url: 'u', author: { login }, headRefName, headRefOid: 'abc', baseRefName: 'main', isCrossRepository: cross });
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, title: 'T', body: 'Closes #774', url: 'u', author: { login }, headRefName, headRefOid: 'abc', baseRefName: 'main', baseRefOid: 'ba5e000', isCrossRepository: cross });
       if (isPrDiffRead(args)) return 'diff --git a/x b/x';
       return byBot(args);
     };

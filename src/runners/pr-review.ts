@@ -122,6 +122,7 @@ interface GhPullRequestView {
   headRefName?: string;
   headRefOid?: string;
   baseRefName?: string;
+  baseRefOid?: string;
   isCrossRepository?: boolean;
   headRepositoryOwner?: { login?: string } | null;
   labels?: Array<{ name?: string }> | null;
@@ -190,34 +191,26 @@ function ownFactoryBot(repoSlug: string, view: GhPullRequestView): string[] {
   return factoryBranch && bot.endsWith('[bot]') ? [bot] : [];
 }
 
-const HEAD_READS = 3;
-
 /**
- * The PR view and its diff for one head. `gh pr diff` reads whatever the head is by then, so the head is read again after
- * the diff: a push in between would otherwise stamp the head-SHA marker on a diff the reviewer never saw. A moved head
- * discards both reads and starts over; a head still moving after HEAD_READS tries refuses the review. The diff stays the
- * PR's own (its merge base), never a compare against the live base branch.
+ * The PR view and the diff of exactly the head and base it names. Both ends are commit SHAs from the same view, so a push
+ * (or a push and a force-push back) between the reads cannot pair the head-SHA marker with a diff the reviewer never saw,
+ * and `baseRefOid...head` is the PR's own comparison, not one against the live base branch. With no head SHA there is
+ * no marker to stamp, so `gh pr diff` is safe; a head without a base SHA cannot be pinned and is refused.
  */
-async function readHeadAndDiff(target: PullRequestReviewTarget, number: string, gh: GhRunner, log?: (line: string) => void): Promise<{ view: GhPullRequestView; diff: string }> {
-  for (let attempt = 1; ; attempt++) {
-    const readView = async (): Promise<GhPullRequestView> => JSON.parse(
-      await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
-    ) as GhPullRequestView;
-    const view = await readView();
-    const diff = await gh(['pr', 'diff', number, '--repo', target.repoSlug]);
-    const head = view.headRefOid ?? '';
-    // With no head SHA there is no marker to stamp, so the diff needs no pinning.
-    if (head === '') return { view, diff };
-    const now = (await readView()).headRefOid ?? '';
-    if (now === head) return { view, diff };
-    if (attempt === HEAD_READS) throw new Error(`PR #${number}: the head moved during each of ${HEAD_READS} reads (last ${head} -> ${now}); not reviewing a diff that may not match its head`);
-    log?.(`PR #${number}: head moved from ${head} to ${now} while reading the diff; reading again`);
-  }
+async function readHeadAndDiff(target: PullRequestReviewTarget, number: string, gh: GhRunner): Promise<{ view: GhPullRequestView; diff: string }> {
+  const view = JSON.parse(
+    await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
+  ) as GhPullRequestView;
+  const head = view.headRefOid ?? '';
+  if (head === '') return { view, diff: await gh(['pr', 'diff', number, '--repo', target.repoSlug]) };
+  const base = view.baseRefOid ?? '';
+  if (!/^[0-9a-f]+$/i.test(base) || !/^[0-9a-f]+$/i.test(head)) throw new Error(`PR #${number}: head ${head} has no base commit SHA, so its diff cannot be pinned to that head`);
+  return { view, diff: await gh(['api', `repos/${target.repoSlug}/compare/${base}...${head}`, '-H', 'Accept: application/vnd.github.diff']) };
 }
 
 export async function fetchPullRequestForReview(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner, log?: (line: string) => void, allowedAuthors?: readonly string[], opts: { linkedIssue?: boolean; reviewAuthors?: readonly string[] } = {}): Promise<PullRequestForReview> {
   const number = String(target.number);
-  const { view, diff: rawDiff } = await readHeadAndDiff(target, number, gh, log);
+  const { view, diff: rawDiff } = await readHeadAndDiff(target, number, gh);
   const head = view.headRefOid ?? '';
   const diff = omitGeneratedFiles(rawDiff);
   const reReview = await fetchReReviewContext(target, view, gh, log, opts.reviewAuthors);

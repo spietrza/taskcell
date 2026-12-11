@@ -29,7 +29,7 @@ import type { PullRequestForReview } from './pr-review.js';
 import { mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
-const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/main...'));
+const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
 
 /** Raw `gh pr view --json` payload, defaulted to the "Fix auth" PR used throughout this file. */
 function ghPrView(overrides: Record<string, unknown> = {}): string {
@@ -41,7 +41,7 @@ function ghPrView(overrides: Record<string, unknown> = {}): string {
     author: { login: 'alice' },
     headRefName: 'fix-auth',
     headRefOid: 'abc123',
-    baseRefName: 'main',
+    baseRefName: 'main', baseRefOid: 'ba5e000',
     isCrossRepository: false,
     // The nested shape gh actually returns, so the `?.login` extraction is exercised.
     headRepositoryOwner: { login: 'o' },
@@ -115,7 +115,7 @@ describe('head checks', () => {
   it('pairs the diff and the checks with the head read, even when the head moves after it', async () => {
     const paths: string[] = [];
     const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, checkGh(() => '{"check_runs":[]}', paths, '', 'f'.repeat(40)));
-    expect(pr.diff).toBe('diff of diff');
+    expect(pr.diff).toBe('diff of repos/o/r/compare/ba5e000...abc123');
     expect(paths).toEqual(['repos/o/r/commits/abc123/check-runs?per_page=100']);
     expect(checksNote(pr)).toContain('CI checks read for abc123');
   });
@@ -172,19 +172,21 @@ describe('fetchPullRequestForReview', () => {
       '--repo',
       'o/r',
       '--json',
-      'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments',
+      'number,title,body,url,author,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,headRepositoryOwner,labels,reviews,comments',
     ]);
-    expect(calls[1]).toEqual(['pr', 'diff', '12', '--repo', 'o/r']);
-    expect(calls[2]).toEqual(calls[0]);
+    expect(calls[1]).toEqual(['api', 'repos/o/r/compare/ba5e000...abc123', '-H', 'Accept: application/vnd.github.diff']);
   });
 
-  it('refuses the review when the head keeps moving across every read', async () => {
-    let n = 0;
-    const gh: GhRunner = async (args) => {
-      if (args[0] === 'pr' && args[1] === 'view') return ghPrView({ headRefOid: `sha${n++}` });
-      return 'diff --git a/x b/x\n+x\n';
-    };
-    await expect(fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh)).rejects.toThrow(/head moved during each of 3 reads/);
+  it('refuses a head without a base commit SHA instead of reading an unpinned diff', async () => {
+    for (const baseRefOid of ['', 'main#1']) {
+      const calls: string[][] = [];
+      const gh: GhRunner = async (args) => {
+        calls.push([...args]);
+        return args[0] === 'pr' && args[1] === 'view' ? ghPrView({ baseRefOid }) : '';
+      };
+      await expect(fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh)).rejects.toThrow(/no base commit SHA/);
+      expect(calls.some((a) => a[0] === 'pr' && a[1] === 'diff')).toBe(false);
+    }
   });
 
   it('stores the diff with generated files omitted, so the prompt and the size notice see the same diff', async () => {
@@ -269,7 +271,7 @@ describe('reviewPullRequest', () => {
       }
       // An unpinned `gh pr diff` would read the head as it is now (B); the compare read names its SHA.
       if (args[0] === 'pr' && args[1] === 'diff') return `diff --git a/${head}.ts b/${head}.ts\n+x\n`;
-      const pinned = /\/compare\/main\.\.\.([0-9a-f]+)$/.exec(args[1] ?? '');
+      const pinned = /\/compare\/ba5e000\.\.\.([0-9a-f]+)$/.exec(args[1] ?? '');
       if (args[0] === 'api' && pinned !== null) return `diff --git a/${pinned[1]}.ts b/${pinned[1]}.ts\n+x\n`;
       if (args[0] === 'api') return '{"check_runs":[]}';
       return '';
@@ -277,12 +279,11 @@ describe('reviewPullRequest', () => {
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
     const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, publish: false, log: () => {} });
     const reviewed = reviewer.mock.calls[0]![0] as PullRequestForReview;
-    // The diff read after the push names B, so the reads start over on B: the marker names the head whose diff was reviewed.
     expect(head).toBe(shaB);
-    expect(reviewed.diff).toContain(`${shaB}.ts`);
-    expect(reviewed.diff).not.toContain(shaA);
-    expect(result.commentBody).toContain(pullRequestReviewMarker(shaB));
-    expect(result.commentBody).not.toContain(pullRequestReviewMarker(shaA));
+    expect(reviewed.diff).toContain(`${shaA}.ts`);
+    expect(reviewed.diff).not.toContain(shaB);
+    expect(result.commentBody).toContain(pullRequestReviewMarker(shaA));
+    expect(result.commentBody).not.toContain(pullRequestReviewMarker(shaB));
   });
 
   it('completed first attempt posts as a normal review', async () => {

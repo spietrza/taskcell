@@ -15,7 +15,7 @@ const FIX = 'run `codex login` and update the `CODEX_AUTH_JSON` secret';
 async function review(dir: string, provider: 'codex' | 'claude', reviewer: PullRequestReviewer): Promise<{ posted?: string; summary: string; logs: string[]; error?: unknown }> {
   const bodies: string[] = [];
   const gh: GhRunner = async (args) => {
-    if (args[1] === 'view') return JSON.stringify({ number: 12, headRefOid: 'abc123', baseRefName: 'main' });
+    if (args[1] === 'view') return JSON.stringify({ number: 12, headRefOid: 'abc123', baseRefName: 'main', baseRefOid: 'ba5e000' });
     if (args[0] === 'pr' && args[1] === 'review') bodies.push(args[args.indexOf('--body') + 1]!);
     return '';
   };
