@@ -15,9 +15,10 @@ const ORDERS = {
       run: async () => {
         if (sql.startsWith('INSERT INTO rate_limits')) return { meta: { changes: attempts < args[1] ? ++attempts && 1 : 0 } };
         if (sql.startsWith('UPDATE withdrawals SET mail_sent')) withdrawals.get(args[0]).mail_sent = 1;
+        if (sql.startsWith('UPDATE withdrawals SET mail_tries')) withdrawals.get(args[0]).mail_tries++;
         if (sql.startsWith('INSERT OR IGNORE INTO withdrawals')) {
           if (withdrawals.has(args[0])) return { meta: { changes: 0 } };
-          withdrawals.set(args[0], { email: args[1], lang: args[3], requested_at: '2026-12-11 10:00:00', mail_sent: 0 });
+          withdrawals.set(args[0], { email: args[1], lang: args[3], requested_at: '2026-12-11 10:00:00', mail_sent: 0, mail_tries: 0 });
           return { meta: { changes: 1 } };
         }
       },
@@ -29,13 +30,22 @@ const ORDERS = {
         return withdrawals.get(args[0]);
       },
     }),
-    all: async () => ({ results: [...withdrawals].filter(([, w]) => !w.mail_sent).map(([session_id, w]) => ({ session_id, ...w })) }),
+    // The cron's query: unsent confirmations (the stand-in ignores the backoff time), and it asks for the backoff.
+    all: async () => {
+      assert.match(sql, /mail_retry_at <= datetime\('now'\)/);
+      return { results: [...withdrawals].filter(([, w]) => !w.mail_sent).map(([session_id, w]) => ({ session_id, ...w })) };
+    },
     run: async () => {},
   }),
 };
 const mails = [];
-const MAIL = { send: async (msg) => { mails.push(msg); if (!mailOk) throw new Error('not accepted'); } };
-const post = (body, method = 'POST') => handleWithdraw(new Request('https://taskcell.dev/withdraw', { method, body: method === 'POST' ? JSON.stringify(body) : undefined, headers: { 'cf-connecting-ip': '1.2.3.4' } }), { ORDERS, MAIL });
+globalThis.fetch = async (url, init) => {
+  assert.equal(String(url), 'https://api.resend.com/emails');
+  mails.push({ ...JSON.parse(init.body), key: init.headers['Idempotency-Key'] });
+  return mailOk ? Response.json({ id: 'email_1' }) : new Response('not accepted', { status: 500 });
+};
+const RESEND_API_KEY = 're_test';
+const post = (body, method = 'POST') => handleWithdraw(new Request('https://taskcell.dev/withdraw', { method, body: method === 'POST' ? JSON.stringify(body) : undefined, headers: { 'cf-connecting-ip': '1.2.3.4' } }), { ORDERS, RESEND_API_KEY });
 
 assert.equal((await post({}, 'GET')).status, 405);
 assert.equal((await post({ email: 'nope', session: 'cs_test_abc123', confirm: true })).status, 400);
@@ -53,15 +63,15 @@ let res = await post({ email: 'ann@example.com', session: 'cs_test_abc123', conf
 let out = await res.json();
 assert.deepEqual([res.status, out.date, out.emailed], [200, '2026-12-11', false]);
 assert.equal(withdrawals.size, 1);
-await retryWithdrawalMails({ ORDERS, MAIL });
+await retryWithdrawalMails({ ORDERS, RESEND_API_KEY });
 assert.equal(withdrawals.get('cs_test_abc123').mail_sent, 0, 'a failed retry stays unsent');
 await retryWithdrawalMails({ ORDERS });
-assert.equal(withdrawals.get('cs_test_abc123').mail_sent, 0, 'no binding: stays unsent');
+assert.deepEqual([withdrawals.get('cs_test_abc123').mail_sent, withdrawals.get('cs_test_abc123').mail_tries], [0, 3], 'no key: stays unsent; every failure is backed off');
 mailOk = true;
-await retryWithdrawalMails({ ORDERS, MAIL });
+await retryWithdrawalMails({ ORDERS, RESEND_API_KEY });
 assert.deepEqual([withdrawals.get('cs_test_abc123').mail_sent, mails.length], [1, 3]);
-assert.deepEqual([mails[2].to, mails[2].subject], ['ann@example.com', 'Odstąpienie od umowy Taskcell']);
-await retryWithdrawalMails({ ORDERS, MAIL });
+assert.deepEqual([mails[2].to, mails[2].from, mails[2].subject, mails[2].key], [['ann@example.com'], 'Taskcell <billing@taskcell.dev>', 'Odstąpienie od umowy Taskcell', 'withdrawal-cs_test_abc123']);
+await retryWithdrawalMails({ ORDERS, RESEND_API_KEY });
 out = await (await post({ email: 'ANN@example.com', session: 'cs_test_abc123', confirm: true })).json();
 assert.deepEqual([out.emailed, withdrawals.size, mails.length], [true, 1, 3], 'a sent confirmation is not sent again');
 

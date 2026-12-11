@@ -2,7 +2,7 @@
 // session) id; a match is stored in `withdrawals` for us to refund by hand and confirmed on screen and by email. No other
 // authentication: the session id is the proof. Attempts are limited per client address (hashed, kept one hour).
 // A confirmation email that fails is sent again by the Worker's cron (retryWithdrawalMails), not only on a repeat request.
-import { sendMail } from './mail.js';
+import { backoff, due, sendMail } from './mail.js';
 
 const LIMIT = 8;
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -51,13 +51,16 @@ export async function handleWithdraw(request, env) {
 
 /** Sends the confirmation of one withdrawal and marks it sent once the provider accepts it; true when it was. */
 async function sendWithdrawalMail(env, session, email, lang, date) {
-  if (!(await sendMail(env, email, ...withdrawalMail(lang, date, session)))) return false;
+  if (!(await sendMail(env, email, ...withdrawalMail(lang, date, session), `withdrawal-${session}`))) {
+    await env.ORDERS.prepare(`UPDATE withdrawals SET ${backoff('mail_tries', 'mail_retry_at')} WHERE session_id = ?`).bind(session).run();
+    return false;
+  }
   await env.ORDERS.prepare('UPDATE withdrawals SET mail_sent = 1 WHERE session_id = ?').bind(session).run();
   return true;
 }
 
-/** Cron: sends every withdrawal confirmation the provider has not accepted yet, to the email and in the language of the request. */
+/** Cron: sends every withdrawal confirmation the provider has not accepted yet and that is past its backoff, to the email and in the language of the request. */
 export async function retryWithdrawalMails(env) {
-  const { results = [] } = await env.ORDERS.prepare('SELECT session_id, email, lang, requested_at FROM withdrawals WHERE mail_sent = 0 LIMIT 50').all();
+  const { results = [] } = await env.ORDERS.prepare(`SELECT session_id, email, lang, requested_at FROM withdrawals WHERE mail_sent = 0 AND ${due('mail_retry_at')} ORDER BY mail_tries LIMIT 50`).all();
   for (const w of results) await sendWithdrawalMail(env, w.session_id, w.email, w.lang, w.requested_at.slice(0, 10));
 }
