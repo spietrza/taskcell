@@ -157,6 +157,9 @@ export async function stampProjectHostsUsed(configDir: string, repoPath: string,
   await Promise.all(hosts.filter((h) => allowed.has(h)).map((h) => writeAtomic(hostFile(dir, h, 'used'), JSON.stringify({ at: now.toISOString() }))));
 }
 
+/** Runs whose proxy credential may hold hosts (a non-empty registration was sent, whatever its outcome): only these need usage and release calls. */
+const registered = new WeakSet<object>();
+
 /**
  * Give this run's proxy credential the project's allowed hosts, read now (so a `watch` worker's next run sees an approval or
  * removal made since the last). A no-op without an enclave. A failure to read or register leaves the run on the base allowlist.
@@ -164,7 +167,10 @@ export async function stampProjectHostsUsed(configDir: string, repoPath: string,
 export async function applyProjectEgress(ctx: Pick<SandboxWiring, 'runProject'> | undefined, repoPath: string, configDir = defaultHubConfigDir()): Promise<void> {
   if (ctx?.runProject === undefined) return;
   try {
-    await ctx.runProject.allow(await listProjectHostNames(configDir, repoPath));
+    const hosts = await listProjectHostNames(configDir, repoPath);
+    if (hosts.length === 0 && !registered.has(ctx.runProject)) return;
+    registered.add(ctx.runProject);
+    await ctx.runProject.allow(hosts);
   } catch (err) {
     console.warn(`egress: project hosts not applied: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -182,7 +188,7 @@ export async function stampRunProjectEgress(ctx: Pick<SandboxWiring, 'runProject
 
 /** When a run ends: stamp its usage, then drop its allowances from the shared proxy (a later run cannot be evicted by it). Best effort. */
 export async function finishRunProjectEgress(ctx: Pick<SandboxWiring, 'runProject'> | undefined, repoPath: string, configDir = defaultHubConfigDir()): Promise<void> {
-  if (ctx?.runProject === undefined) return;
+  if (ctx?.runProject === undefined || !registered.has(ctx.runProject)) return;
   await stampRunProjectEgress(ctx, repoPath, configDir);
   // A lost release would hold a proxy slot until the proxy's max-run-age reclaim: retry briefly first.
   for (let attempt = 1; ; attempt += 1) {
