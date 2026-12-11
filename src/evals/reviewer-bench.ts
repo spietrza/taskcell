@@ -375,13 +375,59 @@ const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
 /** `diff --git <a> <b>`: each path is C-quoted or bare, and bare paths may contain spaces. */
 const DIFF_HEADER_RE = /^diff --git (?:"(?:[^"\\]|\\.)+"|\S.*) (?:"(?:[^"\\]|\\.)+"|\S.*)$/;
-/** Extended header lines that describe a change on their own, with no `---`/`+++` needed. */
-const META_RE = /^(?:(?:old|new|deleted file|new file) mode \d+|(?:dis)?similarity index \d+%|(?:rename|copy) (?:from|to) .+)$/;
+/** Extended header lines, captured as `[kind, value]` so paired lines can be matched up. */
+const META_RE = /^((?:old|new|deleted file|new file) mode|(?:dis)?similarity index|(?:rename|copy) (?:from|to)) (.+)$/;
+const MODE_RE = /^\d{6}$/;
+const PERCENT_RE = /^\d{1,3}%$/;
 const INDEX_RE = /^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/;
 const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 const BINARY_RE = /^Binary files .+ differ$/;
-/** `GIT binary patch` payload: `literal`/`delta` lines, base85 lines and blank separators. */
-const BINARY_PATCH_RE = /^(?:(?:literal|delta) \d+|[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+|)$/;
+const BINARY_BLOCK_RE = /^(?:literal|delta) \d+$/;
+/** A base85 data line: a length char (A-Z = 1..26 bytes, a-z = 27..52) and then the encoded bytes. */
+const BASE85_RE = /^[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+$/;
+
+/** Whether `line` is a base85 line whose payload length matches its length char. */
+function isBase85Line(line: string): boolean {
+  if (!BASE85_RE.test(line)) return false;
+  const c = line.charCodeAt(0);
+  const bytes = c <= 90 ? c - 64 : c - 96 + 26;
+  return line.length - 1 === Math.ceil(bytes / 4) * 5;
+}
+
+/**
+ * Index just past a complete `GIT binary patch` payload that starts at line `i`, or -1. The payload is a forward block
+ * and an optional reverse block, each a `literal`/`delta` line, one or more base85 lines and a blank line.
+ */
+function binaryPatchEnd(lines: string[], i: number): number {
+  for (let block = 0; block < 2; block++) {
+    if (!BINARY_BLOCK_RE.test(lines[i] ?? '')) return block === 0 ? -1 : i;
+    const start = ++i;
+    while (i < lines.length && isBase85Line(lines[i]!)) i++;
+    if (i === start || lines[i] !== '') return -1;
+    i++;
+  }
+  return i;
+}
+
+/**
+ * Whether extended header lines `meta` (kind → value) are complete: `old mode`/`new mode`, `rename from`/`rename to`
+ * and `copy from`/`copy to` come in pairs, a similarity index comes with a rename or copy, and modes and percentages are
+ * well formed. A `headerOnly` section has nothing after its header, so the header itself must say what changed.
+ */
+function metaComplete(meta: Map<string, string>, headerOnly: boolean): boolean {
+  for (const [kind, value] of meta) {
+    if (kind.endsWith(' mode') && !MODE_RE.test(value)) return false;
+    if (kind.endsWith(' index') && !PERCENT_RE.test(value)) return false;
+  }
+  for (const [a, b] of [['old mode', 'new mode'], ['rename from', 'rename to'], ['copy from', 'copy to']] as const) {
+    if (meta.has(a) !== meta.has(b)) return false;
+  }
+  const moved = meta.has('rename from') || meta.has('copy from');
+  if (meta.has('similarity index') && !moved) return false;
+  if (meta.has('new file mode') && meta.has('deleted file mode')) return false;
+  if (!headerOnly) return true;
+  return moved || meta.has('old mode') || meta.has('new file mode') || meta.has('deleted file mode');
+}
 
 /**
  * Whether `text` is a well-formed git diff: one or more `diff --git` sections, each of extended header lines and then
@@ -396,24 +442,28 @@ function isUnifiedDiff(text: string): boolean {
   while (i < lines.length) {
     if (!DIFF_HEADER_RE.test(lines[i]!)) return false;
     i++;
-    let meta = false;
+    const meta = new Map<string, string>();
     for (; i < lines.length; i++) {
-      const isMeta = META_RE.test(lines[i]!);
-      if (!isMeta && !INDEX_RE.test(lines[i]!)) break;
-      meta ||= isMeta;
+      const m = META_RE.exec(lines[i]!);
+      if (m === null) {
+        if (!INDEX_RE.test(lines[i]!)) break;
+      } else {
+        if (meta.has(m[1]!)) return false;
+        meta.set(m[1]!, m[2]!);
+      }
     }
     const line = lines[i];
-    if (line === undefined || line.startsWith('diff --git ')) {
-      // A header-only section (mode change, pure rename, empty new file) needs a line saying what changed.
-      if (!meta) return false;
-      continue;
-    }
+    // A header-only section (mode change, pure rename, empty new file) needs complete metadata saying what changed.
+    const headerOnly = line === undefined || line.startsWith('diff --git ');
+    if (!metaComplete(meta, headerOnly)) return false;
+    if (headerOnly) continue;
     if (BINARY_RE.test(line)) {
       i++;
       continue;
     }
     if (line === 'GIT binary patch') {
-      for (i++; i < lines.length && BINARY_PATCH_RE.test(lines[i]!); i++);
+      i = binaryPatchEnd(lines, i + 1);
+      if (i < 0) return false;
       continue;
     }
     if (!line.startsWith('--- ') || !lines[i + 1]?.startsWith('+++ ')) return false;

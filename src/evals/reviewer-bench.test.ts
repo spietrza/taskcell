@@ -23,6 +23,9 @@ import type { Finding } from '../wire.js';
 
 const gitDiff = (line = 'x', path = 'f'): string => `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n`;
 const GIT_DIFF = gitDiff();
+/** Real `git diff --binary` output: a forward and a reverse block, each ending in a blank line. */
+const BINARY_DIFF = 'diff --git a/i.bin b/i.bin\nindex 20b5be9..735a958 100644\nGIT binary patch\nliteral 5\nMcmYdHVn|K_00f)?ivR!s\n\nliteral 3\nKcmYdfNCE%>hycU@\n\n';
+const BINARY_FORWARD = BINARY_DIFF.slice(0, BINARY_DIFF.indexOf('literal 3'));
 const issue = (file: string, start: number, end = start): BenchIssue => ({ file, startLine: start, endLine: end, text: 'x' });
 const finding = (evidence: string, severity: Finding['severity'] = 'medium'): Finding => ({ severity, kind: 'correctness', title: 't', evidence });
 const pr = (id: string, issues: BenchIssue[]): BenchPr => ({ id, repo: 'o/r', title: '', body: '', diff: 'd', issues });
@@ -199,6 +202,16 @@ describe('v2 flat schema and diff fetching', () => {
       `${GIT_DIFF}<html>trailing junk</html>\n`,
       gitDiff().replace('+x\n', ''), // truncated hunk
       'diff --git a/f b/f\nindex 1..2 100644\n', // index alone says nothing changed
+      'diff --git a/i.bin b/i.bin\nindex 1..2 100644\nGIT binary patch\n', // marker with no payload
+      `${BINARY_FORWARD}literal 3\n`, // reverse block cut off
+      BINARY_DIFF.replace('McmYdHVn|K_00f)?ivR!s', 'McmYdHVn|K_00f'), // base85 line shorter than its length char
+      BINARY_DIFF.replace('ivR!s\n\n', 'ivR!s\n'), // forward block missing its blank terminator
+      'diff --git a/old b/new\nsimilarity index 100%\nrename from old\n', // rename from without rename to
+      'diff --git a/old b/new\nrename to new\n',
+      'diff --git a/old b/new\nsimilarity index 100%\n',
+      'diff --git a/s b/s\nold mode 100644\n',
+      'diff --git a/s b/s\nnew mode 100755\n',
+      'diff --git a/c b/d\ncopy from c\n',
     ];
     for (const body of bodies) {
       const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });
@@ -206,10 +219,12 @@ describe('v2 flat schema and diff fetching', () => {
     }
     expect(await readdir(dir)).toEqual([]);
     const cached = join(dir, `${p!.repo.replace('/', '__')}__${p!.baseSha}..${p!.headSha}.diff`);
-    await writeFile(cached, bodies[1]!);
-    const fetchDiff = vi.fn(async () => GIT_DIFF);
-    expect((await withDiffs([p!], { fetchDiff, cacheDir: dir })).prs[0]?.diff).toBe(GIT_DIFF);
-    expect(fetchDiff).toHaveBeenCalledOnce();
+    for (const body of bodies) {
+      await writeFile(cached, body);
+      const fetchDiff = vi.fn(async () => GIT_DIFF);
+      expect((await withDiffs([p!], { fetchDiff, cacheDir: dir })).prs[0]?.diff, body).toBe(GIT_DIFF);
+      expect(fetchDiff).toHaveBeenCalledOnce();
+    }
     await rm(dir, { recursive: true });
   });
   it('accepts git diffs with unquoted spaced paths, quoted paths, renames, mode changes and binaries', async () => {
@@ -222,6 +237,10 @@ describe('v2 flat schema and diff fetching', () => {
       'diff --git a/old name b/new name\nsimilarity index 100%\nrename from old name\nrename to new name\n',
       'diff --git a/s.sh b/s.sh\nold mode 100644\nnew mode 100755\n' + GIT_DIFF,
       'diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n',
+      BINARY_DIFF,
+      BINARY_FORWARD + GIT_DIFF, // forward block only, then another file
+      'diff --git a/a b/b\nsimilarity index 90%\ncopy from a\ncopy to b\n' + GIT_DIFF.slice(GIT_DIFF.indexOf('---')),
+      'diff --git a/n b/n\nnew file mode 100644\nindex 0..1\n',
     ];
     for (const body of bodies) {
       const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });
