@@ -48,6 +48,23 @@ describe('resumeRateLimited', () => {
     ]);
   });
 
+  it('lists dependency-waiting issues with the default limit when listLimit is passed', async () => {
+    const limits: Record<string, string> = {};
+    const gh: GhRunner = async (args) => {
+      if (args[1] === 'list') limits[`${args[0]}:${args[args.indexOf('--label') + 1]}`] = args[args.indexOf('--limit') + 1]!;
+      return '[]';
+    };
+    await resumeRateLimited({ repoSlug: 'o/r', now: NOW, gh, listLimit: '1000', log: () => {} });
+    const entries = Object.entries(limits);
+    const parked = entries.filter(([k]) => k.includes('rate-limited'));
+    const waiting = entries.filter(([k]) => k.startsWith('issue:') && k.includes('waiting'));
+    expect(waiting.length).toBeGreaterThan(0);
+    expect(waiting.every(([, v]) => v === '100')).toBe(true);
+    expect(entries.some(([k]) => k.startsWith('pr:') && k.includes('waiting'))).toBe(false);
+    expect(parked.length).toBeGreaterThan(0);
+    expect(parked.every(([, v]) => v === '1000')).toBe(true);
+  });
+
   it('--dry-run reports and edits nothing', async () => {
     const { gh, edits } = fakeGh([{ kind: 'issue', number: 1, comments: [owner(rateLimitedMarker(PAST, 'ready for agent'))] }]);
     const report = await resumeRateLimited({ repoSlug: 'o/r', now: NOW, gh, dryRun: true, log: () => {} });

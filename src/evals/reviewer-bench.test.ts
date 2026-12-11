@@ -1,9 +1,19 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+
+const fsSpy = vi.hoisted(() => ({ writes: [] as string[], renames: [] as [string, string][] }));
+vi.mock('node:fs/promises', async (orig) => {
+  const real = await orig<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    writeFile: (async (...a: Parameters<typeof real.writeFile>) => { fsSpy.writes.push(String(a[0])); return real.writeFile(...a); }) as typeof real.writeFile,
+    rename: (async (from: string, to: string) => { fsSpy.renames.push([from, to]); return real.rename(from, to); }) as typeof real.rename,
+  };
+});
 import {
   aggregateScores, classifyMatch, datasetHash, findingsOfReply, formatBenchReport, locateFinding, matchFindings,
   parseAacrDataset, runReviewerBench, samePath, samplePrs, scorePr, withDiffs, JUDGE_WINDOW, LINE_TOLERANCE,
@@ -11,6 +21,11 @@ import {
 import type { BenchIssue, BenchPr } from './reviewer-bench.js';
 import type { Finding } from '../wire.js';
 
+const gitDiff = (line = 'x', path = 'f'): string => `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n`;
+const GIT_DIFF = gitDiff();
+/** Real `git diff --binary` output: a forward and a reverse block, each ending in a blank line. */
+const BINARY_DIFF = 'diff --git a/i.bin b/i.bin\nindex 20b5be9..735a958 100644\nGIT binary patch\nliteral 5\nMcmYdHVn|K_00f)?ivR!s\n\nliteral 3\nKcmYdfNCE%>hycU@\n\n';
+const BINARY_FORWARD = BINARY_DIFF.slice(0, BINARY_DIFF.indexOf('literal 3'));
 const issue = (file: string, start: number, end = start): BenchIssue => ({ file, startLine: start, endLine: end, text: 'x' });
 const finding = (evidence: string, severity: Finding['severity'] = 'medium'): Finding => ({ severity, kind: 'correctness', title: 't', evidence });
 const pr = (id: string, issues: BenchIssue[]): BenchPr => ({ id, repo: 'o/r', title: '', body: '', diff: 'd', issues });
@@ -146,33 +161,136 @@ describe('v2 flat schema and diff fetching', () => {
     const fetchDiff = async (_repo: string, _base: string, head: string): Promise<string> => {
       calls.push(head);
       if (head !== head1) throw new Error('HTTP 404');
-      return 'diff --git';
+      return GIT_DIFF;
     };
     const first = await withDiffs(parseAacrDataset(text), { fetchDiff, cacheDir: dir });
-    expect(first.prs.map((p) => p.diff)).toEqual(['diff --git']);
+    expect(first.prs.map((p) => p.diff)).toEqual([GIT_DIFF]);
     expect(first.skipped).toEqual([{ prId: 'ClickHouse/ClickHouse#74715', reason: 'HTTP 404' }]);
     const second = await withDiffs(parseAacrDataset(text).slice(0, 1), { fetchDiff, cacheDir: dir });
-    expect(second.prs.map((p) => p.diff)).toEqual(['diff --git']);
+    expect(second.prs.map((p) => p.diff)).toEqual([GIT_DIFF]);
     expect(calls).toEqual([head1, '79224f240cf020f73a9f492ce293d046fc0b7949']);
+    await rm(dir, { recursive: true });
+  });
+  it('rejects a non-diff response uncached, and treats an invalid cached body as a miss', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const [p] = parseAacrDataset(text);
+    const html = await withDiffs([p!], { fetchDiff: async () => '<html>rate limited</html>', cacheDir: dir });
+    expect(html.skipped[0]?.reason).toMatch(/not a unified diff/);
+    expect(await readdir(dir)).toEqual([]);
+    await writeFile(join(dir, `${p!.repo.replace('/', '__')}__${p!.baseSha}..${p!.headSha}.diff`), '<html>stale</html>');
+    const ok = await withDiffs([p!], { fetchDiff: async () => GIT_DIFF, cacheDir: dir });
+    expect(ok.prs[0]?.diff).toBe(GIT_DIFF);
+    expect((await readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    await rm(dir, { recursive: true });
+  });
+  it('rejects HTML that merely contains a diff header line, or a bare header', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const [p] = parseAacrDataset(text);
+    for (const body of ['<html>\ndiff --git a/x b/x\n--- a/x\n</html>', 'diff --git a/x b/x\n<html>', 'diff --git a/x b/x']) {
+      const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });
+      expect(r.skipped[0]?.reason).toMatch(/not a unified diff/);
+    }
+    expect(await readdir(dir)).toEqual([]);
+    await rm(dir, { recursive: true });
+  });
+  it('rejects a malformed body behind a plausible diff prefix, fetched or cached', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const [p] = parseAacrDataset(text);
+    const bodies = [
+      'diff --git a/f b/f\nindex 1..2 100644\n<html>rate limited</html>',
+      'diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n<html>rate limited</html>',
+      `${GIT_DIFF}<html>trailing junk</html>\n`,
+      gitDiff().replace('+x\n', ''), // truncated hunk
+      'diff --git a/f b/f\nindex 1..2 100644\n', // index alone says nothing changed
+      'diff --git a/i.bin b/i.bin\nindex 1..2 100644\nGIT binary patch\n', // marker with no payload
+      `${BINARY_FORWARD}literal 3\n`, // reverse block cut off
+      BINARY_DIFF.replace('McmYdHVn|K_00f)?ivR!s', 'McmYdHVn|K_00f'), // base85 line shorter than its length char
+      BINARY_DIFF.replace('ivR!s\n\n', 'ivR!s\n'), // forward block missing its blank terminator
+      'diff --git a/old b/new\nsimilarity index 100%\nrename from old\n', // rename from without rename to
+      'diff --git a/old b/new\nrename to new\n',
+      'diff --git a/old b/new\nsimilarity index 100%\n',
+      'diff --git a/s b/s\nold mode 100644\n',
+      'diff --git a/s b/s\nnew mode 100755\n',
+      'diff --git a/c b/d\ncopy from c\n',
+      `${GIT_DIFF}\\unexpected trailer\n`, // a backslash line that is not git's no-newline marker
+      gitDiff().replace('+x\n', '\\ stray\n+x\n'), // inside a hunk too
+      gitDiff().replace('@@\n', '@@\n\\ No newline at end of file\n'), // a marker before any hunk line
+      gitDiff().replace('+x\n', '+x\n\\ No newline at end of file\n\\ No newline at end of file\n'), // a repeated marker
+      gitDiff().replace('-old\n', '-old\n\\ No newline at end of file\n\\ No newline at end of file\n'), // repeated inside the hunk
+      'diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-a\n\\ No newline at end of file\n-b\n+c\n+d\n', // a line after the old side's EOF
+      GIT_DIFF.slice(0, -2), // a download cut mid-line
+      'diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -0,0 +0,0 @@\n', // a hunk with no lines
+    ];
+    for (const body of bodies) {
+      const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });
+      expect(r.skipped[0]?.reason, body).toMatch(/not a unified diff/);
+    }
+    expect(await readdir(dir)).toEqual([]);
+    const cached = join(dir, `${p!.repo.replace('/', '__')}__${p!.baseSha}..${p!.headSha}.diff`);
+    for (const body of bodies) {
+      await writeFile(cached, body);
+      const fetchDiff = vi.fn(async () => GIT_DIFF);
+      expect((await withDiffs([p!], { fetchDiff, cacheDir: dir })).prs[0]?.diff, body).toBe(GIT_DIFF);
+      expect(fetchDiff).toHaveBeenCalledOnce();
+    }
+    await rm(dir, { recursive: true });
+  });
+  it('accepts git diffs with unquoted spaced paths, quoted paths, renames, mode changes and binaries', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const [p] = parseAacrDataset(text);
+    const spaced = 'docs/design/Taskcell Desktop (standalone).html';
+    const bodies = [
+      gitDiff('<p>hi</p>', spaced),
+      'diff --git "a/t\\303\\251st" "b/t\\303\\251st"\nindex 1..2 100644\n--- "a/t\\303\\251st"\n+++ "b/t\\303\\251st"\n@@ -1,2 +1,2 @@\n ctx\n-a\n+b\n\\ No newline at end of file\n',
+      'diff --git a/old name b/new name\nsimilarity index 100%\nrename from old name\nrename to new name\n',
+      'diff --git a/s.sh b/s.sh\nold mode 100644\nnew mode 100755\n' + GIT_DIFF,
+      'diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n',
+      BINARY_DIFF,
+      BINARY_FORWARD + GIT_DIFF, // forward block only, then another file
+      'diff --git a/a b/b\nsimilarity index 90%\ncopy from a\ncopy to b\n' + GIT_DIFF.slice(GIT_DIFF.indexOf('---')),
+      'diff --git a/n b/n\nnew file mode 100644\nindex 0..1\n',
+    ];
+    for (const body of bodies) {
+      const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });
+      expect(r.skipped, body).toEqual([]);
+      expect(r.prs[0]?.diff).toBe(body);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('publishes cache entries by renaming a unique same-directory temp file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
+    const [p] = parseAacrDataset(text);
+    const final = join(dir, `${p!.repo.replace('/', '__')}__${p!.baseSha}..${p!.headSha}.diff`);
+    fsSpy.writes.length = 0;
+    fsSpy.renames.length = 0;
+    await withDiffs([p!], { fetchDiff: async () => GIT_DIFF, cacheDir: dir });
+    await rm(final);
+    await withDiffs([p!], { fetchDiff: async () => GIT_DIFF, cacheDir: dir });
+    expect(fsSpy.writes).not.toContain(final);
+    expect(fsSpy.renames.map(([, to]) => to)).toEqual([final, final]);
+    const temps = fsSpy.renames.map(([from]) => from);
+    expect(temps.every((t) => t !== final && t.startsWith(dir) && t.endsWith('.tmp') && !t.slice(dir.length + 1).includes('/'))).toBe(true);
+    expect(new Set(temps).size).toBe(2);
+    expect(fsSpy.writes).toEqual(temps);
     await rm(dir, { recursive: true });
   });
   it('keys the cache by base and head, so a different base refetches', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
-    const fetchDiff = async (_repo: string, base: string): Promise<string> => `diff from ${base}`;
+    const fetchDiff = async (_repo: string, base: string): Promise<string> => gitDiff(base);
     const [p] = parseAacrDataset(text);
     const other = 'f'.repeat(40);
     const a = await withDiffs([p!], { fetchDiff, cacheDir: dir });
     const b = await withDiffs([{ ...p!, baseSha: other }], { fetchDiff, cacheDir: dir });
-    expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual([`diff from ${base1}`, `diff from ${other}`]);
+    expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual([gitDiff(base1), gitDiff(other)]);
     await rm(dir, { recursive: true });
   });
   it('keys the cache by repository too, so identical short SHAs in two repos fetch separately', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'aacr-'));
-    const fetchDiff = async (repo: string): Promise<string> => `diff of ${repo}`;
+    const fetchDiff = async (repo: string): Promise<string> => gitDiff(repo);
     const pr = { id: 'x', title: '', body: '', diff: '', issues: [], baseSha: 'abcdef1', headSha: '1234567' };
     const a = await withDiffs([{ ...pr, repo: 'a/one' }], { fetchDiff, cacheDir: dir });
     const b = await withDiffs([{ ...pr, repo: 'b/two' }], { fetchDiff, cacheDir: dir });
-    expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual(['diff of a/one', 'diff of b/two']);
+    expect([a.prs[0]?.diff, b.prs[0]?.diff]).toEqual([gitDiff('a/one'), gitDiff('b/two')]);
     await rm(dir, { recursive: true });
   });
   it('accepts only github.com PR URLs and skips a repo that is not a plain owner/name', async () => {
@@ -180,7 +298,7 @@ describe('v2 flat schema and diff fetching', () => {
     const bad = ['https://evil.example/o/r/pull/1', 'https://github.com/o/r?x=/pull/1', 'https://github.com/o/r/pull/1x', 'http://github.com/o/r/pull/1'];
     expect(parseAacrDataset(JSON.stringify(bad.map((pr_url) => ({ ...rec, pr_url }))))).toEqual([]);
     expect(parseAacrDataset(JSON.stringify([{ ...rec, pr_url: 'https://github.com/o/r/pull/1' }])).map((p) => p.id)).toEqual(['o/r#1']);
-    const fetchDiff = vi.fn(async () => 'd');
+    const fetchDiff = vi.fn(async () => GIT_DIFF);
     const { skipped } = await withDiffs([{ id: 'x', repo: 'o/..', title: '', body: '', diff: '', issues: [], baseSha: 'abcdef1', headSha: '1234567' }], { fetchDiff, cacheDir: tmpdir() });
     expect(skipped[0]?.reason).toMatch(/invalid repository/);
     expect(fetchDiff).not.toHaveBeenCalled();

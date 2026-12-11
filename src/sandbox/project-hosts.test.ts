@@ -80,7 +80,28 @@ test('each run reads the current permissions: an approval and a removal apply to
   await applyProjectEgress(ctx, '/r', dir);
   await removeProjectHost(dir, '/r', 'cdn.example');
   await applyProjectEgress(ctx, '/r', dir);
-  expect(seen).toEqual([[], ['cdn.example'], []]);
+  expect(seen).toEqual([['cdn.example'], []]);
+});
+
+test('a run whose project has no grants makes no registration, usage or release call', async () => {
+  const calls: string[] = [];
+  const ctx = { runProject: { allow: async () => { calls.push('allow'); }, used: async () => { calls.push('used'); return []; }, release: async () => { calls.push('release'); } } };
+  const dir = await tmp();
+  await applyProjectEgress(ctx, '/r', dir);
+  await finishRunProjectEgress(ctx, '/r', dir);
+  expect(calls).toEqual([]);
+});
+
+test('a non-empty registration that fails is still released', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const calls: string[] = [];
+  const ctx = { runProject: { allow: async () => { calls.push('allow'); throw new Error('lost reply'); }, used: async () => { calls.push('used'); return []; }, release: async () => { calls.push('release'); } } };
+  const dir = await tmp();
+  await allowProjectHost(dir, '/r', 'cdn.example');
+  await applyProjectEgress(ctx, '/r', dir);
+  await finishRunProjectEgress(ctx, '/r', dir);
+  expect(calls).toEqual(['allow', 'used', 'release']);
+  warn.mockRestore();
 });
 
 test('a failing proxy leaves the run on the base allowlist and the usage stamp best effort', async () => {
@@ -201,10 +222,15 @@ test('a failed release is retried, and warns only once every attempt failed', as
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   let calls = 0;
   const flaky = { runProject: { allow: async () => {}, used: async () => [], release: async () => { calls += 1; if (calls < 3) throw new Error('busy'); } } };
-  await finishRunProjectEgress(flaky, '/r', await tmp());
+  const d = await tmp();
+  await allowProjectHost(d, '/r', 'cdn.example');
+  await applyProjectEgress(flaky, '/r', d);
+  await finishRunProjectEgress(flaky, '/r', d);
   expect([calls, warn.mock.calls.length]).toEqual([3, 0]);
   let dead = 0;
-  await finishRunProjectEgress({ runProject: { ...flaky.runProject, release: async () => { dead += 1; throw new Error('down'); } } }, '/r', await tmp());
+  const deadCtx = { runProject: { ...flaky.runProject, release: async () => { dead += 1; throw new Error('down'); } } };
+  await applyProjectEgress(deadCtx, '/r', d);
+  await finishRunProjectEgress(deadCtx, '/r', d);
   expect([dead, warn.mock.calls.length]).toEqual([3, 1]);
   warn.mockRestore();
 });
