@@ -1,6 +1,6 @@
 import { failureReason } from '../core/errors.js';
 import { parseMarkers } from '../core/comment-ledger.js';
-import { hasInFlightLabel, hasLabel, NEEDS_REVISION_LABEL, resolveAdds } from '../core/labels.js';
+import { hasInFlightLabel, hasLabel, NEEDS_REVISION_LABEL, resolveAdds, sameLabel } from '../core/labels.js';
 import { GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import { commentOnce } from '../approver/publish.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
@@ -163,12 +163,14 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
     '',
     ciWatchCapMarker(which),
   ].join('\n');
-  // An existing cap comment means the hand-off happened: a human may since have removed the label on purpose, so it is not re-added.
-  if (bodies.some((b) => b.includes(ciWatchCapMarker(which)))) return false;
-  // Label first, marker second: a failed label write leaves no marker, so the next tick retries both.
+  // Marker first, label second. With the marker already there, the label is added only if it was never applied: a failed
+  // write is retried, while a human's removal (a `labeled` event exists) is left alone.
+  if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) {
+    const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | .label.name']);
+    if (events.split('\n').some((name) => name.trim() !== '' && sameLabel(name.trim(), GITHUB_REVIEW_LABEL))) return false;
+  }
   const [label = GITHUB_REVIEW_LABEL] = await resolveAdds([GITHUB_REVIEW_LABEL], repoSlug, gh);
   await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
-  if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) return false;
   log(`resume-rate-limited ${id}: ci-watch commented and added ${label} (cap reached)`);
   report.escalated.push(line);
   return true;

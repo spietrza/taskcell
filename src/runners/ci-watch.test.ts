@@ -6,7 +6,7 @@ import { partitionActionableFeedback, ciFailedMarker, revisionMarker } from './p
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { GhRunner } from '../tasks/github.js';
 
-interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string; labelHead?: string }
+interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string; labelHead?: string; labelEvents?: string }
 
 const FAIL = [{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }];
 
@@ -16,6 +16,8 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     calls.push(args);
     const [a, b] = args;
     const pr = prs.find((p) => String(p.number) === args[2]);
+    // Label history: by default the review label was applied once (a cap marker without it is a human's removal).
+    if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review\n';
     if (a === 'api') return `${login}\n`;
     if (b === 'list' && args.includes('--label')) return '[]';
     if (a === 'pr' && b === 'list') {
@@ -159,29 +161,29 @@ describe('ci-watch cap escalation', () => {
     const { calls, report } = await run([{ number: 5, comments: [...two, summary] }]);
     const w = writes(calls);
     expect(w).toHaveLength(2);
-    const body = w[1]?.[w[1].indexOf('--body') + 1] ?? '';
+    const body = w[0]?.[w[0].indexOf('--body') + 1] ?? '';
     expect(body).toContain('- test: https://github.com/o/r/actions/runs/42/job/7');
     expect(body).toContain('revision commit abc1234');
     expect(body).toContain('<!-- taskcell-ci-watch-cap: ci -->');
     expect(body.toLowerCase()).not.toContain('conflict');
-    expect(w[0]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']);
+    expect(w[1]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']);
     expect(report.escalated).toHaveLength(1);
   });
-  it('a failed review-label write posts no cap marker, so the next tick retries the hand-off', async () => {
+  it('a failed review-label write after the cap comment is retried on the next tick, without a second comment', async () => {
     const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);
     const gh: GhRunner = async (args) => {
       if (args[1] === 'edit' && args.includes('taskcell:needs-human-review')) throw new Error('HTTP 502');
       return inner(args);
     };
     const report = await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
-    expect(writes(calls).filter((c) => c[1] === 'comment')).toEqual([]);
+    expect(writes(calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
     expect(report.failed).toHaveLength(1);
-    // Next tick: no marker was posted, so the label and the cap comment are both written.
-    const next = await run([{ number: 5, comments: [...two, summary] }]);
-    expect(writes(next.calls).map((c) => c[1])).toEqual(['edit', 'comment']);
+    // Next tick: the marker is there but the label was never applied (no labeled event), so only the label is written.
+    const next = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'], labelEvents: '' }]);
+    expect(writes(next.calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']]);
   });
   it('posts nothing on a second tick, and dry-run writes nothing', async () => {
-    // A cap comment without the label is a human's removal: the label is not put back.
+    // A cap comment whose label was applied and is now gone is a human's removal: the label is not put back.
     expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([]);
     const dry = await run([{ number: 5, comments: two }], { dryRun: true });
     expect(dry.report.ciFailed).toEqual([]);
@@ -193,7 +195,7 @@ describe('ci-watch cap escalation', () => {
     const { calls } = await run([{ number: 5, merge: ['DIRTY'], checks: [{ name: 'a', bucket: 'pass' }], comments: c }]);
     const w = writes(calls);
     expect(w).toHaveLength(2);
-    expect(w[1]?.[w[1].indexOf('--body') + 1]).toContain('<!-- taskcell-ci-watch-cap: base -->');
+    expect(w[0]?.[w[0].indexOf('--body') + 1]).toContain('<!-- taskcell-ci-watch-cap: base -->');
   });
 });
 
