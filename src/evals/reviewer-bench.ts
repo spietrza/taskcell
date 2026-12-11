@@ -477,10 +477,16 @@ function isUnifiedDiff(text: string): boolean {
       i++;
       let oldLeft = Number(m[1] ?? 1);
       let newLeft = Number(m[2] ?? 1);
+      let annotated = true; // the marker annotates the hunk line just before it, so none may lead or repeat
       while (oldLeft > 0 || newLeft > 0) {
         const l = lines[i++];
         if (l === undefined) return false;
-        if (l === NO_EOL) continue;
+        if (l === NO_EOL) {
+          if (annotated) return false;
+          annotated = true;
+          continue;
+        }
+        annotated = false;
         if (l === '' || l.startsWith(' ')) {
           oldLeft--;
           newLeft--;
@@ -489,7 +495,7 @@ function isUnifiedDiff(text: string): boolean {
         else return false;
         if (oldLeft < 0 || newLeft < 0) return false;
       }
-      while (lines[i] === NO_EOL) i++;
+      if (lines[i] === NO_EOL && !annotated) i++;
     }
     if (hunks === 0) return false;
   }

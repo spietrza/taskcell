@@ -214,6 +214,9 @@ describe('v2 flat schema and diff fetching', () => {
       'diff --git a/c b/d\ncopy from c\n',
       `${GIT_DIFF}\\unexpected trailer\n`, // a backslash line that is not git's no-newline marker
       gitDiff().replace('+x\n', '\\ stray\n+x\n'), // inside a hunk too
+      gitDiff().replace('@@\n', '@@\n\\ No newline at end of file\n'), // a marker before any hunk line
+      gitDiff().replace('+x\n', '+x\n\\ No newline at end of file\n\\ No newline at end of file\n'), // a repeated marker
+      gitDiff().replace('-old\n', '-old\n\\ No newline at end of file\n\\ No newline at end of file\n'), // repeated inside the hunk
     ];
     for (const body of bodies) {
       const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });
