@@ -63,7 +63,8 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     i = to;
   };
   // Template body from `i` (just past the opening backtick or `}`) to its closing backtick or the next `${`.
-  const template = (): void => {
+  // Returns whether it stopped at `${`: an expression starts there, so a `/` is a regex.
+  const template = (): boolean => {
     let j = i;
     while (j < n && text[j] !== '`' && !(text[j] === '$' && text[j + 1] === '{')) j += text[j] === '\\' ? 2 : 1;
     j = Math.min(j, n);
@@ -71,7 +72,9 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     else if (j < n) {
       tmpl.push(depth);
       emit(j + 2, 'blank');
+      return true;
     } else emit(n, 'blank');
+    return false;
   };
   while (i < n) {
     const c = text[i]!;
@@ -95,14 +98,12 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     } else if (!python && c === '`') {
       i += 1;
       parts.push('`');
-      template();
-      prev = ')';
+      prev = template() ? '(' : ')';
     } else if (!python && c === '}' && tmpl.length > 0 && tmpl[tmpl.length - 1] === depth) {
       tmpl.pop();
       i += 1;
       parts.push(' ');
-      template();
-      prev = ')';
+      prev = template() ? '(' : ')';
     } else if (!python && c === '/' && i >= noRegexBefore && (prev === '' || (prev === 'a' ? !member && REGEX_WORDS.has(word) : !')]}'.includes(prev)))) {
       let j = i + 1;
       let inClass = false;
