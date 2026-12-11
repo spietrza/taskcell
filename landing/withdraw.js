@@ -79,7 +79,8 @@ async function sendWithdrawalMail(env, session, email, lang, date) {
 
 /** Cron: sends every withdrawal confirmation the provider has not accepted yet and that is past its backoff, to the email and in the language of the request. */
 export async function retryWithdrawalMails(env) {
-  const { results = [] } = await env.ORDERS.prepare(`SELECT session_id, email, lang, requested_at FROM withdrawals WHERE mail_sent = 0 AND ${due('mail_retry_at')} ORDER BY mail_tries LIMIT 50`).all();
+  // The order's email, not the stored one: a row written before requests stored the order spelling may hold the caller's.
+  const { results = [] } = await env.ORDERS.prepare(`SELECT w.session_id, COALESCE(o.email, w.email) AS email, w.lang, w.requested_at FROM withdrawals w LEFT JOIN orders o ON o.session_id = w.session_id WHERE w.mail_sent = 0 AND ${due('w.mail_retry_at')} ORDER BY w.mail_tries LIMIT 50`).all();
   for (const w of results) await sendWithdrawalMail(env, w.session_id, w.email, w.lang, w.requested_at.slice(0, 10));
 }
 

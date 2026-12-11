@@ -27,9 +27,9 @@ const sourceOf = (request, url) => {
 
 export default {
   async scheduled(_controller, env) {
-    await retryWithdrawalMails(env);
-    await retryConsentMails(env);
-    await purgeRateLimits(env);
+    // Each job runs whatever the others do; any failure is still reported.
+    const failed = (await Promise.allSettled([retryWithdrawalMails(env), retryConsentMails(env), purgeRateLimits(env)])).filter((r) => r.status === 'rejected');
+    if (failed.length > 0) throw new AggregateError(failed.map((r) => r.reason), 'scheduled jobs failed');
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);

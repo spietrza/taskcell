@@ -33,7 +33,7 @@ const ORDERS = {
     // The cron's query: unsent confirmations (the stand-in ignores the backoff time), and it asks for the backoff.
     all: async () => {
       assert.match(sql, /mail_retry_at <= datetime\('now'\)/);
-      return { results: [...withdrawals].filter(([, w]) => !w.mail_sent).map(([session_id, w]) => ({ session_id, ...w })) };
+      return { results: [...withdrawals].filter(([, w]) => !w.mail_sent).map(([session_id, w]) => ({ session_id, ...w, email: /JOIN orders/.test(sql) ? (orders[session_id]?.email ?? w.email) : w.email })) };
     },
     run: async () => {},
   }),
@@ -94,3 +94,9 @@ for (const base of ['dist', 'dist/pl']) {
   }
 }
 console.log('withdraw-check: ok');
+
+// A row stored before the order spelling was kept (caller's spelling) is retried to the order's email.
+orders.cs_test_old999 = { email: 'Old@example.com', livemode: 0 };
+withdrawals.set('cs_test_old999', { email: 'old@EXAMPLE.com', lang: 'en', requested_at: '2026-12-10 10:00:00', mail_sent: 0, mail_tries: 0 });
+await retryWithdrawalMails({ ORDERS, RESEND_API_KEY });
+assert.deepEqual(mails.at(-1).to, ['Old@example.com'], 'a pre-upgrade row is retried to the order email');
