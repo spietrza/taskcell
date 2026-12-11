@@ -6,7 +6,7 @@
 // shows the Product Hunt bar during the launch window, logs each page view with its source (no cookies),
 // and serves everything else from dist/, where _headers sets the security and cache headers.
 import { checkoutMode, currencyFor, handleCheckout } from './checkout.js';
-import { handleWithdraw, retryWithdrawalMails } from './withdraw.js';
+import { handleWithdraw, purgeRateLimits, retryWithdrawalMails } from './withdraw.js';
 import { handleStripeWebhook, retryConsentMails } from './stripe-webhook.js';
 import { scoreValue } from './badges.js';
 
@@ -29,6 +29,7 @@ export default {
   async scheduled(_controller, env) {
     await retryWithdrawalMails(env);
     await retryConsentMails(env);
+    await purgeRateLimits(env);
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);

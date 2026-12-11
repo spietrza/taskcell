@@ -62,9 +62,10 @@ CREATE TABLE IF NOT EXISTS consents (
   consent_at TEXT NOT NULL
 );
 
--- Attempts on /withdraw per hashed client address, for the rate limit; rows older than an hour are deleted on the next attempt.
+-- Attempts on /withdraw per hashed client address, for the rate limit; rows older than an hour are deleted by the scheduled cleanup.
 CREATE TABLE IF NOT EXISTS rate_limits (
   key TEXT NOT NULL,
   at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS rate_limits_key ON rate_limits (key, at);
+CREATE INDEX IF NOT EXISTS rate_limits_at ON rate_limits (at);

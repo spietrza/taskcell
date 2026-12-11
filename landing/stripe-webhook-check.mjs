@@ -15,7 +15,7 @@ const ORDERS = {
     bind: (...args) => ({
       run: async () => {
         if (sql.startsWith('INSERT OR IGNORE INTO consents')) return void (consents.has(args[0]) || consents.set(args[0], args[1]));
-        if (sql.startsWith('INSERT') && !rows.has(args[0])) rows.set(args[0], { pass_credited: 0, livemode: args[2], customer: args[3], email: args[4], price: args[5], subscription: args[6], consent_at: args[9] ? consents.get(args[0]) ?? null : null, consent_scope: args[9], consent_lang: args[10], consent_mail_sent: 0, consent_mail_tries: 0, amount_total: args[7], currency: args[8] });
+        if (sql.startsWith('INSERT') && !rows.has(args[0])) rows.set(args[0], { pass_credited: 0, livemode: args[2], customer: args[3], email: args[4], price: args[5], subscription: args[6], consent_at: sql.includes('(SELECT consent_at FROM consents WHERE session_id = ?1 AND ?10 IS NOT NULL)') && args[9] ? consents.get(args[0]) ?? null : null, consent_scope: args[9], consent_lang: args[10], consent_mail_sent: 0, consent_mail_tries: 0, amount_total: args[7], currency: args[8] });
         if (sql.startsWith('UPDATE orders SET pass_credited')) for (const id of args) rows.get(id).pass_credited = 2;
         if (sql.startsWith('UPDATE orders SET consent_mail_sent')) rows.get(args[0]).consent_mail_sent = 1;
         if (sql.startsWith('UPDATE orders SET consent_mail_tries')) rows.get(args[0]).consent_mail_tries++;
