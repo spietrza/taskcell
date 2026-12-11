@@ -614,6 +614,7 @@ describe('runRevisePullRequest happy path', () => {
     const gh: GhRunner = async (args) => {
       calls.push(args);
       if (args[1] === 'view') return makePrViewJson({ isCrossRepository: true, headRepositoryOwner: { login: 'fork-owner' } });
+      if (isPrDiffRead(args)) return '';
       if (args[0] === 'api') return makeFeedbackJson();
       return '';
     };
@@ -629,6 +630,7 @@ describe('runRevisePullRequest happy path', () => {
     const gh: GhRunner = async (args) => {
       calls.push(args);
       if (args[1] === 'view') return makePrViewJson({ isCrossRepository: true });
+      if (isPrDiffRead(args)) return '';
       if (args[0] === 'api') return makeFeedbackJson({ reviewThreads: { nodes: [] } });
       return '';
     };
@@ -646,6 +648,7 @@ describe('runRevisePullRequest happy path', () => {
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({
         isCrossRepository: true, headRepositoryOwner: owner === '' ? null : { login: owner },
       });
+      if (isPrDiffRead(args)) return '';
       if (args[0] === 'api') return makeFeedbackJson();
       return '';
     };

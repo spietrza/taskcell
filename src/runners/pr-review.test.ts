@@ -189,6 +189,47 @@ describe('fetchPullRequestForReview', () => {
     }
   });
 
+  describe('PR merge base check', () => {
+    const pinned = 'diff --git a/a.ts b/a.ts\n@@ -5 +5 @@\n-x\n+y\n';
+    // `heads(n)` is the head the n-th view read reports; the PR comparison read returns `prDiff`.
+    const mk = (prDiff: string, heads: (n: number) => string, calls: string[][] = []): GhRunner => {
+      let views = 0;
+      return async (args) => {
+        calls.push([...args]);
+        if (args[0] === 'pr' && args[1] === 'view') return ghPrView({ headRefOid: heads(++views) });
+        if (args[0] === 'pr' && args[1] === 'diff') return prDiff;
+        return pinned;
+      };
+    };
+    // The base absorbed one edit to a.ts; the PR's own comparison still shows both, under the same file header.
+    const prDiff = 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-p\n+q\n@@ -5 +5 @@\n-x\n+y\n';
+    const review = { matchPrDiff: true };
+
+    it('refuses when the PR merge base differs from merge-base(baseRefOid, head), even for the same file', async () => {
+      await expect(fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, mk(prDiff, () => 'abc123'), undefined, undefined, review)).rejects.toThrow(/different merge base\); retry later/);
+    });
+
+    it('never returns an unchecked pinned diff when the head keeps moving between the reads', async () => {
+      await expect(fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, mk(prDiff, (n) => n.toString(16).repeat(40)), undefined, undefined, review)).rejects.toThrow(/head kept moving.*retry later/);
+    });
+
+    it('reads again after a head move and checks the new head against the PR comparison', async () => {
+      const calls: string[][] = [];
+      const moved = 'f'.repeat(40);
+      const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, mk(pinned, (n) => (n === 1 ? 'abc123' : moved), calls), undefined, undefined, review);
+      expect(pr.headRefOid).toBe(moved);
+      expect(pr.diff).toBe(pinned);
+      expect(calls.some((a) => a[0] === 'api' && a[1] === `repos/o/r/compare/ba5e000...${moved}`)).toBe(true);
+    });
+
+    it('does not check the PR comparison outside the review entry point (revision)', async () => {
+      const calls: string[][] = [];
+      const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, mk(prDiff, () => 'abc123', calls), undefined, undefined, { linkedIssue: false });
+      expect(pr.diff).toBe(pinned);
+      expect(calls.some((a) => a[0] === 'pr' && a[1] === 'diff')).toBe(false);
+    });
+  });
+
   it('stores the diff with generated files omitted, so the prompt and the size notice see the same diff', async () => {
     const gh: GhRunner = async (args) => {
       if (args[1] === 'view') return JSON.stringify({ number: 12 });
@@ -269,7 +310,7 @@ describe('reviewPullRequest', () => {
         head = shaB; // the push lands right after the head was read
         return view;
       }
-      // An unpinned `gh pr diff` would read the head as it is now (B); the compare read names its SHA.
+      // `gh pr diff` reads the PR as it is now (B): it vouches for the pinned diff only once the head stops moving.
       if (args[0] === 'pr' && args[1] === 'diff') return `diff --git a/${head}.ts b/${head}.ts\n+x\n`;
       const pinned = /\/compare\/ba5e000\.\.\.([0-9a-f]+)$/.exec(args[1] ?? '');
       if (args[0] === 'api' && pinned !== null) return `diff --git a/${pinned[1]}.ts b/${pinned[1]}.ts\n+x\n`;
@@ -280,10 +321,11 @@ describe('reviewPullRequest', () => {
     const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, publish: false, log: () => {} });
     const reviewed = reviewer.mock.calls[0]![0] as PullRequestForReview;
     expect(head).toBe(shaB);
-    expect(reviewed.diff).toContain(`${shaA}.ts`);
-    expect(reviewed.diff).not.toContain(shaB);
-    expect(result.commentBody).toContain(pullRequestReviewMarker(shaA));
-    expect(result.commentBody).not.toContain(pullRequestReviewMarker(shaB));
+    // The first read (head A) is not checked against a comparison of B: the head is read again and B, now stable, is reviewed.
+    expect(reviewed.diff).toContain(`${shaB}.ts`);
+    expect(reviewed.diff).not.toContain(shaA);
+    expect(result.commentBody).toContain(pullRequestReviewMarker(shaB));
+    expect(result.commentBody).not.toContain(pullRequestReviewMarker(shaA));
   });
 
   it('completed first attempt posts as a normal review', async () => {
