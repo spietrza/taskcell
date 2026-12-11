@@ -545,7 +545,7 @@ export async function withDiffs(prs: BenchPr[], deps: DiffDeps): Promise<{ prs: 
         // Unique temp file in the same directory, then rename: readers never see a partial entry.
         const tmp = join(dirname(file), `.${randomUUID()}.tmp`); // short name: the cache key may already be near NAME_MAX
         try {
-          await writeFile(tmp, diff);
+          await writeFile(tmp, diff, { flag: 'wx', mode: 0o600 }); // exclusive, owner-only: never follow a planted file
           await rename(tmp, file);
         } catch (e) {
           await rm(tmp, { force: true });
