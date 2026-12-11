@@ -37,7 +37,8 @@ export function isGeneratedFile(path: string, text: string): boolean {
 interface Comment { start: number; end: number; closed: boolean; block: boolean }
 
 const blank = (s: string): string => s.replace(/[^\n]/g, ' ');
-const isWord = (c: string): boolean => /[\p{ID_Continue}$\u200c\u200d]/u.test(c);
+// shortcut: any surrogate half counts as a word char (the scan walks UTF-16 units), so astral identifiers stay operands.
+const isWord = (c: string): boolean => /[\p{ID_Continue}$\u200c\u200d\ud800-\udfff]/u.test(c);
 
 /**
  * One linear pass over the source: comment spans, and `code` with every string, template, regex literal and comment
@@ -51,6 +52,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
   let prev = ''; // last significant code char; 'a' after a word or a literal, 'c' after a control condition's `)`
   const parens: boolean[] = []; // per open `(`: does it start a control condition (`if (`, `while (`)?
   let word = '';
+  let wordBefore = ''; // the word before `word`, for `for await (`
   let member = false; // the last word followed a `.`: a property name, so `obj.return / 2` divides
   let noRegexBefore = 0; // a regex scan failed on this line: skip regex detection until the next newline
   let i = 0;
@@ -128,6 +130,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     } else if (isWord(c)) {
       let j = i + 1;
       while (j < n && isWord(text[j]!)) j += 1;
+      wordBefore = word;
       word = text.slice(i, j);
       member = prev === '.';
       emit(j, 'code');
@@ -135,7 +138,7 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     } else {
       if (c === '{') depth += 1;
       else if (c === '}' && depth > 0) depth -= 1;
-      else if (c === '(') parens.push(prev === 'a' && !member && CONTROL_WORDS.has(word));
+      else if (c === '(') parens.push(prev === 'a' && !member && (CONTROL_WORDS.has(word) || (word === 'await' && wordBefore === 'for')));
       const control = c === ')' && parens.pop() === true; // a statement follows, so `!` and `/` there are prefix
       // `++` / `--` is postfix as often as prefix; a `/` after it is a division. So is a `/` after a non-null `x!`.
       const postfixBang = c === '!' && (prev === 'a' ? member || !REGEX_WORDS.has(word) : ')]}'.includes(prev));

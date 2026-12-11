@@ -217,9 +217,11 @@ describe('token scan review fixes', () => {
   it('reads a directive after a prefix negation that follows a control condition', () => {
     expect(count('a.ts', ["if (x) !/'/.test(s); // @ts-ignore"])).toBe(1);
     expect(count('a.ts', ["while (f(x)) !/'/.test(s); // @ts-ignore"])).toBe(1);
+    expect(count('a.ts', ["for await (const x of xs) !/'/.test(x); // @ts-ignore"])).toBe(1);
   });
   it('reads a directive after a division following a Unicode identifier', () => {
     expect(count('a.ts', ['const r = café / 2; // @ts-ignore'])).toBe(1);
+    expect(count('a.ts', ['const r = \u{10400} / 2; // @ts-ignore'])).toBe(1);
   });
   it('finishes fast on a header full of non-LF line separators', () => {
     const started = Date.now();
