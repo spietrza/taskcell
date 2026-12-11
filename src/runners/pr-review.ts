@@ -190,22 +190,36 @@ function ownFactoryBot(repoSlug: string, view: GhPullRequestView): string[] {
   return factoryBranch && bot.endsWith('[bot]') ? [bot] : [];
 }
 
+const HEAD_READS = 3;
+
+/**
+ * The PR view and its diff for one head. `gh pr diff` reads whatever the head is by then, so the head is read again after
+ * the diff: a push in between would otherwise stamp the head-SHA marker on a diff the reviewer never saw. A moved head
+ * discards both reads and starts over; a head still moving after HEAD_READS tries refuses the review. The diff stays the
+ * PR's own (its merge base), never a compare against the live base branch.
+ */
+async function readHeadAndDiff(target: PullRequestReviewTarget, number: string, gh: GhRunner, log?: (line: string) => void): Promise<{ view: GhPullRequestView; diff: string }> {
+  for (let attempt = 1; ; attempt++) {
+    const readView = async (): Promise<GhPullRequestView> => JSON.parse(
+      await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
+    ) as GhPullRequestView;
+    const view = await readView();
+    const diff = await gh(['pr', 'diff', number, '--repo', target.repoSlug]);
+    const head = view.headRefOid ?? '';
+    // With no head SHA there is no marker to stamp, so the diff needs no pinning.
+    if (head === '') return { view, diff };
+    const now = (await readView()).headRefOid ?? '';
+    if (now === head) return { view, diff };
+    if (attempt === HEAD_READS) throw new Error(`PR #${number}: the head moved during each of ${HEAD_READS} reads (last ${head} -> ${now}); not reviewing a diff that may not match its head`);
+    log?.(`PR #${number}: head moved from ${head} to ${now} while reading the diff; reading again`);
+  }
+}
+
 export async function fetchPullRequestForReview(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner, log?: (line: string) => void, allowedAuthors?: readonly string[], opts: { linkedIssue?: boolean; reviewAuthors?: readonly string[] } = {}): Promise<PullRequestForReview> {
   const number = String(target.number);
-  const view = JSON.parse(
-    await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
-  ) as GhPullRequestView;
+  const { view, diff: rawDiff } = await readHeadAndDiff(target, number, gh, log);
   const head = view.headRefOid ?? '';
-  // The diff is pinned to the head just read, so the head-SHA marker the verdict carries names the diff the reviewer saw:
-  // `gh pr diff` reads whatever the head is by then, and a push between the reads would mark an unread head as reviewed.
-  // With no head SHA there is no marker to stamp, so the unpinned diff is safe. A head without a base cannot be pinned: refuse it.
-  const base = view.baseRefName ?? '';
-  if (head !== '' && base === '') throw new Error(`PR #${number}: head ${head} has no base branch, so its diff cannot be pinned to that head`);
-  // Each path segment is encoded so a branch such as `release#1` stays in the path instead of becoming a URL fragment.
-  const baseRef = base.split('/').map(encodeURIComponent).join('/');
-  const diff = omitGeneratedFiles(await gh(head !== ''
-    ? ['api', `repos/${target.repoSlug}/compare/${baseRef}...${head}`, '-H', 'Accept: application/vnd.github.diff']
-    : ['pr', 'diff', number, '--repo', target.repoSlug]));
+  const diff = omitGeneratedFiles(rawDiff);
   const reReview = await fetchReReviewContext(target, view, gh, log, opts.reviewAuthors);
   const linkedIssue = opts.linkedIssue === false
     ? undefined
