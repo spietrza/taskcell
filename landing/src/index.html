@@ -67,7 +67,7 @@
       <li class="chip" data-planned><a href="#pricing">Hosted by us: planned</a></li>
       <li class="chip" data-live><a href="#pricing">Hosted by us</a></li>
       <li class="chip">Claude Code · Codex · Cursor</li>
-      <li class="chip">GitHub · GitLab · Linear</li>
+      <li class="chip">GitHub · GitLab · Linear · Jira</li>
     </ul>
   </div>
 
@@ -98,7 +98,7 @@
       <div class="flow-panels">
         <div role="tabpanel" id="flow-p1" aria-labelledby="flow-t1">
           <h3>A label starts it</h3>
-          <p>Label an issue on GitHub, GitLab or Linear, or move a card on a GitHub Projects board. A card too vague to build goes back as <em>needs info</em> before any model runs.</p>
+          <p>Label an issue on GitHub, GitLab, Linear or Jira, or move a card on a GitHub Projects board. A card too vague to build goes back as <em>needs info</em> before any model runs.</p>
           <p>A planner reads the code and writes a tech spec with acceptance criteria. It is posted on the issue, and you get a window to read it before the build starts.</p>
         </div>
         <div role="tabpanel" id="flow-p2" aria-labelledby="flow-t2">
@@ -227,6 +227,7 @@
         <li><b>GitHub Projects</b><code>--source project</code><span>Moving a card to Todo starts the build.</span></li>
         <li><b>GitLab</b><code>--source gitlab</code><span>gitlab.com or self-hosted, through <code>glab</code>. Merge requests instead of PRs.</span></li>
         <li><b>Linear</b><code>--linear TES-1</code><span>Through the <code>linear</code> CLI. A workflow state is the trigger.</span></li>
+        <li><b>Jira Cloud</b><code>--jira ENG-7</code><span>A label or a status is the trigger. Code stays on GitHub or GitLab.</span></li>
       </ul>
     </div>
     <div data-reveal class="d2">
@@ -383,7 +384,7 @@ cd taskcell
 pnpm install &amp;&amp; pnpm build
 docker/build.sh       <span class="c"># the sandbox image</span>
 pnpm link --global    <span class="c"># puts taskcell on your PATH</span></code></pre>
-    <p>Also needed: <code>gh</code> for GitHub, <code>glab</code> for GitLab or the <code>linear</code> CLI for Linear.</p>
+    <p>Also needed: <code>gh</code> for GitHub, <code>glab</code> for GitLab or the <code>linear</code> CLI for Linear. Jira needs only an API token.</p>
     <p class="cmd-label">Or let your agent set it up</p>
 <pre class="cmd"><code>Set up Taskcell for me: https://github.com/spietrza/taskcell
 Follow the setup-taskcell skill: https://taskcell.dev/.well-known/agent-skills/setup-taskcell/SKILL.md</code></pre>
@@ -728,6 +729,7 @@ taskcell hub --repo ../app
     <a href="https://github.com/spietrza/taskcell/blob/main/LICENSE">MIT license</a>
     <a href="/privacy/">Privacy policy</a>
     <a href="/terms/">Terms of service</a>
+    <a href="/withdraw/">Withdraw from contract</a>
     <a href="mailto:support@taskcell.dev">Contact: support@taskcell.dev</a>
   </nav>
   <div class="row"><span>taskcell.dev · self-hosted software factory</span><span>3D scene drawn in code with <a href="https://threejs.org">three.js</a>. Fonts: Schibsted Grotesk, Atkinson Hyperlegible, IBM Plex Mono (OFL).</span></div>

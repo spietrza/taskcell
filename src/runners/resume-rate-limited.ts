@@ -39,7 +39,7 @@ export interface ResumeRateLimitedOptions {
   gh?: GhRunner;
   /** The runner for PRs (their hold, marker and trigger, and the CI watch) when it differs from `gh` (the Local hub: its App token has no Issues access). Default `gh`. */
   prGh?: GhRunner;
-  /** `--limit` of the parked and waiting listings. Default '100' (the Actions CLI); the Local hub lists further. */
+  /** `--limit` of the parked listings (not the dependency-waiting issues). Default '100' (the Actions CLI); the Local hub lists further. */
   listLimit?: string;
   log?: (line: string) => void;
 }
@@ -164,7 +164,7 @@ async function overlapStillHolds(repo: string, bodies: string[], gh: GhRunner, n
 async function resumeWaiting(ctx: { opts: ResumeRateLimitedOptions; gh: GhRunner; log: (line: string) => void; now: Date; allowed: ReadonlySet<string>; report: ResumeRateLimitedReport }): Promise<void> {
   const { opts, gh, log, now, allowed, report } = ctx;
   const started = opts.startedLabels ?? [GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SPEC_CLAIMED_LABEL];
-  const waiting = await listLabeled('issue', opts.repoSlug, GITHUB_WAITING_LABEL, gh, opts.listLimit).catch((error: unknown) => {
+  const waiting = await listLabeled('issue', opts.repoSlug, GITHUB_WAITING_LABEL, gh).catch((error: unknown) => {
     log(`resume-rate-limited ${opts.repoSlug}: waiting issues unlistable -> ${failureReason(error)}`);
     report.failed.push(`${opts.repoSlug} (waiting issues)`);
     return [];

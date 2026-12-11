@@ -34,6 +34,10 @@ assert.deepEqual([calls[1].form.mode, calls[1].form.currency, calls[1].form['aut
 
 res = await go('plan=pass&lang=pl&test=1', { CHECKOUT: 'test' });
 assert.deepEqual([calls[3].form.mode, calls[3].form.currency, calls[3].form.customer_creation], ['payment', 'pln', 'always']);
+// The disclosure shown is named in the session metadata; Stripe keeps its own UI language (no locale is forced).
+const disclosure = (form) => [form['consent_collection[terms_of_service]'], form['metadata[consent_scope]'], form['metadata[consent_lang]'], form.locale];
+assert.deepEqual(disclosure(calls[1].form), ['required', 'start', 'en', undefined]);
+assert.deepEqual(disclosure(calls[3].form), ['required', 'start+waiver', 'pl', undefined]);
 assert.equal(calls[3].form.success_url, 'https://taskcell.dev/pl/hosting/?paid=pass&test=1&session={CHECKOUT_SESSION_ID}');
 
 await go('plan=solo&pass=cs_pass&test=1', { CHECKOUT: 'test' }, 'DE');
@@ -42,6 +46,26 @@ await go('plan=solo&pass=cs_old&test=1', { CHECKOUT: 'test' }, 'DE');
 assert.deepEqual([calls[7].form.customer, calls[7].form.currency], [undefined, 'eur'], 'a pass older than 30 days is not accepted');
 await go('plan=solo&pass=cs_other&test=1', { CHECKOUT: 'test' }, 'DE');
 assert.deepEqual([calls[9].form.customer, calls[9].form.currency], [undefined, 'eur']);
+
+// The consent text actually sent to Stripe, per language and plan: it asks for the start within the withdrawal period, and the
+// pass adds the acknowledgement of losing the right. Literal phrases, so an empty or swapped text fails.
+const CONSENT = 'custom_text[terms_of_service_acceptance][message]';
+const START = { en: /ask us to start the service before the 14-day withdrawal period ends/, pl: /prosisz też o rozpoczęcie usługi przed upływem 14-dniowego terminu na odstąpienie od umowy/ };
+const WAIVER = { en: /you lose the right of withdrawal once the 7-day pass has been fully provided/, pl: /tracisz prawo odstąpienia od umowy/ };
+const consentFor = async (query) => {
+  const before = calls.length;
+  await go(`${query}&test=1`, { CHECKOUT: 'test' });
+  return calls[before + 1].form[CONSENT];
+};
+for (const lang of ['en', 'pl']) {
+  const sfx = lang === 'pl' ? '&lang=pl' : '';
+  const sub = await consentFor(`plan=solo${sfx}`);
+  const pass = await consentFor(`plan=pass${sfx}`);
+  assert.match(sub, START[lang], `${lang} subscription: start request`);
+  assert.doesNotMatch(sub, WAIVER[lang], `${lang} subscription: no waiver`);
+  assert.match(pass, START[lang], `${lang} pass: start request`);
+  assert.match(pass, WAIVER[lang], `${lang} pass: waiver acknowledgement`);
+}
 
 // The Worker's page rewrite per CHECKOUT mode, on the built pages (run after build.mjs). Node has no HTMLRewriter, so a
 // small one stands in: it knows the selectors worker.js uses (tag, #id, [attr], comma lists) and what its handlers call.
