@@ -6,7 +6,7 @@ import { partitionActionableFeedback, ciFailedMarker, revisionMarker } from './p
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { GhRunner } from '../tasks/github.js';
 
-interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string }
+interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string; labelHead?: string }
 
 const FAIL = [{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }];
 
@@ -25,11 +25,13 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
       if (pr?.checks === 'none') throw new Error('no required checks reported on the branch');
       return JSON.stringify(pr?.checks ?? FAIL);
     }
-    if (a === 'pr' && b === 'view' && !args.includes('comments')) {
+    const withComments = args.includes('comments') || args.includes('headRefOid,comments');
+    if (a === 'pr' && b === 'view' && !withComments) {
       const state = pr?.merge && pr.merge.length > 1 ? pr.merge.shift() : (pr?.merge?.[0] ?? 'CLEAN');
       return JSON.stringify({ number: pr?.number, headRefOid: pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', baseRefName: pr?.base ?? 'main', mergeStateStatus: state });
     }
-    if (a === 'pr' && b === 'view') return JSON.stringify({ comments: (pr?.comments ?? []).map((body) => ({ body, author: { login: 'alice' }, authorAssociation: 'OWNER' })).concat((pr?.outsider ?? []).map((body) => ({ body, author: { login: 'eve' }, authorAssociation: 'NONE' }))) });
+    // `labelHead`: the head a concurrent revise round pushed by the time the label is written.
+    if (a === 'pr' && b === 'view') return JSON.stringify({ headRefOid: pr?.labelHead ?? pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', comments: (pr?.comments ?? []).map((body) => ({ body, author: { login: 'alice' }, authorAssociation: 'OWNER' })).concat((pr?.outsider ?? []).map((body) => ({ body, author: { login: 'eve' }, authorAssociation: 'NONE' }))) });
     if (a === 'run') return 'step failed\n<!-- x -->\n```evil```';
     if (a === 'pr' && (b === 'comment' || b === 'edit')) return '';
     if (a === 'label' || a === 'api') return '[]';
@@ -89,9 +91,8 @@ describe('ci-watch conflicts', () => {
   it('after the conflict cap is escalated, a red PR gets the CI-failure comment', async () => {
     const two = ['<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->', '<!-- taskcell-ci-watch-cap: base -->'];
     const { calls, report } = await run([{ number: 5, merge: ['DIRTY'], comments: two }]);
-    // The cap comment is there but the label is not (its write failed): the hand-off label is retried, no CI comment piles on.
-    expect(writes(calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']]);
-    expect(report.ciFailed).toEqual([]);
+    expect(bodyOf(calls)).toMatch(/^## CI failed on/);
+    expect(report.ciFailed).toHaveLength(1);
   });
 
   it('a conflict comment that landed without its label is retried even at the cap, and a handled head is left alone', async () => {
@@ -99,6 +100,16 @@ describe('ci-watch conflicts', () => {
     expect(writes((await run([{ number: 5, merge: ['DIRTY'], comments: two }])).calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']]);
     // A restored, already-revised SHA that now conflicts: neither a conflict comment nor the label.
     expect(writes((await run([{ number: 5, merge: ['DIRTY'], comments: ['<!-- taskcell-ci-failed: abcdef1234 -->', revisionMarker('abcdef1234')] }])).calls)).toEqual([]);
+  });
+
+  it('no label when a revise round moved the head or handled it before the label write', async () => {
+    const pending = ['<!-- taskcell-base-conflict: abcdef1234 -->'];
+    expect(writes((await run([{ number: 5, merge: ['DIRTY'], comments: pending, labelHead: '9999999abc' }])).calls)).toEqual([]);
+    const ci = await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'], labelHead: '9999999abc' }]);
+    expect(writes(ci.calls)).toEqual([]);
+    // A fresh comment still lands; only the label waits for the head it was asked on.
+    const fresh = await run([{ number: 5, labelHead: '9999999abc' }]);
+    expect(writes(fresh.calls).map((c) => c[1])).toEqual(['comment']);
   });
 
   it('a PR still UNKNOWN gets the CI check', async () => {
@@ -157,8 +168,8 @@ describe('ci-watch cap escalation', () => {
     expect(report.escalated).toHaveLength(1);
   });
   it('posts nothing on a second tick, and dry-run writes nothing', async () => {
-    // Cap comment without the label: the label is retried (a parked PR carries it and is never visited).
-    expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']]);
+    // A cap comment without the label is a human's removal: the label is not put back.
+    expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([]);
     const dry = await run([{ number: 5, comments: two }], { dryRun: true });
     expect(dry.report.ciFailed).toEqual([]);
     expect(writes(dry.calls)).toEqual([]);
@@ -200,7 +211,7 @@ describe('ci-watch', () => {
     expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']]);
     expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: abcdef1234 -->', revisionMarker('abcdef1234')] }])).calls)).toEqual([]);
     const two = ['<!-- taskcell-ci-failed: a -->', '<!-- taskcell-ci-failed: b -->'];
-    expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toHaveLength(1);
+    expect(writes((await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }])).calls)).toEqual([]);
     // The second comment landed on this head but its label write failed: retried, not escalated.
     expect(writes((await run([{ number: 5, comments: ['<!-- taskcell-ci-failed: a -->', '<!-- taskcell-ci-failed: abcdef1234 -->'] }])).calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'needs revision']]);
     expect(writes((await run([{ number: 5, comments: [two[0] ?? ''] }])).calls)).toHaveLength(2);

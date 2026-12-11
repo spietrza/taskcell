@@ -1188,6 +1188,30 @@ describe('runRevisePullRequest — no actionable feedback', () => {
     // No undraft
     expect(ghCalls.find((a) => a[1] === 'ready')).toBeUndefined();
   });
+
+  it('admits the hub App\'s CI note, whose GraphQL author is the bare slug typed Bot', async () => {
+    vi.stubEnv('TASKCELL_APP_CLIENT_ID', 'Iv1.test');
+    vi.stubEnv('TASKCELL_APP_SLUG', 'hub');
+    vi.stubEnv('TASKCELL_APP_PRIVATE_KEY', '');
+    vi.stubEnv('TASKCELL_PUSH_TOKEN', '');
+    try {
+      const note = { author: { login: 'hub', __typename: 'Bot' }, authorAssociation: 'NONE', body: '## CI failed on deadbee\n\n<!-- taskcell-ci-failed: deadbeef -->', createdAt: '2024-01-12T00:00:00Z' };
+      const gh: GhRunner = async (args) => {
+        if (args[0] === 'api' && args[1] === 'graphql' && (args.find((a) => a.startsWith('query=')) ?? '').includes('reviewThreads')) {
+          return makeFeedbackJson({ reviewThreads: { nodes: [] }, comments: { nodes: [note] } });
+        }
+        return makeGh()(args);
+      };
+      const received: AgentRunInput[] = [];
+      await runRevisePullRequest('7', {
+        repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: agentThatCompletes(received),
+        _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+      });
+      expect(received.length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

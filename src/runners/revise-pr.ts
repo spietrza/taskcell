@@ -244,8 +244,8 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
         fetchPullRequestForReview(target, gh, undefined, undefined, { linkedIssue: false }),
         fetchPullRequestFeedback(target, gh, l),
       ]);
-      // The hub App's login, when one is configured: the CI watch may have posted as it.
-      const botNote = fb.items.some((i) => i.author.toLowerCase().endsWith('[bot]') && (hasCiFailedMarker(i.body) || hasConflictMarker(i.body)));
+      // The hub App's login, when one is configured: the CI watch may have posted as it. GraphQL gives a Bot author's bare slug (no `[bot]`).
+      const botNote = fb.items.some((i) => (i.authorIsBot === true || i.author.toLowerCase().endsWith('[bot]')) && (hasCiFailedMarker(i.body) || hasConflictMarker(i.body)));
       const ciApp = botNote && readEnv('TASKCELL_APP_CLIENT_ID') ? await hubIdentity(gh).catch(() => undefined) : undefined;
       return { pr, fb, ...(ciApp?.endsWith('[bot]') ? { ciApp } : {}) };
     },

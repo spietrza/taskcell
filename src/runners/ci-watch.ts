@@ -101,12 +101,18 @@ async function commentBody(repoSlug: string, sha: string, failed: { name: string
   return [...parts, ...(logs.length > 0 ? ['', ...logs] : []), '', ciFailedMarker(sha)].join('\n');
 }
 
-/** Bodies of the comments on the PR from authors the reviser trusts. */
-async function trustedBodies(repoSlug: string, number: number, gh: GhRunner): Promise<string[]> {
+/** The PR's current head and the bodies of its comments from authors the reviser trusts. */
+async function readComments(repoSlug: string, number: number, gh: GhRunner): Promise<{ head: string; bodies: string[] }> {
   type C = { body?: string; author?: { login?: string } | null; authorAssociation?: string; viewerDidAuthor?: boolean };
-  const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'comments'])) as { comments?: C[] };
-  return (view.comments ?? []).filter((c) => c.viewerDidAuthor === true || classifyAuthor(c.author?.login ?? '', c.authorAssociation ?? '') !== 'untrusted').map((c) => c.body ?? '');
+  const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'headRefOid,comments'])) as { headRefOid?: string; comments?: C[] };
+  return {
+    head: view.headRefOid ?? '',
+    bodies: (view.comments ?? []).filter((c) => c.viewerDidAuthor === true || classifyAuthor(c.author?.login ?? '', c.authorAssociation ?? '') !== 'untrusted').map((c) => c.body ?? ''),
+  };
 }
+
+/** Bodies of the comments on the PR from authors the reviser trusts. */
+const trustedBodies = async (repoSlug: string, number: number, gh: GhRunner): Promise<string[]> => (await readComments(repoSlug, number, gh)).bodies;
 
 /** Heads a revise round already ran on (its `revision` marker names the head): re-labelling one would start a paid round for nothing. */
 const handledHeads = (bodies: readonly string[]): Set<string> => new Set(bodies.flatMap((b) => parseMarkers<{ head: string }>('revision', b).map((m) => m.head)));
@@ -114,9 +120,14 @@ const handledHeads = (bodies: readonly string[]): Set<string> => new Set(bodies.
 /** True when a trusted comment already carries `kind`'s marker for this head (the comment write of an earlier tick landed). */
 const hasHeadMarker = (kind: 'ci-failed' | 'base-conflict', bodies: readonly string[], head: string): boolean => bodies.some((b) => parseMarkers<string>(kind, b).includes(head));
 
-/** Adds `needs revision`, creating the label when the repo lacks it. */
-async function addRevisionLabel(ctx: CiWatchContext, pr: GhPr): Promise<string> {
+/**
+ * Adds `needs revision`, creating the label when the repo lacks it. The edit goes by PR number, so the head and the revision markers
+ * are re-read right before it: a revise round that finished meanwhile (new head, or a marker for this one) gets no label. Undefined when skipped.
+ */
+async function addRevisionLabel(ctx: CiWatchContext, pr: GhPr, head: string): Promise<string | undefined> {
   const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], ctx.repoSlug, ctx.gh, [NEEDS_REVISION_LABEL]);
+  const now = await readComments(ctx.repoSlug, pr.number, ctx.gh);
+  if (now.head !== head || handledHeads(now.bodies).has(head)) return undefined;
   await ctx.gh(['pr', 'edit', String(pr.number), '--repo', ctx.repoSlug, '--add-label', label]);
   return label;
 }
@@ -152,12 +163,12 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
     '',
     ciWatchCapMarker(which),
   ].join('\n');
-  // A cap comment without the label is a label write that failed (a parked PR carries the label and is not visited): retry it.
-  const posted = await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body);
+  // An existing cap comment means the hand-off happened: a human may since have removed the label on purpose, so it is not re-added.
+  if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) return false;
   const [label = GITHUB_REVIEW_LABEL] = await resolveAdds([GITHUB_REVIEW_LABEL], repoSlug, gh);
   await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
-  log(`resume-rate-limited ${id}: ci-watch ${posted ? 'commented and ' : ''}added ${label} (cap reached)`);
-  if (posted) report.escalated.push(line);
+  log(`resume-rate-limited ${id}: ci-watch commented and added ${label} (cap reached)`);
+  report.escalated.push(line);
   return true;
 }
 
@@ -192,7 +203,11 @@ async function reviseConflict(ctx: CiWatchContext, pr: GhPr, head: string, base:
   const body = [`## Conflicts with ${safeBase} on ${short}`, '', `This branch conflicts with ${safeBase}. Merge the base into it and resolve the conflicts.`, '', conflictMarker(head)].join('\n');
   const posted = pending ? false : await commentOnce(gh, repoSlug, pr.number, conflictMarker(head), body);
   if (!posted) say('already commented on this head -> re-adding the label');
-  const label = await addRevisionLabel(ctx, pr);
+  const label = await addRevisionLabel(ctx, pr, head);
+  if (label === undefined) {
+    say('skip -> the head moved or was revised meanwhile, no label');
+    return true;
+  }
   log(`resume-rate-limited ${id}: ci-watch ${posted ? 'commented and ' : ''}added ${label}`);
   if (posted) report.conflicted.push(line);
   return true;
@@ -267,7 +282,11 @@ export async function watchCiFailures(input: CiWatchContext): Promise<void> {
       }
       const posted = pending ? false : await commentOnce(gh, repoSlug, pr.number, ciFailedMarker(head), await commentBody(repoSlug, head, checks.filter((c) => c.bucket === 'fail'), gh));
       if (!posted) say('already commented on this head -> re-adding the label');
-      const label = await addRevisionLabel(ctx, pr);
+      const label = await addRevisionLabel(ctx, pr, head);
+      if (label === undefined) {
+        say('skip -> the head moved or was revised meanwhile, no label');
+        continue;
+      }
       log(`resume-rate-limited ${id}: ci-watch ${posted ? 'commented and ' : ''}added ${label}`);
       if (posted) report.ciFailed.push(line);
     } catch (error) {
