@@ -429,6 +429,9 @@ function metaComplete(meta: Map<string, string>, headerOnly: boolean): boolean {
   return moved || meta.has('old mode') || meta.has('new file mode') || meta.has('deleted file mode');
 }
 
+/** The only backslash line git writes inside a hunk. */
+const NO_EOL = '\\ No newline at end of file';
+
 /**
  * Whether `text` is a well-formed git diff: one or more `diff --git` sections, each of extended header lines and then
  * a `Binary files` line, a `GIT binary patch`, or `---`/`+++` and hunks whose line counts match their headers.
@@ -477,7 +480,7 @@ function isUnifiedDiff(text: string): boolean {
       while (oldLeft > 0 || newLeft > 0) {
         const l = lines[i++];
         if (l === undefined) return false;
-        if (l.startsWith('\\')) continue; // "\ No newline at end of file"
+        if (l === NO_EOL) continue;
         if (l === '' || l.startsWith(' ')) {
           oldLeft--;
           newLeft--;
@@ -486,7 +489,7 @@ function isUnifiedDiff(text: string): boolean {
         else return false;
         if (oldLeft < 0 || newLeft < 0) return false;
       }
-      while (lines[i]?.startsWith('\\')) i++;
+      while (lines[i] === NO_EOL) i++;
     }
     if (hunks === 0) return false;
   }

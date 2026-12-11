@@ -212,6 +212,8 @@ describe('v2 flat schema and diff fetching', () => {
       'diff --git a/s b/s\nold mode 100644\n',
       'diff --git a/s b/s\nnew mode 100755\n',
       'diff --git a/c b/d\ncopy from c\n',
+      `${GIT_DIFF}\\unexpected trailer\n`, // a backslash line that is not git's no-newline marker
+      gitDiff().replace('+x\n', '\\ stray\n+x\n'), // inside a hunk too
     ];
     for (const body of bodies) {
       const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });
