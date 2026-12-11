@@ -166,9 +166,10 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
   // Marker first, label second. With the marker already there, the label is added only if it was never applied: a failed
   // write is retried, while a human's removal (a `labeled` event exists) is left alone.
   if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) {
-    // Only a label applied since the cap comment belongs to this hand-off: an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
+    // Only a label applied since the (trusted) cap comment belongs to this hand-off; an outsider's later copy of the marker does not move it.
+    // an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
     const marker = ciWatchCapMarker(which);
-    const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select(.body | contains(${JSON.stringify(marker)})) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1) ?? 0;
+    const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select((.body | contains(${JSON.stringify(marker)})) and ((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot")) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1) ?? 0;
     const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
     const applied = events.split('\n').some((line) => {
       const cut = line.trim().lastIndexOf(' ');

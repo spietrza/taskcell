@@ -185,6 +185,10 @@ describe('ci-watch cap escalation', () => {
     // An earlier hand-back's add (cleared by a maintainer) predates the cap comment: it is not this hand-off's label.
     const earlier = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'], labelEvents: 'taskcell:needs-human-review 2020-01-01T00:00:00Z\n' }]);
     expect(writes(earlier.calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']]);
+    // The cut-off comes from a trusted cap comment only: an outsider's later copy of the marker cannot move it.
+    const query = earlier.calls.find((c) => c[0] === 'api' && String(c[1]).endsWith('/comments'))?.at(-1) ?? '';
+    expect(query).toContain('author_association');
+    expect(query).toContain('"OWNER", "MEMBER", "COLLABORATOR"');
   });
   it('posts nothing on a second tick, and dry-run writes nothing', async () => {
     // A cap comment whose label was applied and is now gone is a human's removal: the label is not put back.
