@@ -593,3 +593,7 @@ p { max-width: 62ch; }
   .factory-on .brand .card { animation: none; }
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
+
+/* ---------- withdraw page (withdraw/index.html) ---------- */
+.check { display: flex; gap: 12px; align-items: flex-start; font-size: 16px; }
+.check input { margin-top: 4px; width: 20px; height: 20px; flex: none; }

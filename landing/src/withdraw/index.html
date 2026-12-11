@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Withdraw from contract · Taskcell</title>
+<meta name="description" content="Withdraw from a Taskcell hosted plan or 7-day pass online: enter the order email and the order id.">
+<link rel="canonical" href="https://taskcell.dev/withdraw/">
+<link rel="alternate" hreflang="en" href="https://taskcell.dev/withdraw/">
+<link rel="alternate" hreflang="pl" href="https://taskcell.dev/pl/withdraw/">
+<link rel="alternate" hreflang="x-default" href="https://taskcell.dev/withdraw/">
+<meta name="theme-color" content="#0d1013">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/site.css">
+<script type="module" src="/withdraw.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <a class="brand" href="/" aria-label="Taskcell home"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path class="wall" d="M2 2h28v16h-4V6H6v20h20v-4h4v8H2z"/><rect class="card" x="12" y="12" width="8" height="8"/></svg><span>Taskcell</span></a>
+  <nav class="links" aria-label="Main">
+    <a href="/#how">How it works</a>
+    <a href="/#hub">Hub</a>
+    <a href="/#security">Security</a>
+    <a href="/#self-host">Self-host</a>
+    <a href="/#pricing">Pricing</a>
+    <a href="/#faq">FAQ</a>
+    <a class="btn small" href="https://github.com/spietrza/taskcell/releases/tag/desktop-latest">Download</a>
+  </nav>
+  <nav class="langs" aria-label="Language"><a href="/withdraw/" hreflang="en" lang="en" aria-current="page">EN</a><a href="/pl/withdraw/" hreflang="pl" lang="pl">PL</a></nav>
+  <button class="theme" id="theme" type="button" aria-label="Light theme" aria-pressed="false" hidden><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+</header>
+
+<main id="main" class="request wrap">
+  <h1>Withdraw from contract</h1>
+  <p class="lede">If you bought a hosted plan or the 7-day pass as a consumer, you may withdraw from the contract within 14 days of making it, without giving a reason. Enter the email you ordered with and the order id from your payment confirmation (it starts with <code>cs_</code>). We store the request and refund you as the <a href="/terms/">terms</a> describe. You can also write to <a href="mailto:billing@taskcell.dev">billing@taskcell.dev</a>.</p>
+
+  <p id="withdraw-nojs">The page needs JavaScript. Without it, write to <a href="mailto:billing@taskcell.dev">billing@taskcell.dev</a>.</p>
+  <form class="form" id="withdraw" hidden>
+    <label class="field">Order email
+      <input type="email" name="email" autocomplete="email" required>
+    </label>
+    <label class="field">Order id
+      <input type="text" name="session" autocomplete="off" spellcheck="false" placeholder="cs_live_…" required>
+    </label>
+    <label class="check"><input type="checkbox" name="confirm" required> <span>I confirm that I withdraw from the contract for this order.</span></label>
+    <button class="btn" type="submit">Withdraw from contract</button>
+  </form>
+
+  <div class="report sent" id="done" role="status" tabindex="-1" hidden>
+    <p><b>Withdrawal received on <span id="done-date"></span>.</b> <span id="done-mail">We sent a confirmation to your email and will process the refund within 14 days.</span><span id="done-nomail" hidden>We could not send the confirmation email yet: we keep trying automatically, so it will reach you later. Your withdrawal is stored, and we will process the refund within 14 days.</span></p>
+  </div>
+  <div class="report sent" id="problem" role="alert" tabindex="-1" hidden>
+    <p data-error="not_found">No order found for this email and order id. Check both, or write to <a href="mailto:billing@taskcell.dev">billing@taskcell.dev</a>.</p>
+    <p data-error="rate">Too many attempts. Try again in an hour, or write to <a href="mailto:billing@taskcell.dev">billing@taskcell.dev</a>.</p>
+    <p data-error="request">Please fill in both fields and tick the box.</p>
+    <p data-error="other">Something went wrong. Try again, or write to <a href="mailto:billing@taskcell.dev">billing@taskcell.dev</a>.</p>
+  </div>
+</main>
+
+<footer class="foot">
+  <p class="name" aria-hidden="true"><svg class="mark" viewBox="0 0 32 32"><path class="wall" d="M2 2h28v16h-4V6H6v20h20v-4h4v8H2z"/><rect class="card" x="12" y="12" width="8" height="8"/></svg>Taskcell</p>
+  <nav aria-label="Footer">
+    <a href="https://github.com/spietrza/taskcell">GitHub</a>
+    <a href="https://github.com/spietrza/taskcell#readme">Documentation</a>
+    <a href="https://github.com/spietrza/taskcell/blob/main/docs/hub.md">Hub guide</a>
+    <a href="https://github.com/spietrza/taskcell/blob/main/SECURITY.md">Security policy</a>
+    <a href="https://github.com/spietrza/taskcell/blob/main/LICENSE">MIT license</a>
+    <a href="/privacy/">Privacy policy</a>
+    <a href="/terms/">Terms of service</a>
+    <a href="/withdraw/">Withdraw from contract</a>
+    <a href="mailto:support@taskcell.dev">Contact: support@taskcell.dev</a>
+  </nav>
+  <div class="row"><span>taskcell.dev · self-hosted software factory</span><span>Fonts: Schibsted Grotesk, Atkinson Hyperlegible, IBM Plex Mono (OFL).</span></div>
+</footer>
+</body>
+</html>
