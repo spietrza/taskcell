@@ -3822,6 +3822,34 @@ it('on Actions a rate limit goes through the hold and never removes `needs revis
   expect(edits.some((a) => a.includes('--add-label needs revision'))).toBe(false);
 });
 
+it('on Actions a marker that never posts keeps `needs revision`, never cycles it, and logs that a human must re-apply it', async () => {
+  vi.stubEnv('GITHUB_ACTIONS', 'true');
+  const logs: string[] = [];
+  const gh = vi.fn(async (args: string[]) => {
+    if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+    if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
+    if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+    if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
+    if (args[0] === 'pr' && args[1] === 'edit') return '';
+    throw new Error('Unexpected mutation: ' + args.join(' '));
+  });
+  const rateLimited: AgentProvider = {
+    name: 'claude-code',
+    async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+      yield { text: 'starting' };
+      throw new AgentError('claude exited 1: API error 429 rate_limit_error');
+    },
+  };
+  await expect(
+    runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, log: (m: string) => logs.push(m), _sandbox: makeSandbox(), _agent: rateLimited, _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude' }),
+  ).rejects.toThrow(/429/);
+  const edits = gh.mock.calls.map(([args]) => args.join(' ')).filter((a) => a.startsWith('pr edit'));
+  expect(edits.some((a) => a.includes('needs revision'))).toBe(false);
+  expect(edits.some((a) => a.includes('--add-label taskcell:rate-limited'))).toBe(false);
+  expect(edits.some((a) => a.includes('--remove-label taskcell:revising'))).toBe(true);
+  expect(logs.some((m) => m.includes('marker could not be written') && m.includes('re-apply "needs revision"'))).toBe(true);
+});
+
 it('a posted marker whose hold write fails is retried, then re-fires `needs revision` if the hold never lands', async () => {
   for (const holdFails of [1, 99, -1]) {
     let left = holdFails;

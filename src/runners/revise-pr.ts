@@ -1194,10 +1194,12 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         for (let attempt = 0; attempt < 3 && !holdLanded; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).then(() => true, () => false);
         // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
         // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
-        const triggerRemoved = (!posted || (!holdLanded && !onActions)) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
+        const triggerRemoved = !onActions && (!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
         // The trigger could not be re-fired: the posted marker's hold stays the only way back, so keep trying it. Each hold
         // write also drops the in-flight claim, which the sweep would otherwise skip after the hold is released.
         for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
+        // On Actions a re-added trigger starts nothing and the resume sweep needs a marker: say so, so the red run is acted on.
+        if (onActions && !(posted && holdLanded)) log(`revise-pr ${id}: the rate-limit ${posted ? 'hold' : 'marker'} could not be written, so no scheduled resume will pick this up; re-apply "${NEEDS_REVISION_LABEL}" after ${until.toISOString()} to retry`);
         if (triggerRemoved) {
           let back = false; // each re-add also drops the in-flight claim, or the sweep would skip the restored trigger
           for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ remove: [L.revising], add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
