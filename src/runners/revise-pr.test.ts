@@ -11,6 +11,7 @@ import type { StagePick } from './model-pool-routing.js';
 import { conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import { watchCiFailures } from './ci-watch.js';
+import { sweepPullRequests, type PrLoopHost } from '../hub/pr-loop.js';
 import * as registry from '../agents/registry.js';
 import { selectAgents } from '../agents/registry.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
@@ -1191,6 +1192,65 @@ describe('runRevisePullRequest — no actionable feedback', () => {
     expect(pushCalls.filter((a) => a[0] === 'push')).toHaveLength(0);
     // No undraft
     expect(ghCalls.find((a) => a[1] === 'ready')).toBeUndefined();
+  });
+
+  it('hub: an App-only CI-watch tick and its label event reach the next revise sweep, and the note reaches the agent', async () => {
+    vi.stubEnv('TASKCELL_APP_CLIENT_ID', 'Iv1.test');
+    vi.stubEnv('TASKCELL_APP_SLUG', 'hub');
+    vi.stubEnv('TASKCELL_APP_PRIVATE_KEY', '');
+    vi.stubEnv('TASKCELL_PUSH_TOKEN', '');
+    try {
+      const labels: string[] = [];
+      const bodies: string[] = [];
+      const row = { number: 7, headRefName: 'chore/taskcell-1-x', headRefOid: 'deadbeef', isDraft: false, isCrossRepository: false, author: { login: 'app/hub' } };
+      const hubGh: GhRunner = async (args) => {
+        const [x, y] = args;
+        if (x === 'api' && args[1] === 'user') return 'hub[bot]\n';
+        if (x === 'api' && args[1]!.endsWith('/events')) return args.join(' ').includes('.id }') || args.join(' ').includes('| .id') ? '77\n' : '77 hub[bot]\n';
+        if (x === 'api' && args[1]!.endsWith('/comments')) return bodies.map((b) => JSON.stringify(b)).join('\n');
+        if (x === 'label' || x === 'api') return '[]';
+        if (x === 'pr' && y === 'list') return args.includes('--label') ? (labels.includes(args[args.indexOf('--label') + 1]!) ? JSON.stringify([{ ...row, labels: labels.map((name) => ({ name })) }]) : '[]') : JSON.stringify([{ ...row, labels: [] }]);
+        if (x === 'pr' && y === 'checks') return JSON.stringify([{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }]);
+        if (x === 'pr' && y === 'view') return args.includes('comments') || args.includes('headRefOid,comments') ? JSON.stringify({ headRefOid: 'deadbeef', comments: [] }) : JSON.stringify({ number: 7, headRefOid: 'deadbeef', baseRefName: 'main', mergeStateStatus: 'CLEAN' });
+        if (x === 'run') return 'step failed';
+        if (x === 'pr' && y === 'comment') { bodies.push(args[args.indexOf('--body') + 1]!); return ''; }
+        if (x === 'pr' && y === 'edit') { args.forEach((a, i) => { if (a === '--add-label') labels.push(args[i + 1]!); }); return ''; }
+        throw new Error(`unexpected gh ${args.join(' ')}`);
+      };
+      const report = { ciFailed: [] as string[], conflicted: [] as string[], escalated: [] as string[], failed: [] as string[] };
+      await watchCiFailures({ repoSlug: 'o/r', dryRun: false, gh: async (a) => { if (a[0] === 'api' && a[1] === 'user') throw new Error('no token'); return hubGh(a); }, app: { gh: hubGh, login: 'hub[bot]' }, log: () => undefined, report, sleep: async () => {} });
+      expect(labels).toContain('needs revision');
+      expect(bodies).toHaveLength(2); // the note, then the request marker bound to label event 77
+      const nodes = bodies.map((body) => ({ author: { login: 'hub', __typename: 'Bot' }, authorAssociation: 'NONE', body, createdAt: '2024-01-12T00:00:00Z' }));
+      const gh: GhRunner = async (args) => {
+        if (args[0] === 'api' && args[1] === 'graphql' && (args.find((a) => a.startsWith('query=')) ?? '').includes('reviewThreads')) {
+          return makeFeedbackJson({ reviewThreads: { nodes: [] }, comments: { nodes } });
+        }
+        return makeGh()(args);
+      };
+      const received: AgentRunInput[] = [];
+      const started: Promise<unknown>[] = [];
+      const host: PrLoopHost = {
+        gh: hubGh, botLogins: ['github-actions[bot]', 'hub[bot]'], live: new Set(), seen: new Set(), repoPath: '/r', slug: 'o/r', trigger: 'ready for agent',
+        room: async () => 1, error: async () => undefined, pickup: async () => undefined,
+        start: async (job, done) => {
+          expect(job).toEqual({ kind: 'revise', pr: 7 });
+          started.push(runRevisePullRequest('7', {
+            repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: agentThatCompletes(received),
+            _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+          }).then(() => done(), (e: Error) => done(e)));
+          return 'run-1';
+        },
+      };
+      await sweepPullRequests(host);
+      expect(started).toHaveLength(1);
+      await started[0];
+      expect(received.length).toBeGreaterThan(0);
+      expect(JSON.stringify(received[0])).toContain('actions/runs/42/job/7');
+      expect(JSON.stringify(received[0])).not.toContain('ci-request');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('admits the hub App\'s CI note, whose GraphQL author is the bare slug typed Bot', async () => {

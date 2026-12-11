@@ -1,9 +1,11 @@
 import { expect, test } from 'vitest';
 import { rateLimitedComment } from '../core/rate-limit-marker.js';
+import { watchCiFailures } from '../runners/ci-watch.js';
+import { ciFailedMarker, ciRequestMarker, revisionMarker } from '../runners/pr-feedback.js';
 import { callerParts, sweepPullRequests, type PrJobOutcome, type PrLoopHost } from './pr-loop.js';
 
 interface Pr { number: number; labels: string[]; headRefOid?: string; headRefName?: string; isDraft?: boolean; login?: string; cross?: boolean }
-interface Opts { workflows?: string[] | Error; assoc?: string | Error; events?: string | Error; permission?: string; user?: string; merge?: string; checks?: string }
+interface Opts { workflows?: string[] | Error; assoc?: string | Error; events?: string | Error; permission?: string; user?: string; merge?: string; checks?: string; comments?: string[] }
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 
@@ -36,6 +38,7 @@ function fake(prs: Pr[], opts: Opts = {}) {
     if (a[0] === 'pr' || a[0] === 'issue' && a[1] !== 'list') return '';
     if (j.includes('contents/.github/workflows')) { if (opts.workflows instanceof Error) throw opts.workflows; return (opts.workflows ?? []).join('\n'); }
     if (j.includes('/events')) { if (opts.events instanceof Error) throw opts.events; return opts.events ?? '1 alice'; }
+    if (a[0] === 'api' && a[1]!.endsWith('/comments')) return (opts.comments ?? []).map((b) => JSON.stringify(b)).join('\n');
     if (j.includes('/permission')) return opts.permission ?? 'write';
     if (j === 'api user --jq .login') return opts.user ?? 'alice';
     if (a[0] === 'api' && /issues\/\d+$/.test(a[1]!)) {
@@ -146,6 +149,68 @@ test('revise: once per head and label request; a re-applied label is judged agai
   opts.events = '4 alice';
   await sweepPullRequests(errs.h); // not remembered as refused
   expect(errs.started).toEqual([{ kind: 'revise', pr: 7 }]);
+});
+
+/** A PR whose head a revise round pushes during the CI watch's label edit; comments and label events are kept like GitHub's. */
+function racing(user: boolean) {
+  const pr = { head: 'abc1111', labels: [] as string[] };
+  const bodies: string[] = [];
+  const events: string[] = [];
+  const edits: string[][] = [];
+  const gh = async (a: string[]): Promise<string> => {
+    const [x, y] = a;
+    const j = a.join(' ');
+    if (x === 'api' && a[1] === 'user') return user ? 'alice\n' : 'hub[bot]\n';
+    if (j.includes('/permission')) return 'write';
+    if (x === 'api' && a[1]!.endsWith('/events')) return j.includes('| .id') ? events.map((e) => e.split(' ')[0]).join('\n') : events.join('\n');
+    if (x === 'api' && a[1]!.endsWith('/comments')) return bodies.map((b) => JSON.stringify(b)).join('\n');
+    if (x === 'api' && /issues\/\d+$/.test(a[1]!)) return JSON.stringify({ user: { login: 'alice' }, author_association: 'MEMBER' });
+    if (x === 'api' || x === 'label') return '[]';
+    const row = { number: 7, isDraft: false, headRefOid: pr.head, headRefName: 'chore/taskcell-1', isCrossRepository: false, author: { login: user ? 'alice' : 'app/hub' }, labels: pr.labels.map((name) => ({ name })) };
+    if (x === 'pr' && y === 'list') return a.includes('--label') ? (pr.labels.includes(a[a.indexOf('--label') + 1]!) ? JSON.stringify([row]) : '[]') : JSON.stringify([row]);
+    if (x === 'pr' && y === 'checks') return JSON.stringify([{ name: 'test', bucket: 'fail' }]);
+    if (x === 'pr' && y === 'view') return JSON.stringify({ ...row, baseRefName: 'main', mergeStateStatus: 'CLEAN', comments: [] });
+    if (x === 'run') return '';
+    if (x === 'pr' && y === 'comment') { bodies.push(a[a.indexOf('--body') + 1]!); return ''; }
+    if (x === 'pr' && y === 'edit') {
+      edits.push(a);
+      a.forEach((v, i) => {
+        if (v === '--add-label') { pr.labels.push(a[i + 1]!); events.push(`${70 + events.length} ${user ? 'alice' : 'hub[bot]'}`); pr.head = 'def2222'; } // a revise round pushes during the edit
+        if (v === '--remove-label') pr.labels = pr.labels.filter((l) => l !== a[i + 1]);
+      });
+      return '';
+    }
+    if (j.includes('/permission')) return 'write';
+    throw new Error(`unexpected gh ${j}`);
+  };
+  return { pr, bodies, edits, gh };
+}
+
+test.each([[true], [false]])('a head pushed during the CI watch label edit starts no second run (user token: %s)', async (user) => {
+  const w = racing(user);
+  const report = { ciFailed: [] as string[], conflicted: [] as string[], escalated: [] as string[], failed: [] as string[] };
+  await watchCiFailures({ repoSlug: 'acme/widgets', dryRun: false, gh: w.gh, ...(user ? {} : { app: { gh: w.gh, login: 'hub[bot]' } }), log: () => undefined, report, sleep: async () => {} });
+  expect(w.pr.labels).toContain('needs revision');
+  expect(w.bodies).toHaveLength(2); // the note for abc1111 and the request marker bound to label event 70
+  const x = host(w.gh, { botLogins: ['github-actions[bot]', 'hub[bot]'] });
+  await sweepPullRequests(x.h);
+  expect(x.started).toEqual([]);
+  expect(w.edits.some((e) => e.includes('--remove-label') && e.includes('needs revision'))).toBe(true); // the stale label comes off, so the watch looks at the new head
+});
+
+test('revise: a request without a CI-watch binding (a person, a resume re-apply) is not judged by an older note', async () => {
+  const note = ciFailedMarker('abc1111');
+  const resumed = host(fake([{ number: 7, labels: ['needs revision'], headRefOid: 'def2222' }], { events: '9 taskcell[bot]', comments: [note] }).gh);
+  await sweepPullRequests(resumed.h);
+  expect(resumed.started).toEqual([{ kind: 'revise', pr: 7 }]);
+  // A bound request on its own head is admitted; once a revise round ran on that head it is not.
+  const bound = ciRequestMarker('9', 'abc1111');
+  const same = host(fake([{ number: 7, labels: ['needs revision'], headRefOid: 'abc1111' }], { events: '9 taskcell[bot]', comments: [note, bound] }).gh);
+  await sweepPullRequests(same.h);
+  expect(same.started).toEqual([{ kind: 'revise', pr: 7 }]);
+  const done = host(fake([{ number: 7, labels: ['needs revision'], headRefOid: 'abc1111' }], { events: '9 taskcell[bot]', comments: [note, bound, revisionMarker('abc1111')] }).gh);
+  await sweepPullRequests(done.h);
+  expect(done.started).toEqual([]);
 });
 
 test('callers: parts whose workflow exists are skipped and reported; a 404 is no callers; another failure fails closed', async () => {

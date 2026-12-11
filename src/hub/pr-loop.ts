@@ -1,6 +1,7 @@
 // The Local hub's GitHub PR loop (docs/hub.md "Local hub"): per project with the switch on, each tick also reviews labelled
 // PRs, revises `needs revision` factory PRs, watches CI, and retries rate-limited items, as the Taskcell caller workflows
 // would. Review and revise are run-session runs (`prJob`), so the parallel-run limit, credential policy and audit apply.
+import { parseMarkers } from '../core/comment-ledger.js';
 import { failureReason } from '../core/errors.js';
 import { hasInFlightLabel, hasLabel, labelForms, sameLabel, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 import { DEFAULT_PR_REVIEWED_LABEL, DEFAULT_PR_REVIEWING_LABEL } from '../cli/flags.js';
@@ -290,6 +291,24 @@ async function reviseRequest(host: PrLoopHost, pr: PrRow): Promise<{ id: string;
   }
 }
 
+/**
+ * The CI watch binds its label event to the head it evaluated (a `ci-request` comment naming the event id). Whether the request
+ * for event `id` may run on the PR's current head: false when it names another head or a head a revise round already ran on.
+ * A request with no such comment (a person's label, a resume's re-apply) is not bound. Undefined when the comments cannot be read.
+ */
+async function requestHeadCurrent(host: PrLoopHost, pr: PrRow, id: string): Promise<boolean | undefined> {
+  try {
+    const out = await host.gh(['api', `repos/${host.slug}/issues/${pr.number}/comments`, '--paginate', '--jq', '.[] | select((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot") | .body | @json']);
+    const bodies = out.split('\n').flatMap((line) => { try { const b: unknown = JSON.parse(line); return typeof b === 'string' ? [b] : []; } catch { return []; } });
+    const bound = bodies.flatMap((b) => parseMarkers<{ event: string; head: string }>('ci-request', b)).find((m) => m.event === id);
+    if (bound === undefined) return true;
+    const head = pr.headRefOid ?? '';
+    return bound.head === head && !bodies.some((b) => parseMarkers<{ head: string }>('revision', b).some((m) => m.head === head));
+  } catch {
+    return undefined;
+  }
+}
+
 async function runJob(host: PrLoopHost, kind: PrJobKind, pr: PrRow, dedupe: string, onEnd: (error?: Error, outcome?: PrJobOutcome) => Promise<void>): Promise<boolean> {
   const key = `${host.repoPath}\n#${pr.number}:${kind}`;
   // The slot is held from before admission, so nothing else counts it free meanwhile.
@@ -417,6 +436,14 @@ async function reviseSweep(host: PrLoopHost): Promise<void> {
       continue;
     }
     if (!(await isActive(host))) return;
+    const current = await requestHeadCurrent(host, pr, request.id);
+    if (current === undefined) continue;
+    if (!current) {
+      // Stale: the head moved after the watch evaluated it. The label comes off so the watch looks at the new head next tick.
+      host.seen.add(dedupe);
+      await editPullRequestLabels(gh, slug, pr.number, { remove: [NEEDS_REVISION_LABEL] }, host.log).catch(() => undefined);
+      continue;
+    }
     host.seen.add(dedupe);
     await runJob(host, 'revise', pr, dedupe, async () => undefined);
   }

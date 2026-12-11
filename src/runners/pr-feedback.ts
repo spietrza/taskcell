@@ -234,6 +234,7 @@ export function partitionActionableFeedback(fb: PullRequestFeedback, opts: Actio
   const own = opts.ownLogin?.toLowerCase();
   const app = opts.ciApp?.toLowerCase().replace(/\[bot\]$/, '');
   const actionable = fb.items.filter((item) => {
+    if (hasMarker('ci-request', item.body)) return false;
     const ciNote = hasCiFailedMarker(item.body) || hasConflictMarker(item.body);
     const fresh = (): boolean => item.isResolved !== true && (watermark === '' || item.createdAt === '' || item.createdAt > watermark);
     // Own notes: only the CI watch's are asks; reviews, replies and notices are the factory talking.
@@ -693,6 +694,9 @@ export const conflictMarker = (headSha: string): string => writeMarker('base-con
 
 /** True for a base-conflict comment, under either spelling. Such a comment never resets the revision budget. */
 export const hasConflictMarker = (body: string): boolean => hasMarker('base-conflict', body);
+
+/** Hidden marker binding a CI-watch `needs revision` label event to the head the watch evaluated. Never feedback. */
+export const ciRequestMarker = (event: string, head: string): string => writeMarker('ci-request', { event, head });
 
 /** Hidden marker on the CI watch's give-up comment; one per cap (`ci` or `base`) per PR. */
 export const ciWatchCapMarker = (which: 'ci' | 'base'): string => writeMarker('ci-watch-cap', which);

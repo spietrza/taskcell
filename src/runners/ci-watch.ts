@@ -7,7 +7,7 @@ import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
 import { isFactoryBranch } from '../worktree/manager.js';
 import { escapeForComment } from '../approver/act.js';
 import { UNKNOWN_RETRIES, UNKNOWN_RETRY_MS, realSleep } from '../approver/approve.js';
-import { ciFailedMarker, ciWatchCapMarker, conflictMarker, hasCiFailedMarker, hasConflictMarker, revisionCommits, triedLines } from './pr-feedback.js';
+import { ciFailedMarker, ciRequestMarker, ciWatchCapMarker, conflictMarker, hasCiFailedMarker, hasConflictMarker, revisionCommits, triedLines } from './pr-feedback.js';
 import { requiredChecks } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
 
@@ -129,6 +129,9 @@ async function addRevisionLabel(ctx: CiWatchContext, pr: GhPr, head: string): Pr
   const now = await readComments(ctx.repoSlug, pr.number, ctx.gh);
   if (now.head !== head || handledHeads(now.bodies).has(head)) return undefined;
   await ctx.gh(['pr', 'edit', String(pr.number), '--repo', ctx.repoSlug, '--add-label', label]);
+  // Bind the label event to the evaluated head, so the reviser's sweep rejects it if a push landed since (best effort: unbound without it).
+  const event = (await ctx.gh(['api', `repos/${ctx.repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', `.[] | select(.event == "labeled" and .label.name == ${JSON.stringify(label)}) | .id`]).catch(() => '')).trim().split('\n').at(-1) ?? '';
+  if (/^\d+$/.test(event)) await ctx.gh(['pr', 'comment', String(pr.number), '--repo', ctx.repoSlug, '--body', ciRequestMarker(event, head)]).catch(() => undefined);
   return label;
 }
 

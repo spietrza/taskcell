@@ -291,6 +291,16 @@ declareMarker({
   render: (sha: string) => `: ${sha}`,
   parse: (g) => g[0],
 });
+/** The CI watch's `needs revision` request: the label event it caused and the head it evaluated. Written after the label. */
+declareMarker({
+  kind: 'ci-request',
+  ...names('ci-request'),
+  anchor: 'anywhere',
+  authors: 'trusted',
+  tail: `:\\s*(\\d+)@(${SHA})`,
+  render: (p: { event: string; head: string }) => `: ${p.event}@${p.head}`,
+  parse: (g) => (g[0] !== undefined && g[1] !== undefined ? { event: g[0], head: g[1] } : undefined),
+});
 declareMarker({
   kind: 'approver',
   ...names('approver'),
