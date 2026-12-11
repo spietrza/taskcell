@@ -3822,32 +3822,59 @@ it('on Actions a rate limit goes through the hold and never removes `needs revis
   expect(edits.some((a) => a.includes('--add-label needs revision'))).toBe(false);
 });
 
-it('on Actions a marker that never posts keeps `needs revision`, never cycles it, and logs that a human must re-apply it', async () => {
-  vi.stubEnv('GITHUB_ACTIONS', 'true');
-  const logs: string[] = [];
-  const gh = vi.fn(async (args: string[]) => {
-    if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-    if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
-    if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
-    if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
-    if (args[0] === 'pr' && args[1] === 'edit') return '';
-    throw new Error('Unexpected mutation: ' + args.join(' '));
-  });
-  const rateLimited: AgentProvider = {
-    name: 'claude-code',
-    async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
-      yield { text: 'starting' };
-      throw new AgentError('claude exited 1: API error 429 rate_limit_error');
-    },
+describe('on Actions a marker that never posts', () => {
+  const run = async (env: Record<string, string>, events: string): Promise<{ edits: { args: string; token?: string }[]; logs: string[] }> => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    for (const k of ['TASKCELL_APP_CLIENT_ID', 'TASKCELL_PUSH_TOKEN', 'VANGUARD_PUSH_TOKEN']) vi.stubEnv(k, env[k] ?? '');
+    const logs: string[] = [];
+    const edits: { args: string; token?: string }[] = [];
+    const gh = vi.fn(async (args: string[], extraEnv?: Record<string, string>) => {
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+      if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
+      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+      if (args[0] === 'api' && String(args[1]).endsWith('/issues/7/events')) return events;
+      if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
+      if (args[0] === 'pr' && args[1] === 'edit') { edits.push({ args: args.join(' '), ...(extraEnv?.['GH_TOKEN'] !== undefined ? { token: extraEnv['GH_TOKEN'] } : {}) }); return ''; }
+      throw new Error('Unexpected mutation: ' + args.join(' '));
+    });
+    const rateLimited: AgentProvider = {
+      name: 'claude-code',
+      async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        yield { text: 'starting' };
+        throw new AgentError('claude exited 1: API error 429 rate_limit_error');
+      },
+    };
+    await expect(
+      runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, log: (m: string) => logs.push(m), _sandbox: makeSandbox(), _agent: rateLimited, _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude' }),
+    ).rejects.toThrow(/429/);
+    return { edits, logs };
   };
-  await expect(
-    runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, log: (m: string) => logs.push(m), _sandbox: makeSandbox(), _agent: rateLimited, _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude' }),
-  ).rejects.toThrow(/429/);
-  const edits = gh.mock.calls.map(([args]) => args.join(' ')).filter((a) => a.startsWith('pr edit'));
-  expect(edits.some((a) => a.includes('needs revision'))).toBe(false);
-  expect(edits.some((a) => a.includes('--add-label taskcell:rate-limited'))).toBe(false);
-  expect(edits.some((a) => a.includes('--remove-label taskcell:revising'))).toBe(true);
-  expect(logs.some((m) => m.includes('marker could not be written') && m.includes('re-apply "needs revision"'))).toBe(true);
+
+  it('re-fires `needs revision` as TASKCELL_PUSH_TOKEN, whose label event starts the caller workflow', async () => {
+    const { edits, logs } = await run({ TASKCELL_PUSH_TOKEN: 'pat' }, '');
+    const remove = edits.findIndex((e) => e.args.includes('--remove-label needs revision'));
+    const readd = edits.findIndex((e) => e.args.includes('--add-label needs revision') && e.token === 'pat');
+    expect(remove).toBeGreaterThanOrEqual(0);
+    expect(readd).toBeGreaterThan(remove);
+    expect(edits.some((e) => e.args.includes('--add-label needs revision') && e.token !== 'pat')).toBe(false);
+    expect(logs.some((m) => m.includes('re-apply "needs revision"'))).toBe(false);
+  });
+
+  it('holds back after three re-fires in the hour: the label goes back as `github.token` and the run logs the manual re-apply', async () => {
+    const { edits, logs } = await run({ TASKCELL_PUSH_TOKEN: 'pat' }, '1\n2\n3\n');
+    expect(edits.some((e) => e.token === 'pat')).toBe(false);
+    expect(edits.at(-1)?.args).toContain('--add-label needs revision');
+    expect(logs.some((m) => m.includes('not re-firing it again'))).toBe(true);
+    expect(logs.some((m) => m.includes('marker could not be written') && m.includes('re-apply "needs revision"'))).toBe(true);
+  });
+
+  it('with no push token (an App alone does not pass the revise author gate) keeps `needs revision` and logs that a human must re-apply it', async () => {
+    const { edits, logs } = await run({ TASKCELL_APP_CLIENT_ID: 'app' }, '');
+    expect(edits.some((e) => e.token !== undefined)).toBe(false);
+    expect(edits.at(-1)?.args).toContain('--add-label needs revision');
+    expect(edits.some((e) => e.args.includes('--add-label taskcell:rate-limited'))).toBe(false);
+    expect(logs.some((m) => m.includes('marker could not be written') && m.includes('re-apply "needs revision"'))).toBe(true);
+  });
 });
 
 it('a posted marker whose hold write fails is retried, then re-fires `needs revision` if the hold never lands', async () => {
