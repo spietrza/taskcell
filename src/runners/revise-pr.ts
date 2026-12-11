@@ -1184,8 +1184,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
         // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
         const triggerRemoved = (!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
-        // The trigger could not be re-fired: the posted marker's hold stays the only way back, so keep trying it.
-        for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
+        // The trigger could not be re-fired: the posted marker's hold stays the only way back, so keep trying it. Each hold
+        // write also drops the in-flight claim, which the sweep would otherwise skip after the hold is released.
+        for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
         if (triggerRemoved) {
           let back = false;
           for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
@@ -1193,7 +1194,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           // The hold is retried on its own: a posted marker without its hold is found by no sweep.
           const marked = !back && (posted || (await forge.notice(comment).then(() => true, () => false)));
           let held = false;
-          for (let attempt = 0; marked && attempt < 3 && !held; attempt++) held = await forge.editLabels({ add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
+          for (let attempt = 0; marked && attempt < 3 && !held; attempt++) held = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
           // No hold either: one last trigger re-add, the only write left that keeps the request discoverable.
           if (!back && !held) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
           if (!back && !held) log(`revise-pr ${id}: re-applying "${NEEDS_REVISION_LABEL}" and the rate-limit hold both failed; re-apply "${NEEDS_REVISION_LABEL}" to retry the request`);

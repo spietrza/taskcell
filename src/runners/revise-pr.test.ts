@@ -3774,6 +3774,7 @@ it('a posted marker whose hold write fails is retried, then re-fires `needs revi
     } else {
       // The trigger could not be removed: the hold keeps being retried instead of giving up after the first three.
       expect(edits.filter((a) => a.includes('--add-label taskcell:rate-limited'))).toHaveLength(6);
+      expect(edits.filter((a) => a.includes('--add-label taskcell:rate-limited')).every((a) => a.includes('--remove-label taskcell:revising'))).toBe(true);
     }
   }
 });
