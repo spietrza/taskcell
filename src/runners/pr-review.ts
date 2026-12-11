@@ -198,9 +198,13 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
   const head = view.headRefOid ?? '';
   // The diff is pinned to the head just read, so the head-SHA marker the verdict carries names the diff the reviewer saw:
   // `gh pr diff` reads whatever the head is by then, and a push between the reads would mark an unread head as reviewed.
-  // With no head SHA there is no marker to stamp, so the unpinned diff is safe.
-  const diff = omitGeneratedFiles(await gh(head !== '' && view.baseRefName !== undefined && view.baseRefName !== ''
-    ? ['api', `repos/${target.repoSlug}/compare/${view.baseRefName}...${head}`, '-H', 'Accept: application/vnd.github.diff']
+  // With no head SHA there is no marker to stamp, so the unpinned diff is safe. A head without a base cannot be pinned: refuse it.
+  const base = view.baseRefName ?? '';
+  if (head !== '' && base === '') throw new Error(`PR #${number}: head ${head} has no base branch, so its diff cannot be pinned to that head`);
+  // Each path segment is encoded so a branch such as `release#1` stays in the path instead of becoming a URL fragment.
+  const baseRef = base.split('/').map(encodeURIComponent).join('/');
+  const diff = omitGeneratedFiles(await gh(head !== ''
+    ? ['api', `repos/${target.repoSlug}/compare/${baseRef}...${head}`, '-H', 'Accept: application/vnd.github.diff']
     : ['pr', 'diff', number, '--repo', target.repoSlug]));
   const reReview = await fetchReReviewContext(target, view, gh, log, opts.reviewAuthors);
   const linkedIssue = opts.linkedIssue === false

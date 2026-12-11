@@ -177,6 +177,27 @@ describe('fetchPullRequestForReview', () => {
     expect(calls[1]).toEqual(['api', 'repos/o/r/compare/main...abc123', '-H', 'Accept: application/vnd.github.diff']);
   });
 
+  it('keeps a base branch with # in the compare path, encoded per segment', async () => {
+    const calls: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      calls.push([...args]);
+      if (args[0] === 'pr' && args[1] === 'view') return ghPrView({ baseRefName: 'release/v1#2' });
+      return args[0] === 'api' && (args[1] ?? '').includes('/compare/') ? 'diff --git a/x b/x\n+x\n' : '{"check_runs":[]}';
+    };
+    await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh);
+    expect(calls[1]).toEqual(['api', 'repos/o/r/compare/release/v1%232...abc123', '-H', 'Accept: application/vnd.github.diff']);
+  });
+
+  it('refuses a PR whose head SHA has no base branch instead of reading an unpinned diff', async () => {
+    const calls: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      calls.push([...args]);
+      return args[0] === 'pr' && args[1] === 'view' ? ghPrView({ baseRefName: '' }) : '';
+    };
+    await expect(fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh)).rejects.toThrow(/no base branch/);
+    expect(calls.some((a) => a[0] === 'pr' && a[1] === 'diff')).toBe(false);
+  });
+
   it('stores the diff with generated files omitted, so the prompt and the size notice see the same diff', async () => {
     const gh: GhRunner = async (args) => {
       if (args[1] === 'view') return JSON.stringify({ number: 12 });
