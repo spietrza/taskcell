@@ -9,7 +9,7 @@ import * as THREE from './three-0.170.0.module.min.js'; // three r170, vendored:
 
 /** Stations, their place on the floor (x, z) and what they really do. Exported for the Hub's own UI. */
 export const STATIONS = [
-  { id: 'intake', name: 'Intake', x: -9.6, z: 0, detail: 'Issues from GitHub, GitLab or Linear, or cards on a GitHub Projects board. A card too vague to build goes back as needs info.' },
+  { id: 'intake', name: 'Intake', x: -9.6, z: 0, detail: 'Issues from GitHub, GitLab, Linear or Jira, or cards on a GitHub Projects board. A card too vague to build goes back as needs info.' },
   { id: 'cells', name: 'Sandbox cells', x: -5.6, z: -3.3, detail: 'One Docker container per card. Non-root, no new privileges, minimal capabilities, no repo token inside.' },
   { id: 'egress', name: 'Egress', x: -5.6, z: 3.3, detail: 'With the LLM proxy on: only allowlisted hosts. The model key stays in the proxy; the agent gets a one-run nonce.' },
   { id: 'tests', name: 'Tests', x: -1.8, z: 0, gate: true, detail: "Your verify script runs, or the repo's test scripts. A red gate sends the card back for a repair." },
@@ -32,7 +32,7 @@ const STOPS = [
 
 /** Swappable modules, as the product has them: task sources (src/tasks) and coding agents (src/agents). */
 export const MODULES = {
-  source: ['GitHub', 'GitLab', 'Linear', 'Projects'],
+  source: ['GitHub', 'GitLab', 'Linear', 'Jira', 'Projects'],
   engine: ['Claude Code', 'Codex', 'Cursor', 'OpenRouter'],
 };
 
