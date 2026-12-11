@@ -716,6 +716,53 @@ test('resume: an expired marker behind 100 still-waiting parked PRs is resumed (
   expect(edits.some((a) => a.includes('--add-label') && a.includes('ready for taskcell review'))).toBe(true);
 });
 
+test('review: a stale claim left by a failed hand-back (no run, no pending write) gets its trigger back and is then reviewed; a fresh claim is left alone', async () => {
+  const old = '2020-01-01T00:00:00Z';
+  const prs: Pr[] = [{ number: 5, labels: ['taskcell:reviewing'] }];
+  const first = fake(prs, { events: `taskcell:reviewing ${new Date().toISOString()}` });
+  const { h, started } = host(first.gh);
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  const stale = fake(prs, { events: `taskcell:reviewing ${old}` });
+  const second = host(stale.gh);
+  await sweepPullRequests(second.h);
+  // The trigger went back, and the review sweep of the same pass claims it.
+  expect(second.started).toEqual([{ kind: 'review', pr: 5 }]);
+  expect(stale.edits()[0]).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'ready for taskcell review']);
+});
+
+test('review: a stale claim whose escalation decision is still deferred keeps the claim, so no third review starts', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['taskcell:reviewing'] }];
+  const stale = fake(prs, { events: 'taskcell:reviewing 2020-01-01T00:00:00Z' });
+  // The head lookup keeps failing, so the deferred decision cannot resolve on this tick.
+  const gh: PrLoopHost['gh'] = async (a) => { if (a[0] === 'pr' && a[1] === 'view') throw new Error('HTTP 502'); return stale.gh(a); };
+  const { h, started } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map([['acme/widgets#5', { head: 'abc', escalated: true }]]) });
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(stale.edits().some((e) => e.includes('ready for taskcell review'))).toBe(false);
+  expect(h.deferred?.has('acme/widgets#5')).toBe(true);
+});
+
+test('review: a park whose hand-back writes all failed is reviewed again on the first tick after a hub restart', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
+  const before = new Date(Date.now() - 60_000).toISOString();
+  const first = fake(prs, { events: `taskcell:reviewing ${before}` });
+  let down = false;
+  const gh: PrLoopHost['gh'] = async (a) => { if (down && a[1] === 'edit') throw new Error('HTTP 502'); return first.gh(a); };
+  const { h, ends } = host(gh, { pending: new Map(), startedAt: Date.now() - 120_000 });
+  await sweepPullRequests(h);
+  down = true;
+  ends[0]!(new Error('parking PR #5 on the provider limit failed; restoring the review trigger failed too')); await tick();
+  expect(prs[0]!.labels).toEqual(['taskcell:reviewing']);
+  expect(h.pending?.size).toBe(1);
+  // The restart loses the pending replay; the claim predates the new process, so it is recovered at once.
+  down = false;
+  const second = host(gh, { pending: new Map(), startedAt: Date.now() });
+  await sweepPullRequests(second.h);
+  expect(second.started).toEqual([{ kind: 'review', pr: 5 }]);
+});
+
 test('ci watch: with no user token the hub App runner (appGh) does the watch and writes', async () => {
   const prs: Pr[] = [{ number: 11, labels: [] }];
   const app = fake(prs, { merge: 'DIRTY' });

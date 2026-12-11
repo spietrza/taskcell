@@ -186,8 +186,10 @@ export interface LocalWorkerMemory {
   deferred?: Map<string, DeferredDecision>;
   /** PR label settlements in flight: one at a time per PR. */
   settling?: Map<string, Promise<void>>;
+  /** When this hub process started (epoch ms): an older PR claim has no run of it behind it. */
+  startedAt?: number;
 }
-export const localWorkerMemory = (): LocalWorkerMemory => ({ live: new Set(), seen: new Set(), busy: new Set(), labelled: new Set(), pending: new Map(), failures: new Map(), deferred: new Map(), settling: new Map() });
+export const localWorkerMemory = (): LocalWorkerMemory => ({ startedAt: Date.now(), live: new Set(), seen: new Set(), busy: new Set(), labelled: new Set(), pending: new Map(), failures: new Map(), deferred: new Map(), settling: new Map() });
 
 export interface LocalWorkerContext {
   configDir: string;
@@ -331,6 +333,7 @@ export async function sweepPrLoop(ctx: LocalWorkerContext, repoPath: string, slu
     failures: ctx.memory.failures ??= new Map(),
     deferred: ctx.memory.deferred ??= new Map(),
     settling: ctx.memory.settling ??= new Map(),
+    ...(ctx.memory.startedAt !== undefined ? { startedAt: ctx.memory.startedAt } : {}),
     ...(identityError !== undefined ? { identityUnknown: true } : {}),
     ciGh: ctx.deps?.gh ?? userGhRunner(env),
     ...(identity?.endsWith('[bot]') ? { appLogin: identity, appGh: ctx.deps?.gh ?? hubGhRunner(slug, env, undefined, { permissions: CI_WATCH_PERMISSIONS }) } : {}),
