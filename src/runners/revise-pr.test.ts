@@ -3720,7 +3720,7 @@ describe('revisionStagePick', () => {
 it('a rate-limited provider whose marker cannot be posted applies no hold and re-fires `needs revision`, so the request is retried', async () => {
   const gh = vi.fn(async (args: string[]) => {
     if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-    if (args[0] === 'pr' && args[1] === 'diff') return '';
+    if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
     if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
     if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
     if (args[0] === 'pr' && args[1] === 'edit') return '';
@@ -3749,7 +3749,7 @@ it('a posted marker whose hold write fails is retried, then re-fires `needs revi
     let left = holdFails;
     const gh = vi.fn(async (args: string[]) => {
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-      if (args[0] === 'pr' && args[1] === 'diff') return '';
+      if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
       if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
       if (args[0] === 'pr' && args[1] === 'review') return '';
       if (args[0] === 'pr' && args[1] === 'edit') {
@@ -3788,7 +3788,7 @@ it('with no marker, a failed `needs revision` re-add is retried, so the request 
   let addFails = 1;
   const gh = vi.fn(async (args: string[]) => {
     if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-    if (args[0] === 'pr' && args[1] === 'diff') return '';
+    if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
     if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
     if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
     if (args[0] === 'pr' && args[1] === 'edit') {
@@ -3815,7 +3815,7 @@ it('with no marker, a `needs revision` re-add that keeps failing falls back to t
   let reviews = 0;
   const gh = vi.fn(async (args: string[]) => {
     if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-    if (args[0] === 'pr' && args[1] === 'diff') return '';
+    if ((args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && String(args[1]).includes('/compare/'))) return '';
     if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
     if (args[0] === 'pr' && args[1] === 'review') {
       if (reviews++ === 0) throw new Error('HTTP 502');
