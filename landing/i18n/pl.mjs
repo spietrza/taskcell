@@ -2,6 +2,7 @@
 // swapped for its Polish one. Keys are files under src/; '*.html' holds the bar and footer strings every page shares.
 // A string must match the English source exactly (markup included); one that no longer matches fails the build.
 // To add a string: add its English text to src/, then a [english, polish] pair here under the same file.
+// CONSENT_TEXT is the checkout's consent copy (checkout.js), English and Polish.
 // Names stay as they are: Taskcell, Hub, Self-host, pull request / PR, and the product's own labels and commands.
 
 const html = [
@@ -27,6 +28,7 @@ const html = [
   ['>MIT license</a>', '>Licencja MIT</a>'],
   ['>Privacy policy</a>', '>Polityka prywatności</a>'],
   ['>Terms of service</a>', '>Regulamin</a>'],
+  ['>Withdraw from contract</a>', '>Odstąp od umowy</a>'],
   ['>Contact: support@taskcell.dev</a>', '>Kontakt: support@taskcell.dev</a>'],
   ['taskcell.dev · self-hosted software factory', 'taskcell.dev · fabryka oprogramowania, którą uruchamiasz u siebie'],
   ['Fonts: Schibsted Grotesk', 'Fonty: Schibsted Grotesk'],
@@ -40,7 +42,7 @@ const privacy = [
   ['<h1>Privacy policy</h1>', '<h1>Polityka prywatności</h1>'],
   ['Taskcell runs on your machine or your server and sends us nothing. This page covers the little that reaches us: visits to taskcell.dev, payments, email and, if you buy one, a hosted plan.',
     'Taskcell działa na Twoim komputerze albo serwerze i niczego nam nie wysyła. Ta strona opisuje to niewiele, co do nas trafia: wizyty na taskcell.dev, płatności, e-maile i, jeśli go kupisz, plan hostingu.'],
-  ['<p>Last updated: 10 December 2026.</p>', '<p>Ostatnia zmiana: 10 grudnia 2026.</p>'],
+  ['<p>Last updated: 11 December 2026.</p>', '<p>Ostatnia zmiana: 11 grudnia 2026.</p>'],
   ['<h2>Who is responsible</h2>', '<h2>Kto odpowiada za Twoje dane</h2>'],
   ['The controller of your personal data is Code Precision sp. z o.o., osiedle Piastowskie 109/14, 61-165 Poznań, Poland, KRS 0000605845. For anything about your data, write to',
     'Administratorem Twoich danych osobowych jest Code Precision sp. z o.o., osiedle Piastowskie 109/14, 61-165 Poznań, KRS 0000605845. We wszystkich sprawach dotyczących Twoich danych napisz na'],
@@ -66,6 +68,7 @@ const privacy = [
   ['<h2>Who else handles your data</h2>', '<h2>Kto jeszcze przetwarza Twoje dane</h2>'],
   ['<li><b>Cloudflare</b>: hosting of taskcell.dev and the order records, and the proxy in front of hosted servers.</li>', '<li><b>Cloudflare</b>: hosting taskcell.dev i dane zamówień oraz serwer pośredniczący przed serwerami hostingu.</li>'],
   ['<li><b>Stripe</b>: payments and payment confirmations.</li>', '<li><b>Stripe</b>: płatności i potwierdzenia płatności.</li>'],
+  ['<li><b>Resend</b>: sending our order confirmations and withdrawal receipts from billing@taskcell.dev.</li>', '<li><b>Resend</b>: wysyłka naszych potwierdzeń zamówień i potwierdzeń odstąpienia od umowy z billing@taskcell.dev.</li>'],
   ['<li><b>Zoho</b>: our mailboxes.</li>', '<li><b>Zoho</b>: nasze skrzynki pocztowe.</li>'],
   ["Some of them process data outside the European Economic Area, mainly in the United States. Those transfers rely on the EU–US Data Privacy Framework or on the European Commission's standard contractual clauses. We do not sell your data and do not share it with anyone else, unless the law requires it.",
     'Część z nich przetwarza dane poza Europejskim Obszarem Gospodarczym, głównie w Stanach Zjednoczonych. Te transfery opierają się na ramach ochrony danych UE–USA (Data Privacy Framework) albo na standardowych klauzulach umownych Komisji Europejskiej. Nie sprzedajemy Twoich danych i nie udostępniamy ich nikomu innemu, chyba że wymaga tego prawo.'],
@@ -134,8 +137,8 @@ const terms = [
   ['The 7-day Solo pass is a one-time payment for 7 days of a Solo server. It does not renew. If you then subscribe within 30 days with the same email address, the amount you paid for the pass is credited toward your next subscription invoice.',
     '7-dniowy dostęp Solo to jednorazowa płatność za 7 dni serwera Solo. Nie odnawia się. Jeśli potem w ciągu 30 dni wykupisz subskrypcję na ten sam adres e-mail, kwota zapłacona za dostęp zostanie zaliczona na poczet kolejnej faktury za subskrypcję.'],
   ['<h2>Right of withdrawal</h2>', '<h2>Prawo odstąpienia od umowy</h2>'],
-  ['If you buy as a consumer, or as a sole trader for a purpose that is not your profession, you may withdraw from the contract within 14 days of making it, without giving a reason. Tell us by email at',
-    'Jeśli kupujesz jako konsument albo jako przedsiębiorca jednoosobowy w celu niezwiązanym z Twoją działalnością zawodową, możesz odstąpić od umowy w ciągu 14 dni od jej zawarcia bez podawania przyczyny. Poinformuj nas e-mailem na'],
+  ['If you buy as a consumer, or as a sole trader for a purpose that is not your profession, you may withdraw from the contract within 14 days of making it, without giving a reason. Use the <a href="/withdraw/">Withdraw from contract</a> page, or tell us by email at',
+    'Jeśli kupujesz jako konsument albo jako przedsiębiorca jednoosobowy w celu niezwiązanym z Twoją działalnością zawodową, możesz odstąpić od umowy w ciągu 14 dni od jej zawarcia bez podawania przyczyny. Skorzystaj ze strony <a href="/withdraw/">Odstąp od umowy</a> albo poinformuj nas e-mailem na'],
   ['; you may use the <a href="#withdrawal-form">model withdrawal form</a> below, but you do not have to. We refund within 14 days, by the same payment method.',
     '; możesz skorzystać z <a href="#withdrawal-form">wzoru formularza odstąpienia</a> poniżej, ale nie musisz. Zwracamy pieniądze w ciągu 14 dni tą samą metodą płatności.'],
   ['If you asked us to start the service before the 14 days were over and then withdraw, you pay for the days already provided. If the service was provided in full within those 14 days, for example a 7-day pass you used, and you agreed to that and acknowledged that you would lose the right, the right of withdrawal no longer applies.',
@@ -189,6 +192,25 @@ const notFound = [
   ['<h1>No card here.</h1>', '<h1>Tu nie ma żadnej karty.</h1>'],
   ['<p>This page does not exist. It may have been moved, or the link is wrong.</p>', '<p>Ta strona nie istnieje. Mogła zostać przeniesiona albo link jest błędny.</p>'],
   ['>Back to taskcell.dev</a>', '>Wróć na taskcell.dev</a>'],
+];
+
+const withdraw = [
+  ['<title>Withdraw from contract · Taskcell</title>', '<title>Odstąpienie od umowy · Taskcell</title>'],
+  ['Withdraw from a Taskcell hosted plan or 7-day pass online: enter the order email and the order id.', 'Odstąp online od umowy o plan hostingu Taskcell lub 7-dniowy dostęp: podaj e-mail z zamówienia i numer zamówienia.'],
+  ['<link rel="canonical" href="https://taskcell.dev/withdraw/">', '<link rel="canonical" href="https://taskcell.dev/pl/withdraw/">'],
+  ['<h1>Withdraw from contract</h1>', '<h1>Odstąpienie od umowy</h1>'],
+  ['If you bought a hosted plan or the 7-day pass as a consumer, you may withdraw from the contract within 14 days of making it, without giving a reason. Enter the email you ordered with and the order id from your payment confirmation (it starts with <code>cs_</code>). We store the request and refund you as the <a href="/terms/">terms</a> describe. You can also write to',
+    'Jeśli kupiłeś plan hostingu lub 7-dniowy dostęp jako konsument, możesz odstąpić od umowy w ciągu 14 dni od jej zawarcia bez podawania przyczyny. Podaj e-mail użyty w zamówieniu i numer zamówienia z potwierdzenia płatności (zaczyna się od <code>cs_</code>). Zapisujemy zgłoszenie i zwracamy pieniądze zgodnie z <a href="/terms/">regulaminem</a>. Możesz też napisać na'],
+  ['Order email', 'E-mail z zamówienia'],
+  ['Order id\n', 'Numer zamówienia\n'],
+  ['<button class="btn" type="submit">Withdraw from contract</button>', '<button class="btn" type="submit">Odstępuję od umowy</button>'],
+  ['I confirm that I withdraw from the contract for this order.', 'Potwierdzam, że odstępuję od umowy dotyczącej tego zamówienia.'],
+  ['<b>Withdrawal received on <span id="done-date"></span>.</b> <span id="done-mail">We sent a confirmation to your email and will process the refund within 14 days.</span><span id="done-nomail" hidden>We could not send the confirmation email yet: we keep trying automatically, so it will reach you later. Your withdrawal is stored, and we will process the refund within 14 days.</span>', '<b>Odstąpienie przyjęte dnia <span id="done-date"></span>.</b> <span id="done-mail">Wysłaliśmy potwierdzenie na Twój e-mail i zwrócimy pieniądze w ciągu 14 dni.</span><span id="done-nomail" hidden>Nie udało się jeszcze wysłać potwierdzenia e-mailem: ponawiamy próby automatycznie, więc dotrze do Ciebie później. Twoje odstąpienie jest zapisane, a pieniądze zwrócimy w ciągu 14 dni.</span>'],
+  ['No order found for this email and order id. Check both, or write to', 'Nie znaleziono zamówienia dla tego e-maila i numeru. Sprawdź oba lub napisz na'],
+  ['Too many attempts. Try again in an hour, or write to', 'Zbyt wiele prób. Spróbuj za godzinę lub napisz na'],
+  ['Something went wrong. Try again, or write to', 'Coś poszło nie tak. Spróbuj ponownie lub napisz na'],
+  ['Please fill in both fields and tick the box.', 'Wypełnij oba pola i zaznacz pole potwierdzenia.'],
+  ['The page needs JavaScript. Without it, write to', 'Strona wymaga JavaScriptu. Bez niego napisz na'],
 ];
 
 const hosting = [
@@ -705,6 +727,19 @@ const index = [
   ['3D scene drawn in code with <a href="https://threejs.org">three.js</a>.', 'Scena 3D narysowana w kodzie z <a href="https://threejs.org">three.js</a>.'],
 ];
 
+/** What the buyer ticks next to the terms box (Stripe shows it as custom text on the acceptance line): the request to start
+ *  the service within the 14-day withdrawal period and, for the pass, the acknowledgement of losing the right of withdrawal. */
+export const CONSENT_TEXT = {
+  en: {
+    start: 'By ticking this box you also ask us to start the service before the 14-day withdrawal period ends. If you then withdraw, you pay for the days already provided.',
+    pass: 'By ticking this box you also ask us to start the service before the 14-day withdrawal period ends, and you acknowledge that you lose the right of withdrawal once the 7-day pass has been fully provided.',
+  },
+  pl: {
+    start: 'Zaznaczając to pole, prosisz też o rozpoczęcie usługi przed upływem 14-dniowego terminu na odstąpienie od umowy. Jeśli potem odstąpisz od umowy, zapłacisz za dni już wykonane.',
+    pass: 'Zaznaczając to pole, prosisz też o rozpoczęcie usługi przed upływem 14-dniowego terminu na odstąpienie od umowy i przyjmujesz do wiadomości, że po pełnym wykonaniu 7-dniowego dostępu tracisz prawo odstąpienia od umowy.',
+  },
+};
+
 const dpa = [
   ["<title>Data processing agreement · Taskcell</title>",
     "<title>Umowa powierzenia · Taskcell</title>"],
@@ -807,6 +842,8 @@ export const PL = {
   '404.html': notFound,
   'privacy/index.html': privacy,
   'terms/index.html': terms,
+  'withdraw/index.html': withdraw,
+  'withdraw.js': [], // no words of its own: the page carries its messages
   'dpa/index.html': dpa,
   'site.js': site,
   'hub-data.js': [], // no words of its own: the markup it moves is the app's
