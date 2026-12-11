@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.17.12](https://github.com/spietrza/taskcell/compare/v1.17.11...v1.17.12) (2026-12-11)
+
+
+### Features
+
+* Approver suppressions: token-based scan for multi-line and nested cases (spietrza/taskcell[#1646](https://github.com/spietrza/taskcell/issues/1646)) ([#1672](https://github.com/spietrza/taskcell/issues/1672)) ([83db3c2](https://github.com/spietrza/taskcell/commit/83db3c208e6e844863c43eea8673204ded9fe280))
+* Checkout: consumer consents and an online withdrawal function for hosted plans (spietrza/taskcell[#1666](https://github.com/spietrza/taskcell/issues/1666)) ([#1669](https://github.com/spietrza/taskcell/issues/1669)) ([424e1a3](https://github.com/spietrza/taskcell/commit/424e1a3161a5674c2bdf4a9994a11ed0500c4913))
+* ci-watch: run as the hub App and make label/comment writes recoverable (spietrza/taskcell[#1659](https://github.com/spietrza/taskcell/issues/1659)) ([#1676](https://github.com/spietrza/taskcell/issues/1676)) ([87c7885](https://github.com/spietrza/taskcell/commit/87c7885f47e5a70545107974bba9b7d3173fd112))
+* Egress: skip proxy registration and cleanup for projects with no grants (spietrza/taskcell[#1656](https://github.com/spietrza/taskcell/issues/1656)) ([#1670](https://github.com/spietrza/taskcell/issues/1670)) ([4f09886](https://github.com/spietrza/taskcell/commit/4f09886cbcd523c3816cd1506cc02c8e1fb9df0a))
+* factory: recover label hand-offs after multi-write GitHub outages (spietrza/taskcell[#1660](https://github.com/spietrza/taskcell/issues/1660)) ([#1674](https://github.com/spietrza/taskcell/issues/1674)) ([3f225a4](https://github.com/spietrza/taskcell/commit/3f225a483eba0cd4ad9d1e65b6734a9535f6bdd9))
+* hub: keep the 1000-item resume limit to parked PRs only (spietrza/taskcell[#1661](https://github.com/spietrza/taskcell/issues/1661)) ([#1671](https://github.com/spietrza/taskcell/issues/1671)) ([8059e1c](https://github.com/spietrza/taskcell/commit/8059e1ca8372274d649198ede7309926031619cf))
+* landing previews autoplay, Hub and run reframed ([#1663](https://github.com/spietrza/taskcell/issues/1663)) ([731509a](https://github.com/spietrza/taskcell/commit/731509a459d78cbabc51c6a657aa7b63a30f733a))
+* Reviewer benchmark: bound and validate public diff downloads (spietrza/taskcell[#1652](https://github.com/spietrza/taskcell/issues/1652)) ([#1673](https://github.com/spietrza/taskcell/issues/1673)) ([afa8463](https://github.com/spietrza/taskcell/commit/afa8463da1592949aa6c29cdfbe5905f4d58b7d6))
+* reviewer: pin the reviewed diff to the fetched head SHA (spietrza/taskcell[#1658](https://github.com/spietrza/taskcell/issues/1658)) ([#1675](https://github.com/spietrza/taskcell/issues/1675)) ([b7d6e91](https://github.com/spietrza/taskcell/commit/b7d6e91525fe92c8d417226f73e66b48368db066))
+* Withdrawal: receipt address, request bounds, DPA footer link, race check (spietrza/taskcell[#1679](https://github.com/spietrza/taskcell/issues/1679)) ([#1681](https://github.com/spietrza/taskcell/issues/1681)) ([f237bee](https://github.com/spietrza/taskcell/commit/f237beefbedb9627beda52e6ec96faf59ed123f4))
+
+
+### Documentation
+
+* **landing:** company register details and KSeF invoices in terms and privacy ([#1665](https://github.com/spietrza/taskcell/issues/1665)) ([0773029](https://github.com/spietrza/taskcell/commit/07730299d4a8595a27b994480be5957df158c5bc))
+* **landing:** data processing agreement, hosted plans in terms and privacy ([#1668](https://github.com/spietrza/taskcell/issues/1668)) ([b8d99cd](https://github.com/spietrza/taskcell/commit/b8d99cd5e3602303fa55e2d7bbde4d5e334b37b2))
+* **landing:** list Jira Cloud as a task source ([#1678](https://github.com/spietrza/taskcell/issues/1678)) ([0701ad1](https://github.com/spietrza/taskcell/commit/0701ad1e7c8c2117d7f79a695b83560b0b9c4075))
+
+
+### Miscellaneous
+
+* release 1.17.12 ([#1685](https://github.com/spietrza/taskcell/issues/1685)) ([d04cd2f](https://github.com/spietrza/taskcell/commit/d04cd2f708419a70f6da8892e64b353b4be63b4e))
+
 ## [1.17.11](https://github.com/spietrza/taskcell/compare/v1.17.10...v1.17.11) (2026-12-10)
 
 
