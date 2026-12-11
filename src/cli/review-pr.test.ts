@@ -57,7 +57,7 @@ describe('reviewPrCommand', () => {
     vi.stubEnv('GITHUB_STEP_SUMMARY', summaryPath);
     try {
       const gh: GhRunner = async (args) => {
-        if (args[1] === 'view') return JSON.stringify({ number: 12, headRefOid: 'abc123' });
+        if (args[1] === 'view') return JSON.stringify({ number: 12, headRefOid: 'abc123', baseRefName: 'main', baseRefOid: 'ba5e000' });
         return '';
       };
       await reviewPrCommand(
@@ -327,7 +327,7 @@ describe('reviewPrCommand', () => {
         .mockResolvedValueOnce({ ...attempt, completed: true, finalText: 'Verdict: NO BLOCKING FINDINGS\nNo blocking findings.' });
       const gh: GhRunner = async (args) => {
         if (args[0] === 'repo') return JSON.stringify({ defaultBranchRef: { name: 'main' } });
-        if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, headRefOid: 'abc123' });
+        if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 12, headRefOid: 'abc123', baseRefName: 'main', baseRefOid: 'ba5e000' });
         return '';
       };
 
