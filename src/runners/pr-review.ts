@@ -122,6 +122,7 @@ interface GhPullRequestView {
   headRefName?: string;
   headRefOid?: string;
   baseRefName?: string;
+  baseRefOid?: string;
   isCrossRepository?: boolean;
   headRepositoryOwner?: { login?: string } | null;
   labels?: Array<{ name?: string }> | null;
@@ -190,12 +191,28 @@ function ownFactoryBot(repoSlug: string, view: GhPullRequestView): string[] {
   return factoryBranch && bot.endsWith('[bot]') ? [bot] : [];
 }
 
+/**
+ * The PR view and the diff of exactly the head and base it names. Both ends are commit SHAs from the same view, so a push
+ * (or a push and a force-push back) between the reads cannot pair the head-SHA marker with a diff the reviewer never saw,
+ * and `baseRefOid...head` is the PR's own comparison, not one against the live base branch. With no head SHA there is
+ * no marker to stamp, so `gh pr diff` is safe; a head without a base SHA cannot be pinned and is refused.
+ */
+async function readHeadAndDiff(target: PullRequestReviewTarget, number: string, gh: GhRunner): Promise<{ view: GhPullRequestView; diff: string }> {
+  const view = JSON.parse(
+    await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
+  ) as GhPullRequestView;
+  const head = view.headRefOid ?? '';
+  if (head === '') return { view, diff: await gh(['pr', 'diff', number, '--repo', target.repoSlug]) };
+  const base = view.baseRefOid ?? '';
+  if (!/^[0-9a-f]+$/i.test(base) || !/^[0-9a-f]+$/i.test(head)) throw new Error(`PR #${number}: head ${head} has no base commit SHA, so its diff cannot be pinned to that head`);
+  return { view, diff: await gh(['api', `repos/${target.repoSlug}/compare/${base}...${head}`, '-H', 'Accept: application/vnd.github.diff']) };
+}
+
 export async function fetchPullRequestForReview(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner, log?: (line: string) => void, allowedAuthors?: readonly string[], opts: { linkedIssue?: boolean; reviewAuthors?: readonly string[] } = {}): Promise<PullRequestForReview> {
   const number = String(target.number);
-  const view = JSON.parse(
-    await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,isCrossRepository,headRepositoryOwner,labels,reviews,comments']),
-  ) as GhPullRequestView;
-  const diff = omitGeneratedFiles(await gh(['pr', 'diff', number, '--repo', target.repoSlug]));
+  const { view, diff: rawDiff } = await readHeadAndDiff(target, number, gh);
+  const head = view.headRefOid ?? '';
+  const diff = omitGeneratedFiles(rawDiff);
   const reReview = await fetchReReviewContext(target, view, gh, log, opts.reviewAuthors);
   const linkedIssue = opts.linkedIssue === false
     ? undefined
@@ -203,9 +220,8 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
         { repoSlug: target.repoSlug, body: view.body ?? '', headRefName: view.headRefName ?? '' },
         { gh, botLogins: ownFactoryBot(target.repoSlug, view), ...(allowedAuthors !== undefined ? { allowedAuthors } : {}), ...(log !== undefined ? { log } : {}) },
       );
-  // The checks must belong to the head the diff came from: a push between the reads makes them unreadable.
-  const stillHead = await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'headRefOid', '--jq', '.headRefOid']).then((o) => o.trim(), () => '');
-  const checks = stillHead !== '' && stillHead === (view.headRefOid ?? '') ? await fetchHeadChecks(target, stillHead, gh, log) : 'unreadable';
+  // The checks are read for the same pinned head the diff came from.
+  const checks = head !== '' ? await fetchHeadChecks(target, head, gh, log) : 'unreadable';
   const checksReadAt = new Date().toISOString();
   return {
     repoSlug: target.repoSlug,
