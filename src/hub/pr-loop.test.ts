@@ -731,6 +731,18 @@ test('review: a stale claim left by a failed hand-back (no run, no pending write
   expect(stale.edits()[0]).toEqual(['5', '--repo', 'acme/widgets', '--remove-label', 'taskcell:reviewing', '--add-label', 'ready for taskcell review']);
 });
 
+test('review: a stale claim whose escalation decision is still deferred keeps the claim, so no third review starts', async () => {
+  const prs: Pr[] = [{ number: 5, labels: ['taskcell:reviewing'] }];
+  const stale = fake(prs, { events: 'taskcell:reviewing 2020-01-01T00:00:00Z' });
+  // The head lookup keeps failing, so the deferred decision cannot resolve on this tick.
+  const gh: PrLoopHost['gh'] = async (a) => { if (a[0] === 'pr' && a[1] === 'view') throw new Error('HTTP 502'); return stale.gh(a); };
+  const { h, started } = host(gh, { pending: new Map(), failures: new Map(), deferred: new Map([['acme/widgets#5', { head: 'abc', escalated: true }]]) });
+  await sweepPullRequests(h);
+  expect(started).toEqual([]);
+  expect(stale.edits().some((e) => e.includes('ready for taskcell review'))).toBe(false);
+  expect(h.deferred?.has('acme/widgets#5')).toBe(true);
+});
+
 test('review: a park whose hand-back writes all failed is reviewed again on the first tick after a hub restart', async () => {
   const prs: Pr[] = [{ number: 5, labels: ['ready for taskcell review'] }];
   const before = new Date(Date.now() - 60_000).toISOString();

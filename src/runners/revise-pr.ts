@@ -1183,7 +1183,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         for (let attempt = 0; attempt < 3 && !holdLanded; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).then(() => true, () => false);
         // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
         // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
-        if ((!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false))) {
+        const triggerRemoved = (!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
+        // The trigger could not be re-fired: the posted marker's hold stays the only way back, so keep trying it.
+        for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
+        if (triggerRemoved) {
           let back = false;
           for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
           // Still no trigger: try the marker and hold again, so the resume sweep re-applies `needs revision` after the reset.

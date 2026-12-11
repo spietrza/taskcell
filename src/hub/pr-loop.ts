@@ -380,7 +380,8 @@ async function recoverStaleReviewing(host: PrLoopHost): Promise<void> {
   const { gh, slug, repoPath } = host;
   for (const pr of await list(gh, slug, DEFAULT_PR_REVIEWING_LABEL)) {
     const key = `${slug}#${pr.number}`;
-    if (host.live.has(`${repoPath}\n#${pr.number}:review`) || host.settling?.has(key) === true || host.pending?.has(key) === true || hasLabel(names(pr), GITHUB_RATE_LIMITED_LABEL)) continue;
+    // A deferred decision owns the claim until it resolves: restoring the trigger would start another review of that head.
+    if (host.live.has(`${repoPath}\n#${pr.number}:review`) || host.settling?.has(key) === true || host.pending?.has(key) === true || host.deferred?.has(key) === true || hasLabel(names(pr), GITHUB_RATE_LIMITED_LABEL)) continue;
     const out = await gh(['api', `repos/${slug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
     const claimed = out.trim().split('\n').flatMap((line) => { const [name, at] = line.split(' '); return name !== undefined && at !== undefined && sameLabel(name, DEFAULT_PR_REVIEWING_LABEL) ? [Date.parse(at)] : []; }).at(-1);
     if (claimed === undefined || Number.isNaN(claimed) || (claimed >= (host.startedAt ?? -Infinity) && Date.now() - claimed < STALE_REVIEWING_MS)) continue;

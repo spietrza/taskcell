@@ -3740,7 +3740,7 @@ it('a rate-limited provider whose marker cannot be posted applies no hold and re
 });
 
 it('a posted marker whose hold write fails is retried, then re-fires `needs revision` if the hold never lands', async () => {
-  for (const holdFails of [1, 99]) {
+  for (const holdFails of [1, 99, -1]) {
     let left = holdFails;
     const gh = vi.fn(async (args: string[]) => {
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
@@ -3748,7 +3748,8 @@ it('a posted marker whose hold write fails is retried, then re-fires `needs revi
       if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
       if (args[0] === 'pr' && args[1] === 'review') return '';
       if (args[0] === 'pr' && args[1] === 'edit') {
-        if (args.includes('taskcell:rate-limited') && left-- > 0) throw new Error('HTTP 502');
+        if (args.includes('taskcell:rate-limited') && (holdFails < 0 || left-- > 0)) throw new Error('HTTP 502');
+        if (holdFails < 0 && args.includes('--remove-label') && args.includes('needs revision')) throw new Error('HTTP 502');
         return '';
       }
       throw new Error('Unexpected mutation: ' + args.join(' '));
@@ -3767,9 +3768,12 @@ it('a posted marker whose hold write fails is retried, then re-fires `needs revi
     if (holdFails === 1) {
       expect(edits.filter((a) => a.includes('--add-label taskcell:rate-limited'))).toHaveLength(2);
       expect(edits.join('\n')).not.toContain('--remove-label needs revision');
-    } else {
+    } else if (holdFails > 0) {
       expect(edits.join('\n')).toContain('--remove-label needs revision');
       expect(edits.at(-1)).toContain('--add-label needs revision');
+    } else {
+      // The trigger could not be removed: the hold keeps being retried instead of giving up after the first three.
+      expect(edits.filter((a) => a.includes('--add-label taskcell:rate-limited'))).toHaveLength(6);
     }
   }
 });
