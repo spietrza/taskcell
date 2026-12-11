@@ -1178,15 +1178,17 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         // Marker first, hold second: a hold without its marker is never resumed. A failed marker leaves
         // `needs revision` in place with no hold, so the request stays eligible for the next watch tick.
         const posted = await forge.notice(comment).then(() => true, () => false);
-        await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).catch(() => undefined);
+        // A posted marker without its hold is found by no sweep, so the hold write is retried, then handled like no marker.
+        let holdLanded = false;
+        for (let attempt = 0; attempt < 3 && !holdLanded; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).then(() => true, () => false);
         // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
         // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
-        if (!posted && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false))) {
+        if ((!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false))) {
           let back = false;
           for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
           // Still no trigger: try the marker and hold again, so the resume sweep re-applies `needs revision` after the reset.
           // The hold is retried on its own: a posted marker without its hold is found by no sweep.
-          const marked = !back && (await forge.notice(comment).then(() => true, () => false));
+          const marked = !back && (posted || (await forge.notice(comment).then(() => true, () => false)));
           let held = false;
           for (let attempt = 0; marked && attempt < 3 && !held; attempt++) held = await forge.editLabels({ add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
           // No hold either: one last trigger re-add, the only write left that keeps the request discoverable.

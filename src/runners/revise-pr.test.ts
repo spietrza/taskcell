@@ -3739,6 +3739,41 @@ it('a rate-limited provider whose marker cannot be posted applies no hold and re
   expect(edits.at(-1)).toContain('--add-label needs revision');
 });
 
+it('a posted marker whose hold write fails is retried, then re-fires `needs revision` if the hold never lands', async () => {
+  for (const holdFails of [1, 99]) {
+    let left = holdFails;
+    const gh = vi.fn(async (args: string[]) => {
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+      if (args[0] === 'pr' && args[1] === 'diff') return '';
+      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+      if (args[0] === 'pr' && args[1] === 'review') return '';
+      if (args[0] === 'pr' && args[1] === 'edit') {
+        if (args.includes('taskcell:rate-limited') && left-- > 0) throw new Error('HTTP 502');
+        return '';
+      }
+      throw new Error('Unexpected mutation: ' + args.join(' '));
+    });
+    const rateLimited: AgentProvider = {
+      name: 'claude-code',
+      async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        yield { text: 'starting' };
+        throw new AgentError('claude exited 1: API error 429 rate_limit_error');
+      },
+    };
+    await expect(
+      runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: rateLimited, _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude' }),
+    ).rejects.toThrow(/429/);
+    const edits = gh.mock.calls.map(([args]) => args.join(' ')).filter((a) => a.startsWith('pr edit'));
+    if (holdFails === 1) {
+      expect(edits.filter((a) => a.includes('--add-label taskcell:rate-limited'))).toHaveLength(2);
+      expect(edits.join('\n')).not.toContain('--remove-label needs revision');
+    } else {
+      expect(edits.join('\n')).toContain('--remove-label needs revision');
+      expect(edits.at(-1)).toContain('--add-label needs revision');
+    }
+  }
+});
+
 it('with no marker, a failed `needs revision` re-add is retried, so the request is not left without its trigger', async () => {
   let addFails = 1;
   const gh = vi.fn(async (args: string[]) => {
