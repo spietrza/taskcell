@@ -1203,18 +1203,19 @@ describe('runRevisePullRequest — no actionable feedback', () => {
       const labels: string[] = [];
       const bodies: string[] = [];
       const row = { number: 7, headRefName: 'chore/taskcell-1-x', headRefOid: 'deadbeef', isDraft: false, isCrossRepository: false, author: { login: 'app/hub' } };
+      const events: string[] = []; // label events, as `<id> <actor>`
       const hubGh: GhRunner = async (args) => {
         const [x, y] = args;
         if (x === 'api' && args[1] === 'user') return 'hub[bot]\n';
-        if (x === 'api' && args[1]!.endsWith('/events')) return args.join(' ').includes('.id }') || args.join(' ').includes('| .id') ? '77\n' : '77 hub[bot]\n';
+        if (x === 'api' && args[1]!.endsWith('/events')) return events.join('\n');
         if (x === 'api' && args[1]!.endsWith('/comments')) return bodies.map((b) => JSON.stringify(b)).join('\n');
         if (x === 'label' || x === 'api') return '[]';
         if (x === 'pr' && y === 'list') return args.includes('--label') ? (labels.includes(args[args.indexOf('--label') + 1]!) ? JSON.stringify([{ ...row, labels: labels.map((name) => ({ name })) }]) : '[]') : JSON.stringify([{ ...row, labels: [] }]);
         if (x === 'pr' && y === 'checks') return JSON.stringify([{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }]);
-        if (x === 'pr' && y === 'view') return args.includes('comments') || args.includes('headRefOid,comments') ? JSON.stringify({ headRefOid: 'deadbeef', comments: [] }) : JSON.stringify({ number: 7, headRefOid: 'deadbeef', baseRefName: 'main', mergeStateStatus: 'CLEAN' });
+        if (x === 'pr' && y === 'view') return args.includes('comments') || args.includes('headRefOid,labels,comments') ? JSON.stringify({ headRefOid: 'deadbeef', comments: [] }) : JSON.stringify({ number: 7, headRefOid: 'deadbeef', baseRefName: 'main', mergeStateStatus: 'CLEAN' });
         if (x === 'run') return 'step failed';
         if (x === 'pr' && y === 'comment') { bodies.push(args[args.indexOf('--body') + 1]!); return ''; }
-        if (x === 'pr' && y === 'edit') { args.forEach((a, i) => { if (a === '--add-label') labels.push(args[i + 1]!); }); return ''; }
+        if (x === 'pr' && y === 'edit') { args.forEach((a, i) => { if (a === '--add-label') { labels.push(args[i + 1]!); events.push('77 hub[bot]'); } }); return ''; }
         throw new Error(`unexpected gh ${args.join(' ')}`);
       };
       const report = { ciFailed: [] as string[], conflicted: [] as string[], escalated: [] as string[], failed: [] as string[] };
@@ -1261,15 +1262,17 @@ describe('runRevisePullRequest — no actionable feedback', () => {
     try {
       // The note and label come from a real CI-watch tick run as the App (no user token), not a hand-built body.
       const watchWrites: string[][] = [];
+      const events: string[] = []; // label events, as `<id> <actor>`
       const watchGh: GhRunner = async (args) => {
         const [x, y] = args;
         if (x === 'api' && args[1] === 'user') return 'hub[bot]\n';
+        if (x === 'api' && args[1]!.endsWith('/events')) return events.join('\n');
         if (x === 'label' || (x === 'api' && args[1] !== 'user')) return '[]';
         if (x === 'pr' && y === 'list') return args.includes('--label') ? '[]' : JSON.stringify([{ number: 7, headRefName: 'chore/taskcell-1-x', headRefOid: 'deadbeef', isDraft: false, isCrossRepository: false, labels: [] }]);
         if (x === 'pr' && y === 'checks') return JSON.stringify([{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }]);
-        if (x === 'pr' && y === 'view') return args.includes('comments') || args.includes('headRefOid,comments') ? JSON.stringify({ headRefOid: 'deadbeef', comments: [] }) : JSON.stringify({ number: 7, headRefOid: 'deadbeef', baseRefName: 'main', mergeStateStatus: 'CLEAN' });
+        if (x === 'pr' && y === 'view') return args.includes('comments') || args.includes('headRefOid,labels,comments') ? JSON.stringify({ headRefOid: 'deadbeef', comments: [] }) : JSON.stringify({ number: 7, headRefOid: 'deadbeef', baseRefName: 'main', mergeStateStatus: 'CLEAN' });
         if (x === 'run') return 'step failed';
-        if (x === 'pr' && (y === 'comment' || y === 'edit')) { watchWrites.push(args); return ''; }
+        if (x === 'pr' && (y === 'comment' || y === 'edit')) { watchWrites.push(args); if (args.includes('--add-label')) events.push('77 hub[bot]'); return ''; }
         throw new Error(`unexpected gh ${args.join(' ')}`);
       };
       const report = { ciFailed: [] as string[], conflicted: [] as string[], escalated: [] as string[], failed: [] as string[] };

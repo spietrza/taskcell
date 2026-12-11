@@ -62,6 +62,8 @@ export interface CiWatchContext {
   report: { ciFailed: string[]; conflicted: string[]; escalated: string[]; failed: string[] };
   /** The hub App's runner and login (`<slug>[bot]`): the stand-in when no user token exists. The reviser admits only this exact login's CI/conflict notes. */
   app?: { gh: GhRunner; login: string };
+  /** The login the watch's runner writes as (set by `watchCiFailures`): only its own label events are bound to a head. */
+  actor?: string;
   /** Test seam: the wait between re-reads of an `UNKNOWN` mergeStateStatus. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -101,12 +103,13 @@ async function commentBody(repoSlug: string, sha: string, failed: { name: string
   return [...parts, ...(logs.length > 0 ? ['', ...logs] : []), '', ciFailedMarker(sha)].join('\n');
 }
 
-/** The PR's current head and the bodies of its comments from authors the reviser trusts. */
-async function readComments(repoSlug: string, number: number, gh: GhRunner): Promise<{ head: string; bodies: string[] }> {
+/** The PR's current head, its labels and the bodies of its comments from authors the reviser trusts. */
+async function readComments(repoSlug: string, number: number, gh: GhRunner): Promise<{ head: string; labels: string[]; bodies: string[] }> {
   type C = { body?: string; author?: { login?: string } | null; authorAssociation?: string; viewerDidAuthor?: boolean };
-  const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'headRefOid,comments'])) as { headRefOid?: string; comments?: C[] };
+  const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'headRefOid,labels,comments'])) as { headRefOid?: string; labels?: { name?: string }[]; comments?: C[] };
   return {
     head: view.headRefOid ?? '',
+    labels: (view.labels ?? []).flatMap((l) => (l.name === undefined ? [] : [l.name])),
     bodies: (view.comments ?? []).filter((c) => c.viewerDidAuthor === true || classifyAuthor(c.author?.login ?? '', c.authorAssociation ?? '') !== 'untrusted').map((c) => c.body ?? ''),
   };
 }
@@ -120,18 +123,43 @@ const handledHeads = (bodies: readonly string[]): Set<string> => new Set(bodies.
 /** True when a trusted comment already carries `kind`'s marker for this head (the comment write of an earlier tick landed). */
 const hasHeadMarker = (kind: 'ci-failed' | 'base-conflict', bodies: readonly string[], head: string): boolean => bodies.some((b) => parseMarkers<string>(kind, b).includes(head));
 
+/** The PR's `labeled` events for `label`, oldest first, as event id and actor login. Throws when the events cannot be read. */
+async function labelEvents(ctx: CiWatchContext, number: number, label: string): Promise<{ id: number; actor: string }[]> {
+  const out = await ctx.gh(['api', `repos/${ctx.repoSlug}/issues/${number}/events`, '--paginate', '--jq', `.[] | select(.event == "labeled" and .label.name == ${JSON.stringify(label)}) | "\\(.id) \\(.actor.login)"`]);
+  return out.trim().split('\n').flatMap((line) => {
+    const [id = '', actor = ''] = line.trim().split(' ');
+    return /^\d+$/.test(id) && actor !== '' ? [{ id: Number(id), actor }] : [];
+  });
+}
+
 /**
- * Adds `needs revision`, creating the label when the repo lacks it. The edit goes by PR number, so the head and the revision markers
- * are re-read right before it: a revise round that finished meanwhile (new head, or a marker for this one) gets no label. Undefined when skipped.
+ * Adds `needs revision`, creating the label when the repo lacks it. The edit goes by PR number, so the head, labels and revision markers
+ * are re-read right before it: a revise round that finished meanwhile (new head, or a marker for this one) or a label someone else
+ * already applied gets no label. Undefined when skipped.
+ * The label event is then bound to the evaluated head (a `ci-request` comment), so the reviser's sweep rejects it once a push landed.
+ * Only an event by the watch's own login newer than the edit is bound; a label someone else applied in between is their request and
+ * stays unbound. When the binding cannot be written the label comes off again and the call throws: an unbound watch label would
+ * skip the head check. The next tick re-evaluates the PR.
  */
 async function addRevisionLabel(ctx: CiWatchContext, pr: GhPr, head: string): Promise<string | undefined> {
   const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], ctx.repoSlug, ctx.gh, [NEEDS_REVISION_LABEL]);
   const now = await readComments(ctx.repoSlug, pr.number, ctx.gh);
-  if (now.head !== head || handledHeads(now.bodies).has(head)) return undefined;
+  if (now.head !== head || handledHeads(now.bodies).has(head) || hasLabel(now.labels, label)) return undefined;
+  const before = (await labelEvents(ctx, pr.number, label)).at(-1)?.id ?? 0;
   await ctx.gh(['pr', 'edit', String(pr.number), '--repo', ctx.repoSlug, '--add-label', label]);
-  // Bind the label event to the evaluated head, so the reviser's sweep rejects it if a push landed since (best effort: unbound without it).
-  const event = (await ctx.gh(['api', `repos/${ctx.repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', `.[] | select(.event == "labeled" and .label.name == ${JSON.stringify(label)}) | .id`]).catch(() => '')).trim().split('\n').at(-1) ?? '';
-  if (/^\d+$/.test(event)) await ctx.gh(['pr', 'comment', String(pr.number), '--repo', ctx.repoSlug, '--body', ciRequestMarker(event, head)]).catch(() => undefined);
+  try {
+    const after = (await labelEvents(ctx, pr.number, label)).filter((e) => e.id > before);
+    const own = after.filter((e) => e.actor === ctx.actor).at(-1);
+    if (own === undefined) {
+      // Someone else labelled in between: the request is theirs, unbound, and stays.
+      if (after.length > 0) return label;
+      throw new Error('no label event of the CI watch found');
+    }
+    await ctx.gh(['pr', 'comment', String(pr.number), '--repo', ctx.repoSlug, '--body', ciRequestMarker(String(own.id), head)]);
+  } catch (error) {
+    const removed = await ctx.gh(['pr', 'edit', String(pr.number), '--repo', ctx.repoSlug, '--remove-label', label]).then(() => true, () => false);
+    throw new Error(`binding ${label} to ${head.slice(0, 7)} failed (${failureReason(error)}); ${removed ? 'label removed' : 'label removal failed too'}`);
+  }
   return label;
 }
 
@@ -241,7 +269,7 @@ export async function watchCiFailures(input: CiWatchContext): Promise<void> {
     input.log('resume-rate-limited ci-watch: skipped -> ci-watch needs a user token whose comments the reviser trusts, or the hub App');
     return;
   }
-  const ctx: CiWatchContext = noUser && input.app !== undefined ? { ...input, gh: input.app.gh } : input;
+  const ctx: CiWatchContext = noUser && input.app !== undefined ? { ...input, gh: input.app.gh, actor: input.app.login } : { ...input, actor: login ?? '' };
   const { repoSlug, dryRun, gh, log, report, sleep = realSleep } = ctx;
   const prs = (JSON.parse(await gh(['pr', 'list', '--repo', repoSlug, '--state', 'open', '--limit', LIST_LIMIT, '--json', 'number,headRefName,headRefOid,isDraft,isCrossRepository,labels'])) as GhPr[]).filter(
     (pr) => isFactoryBranch(pr.headRefName) && pr.isCrossRepository === false,

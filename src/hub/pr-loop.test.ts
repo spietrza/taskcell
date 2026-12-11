@@ -5,13 +5,14 @@ import { ciFailedMarker, ciRequestMarker, revisionMarker } from '../runners/pr-f
 import { callerParts, sweepPullRequests, type PrJobOutcome, type PrLoopHost } from './pr-loop.js';
 
 interface Pr { number: number; labels: string[]; headRefOid?: string; headRefName?: string; isDraft?: boolean; login?: string; cross?: boolean }
-interface Opts { workflows?: string[] | Error; assoc?: string | Error; events?: string | Error; permission?: string; user?: string; merge?: string; checks?: string; comments?: string[] }
+interface Opts { workflows?: string[] | Error; assoc?: string | Error; events?: string | Error; permission?: string; user?: string; actor?: string; merge?: string; checks?: string; comments?: string[] }
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 
 /** A fake `gh`: PR lists by label, author/permission lookups, workflow listing; records every call. */
 function fake(prs: Pr[], opts: Opts = {}) {
   const calls: string[][] = [];
+  const added: string[] = []; // label events the fake's `pr edit --add-label` made (by `opts.actor`, else the user), as `<id> <actor>`
   const row = (p: Pr) => ({ number: p.number, isDraft: p.isDraft ?? false, headRefOid: p.headRefOid ?? 'aaa', headRefName: p.headRefName ?? 'chore/taskcell-1', isCrossRepository: p.cross ?? false, author: { login: p.login ?? 'alice' }, labels: p.labels.map((name) => ({ name })) });
   const gh = async (a: string[]): Promise<string> => {
     calls.push(a);
@@ -30,14 +31,14 @@ function fake(prs: Pr[], opts: Opts = {}) {
       a.forEach((v, i) => {
         if (p === undefined) return;
         if (v === '--remove-label') p.labels = p.labels.filter((l) => l !== a[i + 1]);
-        if (v === '--add-label') p.labels.push(a[i + 1]!);
+        if (v === '--add-label') { p.labels.push(a[i + 1]!); added.push(`${100 + added.length} ${opts.actor ?? opts.user ?? 'alice'}`); }
       });
       return '';
     }
     if (a[0] === 'pr' && a[1] === 'checks') return opts.checks ?? '[]';
     if (a[0] === 'pr' || a[0] === 'issue' && a[1] !== 'list') return '';
     if (j.includes('contents/.github/workflows')) { if (opts.workflows instanceof Error) throw opts.workflows; return (opts.workflows ?? []).join('\n'); }
-    if (j.includes('/events')) { if (opts.events instanceof Error) throw opts.events; return opts.events ?? '1 alice'; }
+    if (j.includes('/events')) { if (opts.events instanceof Error) throw opts.events; return [opts.events ?? '1 alice', ...added].join('\n'); }
     if (a[0] === 'api' && a[1]!.endsWith('/comments')) return (opts.comments ?? []).map((b) => JSON.stringify(b)).join('\n');
     if (j.includes('/permission')) return opts.permission ?? 'write';
     if (j === 'api user --jq .login') return opts.user ?? 'alice';
@@ -830,7 +831,7 @@ test('review: a park whose hand-back writes all failed is reviewed again on the 
 
 test('ci watch: with no user token the hub App runner (appGh) does the watch and writes', async () => {
   const prs: Pr[] = [{ number: 11, labels: [] }];
-  const app = fake(prs, { merge: 'DIRTY' });
+  const app = fake(prs, { merge: 'DIRTY', actor: 'hub[bot]' });
   const noUser: PrLoopHost['gh'] = async () => { throw new Error('gh: not logged in'); };
   const { h, errors } = host(app.gh, { ciGh: noUser, appLogin: 'hub[bot]', appGh: app.gh });
   await sweepPullRequests(h);

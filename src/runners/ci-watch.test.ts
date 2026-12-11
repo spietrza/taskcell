@@ -10,13 +10,15 @@ interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraf
 
 const FAIL = [{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }];
 
-function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
+function fake(prs: Pr[], login = 'alice', actor = login): { gh: GhRunner; calls: string[][] } {
+  const added: string[] = []; // label events the fake's `pr edit --add-label` made, as `<id> <actor>`
   const calls: string[][] = [];
   const gh: GhRunner = async (args) => {
     calls.push(args);
     const [a, b] = args;
     const pr = prs.find((p) => String(p.number) === args[2]);
     // Label history: by default the review label was applied once (a cap marker without it is a human's removal).
+    if (a === 'api' && String(args[1]).endsWith('/events') && args.join(' ').includes('.actor.login')) return added.join('\n');
     if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review 2030-01-01T00:00:00Z\n';
     if (a === 'api' && String(args[1]).endsWith('/comments')) return '2025-01-01T00:00:00Z\n'; // when the cap comment landed
     if (a === 'api') return `${login}\n`;
@@ -28,7 +30,7 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
       if (pr?.checks === 'none') throw new Error('no required checks reported on the branch');
       return JSON.stringify(pr?.checks ?? FAIL);
     }
-    const withComments = args.includes('comments') || args.includes('headRefOid,comments');
+    const withComments = args.includes('comments') || args.includes('headRefOid,labels,comments');
     if (a === 'pr' && b === 'view' && !withComments) {
       const state = pr?.merge && pr.merge.length > 1 ? pr.merge.shift() : (pr?.merge?.[0] ?? 'CLEAN');
       return JSON.stringify({ number: pr?.number, headRefOid: pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', baseRefName: pr?.base ?? 'main', mergeStateStatus: state });
@@ -36,6 +38,7 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     // `labelHead`: the head a concurrent revise round pushed by the time the label is written.
     if (a === 'pr' && b === 'view') return JSON.stringify({ headRefOid: pr?.labelHead ?? pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', comments: (pr?.comments ?? []).map((body) => ({ body, author: { login: 'alice' }, authorAssociation: 'OWNER' })).concat((pr?.outsider ?? []).map((body) => ({ body, author: { login: 'eve' }, authorAssociation: 'NONE' }))) });
     if (a === 'run') return 'step failed\n<!-- x -->\n```evil```';
+    if (a === 'pr' && b === 'edit' && args.includes('--add-label')) added.push(`${100 + added.length} ${actor}`);
     if (a === 'pr' && (b === 'comment' || b === 'edit')) return '';
     if (a === 'label' || a === 'api') return '[]';
     throw new Error(`unexpected gh ${args.join(' ')}`);
@@ -43,7 +46,8 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
   return { gh, calls };
 }
 
-const writes = (calls: string[][]): string[][] => calls.filter((c) => c[0] === 'pr' && (c[1] === 'comment' || c[1] === 'edit'));
+// The `ci-request` binding comment is left out: tests of it look at it directly.
+const writes = (calls: string[][]): string[][] => calls.filter((c) => c[0] === 'pr' && (c[1] === 'comment' || c[1] === 'edit') && !c.some((v) => v.includes('ci-request')));
 const run = (prs: Pr[], extra: { dryRun?: boolean; ciWatch?: boolean; login?: string } = {}) => {
   const { gh, calls } = fake(prs, extra.login);
   const logs: string[] = [];
@@ -290,7 +294,7 @@ describe('ci-watch as the hub App', () => {
   const report = () => ({ ciFailed: [] as string[], conflicted: [] as string[], escalated: [] as string[], failed: [] as string[] });
   const watch = async (prs: Pr[], opts: { fail?: (args: string[]) => boolean } = {}) => {
     const user = fake(prs).gh;
-    const app = fake(prs);
+    const app = fake(prs, 'alice', 'hub[bot]');
     const appGh: GhRunner = async (args) => { if (opts.fail?.(args)) throw new Error('boom'); return app.gh(args); };
     const noUser: GhRunner = async (args) => { if (args[0] === 'api') throw new Error('no token'); return user(args); };
     const r = report();
@@ -319,6 +323,43 @@ describe('ci-watch as the hub App', () => {
     const comment = await watch([{ number: 5 }], { fail: (a) => a[1] === 'comment' });
     expect(comment.r.failed).toEqual(['o/r#5']);
     expect(writes(comment.calls).filter((c) => c[1] === 'edit')).toEqual([]);
+  });
+
+  it('binds its own label event to the evaluated head', async () => {
+    const { r, calls } = await watch([{ number: 5 }]);
+    expect(r.ciFailed).toHaveLength(1);
+    expect(calls.filter((c) => c[1] === 'comment' && c.some((v) => v.includes('ci-request: 100@abcdef1234')))).toHaveLength(1);
+  });
+
+  it('takes the label off again and reports when the binding cannot be written (event lookup or comment)', async () => {
+    let edited = false;
+    const lookup = await watch([{ number: 5 }], { fail: (a) => { if (a.includes('--add-label')) edited = true; return edited && String(a[1]).endsWith('/events'); } });
+    expect(lookup.r.failed).toEqual(['o/r#5']);
+    expect(lookup.calls.some((c) => c[1] === 'edit' && c.includes('--remove-label') && c.includes('needs revision'))).toBe(true);
+    const comment = await watch([{ number: 5 }], { fail: (a) => a[1] === 'comment' && a.some((v) => v.includes('ci-request')) });
+    expect(comment.r.failed).toEqual(['o/r#5']);
+    expect(comment.calls.some((c) => c[1] === 'edit' && c.includes('--remove-label') && c.includes('needs revision'))).toBe(true);
+  });
+
+  it('never binds a label event someone else made, and leaves their label alone', async () => {
+    // A person labels between the watch's edit and its event lookup; GitHub records no event for the watch's no-op add.
+    const app = fake([{ number: 5 }], 'alice', 'hub[bot]');
+    let edited = false;
+    const appGh: GhRunner = async (args) => {
+      if (args.includes('--add-label')) { edited = true; await app.gh(args); return ''; }
+      if (String(args[1]).endsWith('/events') && args.join(' ').includes('.actor.login')) return edited ? '100 alice\n' : '';
+      return app.gh(args);
+    };
+    const r = report();
+    await watchCiFailures({ repoSlug: 'o/r', dryRun: false, gh: async (a) => { if (a[0] === 'api') throw new Error('no token'); return app.gh(a); }, app: { gh: appGh, login: 'hub[bot]' }, log: () => undefined, report: r, sleep: async () => {} });
+    expect(r.failed).toEqual([]);
+    expect(app.calls.some((c) => c.some((v) => v.includes('ci-request')))).toBe(false);
+    expect(app.calls.some((c) => c.includes('--remove-label'))).toBe(false);
+    // A label already back on the PR when the watch re-reads it is someone else's request: no add, nothing bound.
+    const labelled = fake([{ number: 5 }], 'alice', 'hub[bot]');
+    const view: GhRunner = async (args) => args[1] === 'view' && args.includes('headRefOid,labels,comments') ? JSON.stringify({ headRefOid: 'abcdef1234', labels: [{ name: 'needs revision' }], comments: [] }) : labelled.gh(args);
+    await watchCiFailures({ repoSlug: 'o/r', dryRun: false, gh: async (a) => { if (a[0] === 'api') throw new Error('no token'); return labelled.gh(a); }, app: { gh: view, login: 'hub[bot]' }, log: () => undefined, report: report(), sleep: async () => {} });
+    expect(labelled.calls.some((c) => c.includes('--add-label') || c.some((v) => v.includes('ci-request')))).toBe(false);
   });
 
   it('reports unreadable PR and checks', async () => {
