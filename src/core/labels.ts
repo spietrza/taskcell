@@ -106,7 +106,11 @@ export async function resolveAdds(
   gh: (args: string[]) => Promise<string>,
   ensure: ReadonlyArray<string> = [],
 ): Promise<string[]> {
-  if (!add.some((l) => labelForms(l).length > 1)) return [...add];
+  if (!add.some((l) => labelForms(l).length > 1)) {
+    // No legacy spelling to look up: create the ensured ones (no `--force`, so a label that exists is untouched).
+    for (const label of add) if (ensure.includes(label)) await gh(['label', 'create', label, '--repo', repoSlug]).catch(() => undefined);
+    return [...add];
+  }
   let have: ReadonlyArray<string>;
   try {
     have = (JSON.parse(await gh(['label', 'list', '--repo', repoSlug, '--limit', '1000', '--json', 'name'])) as { name: string }[]).map((l) => l.name);

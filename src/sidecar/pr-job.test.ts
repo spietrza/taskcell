@@ -50,3 +50,12 @@ test('park: a hold that fails after the marker gives the trigger back and fails 
   expect(commentPullRequest).toHaveBeenCalled();
   expect(pr.labels).toEqual(['ready for taskcell review']);
 });
+
+test('park: marker and trigger restore both failing leaves the in-flight claim, which the PR loop recovers once stale (hub/pr-loop.test.ts)', async () => {
+  const pr = labelled(['taskcell:reviewing']);
+  commentPullRequest.mockImplementationOnce(async () => { throw new Error('HTTP 502'); });
+  pr.failAdd.add('ready for taskcell review');
+  reviewPullRequest.mockRejectedValueOnce(new ProviderLimitError('rate_limit_error: usage limit reached'));
+  await expect(runPrJob(job, { ...(deps as object), gh: pr.gh } as never)).rejects.toThrow(/restoring the review trigger failed too/);
+  expect(pr.labels).toEqual(['taskcell:reviewing']);
+});

@@ -1,5 +1,6 @@
 import { REVIEW_TRIGGER_LABEL, resolveAdds, resolveRemovals } from '../core/labels.js';
 import { readEnv } from '../core/env.js';
+import { hubIdentity } from '../hub/hub-gh.js';
 import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -18,6 +19,8 @@ import {
   revisionCommitsFromFeedback,
   triedLines,
   revisionMarker,
+  hasCiFailedMarker,
+  hasConflictMarker,
   buildItemReply,
   isBaseMergeAsk,
   isConflictItem,
@@ -206,7 +209,7 @@ export interface ReviseForge {
   /** The repo's default branch: the trusted source of the reviser's instruction files. */
   defaultBranch(): Promise<string>;
   /** `ownLogin`: the login Taskcell's own notes carry, on a forge whose notes have no association (GitLab). */
-  fetch(log: (line: string) => void): Promise<{ pr: PullRequestForReview; fb: PullRequestFeedback; ownLogin?: string }>;
+  fetch(log: (line: string) => void): Promise<{ pr: PullRequestForReview; fb: PullRequestFeedback; ownLogin?: string; ciApp?: string }>;
   /** A hand-back notice (a review comment on GitHub, a note on GitLab). */
   notice(body: string): Promise<void>;
   comment(body: string): Promise<void>;
@@ -241,7 +244,10 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
         fetchPullRequestForReview(target, gh, undefined, undefined, { linkedIssue: false }),
         fetchPullRequestFeedback(target, gh, l),
       ]);
-      return { pr, fb };
+      // The hub App's login, when one is configured: the CI watch may have posted as it. GraphQL gives a Bot author's bare slug (no `[bot]`).
+      const botNote = fb.items.some((i) => (i.authorIsBot === true || i.author.toLowerCase().endsWith('[bot]')) && (hasCiFailedMarker(i.body) || hasConflictMarker(i.body)));
+      const ciApp = botNote && readEnv('TASKCELL_APP_CLIENT_ID') ? await hubIdentity(gh).catch(() => undefined) : undefined;
+      return { pr, fb, ...(ciApp?.endsWith('[bot]') ? { ciApp } : {}) };
     },
     notice: (body) => postPullRequestReview(target, body, 'comment', gh),
     comment: (body) => commentPullRequest(target, body, gh),
@@ -465,7 +471,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
 
   const { id, labels: L } = forge;
   log(`revise-pr ${id}: fetch -> pr & feedback`);
-  const { pr, fb, ownLogin } = await forge.fetch(log);
+  const { pr, fb, ownLogin, ciApp } = await forge.fetch(log);
 
   // --out: a dry run that touches NEITHER the branch NOR the PR — the preview goes to the operator's
   // file and the absolute path comes back for `dryRunOut`.
@@ -481,6 +487,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     feedbackAuthors: deps.feedbackAuthors,
     headRefOid: pr.headRefOid,
     ...(ownLogin !== undefined ? { ownLogin } : {}),
+    ...(ciApp !== undefined ? { ciApp } : {}),
     ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}),
   });
 
@@ -1175,8 +1182,30 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       if (isRateLimitHold(error) && deps.out === undefined) {
         const { until, comment } = rateLimitHold(error, NEEDS_REVISION_LABEL);
         log(`revise-pr ${id}: ${error instanceof UsageCapError ? 'at the usage cap' : 'provider rate-limited'}, marking rate-limited until ${until.toISOString()}`);
-        await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).catch(() => undefined);
-        await forge.notice(comment).catch(() => undefined);
+        // Marker first, hold second: a hold without its marker is never resumed. A failed marker leaves
+        // `needs revision` in place with no hold, so the request stays eligible for the next watch tick.
+        const posted = await forge.notice(comment).then(() => true, () => false);
+        // A posted marker without its hold is found by no sweep, so the hold write is retried, then handled like no marker.
+        let holdLanded = false;
+        for (let attempt = 0; attempt < 3 && !holdLanded; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).then(() => true, () => false);
+        // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
+        // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
+        const triggerRemoved = (!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
+        // The trigger could not be re-fired: the posted marker's hold stays the only way back, so keep trying it. Each hold
+        // write also drops the in-flight claim, which the sweep would otherwise skip after the hold is released.
+        for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
+        if (triggerRemoved) {
+          let back = false; // each re-add also drops the in-flight claim, or the sweep would skip the restored trigger
+          for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ remove: [L.revising], add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
+          // Still no trigger: try the marker and hold again, so the resume sweep re-applies `needs revision` after the reset.
+          // The hold is retried on its own: a posted marker without its hold is found by no sweep.
+          const marked = !back && (posted || (await forge.notice(comment).then(() => true, () => false)));
+          let held = false;
+          for (let attempt = 0; marked && attempt < 3 && !held; attempt++) held = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
+          // No hold either: one last trigger re-add, the only write left that keeps the request discoverable.
+          if (!back && !held) back = await forge.editLabels({ remove: [L.revising], add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
+          if (!back && !held) log(`revise-pr ${id}: re-applying "${NEEDS_REVISION_LABEL}" and the rate-limit hold both failed; re-apply "${NEEDS_REVISION_LABEL}" to retry the request`);
+        }
       }
       throw error;
     } finally {

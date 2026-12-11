@@ -2,7 +2,7 @@
 // PRs, revises `needs revision` factory PRs, watches CI, and retries rate-limited items, as the Taskcell caller workflows
 // would. Review and revise are run-session runs (`prJob`), so the parallel-run limit, credential policy and audit apply.
 import { failureReason } from '../core/errors.js';
-import { hasInFlightLabel, hasLabel, labelForms, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL } from '../core/labels.js';
+import { hasInFlightLabel, hasLabel, labelForms, sameLabel, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL } from '../core/labels.js';
 import { DEFAULT_PR_REVIEWED_LABEL, DEFAULT_PR_REVIEWING_LABEL } from '../cli/flags.js';
 import { GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import { editPullRequestLabels } from '../runners/pr-watch.js';
@@ -20,6 +20,10 @@ export interface PrLoopHost {
   gh: GhRunner;
   /** The CI watch's runner: a user identity (its `needs revision` must be one the reviser trusts). Default `gh`. */
   ciGh?: GhRunner;
+  /** The hub App's login (`<slug>[bot]`), when one is configured: the CI watch runs as it when no user token exists (the App needs Checks and Commit statuses read). */
+  appLogin?: string;
+  /** The App runner for the CI watch, minted with Checks and Commit statuses read (the default push token has neither); `host.gh` when absent. */
+  appGh?: GhRunner;
   /** The resume sweep's runner: it edits issue labels and comments too. Default `gh`. */
   issueGh?: GhRunner;
   /** Projects whose `needs revision` label this hub process already ensured (the CI watch adds it; `--add-label` fails on a missing one). */
@@ -41,6 +45,8 @@ export interface PrLoopHost {
   botLogins: readonly string[];
   /** The hub's App identity could not be resolved this sweep: another bot's PR may be the App's own, so it is not judged (retried next tick). */
   identityUnknown?: boolean;
+  /** When this hub process started (epoch ms): runs do not outlive it, so a `taskcell:reviewing` claim older than this has none behind it. */
+  startedAt?: number;
   /** Keys of runs in flight / handed over by this hub process (`repoPath\n…`). */
   live: Set<string>;
   seen: Set<string>;
@@ -366,6 +372,27 @@ async function reviewSweep(host: PrLoopHost): Promise<void> {
   }
 }
 
+/** A `taskcell:reviewing` claim older than this has no live run behind it (a review is capped well below), whoever made it. */
+const STALE_REVIEWING_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * A PR still labelled `taskcell:reviewing` with no run of this hub behind it, no write waiting and no hold: a park or
+ * hand-back whose label writes (and their replay, lost with a restart) failed. A claim from before this process started
+ * goes back at once (no run of it can be behind it), any other once stale, so the review sweep finds the PR again.
+ */
+async function recoverStaleReviewing(host: PrLoopHost): Promise<void> {
+  const { gh, slug, repoPath } = host;
+  for (const pr of await list(gh, slug, DEFAULT_PR_REVIEWING_LABEL)) {
+    const key = `${slug}#${pr.number}`;
+    // A deferred decision owns the claim until it resolves: restoring the trigger would start another review of that head.
+    if (host.live.has(`${repoPath}\n#${pr.number}:review`) || host.settling?.has(key) === true || host.pending?.has(key) === true || host.deferred?.has(key) === true || hasLabel(names(pr), GITHUB_RATE_LIMITED_LABEL)) continue;
+    const out = await gh(['api', `repos/${slug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
+    const claimed = out.trim().split('\n').flatMap((line) => { const [name, at] = line.split(' '); return name !== undefined && at !== undefined && sameLabel(name, DEFAULT_PR_REVIEWING_LABEL) ? [Date.parse(at)] : []; }).at(-1);
+    if (claimed === undefined || Number.isNaN(claimed) || (claimed >= (host.startedAt ?? -Infinity) && Date.now() - claimed < STALE_REVIEWING_MS)) continue;
+    await writePrLabels(gh, slug, pr.number, { add: [REVIEW_TRIGGER_LABEL], remove: [DEFAULT_PR_REVIEWING_LABEL] }, host.pending, host.error, host.log);
+  }
+}
+
 /** Revise factory PRs labelled `needs revision` (the reviser applies the feedback-author rules), once per head SHA. */
 async function reviseSweep(host: PrLoopHost): Promise<void> {
   const { gh, slug, repoPath } = host;
@@ -416,6 +443,7 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
     }
   }
   // Each pass re-reads the switch: turned off mid-sweep, nothing new starts (running work is left alone).
+  if (!skipped.includes('review') && (await isActive(host))) await guard('stale review recovery', () => recoverStaleReviewing(host));
   if (!skipped.includes('review') && (await isActive(host))) await guard('review sweep', () => reviewSweep(host));
   if (!skipped.includes('revise') && (await isActive(host))) await guard('revise sweep', () => reviseSweep(host));
   if (!skipped.includes('resume')) {
@@ -450,13 +478,13 @@ export async function sweepPullRequests(host: PrLoopHost): Promise<string[]> {
       const failures: string[] = [];
       const report = { ciFailed: [], conflicted: [], escalated: [], failed: [] as string[] };
       let noUser = false;
-      await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, report, log: (line) => {
+      await watchCiFailures({ repoSlug: host.slug, dryRun: false, gh: host.ciGh ?? host.gh, ...(host.appLogin !== undefined ? { app: { gh: host.appGh ?? host.gh, login: host.appLogin } } : {}), report, log: (line) => {
         if (/ci-watch: skipped/.test(line)) noUser = true;
         if (/ci-watch failed ->/.test(line)) failures.push(line.replace(/^resume-rate-limited /, ''));
         log(line);
       } });
       // Said on the project card: without a user token the CI watch cannot ask the reviser for a revision.
-      if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login)');
+      if (noUser) skipped.push('ci-watch (needs a user token: TASKCELL_PUSH_TOKEN or a gh login, or the hub App)');
       if (report.failed.length > 0) await host.error(`ci watch: ${failures.length > 0 ? failures.join('; ') : report.failed.join(', ')}`);
     });
   }

@@ -81,12 +81,16 @@ export async function runPrJob(job: NonNullable<CreateRunParams['prJob']>, deps:
     // Marker first, hold second: a hold without its marker would never be resumed, while a marker without a hold is inert.
     // Either write failing hands the trigger back, so the PR is retried as usual.
     const fail = async (what: string, cause: unknown): Promise<never> => {
-      const back = await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [REVIEW_TRIGGER_LABEL] }, log)
+      // Trigger first, then drop the in-flight label: if the trigger write fails the PR keeps `reviewing`, not nothing.
+      const back = await editPullRequestLabels(deps.gh, repoSlug, job.pr, { add: [REVIEW_TRIGGER_LABEL] }, log)
+        .then(() => editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL] }, log))
         .then(() => 'the review trigger is back', (e: unknown) => `restoring the review trigger failed too: ${failureReason(e)}`);
       throw new Error(`parking PR #${job.pr} on the provider limit failed (${what}: ${failureReason(cause)}); ${back}`);
     };
     await commentPullRequest({ repoSlug, number: job.pr }, rateLimitHold(error, REVIEW_TRIGGER_LABEL).comment, deps.gh).catch((e: unknown) => fail('the marker comment, nothing was held', e));
-    await editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL], add: [GITHUB_RATE_LIMITED_LABEL], ensure: [GITHUB_RATE_LIMITED_LABEL] }, log).catch((e: unknown) => fail('the hold label', e));
+    await editPullRequestLabels(deps.gh, repoSlug, job.pr, { add: [GITHUB_RATE_LIMITED_LABEL], ensure: [GITHUB_RATE_LIMITED_LABEL] }, log)
+      .then(() => editPullRequestLabels(deps.gh, repoSlug, job.pr, { remove: [DEFAULT_PR_REVIEWING_LABEL] }, log))
+      .catch((e: unknown) => fail('the hold label', e));
     return { prJobOutcome: 'parked' };
   }
 }
