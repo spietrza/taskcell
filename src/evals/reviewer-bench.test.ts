@@ -217,6 +217,8 @@ describe('v2 flat schema and diff fetching', () => {
       gitDiff().replace('@@\n', '@@\n\\ No newline at end of file\n'), // a marker before any hunk line
       gitDiff().replace('+x\n', '+x\n\\ No newline at end of file\n\\ No newline at end of file\n'), // a repeated marker
       gitDiff().replace('-old\n', '-old\n\\ No newline at end of file\n\\ No newline at end of file\n'), // repeated inside the hunk
+      'diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-a\n\\ No newline at end of file\n-b\n+c\n+d\n', // a line after the old side's EOF
+      GIT_DIFF.slice(0, -2), // a download cut mid-line
     ];
     for (const body of bodies) {
       const r = await withDiffs([p!], { fetchDiff: async () => body, cacheDir: dir });

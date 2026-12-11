@@ -438,6 +438,7 @@ const NO_EOL = '\\ No newline at end of file';
  * HTML error pages, truncated downloads and a plausible prefix followed by anything else are all rejected.
  */
 function isUnifiedDiff(text: string): boolean {
+  if (!text.endsWith('\n')) return false; // git ends every diff line with a newline; without one the download was cut
   const lines = text.split('\n').map((l) => l.replace(/\r$/, ''));
   if (lines.at(-1) === '') lines.pop();
   if (lines.length === 0) return false;
@@ -472,6 +473,14 @@ function isUnifiedDiff(text: string): boolean {
     if (!line.startsWith('--- ') || !lines[i + 1]?.startsWith('+++ ')) return false;
     i += 2;
     let hunks = 0;
+    let oldEof = false; // a no-newline marker closed this side's last line: nothing may follow on it in this file
+    let newEof = false;
+    let last = ''; // the kind of the hunk line a marker annotates
+    const mark = (oldLeft: number, newLeft: number): boolean => {
+      if (last !== '+') oldEof = true;
+      if (last !== '-') newEof = true;
+      return (last === '+' || oldLeft === 0) && (last === '-' || newLeft === 0);
+    };
     for (let m = HUNK_RE.exec(lines[i] ?? ''); m !== null; m = HUNK_RE.exec(lines[i] ?? '')) {
       hunks++;
       i++;
@@ -482,11 +491,13 @@ function isUnifiedDiff(text: string): boolean {
         const l = lines[i++];
         if (l === undefined) return false;
         if (l === NO_EOL) {
-          if (annotated) return false;
+          if (annotated || !mark(oldLeft, newLeft)) return false;
           annotated = true;
           continue;
         }
         annotated = false;
+        last = l === '' ? ' ' : l[0]!;
+        if ((last !== '+' && oldEof) || (last !== '-' && newEof)) return false;
         if (l === '' || l.startsWith(' ')) {
           oldLeft--;
           newLeft--;
@@ -495,7 +506,10 @@ function isUnifiedDiff(text: string): boolean {
         else return false;
         if (oldLeft < 0 || newLeft < 0) return false;
       }
-      if (lines[i] === NO_EOL && !annotated) i++;
+      if (lines[i] === NO_EOL && !annotated) {
+        mark(0, 0);
+        i++;
+      }
     }
     if (hunks === 0) return false;
   }
