@@ -15,7 +15,7 @@ const appConfigured = (env: NodeJS.ProcessEnv): boolean => (env.TASKCELL_APP_CLI
  * TASKCELL_PUSH_TOKEN, else the ambient login. `issues`: an App token with Issues access when the App has it, else
  * TASKCELL_PUSH_TOKEN (when it carries Issues access), else the ambient `gh` login.
  */
-export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.env, base: GhRunner = defaultGhRunner, opts: { issues?: boolean } = {}): GhRunner {
+export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.env, base: GhRunner = defaultGhRunner, opts: { issues?: boolean; permissions?: Record<string, string> } = {}): GhRunner {
   const issues = opts.issues === true;
   // An App that cannot grant Issues is not asked again on every call of this runner (one sweep).
   let noAppIssues = false;
@@ -31,7 +31,7 @@ export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.e
         if (token === pat) noAppIssues = true;
       }
     } else {
-      token = await pushToken(repoSlug, { env, warn: () => undefined });
+      token = await pushToken(repoSlug, { env, warn: () => undefined, ...(opts.permissions !== undefined ? { permissions: opts.permissions } : {}) });
     }
     try {
       return await base(args, token !== undefined ? { ...extraEnv, GH_TOKEN: token } : extraEnv, runOpts);
@@ -40,6 +40,9 @@ export function hubGhRunner(repoSlug: string, env: NodeJS.ProcessEnv = process.e
     }
   };
 }
+
+/** The CI watch as the App: it posts the comment and label (Pull requests write) and reads required checks (Checks and Commit statuses read). */
+export const CI_WATCH_PERMISSIONS = { pull_requests: 'write', checks: 'read', statuses: 'read' };
 
 /**
  * A user identity for the CI watch, whose `needs revision` the reviser only trusts from a person: TASKCELL_PUSH_TOKEN

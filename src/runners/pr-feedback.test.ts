@@ -155,6 +155,17 @@ describe('fetchPullRequestFeedback', () => {
     expect(args).toContain('name=r');
   });
 
+  it('marks Bot-typed comment authors, so a user sharing the App slug is not the App', async () => {
+    const note = ciFailedMarker('abc1234');
+    const node = (login: string, __typename: string) => ({ author: { login, __typename }, authorAssociation: 'NONE', body: note, createdAt: '2024-01-12T00:00:00Z' });
+    const payload = { data: { repository: { pullRequest: { isDraft: false, headRefOid: 'sha-abc', commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: [node('hub', 'Bot'), node('hub', 'User')] } } } } };
+    const fb = await fetchPullRequestFeedback({ repoSlug: 'o/r', number: 7 }, vi.fn().mockResolvedValue(JSON.stringify(payload)));
+    expect(fb.items.map((i) => i.authorIsBot)).toEqual([true, undefined]);
+    const { actionable } = partitionActionableFeedback(fb, { headRefOid: 'sha-abc', ciApp: 'hub[bot]' });
+    expect(actionable).toHaveLength(1);
+    expect(actionable[0]?.authorIsBot).toBe(true);
+  });
+
   it('emits a log line when reviewThreads is at the 100-node cap', async () => {
     const nodes = Array.from({ length: 100 }, (_, i) => ({
       id: `t${i}`,
