@@ -166,8 +166,15 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
   // Marker first, label second. With the marker already there, the label is added only if it was never applied: a failed
   // write is retried, while a human's removal (a `labeled` event exists) is left alone.
   if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) {
-    const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | .label.name']);
-    if (events.split('\n').some((name) => name.trim() !== '' && sameLabel(name.trim(), GITHUB_REVIEW_LABEL))) return false;
+    // Only a label applied since the cap comment belongs to this hand-off: an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
+    const marker = ciWatchCapMarker(which);
+    const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select(.body | contains(${JSON.stringify(marker)})) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1) ?? 0;
+    const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
+    const applied = events.split('\n').some((line) => {
+      const cut = line.trim().lastIndexOf(' ');
+      return cut > 0 && sameLabel(line.trim().slice(0, cut), GITHUB_REVIEW_LABEL) && Date.parse(line.trim().slice(cut + 1)) >= capAt;
+    });
+    if (applied) return false;
   }
   const [label = GITHUB_REVIEW_LABEL] = await resolveAdds([GITHUB_REVIEW_LABEL], repoSlug, gh);
   await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);

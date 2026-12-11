@@ -17,7 +17,8 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const [a, b] = args;
     const pr = prs.find((p) => String(p.number) === args[2]);
     // Label history: by default the review label was applied once (a cap marker without it is a human's removal).
-    if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review\n';
+    if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review 2030-01-01T00:00:00Z\n';
+    if (a === 'api' && String(args[1]).endsWith('/comments')) return '2025-01-01T00:00:00Z\n'; // when the cap comment landed
     if (a === 'api') return `${login}\n`;
     if (b === 'list' && args.includes('--label')) return '[]';
     if (a === 'pr' && b === 'list') {
@@ -181,6 +182,9 @@ describe('ci-watch cap escalation', () => {
     // Next tick: the marker is there but the label was never applied (no labeled event), so only the label is written.
     const next = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'], labelEvents: '' }]);
     expect(writes(next.calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']]);
+    // An earlier hand-back's add (cleared by a maintainer) predates the cap comment: it is not this hand-off's label.
+    const earlier = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'], labelEvents: 'taskcell:needs-human-review 2020-01-01T00:00:00Z\n' }]);
+    expect(writes(earlier.calls)).toEqual([['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']]);
   });
   it('posts nothing on a second tick, and dry-run writes nothing', async () => {
     // A cap comment whose label was applied and is now gone is a human's removal: the label is not put back.
