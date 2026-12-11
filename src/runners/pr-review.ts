@@ -197,28 +197,34 @@ function ownFactoryBot(repoSlug: string, view: GhPullRequestView): string[] {
  * and `baseRefOid...head` is the PR's own comparison, not one against the live base branch. With no head SHA there is
  * no marker to stamp, so `gh pr diff` is safe; a head without a base SHA cannot be pinned and is refused.
  */
-async function readHeadAndDiff(target: PullRequestReviewTarget, number: string, gh: GhRunner): Promise<{ view: GhPullRequestView; diff: string }> {
+async function readHeadAndDiff(target: PullRequestReviewTarget, number: string, gh: GhRunner, matchPrDiff: boolean): Promise<{ view: GhPullRequestView; diff: string }> {
   const readView = async (): Promise<GhPullRequestView> =>
     JSON.parse(await gh(['pr', 'view', number, '--repo', target.repoSlug, '--json', 'number,title,body,url,author,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,headRepositoryOwner,labels,reviews,comments'])) as GhPullRequestView;
-  const view = await readView();
-  const head = view.headRefOid ?? '';
-  if (head === '') return { view, diff: await gh(['pr', 'diff', number, '--repo', target.repoSlug]) };
-  const base = view.baseRefOid ?? '';
-  if (!/^[0-9a-f]+$/i.test(base) || !/^[0-9a-f]+$/i.test(head)) throw new Error(`PR #${number}: head ${head} has no base commit SHA, so its diff cannot be pinned to that head`);
-  const [diff, prDiff] = await Promise.all([
-    gh(['api', `repos/${target.repoSlug}/compare/${base}...${head}`, '-H', 'Accept: application/vnd.github.diff']),
-    gh(['pr', 'diff', number, '--repo', target.repoSlug]),
-  ]);
-  // The PR's Files changed can use a different merge base than compare's (e.g. the base branch absorbed some of its commits).
-  // Refuse a pinned diff that differs from the PR's own, so the review retries instead of missing changes the PR still shows.
-  // If the head moved while reading, the live diff is of another head and proves nothing: keep the pinned diff as before.
-  if ((await readView()).headRefOid === head && prDiff.trim() !== diff.trim()) throw new Error(`PR #${number}: the pinned diff ${base.slice(0, 7)}...${head.slice(0, 7)} differs from the PR's own comparison (different merge base); retry later`);
-  return { view, diff };
+  const readPrDiff = (): Promise<string> => gh(['pr', 'diff', number, '--repo', target.repoSlug]);
+  for (let attempt = 1; ; attempt++) {
+    const view = await readView();
+    const head = view.headRefOid ?? '';
+    if (head === '') return { view, diff: await readPrDiff() };
+    const base = view.baseRefOid ?? '';
+    if (!/^[0-9a-f]+$/i.test(base) || !/^[0-9a-f]+$/i.test(head)) throw new Error(`PR #${number}: head ${head} has no base commit SHA, so its diff cannot be pinned to that head`);
+    const compare = gh(['api', `repos/${target.repoSlug}/compare/${base}...${head}`, '-H', 'Accept: application/vnd.github.diff']);
+    if (!matchPrDiff) return { view, diff: await compare };
+    const [diff, prDiff] = await Promise.all([compare, readPrDiff()]);
+    // The PR's Files changed can use a different merge base than compare's (e.g. the base branch absorbed some of its commits).
+    // Refuse a pinned diff that differs from the PR's own, so the review retries instead of missing changes the PR still shows.
+    // The live diff only vouches for the pinned head when the head did not move around the reads: otherwise read both again.
+    if ((await readView()).headRefOid !== head) {
+      if (attempt < 3) continue;
+      throw new Error(`PR #${number}: the head kept moving while its diff was read, so the pinned diff cannot be checked against the PR's own comparison; retry later`);
+    }
+    if (prDiff.trim() !== diff.trim()) throw new Error(`PR #${number}: the pinned diff ${base.slice(0, 7)}...${head.slice(0, 7)} differs from the PR's own comparison (different merge base); retry later`);
+    return { view, diff };
+  }
 }
 
-export async function fetchPullRequestForReview(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner, log?: (line: string) => void, allowedAuthors?: readonly string[], opts: { linkedIssue?: boolean; reviewAuthors?: readonly string[] } = {}): Promise<PullRequestForReview> {
+export async function fetchPullRequestForReview(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner, log?: (line: string) => void, allowedAuthors?: readonly string[], opts: { linkedIssue?: boolean; reviewAuthors?: readonly string[]; matchPrDiff?: boolean } = {}): Promise<PullRequestForReview> {
   const number = String(target.number);
-  const { view, diff: rawDiff } = await readHeadAndDiff(target, number, gh);
+  const { view, diff: rawDiff } = await readHeadAndDiff(target, number, gh, opts.matchPrDiff === true);
   const head = view.headRefOid ?? '';
   const diff = omitGeneratedFiles(rawDiff);
   const reReview = await fetchReReviewContext(target, view, gh, log, opts.reviewAuthors);
@@ -595,7 +601,8 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   const gh = deps.gh ?? defaultGhRunner;
   const target = parsePullRequestRef(ref, deps.repoSlug);
   deps.log?.(`review-pr ${target.repoSlug}#${target.number}: fetch -> diff`);
-  const pr = await fetchPullRequestForReview(target, gh, deps.log, deps.allowedAuthors, deps.reviewAuthors !== undefined ? { reviewAuthors: deps.reviewAuthors } : {});
+  // Only the review entry point checks the pinned diff against the PR's own comparison: revision acts on feedback, not on this diff.
+  const pr = await fetchPullRequestForReview(target, gh, deps.log, deps.allowedAuthors, { matchPrDiff: true, ...(deps.reviewAuthors !== undefined ? { reviewAuthors: deps.reviewAuthors } : {}) });
 
   const id = `${target.repoSlug}#${target.number}`;
   // Not for --out (publish:false): that caller asked for a file and must get one. Not when forced (re-label).
