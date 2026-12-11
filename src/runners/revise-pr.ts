@@ -1184,7 +1184,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         if (!posted && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false))) {
           let back = false;
           for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
-          if (!back) log(`revise-pr ${id}: re-applying "${NEEDS_REVISION_LABEL}" failed; re-apply it to retry the request`);
+          // Still no trigger: try the marker and hold again, so the resume sweep re-applies `needs revision` after the reset.
+          const held = !back && (await forge.notice(comment).then(() => forge.editLabels({ add: [L.rateLimited], ensure: [L.rateLimited] }, log)).then(() => true, () => false));
+          if (!back && !held) log(`revise-pr ${id}: re-applying "${NEEDS_REVISION_LABEL}" and the rate-limit hold both failed; re-apply "${NEEDS_REVISION_LABEL}" to retry the request`);
         }
       }
       throw error;

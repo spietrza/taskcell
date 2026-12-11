@@ -123,8 +123,8 @@ describe('resumeRateLimited', () => {
       if (args[1] === 'edit') {
         if (state.fail.edit?.(args) === true) throw new Error('HTTP 502');
         args.forEach((v, i) => {
-          if (v === '--remove-label') state.labels = state.labels.filter((l) => l !== args[i + 1]);
-          if (v === '--add-label') { state.labels.push(args[i + 1]!); state.events.push(`${args[i + 1]}\t${NOW.toISOString()}\tfactory-bot`); }
+          if (v === '--remove-label') { state.labels = state.labels.filter((l) => l !== args[i + 1]); state.events.push(`unlabeled\t${args[i + 1]}\t${NOW.toISOString()}\tfactory-bot`); }
+          if (v === '--add-label') { state.labels.push(args[i + 1]!); state.events.push(`labeled\t${args[i + 1]}\t${NOW.toISOString()}\tfactory-bot`); }
         });
         return '';
       }
@@ -162,12 +162,20 @@ describe('resumeRateLimited', () => {
 
   it('a trigger event by another actor after the reset (a GITHUB_TOKEN write starts no workflow) does not stand in for the re-trigger', async () => {
     const pr = statefulPr(['needs revision', 'taskcell:rate-limited'], markerPast);
-    pr.events.push(`needs revision\t${NOW.toISOString()}\tgithub-actions[bot]`);
+    pr.events.push(`labeled\tneeds revision\t${NOW.toISOString()}\tgithub-actions[bot]`);
     const fires: string[][] = [];
     const gh: GhRunner = async (args) => { if (args[1] === 'edit' && args.includes('needs revision')) fires.push(args); return pr.gh(args); };
     const report = await resumeRateLimited({ repoSlug: 'o/r', now: NOW, gh, log: () => {} });
     expect(report.resumed).toEqual(['o/r#3']);
     expect(fires.map((a) => a.slice(-2))).toEqual([['--remove-label', 'needs revision'], ['--add-label', 'needs revision']]);
+    expect(pr.labels).toEqual(['needs revision']);
+  });
+
+  it('an own trigger event since the reset that was removed again does not suppress the re-trigger', async () => {
+    const pr = statefulPr(['taskcell:rate-limited'], markerPast);
+    pr.events.push(`labeled\tneeds revision\t${NOW.toISOString()}\tfactory-bot`, `unlabeled\tneeds revision\t${NOW.toISOString()}\tfactory-bot`);
+    const report = await resumeRateLimited({ repoSlug: 'o/r', now: NOW, gh: pr.gh, log: () => {} });
+    expect(report.resumed).toEqual(['o/r#3']);
     expect(pr.labels).toEqual(['needs revision']);
   });
 });

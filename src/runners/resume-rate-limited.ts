@@ -120,19 +120,21 @@ const labelsOfView = (view: { labels?: { name?: string }[] }): string[] => (view
 const removeFlags = (labels: readonly string[]): string[] => labels.flatMap((l) => ['--remove-label', l]);
 
 /**
- * Whether this sweep's own identity applied the trigger label at or after `since` (an earlier sweep whose hold removal
- * failed). Only its own writes count: another actor's event (a `GITHUB_TOKEN` write starts no workflow) is no proof the
- * stage was restarted. An unreadable timeline or identity counts as not fired.
+ * Whether the trigger's latest label event is this sweep's own identity applying it at or after `since` (an earlier sweep
+ * whose hold removal failed), so that fire still stands. Only its own writes count: another actor's event (a
+ * `GITHUB_TOKEN` write starts no workflow) is no proof the stage was restarted. An unreadable timeline or identity
+ * counts as not fired.
  */
 async function firedSince(item: { repoSlug: string; number: number }, trigger: string, since: Date, gh: GhRunner): Promise<boolean> {
   try {
     const self = (await gh(['api', 'user', '--jq', '.login'])).trim();
     if (self === '') return false;
-    const out = await gh(['api', `repos/${item.repoSlug}/issues/${item.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name)\\t\\(.created_at)\\t\\(.actor.login)"']);
-    return out.split('\n').some((line) => {
-      const [name, at, actor] = line.split('\t');
-      return name !== undefined && at !== undefined && actor === self && sameLabel(name, trigger) && Date.parse(at) >= since.getTime();
-    });
+    const out = await gh(['api', `repos/${item.repoSlug}/issues/${item.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled" or .event == "unlabeled") | "\\(.event)\\t\\(.label.name)\\t\\(.created_at)\\t\\(.actor.login)"']);
+    // Only the trigger's latest event counts: removed since (or last added before `since`), it is not standing from that fire.
+    const last = out.split('\n').map((line) => line.split('\t')).filter(([, name]) => name !== undefined && sameLabel(name, trigger)).at(-1);
+    if (last === undefined) return false;
+    const [event, , at = '', actor] = last;
+    return event === 'labeled' && actor === self && Date.parse(at) >= since.getTime();
   } catch {
     return false;
   }
