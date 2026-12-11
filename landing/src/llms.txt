@@ -6,7 +6,7 @@
 
 Five steps, the same for every card:
 
-1. **Label**: label an issue on GitHub, GitLab or Linear, or move a card on a GitHub Projects board. A card too vague to build goes back as `needs info` before any model runs. A planner reads the code and writes a tech spec with acceptance criteria, posted on the issue.
+1. **Label**: label an issue on GitHub, GitLab, Linear or Jira, or move a card on a GitHub Projects board. A card too vague to build goes back as `needs info` before any model runs. A planner reads the code and writes a tech spec with acceptance criteria, posted on the issue.
 2. **Sealed cell**: the agent builds the card in its own Docker container: non-root, no new privileges, minimal capabilities, no repository token, one git worktree per card.
 3. **Gates**: your verify script runs and the host scans the diff for secrets. A red gate sends the card back for a repair, at most twice. Then a reviewer reads the diff in a fresh context and fixes what it finds.
 4. **Pull request**: the host pushes the branch and opens the PR, ready when every gate passed, a draft when one did not. The PR body carries a guided review: the change in chapters, most important first. A PR that changes the interface also shows before and after screenshots of the changed screens (demo data only).
@@ -18,7 +18,7 @@ Follow the setup-taskcell skill: https://taskcell.dev/.well-known/agent-skills/s
 
 ## Swappable parts
 
-- Sources: GitHub Issues (`--github owner/repo#n`), GitHub Projects (`--source project`), GitLab incl. self-hosted (`--source gitlab`), Linear (`--linear TES-1`).
+- Sources: GitHub Issues (`--github owner/repo#n`), GitHub Projects (`--source project`), GitLab incl. self-hosted (`--source gitlab`), Linear (`--linear TES-1`), Jira Cloud (`--jira ENG-7`, `--source jira`).
 - Engines: Claude Code (`--provider claude`, default), Codex (`--provider codex`), Cursor (`--provider cursor`), OpenRouter and z.ai (`--provider openrouter`).
 
 ## Security
