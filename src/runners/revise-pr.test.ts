@@ -3737,6 +3737,8 @@ it('a rate-limited provider whose marker cannot be posted applies no hold and re
   expect(edits.join('\n')).not.toContain('--add-label taskcell:rate-limited');
   expect(edits.at(-2)).toContain('--remove-label needs revision');
   expect(edits.at(-1)).toContain('--add-label needs revision');
+  // The restored trigger also drops the in-flight claim, so the next sweep is not stopped by it.
+  expect(edits.at(-1)).toContain('--remove-label taskcell:revising');
 });
 
 it('a posted marker whose hold write fails is retried, then re-fires `needs revision` if the hold never lands', async () => {

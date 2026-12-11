@@ -1188,15 +1188,15 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         // write also drops the in-flight claim, which the sweep would otherwise skip after the hold is released.
         for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
         if (triggerRemoved) {
-          let back = false;
-          for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
+          let back = false; // each re-add also drops the in-flight claim, or the sweep would skip the restored trigger
+          for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ remove: [L.revising], add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
           // Still no trigger: try the marker and hold again, so the resume sweep re-applies `needs revision` after the reset.
           // The hold is retried on its own: a posted marker without its hold is found by no sweep.
           const marked = !back && (posted || (await forge.notice(comment).then(() => true, () => false)));
           let held = false;
           for (let attempt = 0; marked && attempt < 3 && !held; attempt++) held = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
           // No hold either: one last trigger re-add, the only write left that keeps the request discoverable.
-          if (!back && !held) back = await forge.editLabels({ add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
+          if (!back && !held) back = await forge.editLabels({ remove: [L.revising], add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
           if (!back && !held) log(`revise-pr ${id}: re-applying "${NEEDS_REVISION_LABEL}" and the rate-limit hold both failed; re-apply "${NEEDS_REVISION_LABEL}" to retry the request`);
         }
       }
