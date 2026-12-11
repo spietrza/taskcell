@@ -14,6 +14,7 @@ const JS_LINE_PATTERNS = [/eslint-disable/g, /@ts-(?:ignore|expect-error|nocheck
 const TS_LINE_PATTERNS = [/\bas\s+any\b/g, /:\s*any\b/g];
 const PY_LINE_PATTERNS = [/#\s*type:\s*ignore/g, /#\s*noqa/g, /#\s*pylint:\s*disable/g, /ast-grep-ignore/g];
 // A `/` after one of these words starts a regex literal, not a division.
+const CONTROL_WORDS = new Set(['if', 'while', 'for', 'with']);
 const REGEX_WORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 
 /** Only JS/TS and Python files are scanned. */
@@ -36,7 +37,7 @@ export function isGeneratedFile(path: string, text: string): boolean {
 interface Comment { start: number; end: number; closed: boolean; block: boolean }
 
 const blank = (s: string): string => s.replace(/[^\n]/g, ' ');
-const isWord = (c: string): boolean => /[\w$]/.test(c);
+const isWord = (c: string): boolean => /[\p{ID_Continue}$\u200c\u200d]/u.test(c);
 
 /**
  * One linear pass over the source: comment spans, and `code` with every string, template, regex literal and comment
@@ -47,7 +48,8 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
   const parts: string[] = [];
   const tmpl: number[] = [];
   let depth = 0;
-  let prev = ''; // last significant code char; 'a' after a word or a literal
+  let prev = ''; // last significant code char; 'a' after a word or a literal, 'c' after a control condition's `)`
+  const parens: boolean[] = []; // per open `(`: does it start a control condition (`if (`, `while (`)?
   let word = '';
   let member = false; // the last word followed a `.`: a property name, so `obj.return / 2` divides
   let noRegexBefore = 0; // a regex scan failed on this line: skip regex detection until the next newline
@@ -133,9 +135,11 @@ function scan(text: string, python: boolean): { comments: Comment[]; code: strin
     } else {
       if (c === '{') depth += 1;
       else if (c === '}' && depth > 0) depth -= 1;
+      else if (c === '(') parens.push(prev === 'a' && !member && CONTROL_WORDS.has(word));
+      const control = c === ')' && parens.pop() === true; // a statement follows, so `!` and `/` there are prefix
       // `++` / `--` is postfix as often as prefix; a `/` after it is a division. So is a `/` after a non-null `x!`.
       const postfixBang = c === '!' && (prev === 'a' ? member || !REGEX_WORDS.has(word) : ')]}'.includes(prev));
-      if (!/\s/.test(c)) prev = ((c === '+' || c === '-') && prev === c) || postfixBang ? ')' : c;
+      if (!/\s/.test(c)) prev = control ? 'c' : ((c === '+' || c === '-') && prev === c) || postfixBang ? ')' : c;
       parts.push(c);
       i += 1;
     }

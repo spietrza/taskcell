@@ -214,6 +214,13 @@ describe('token scan review fixes', () => {
     expect(count('a.ts', ['if (!/a/.test(s)) f(); // @ts-ignore'])).toBe(1);
     expect(count('a.ts', ['return !/a/.test(s); // @ts-ignore'])).toBe(1);
   });
+  it('reads a directive after a prefix negation that follows a control condition', () => {
+    expect(count('a.ts', ["if (x) !/'/.test(s); // @ts-ignore"])).toBe(1);
+    expect(count('a.ts', ["while (f(x)) !/'/.test(s); // @ts-ignore"])).toBe(1);
+  });
+  it('reads a directive after a division following a Unicode identifier', () => {
+    expect(count('a.ts', ['const r = café / 2; // @ts-ignore'])).toBe(1);
+  });
   it('finishes fast on a header full of non-LF line separators', () => {
     const started = Date.now();
     count('a.ts', [`// x${'\r \u2028'.repeat(30_000)}`]);
