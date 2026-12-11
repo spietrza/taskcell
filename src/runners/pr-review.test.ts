@@ -85,6 +85,7 @@ describe('parsePullRequestRef', () => {
 
 describe('head checks', () => {
   const checkGh = (checks: () => string, paths: string[] = [], body = '', headNow?: string): GhRunner => async (args) => {
+    if (args[0] === 'pr' && args[1] === 'diff') return 'diff of repos/o/r/compare/ba5e000...abc123';
     if (isPrDiffRead(args)) return `diff of ${args[1]}`;
     if (args[0] === 'api') {
       paths.push(args[1] as string);
@@ -189,6 +190,28 @@ describe('fetchPullRequestForReview', () => {
     }
   });
 
+  describe('PR merge base check', () => {
+    const mk = (prDiff: string, headNow: string): GhRunner => {
+      let views = 0;
+      return async (args) => {
+        if (args[0] === 'pr' && args[1] === 'view') return ghPrView(++views > 1 ? { headRefOid: headNow } : {});
+        if (args[0] === 'pr' && args[1] === 'diff') return prDiff;
+        return 'diff --git a/a.ts b/a.ts\n@@ -5 +5 @@\n-x\n+y\n';
+      };
+    };
+    // The base absorbed one edit to a.ts; the PR's own comparison still shows both, under the same file header.
+    const prDiff = 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-p\n+q\n@@ -5 +5 @@\n-x\n+y\n';
+
+    it('refuses when the PR merge base differs from merge-base(baseRefOid, head), even for the same file', async () => {
+      await expect(fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, mk(prDiff, 'abc123'))).rejects.toThrow(/different merge base\); retry later/);
+    });
+
+    it('keeps the pinned diff when the head moved between the reads', async () => {
+      const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, mk(prDiff, 'f'.repeat(40)));
+      expect(pr.diff).toContain('@@ -5 +5 @@');
+    });
+  });
+
   it('stores the diff with generated files omitted, so the prompt and the size notice see the same diff', async () => {
     const gh: GhRunner = async (args) => {
       if (args[1] === 'view') return JSON.stringify({ number: 12 });
@@ -269,8 +292,8 @@ describe('reviewPullRequest', () => {
         head = shaB; // the push lands right after the head was read
         return view;
       }
-      // An unpinned `gh pr diff` would read the head as it is now (B); the compare read names its SHA.
-      if (args[0] === 'pr' && args[1] === 'diff') return `diff --git a/${head}.ts b/${head}.ts\n+x\n`;
+      // The PR comparison read agrees with the pinned diff (same files), so the pinned head A is what gets reviewed.
+      if (args[0] === 'pr' && args[1] === 'diff') return `diff --git a/${shaA}.ts b/${shaA}.ts\n+x\n`;
       const pinned = /\/compare\/ba5e000\.\.\.([0-9a-f]+)$/.exec(args[1] ?? '');
       if (args[0] === 'api' && pinned !== null) return `diff --git a/${pinned[1]}.ts b/${pinned[1]}.ts\n+x\n`;
       if (args[0] === 'api') return '{"check_runs":[]}';
