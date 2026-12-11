@@ -8,12 +8,14 @@ import { handleStripeWebhook, retryConsentMails } from './stripe-webhook.js';
 const SECRET = 'whsec_test';
 const rows = new Map();
 const consents = new Map();
+// Run once before the next line-item answer: another event handled while that Stripe call is in flight.
+let duringLineItems = null;
 const ORDERS = {
   prepare: (sql) => ({
     bind: (...args) => ({
       run: async () => {
         if (sql.startsWith('INSERT OR IGNORE INTO consents')) return void (consents.has(args[0]) || consents.set(args[0], args[1]));
-        if (sql.startsWith('INSERT') && !rows.has(args[0])) rows.set(args[0], { pass_credited: 0, livemode: args[2], customer: args[3], email: args[4], price: args[5], subscription: args[6], consent_at: args[9], consent_scope: args[10], consent_lang: args[11], consent_mail_sent: 0, consent_mail_tries: 0, amount_total: args[7], currency: args[8] });
+        if (sql.startsWith('INSERT') && !rows.has(args[0])) rows.set(args[0], { pass_credited: 0, livemode: args[2], customer: args[3], email: args[4], price: args[5], subscription: args[6], consent_at: args[9] ? consents.get(args[0]) ?? null : null, consent_scope: args[9], consent_lang: args[10], consent_mail_sent: 0, consent_mail_tries: 0, amount_total: args[7], currency: args[8] });
         if (sql.startsWith('UPDATE orders SET pass_credited')) for (const id of args) rows.get(id).pass_credited = 2;
         if (sql.startsWith('UPDATE orders SET consent_mail_sent')) rows.get(args[0]).consent_mail_sent = 1;
         if (sql.startsWith('UPDATE orders SET consent_mail_tries')) rows.get(args[0]).consent_mail_tries++;
@@ -51,6 +53,11 @@ globalThis.fetch = async (url, init) => {
   if (String(url) === 'https://api.resend.com/emails') {
     mails.push({ ...JSON.parse(init.body), key: init.headers['Idempotency-Key'], auth: init.headers.Authorization });
     return mailOk ? Response.json({ id: 'email_1' }) : new Response('not accepted', { status: 500 });
+  }
+  if (String(url).includes('/line_items') && duringLineItems) {
+    const other = duringLineItems;
+    duringLineItems = null;
+    await other();
   }
   if (String(url).includes('/line_items')) return Response.json({ data: [{ price: { lookup_key: String(url).includes('cs_sub') ? 'solo_monthly' : 'solo_pass' } }] });
   // The first read finds the charge without its balance transaction yet, as Stripe sometimes answers right after a checkout.
@@ -149,6 +156,11 @@ assert.equal((await post(accepted('cs_early', 'checkout.session.async_payment_su
 assert.deepEqual([rows.get('cs_early').consent_at, rows.get('cs_early').consent_scope, mails.length], [null, 'start+waiver', 0], 'the paid order is recorded, without a time yet');
 assert.equal((await post(accepted('cs_early', 'checkout.session.completed', 1796983200, 'unpaid'))).status, 200);
 assert.deepEqual([rows.get('cs_early').consent_at, rows.get('cs_early').consent_mail_sent, mails.length], ['2026-12-11T10:00:00.000Z', 1, 1]);
+// The completion event handled while the payment event waits for its line items: the order still gets the time and the email.
+mails.length = 0;
+duringLineItems = () => post(accepted('cs_race', 'checkout.session.completed', 1796983200, 'unpaid'));
+assert.equal((await post(accepted('cs_race', 'checkout.session.async_payment_succeeded', 1797242400, 'paid'))).status, 200);
+assert.deepEqual([rows.get('cs_race').consent_at, rows.get('cs_race').consent_mail_sent, mails.length], ['2026-12-11T10:00:00.000Z', 1, 1]);
 console.log('stripe-webhook-check: consent ok');
 
 // A consent email Resend does not accept is backed off and sent by the cron, not left to Stripe's redelivery; then sent once.

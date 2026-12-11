@@ -144,16 +144,16 @@ export async function handleStripeWebhook(request, env, ctx) {
     await sendConsentMail(env, session.id);
     return new Response('ignored');
   }
-  // Null when the payment event comes before its completion event: the order is recorded anyway and the completion fills it in.
-  const consentAt = consentScope ? (await env.ORDERS.prepare('SELECT consent_at FROM consents WHERE session_id = ?').bind(session.id).first())?.consent_at ?? null : null;
-
   const key = live ? env.STRIPE_KEY_LIVE : env.STRIPE_KEY_TEST;
   const items = await stripe(key, `checkout/sessions/${session.id}/line_items?limit=1`);
   const price = items.data?.[0]?.price?.lookup_key ?? null;
-  // The session id is the key, so a second delivery of the same checkout adds nothing.
+  // The session id is the key, so a second delivery of the same checkout adds nothing. The consent time is read by the insert
+  // itself, not before the line-item call: a completion event handled during that call would otherwise update no order and leave
+  // this one without a time. Null when the completion event has not been handled yet: it fills the time in when it is.
   await env.ORDERS.prepare(
-    'INSERT OR IGNORE INTO orders (session_id, event_id, livemode, customer, email, price, subscription, amount_total, currency, consent_at, consent_scope, consent_lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).bind(session.id, event.id, live ? 1 : 0, session.customer ?? null, session.customer_details?.email ?? null, price, session.subscription ?? null, session.amount_total ?? null, session.currency ?? null, consentAt, consentScope, consentScope ? consentLang : null).run();
+    'INSERT OR IGNORE INTO orders (session_id, event_id, livemode, customer, email, price, subscription, amount_total, currency, consent_at, consent_scope, consent_lang) '
+      + 'VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT consent_at FROM consents WHERE session_id = ?1 AND ?10 IS NOT NULL), ?10, ?11)',
+  ).bind(session.id, event.id, live ? 1 : 0, session.customer ?? null, session.customer_details?.email ?? null, price, session.subscription ?? null, session.amount_total ?? null, session.currency ?? null, consentScope, consentScope ? consentLang : null).run();
 
   // A paid pass is credited to the subscription bought with the same email, in the same currency, within 30 days.
   // Matching here, instead of the pass link selecting the pass's customer, keeps that link from opening the customer.
