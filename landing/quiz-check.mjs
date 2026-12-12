@@ -117,6 +117,32 @@ assert.ok(pl.evaluate({ ...base, models: ['claude'] }).promises.some((p) => /klu
 assert.ok(!evaluate({ ...base, models: ['api'] }, true).promises.some((p) => /planned/i.test(p)));
 assert.ok(!evaluate({ ...base, tests: 'sometimes' }, true).alt.includes('planned') && !evaluate({ ...base, team: 'more' }, true).plan.note.includes('planned'));
 const siteJs = read('site.js');
-assert.ok(siteJs.includes("root.dataset.checkout === 'live'") && siteJs.includes('/checkout?plan=${r.plan.id}'), 'quiz links to checkout when live');
+assert.ok(siteJs.includes("root.dataset.checkout === 'live'") && siteJs.includes('checkoutHref(r.plan.id'), 'quiz links to checkout when live');
+// Switching the billing period while a result is shown: title and checkout link follow it, EN and PL.
+const { checkoutHref, planTitle } = await import('./src/quiz.js');
+const plQuiz = pl;
+for (const [mod, lang, monthly, yearly] of [[{ evaluate, planTitle, checkoutHref }, 'en', 'Team, €39 a month', 'Team, €31.20 a month, billed yearly'], [plQuiz, 'pl', 'Team, 39\u00a0€ miesięcznie', 'Team, 31,20\u00a0€ miesięcznie, płatne rocznie']]) {
+  const { plan } = mod.evaluate(base, true);
+  assert.equal(plan.name, monthly);
+  assert.equal(plan.nameYearly, yearly);
+  assert.equal((mod.planTitle ?? planTitle)(plan, false), monthly);
+  assert.equal((mod.planTitle ?? planTitle)(plan, true), yearly);
+  assert.equal((mod.checkoutHref ?? checkoutHref)(plan.id, false, lang), `/checkout?plan=team&period=monthly&lang=${lang}`);
+  assert.equal((mod.checkoutHref ?? checkoutHref)(plan.id, true, lang), `/checkout?plan=team&period=yearly&lang=${lang}`);
+}
+assert.equal(planTitle(evaluate({ ...base, team: 'more' }).plan, true), evaluate({ ...base, team: 'more' }).plan.name);
+// site.js needs a DOM, so the wiring is checked in its source: the billing listener calls paintPrices, and paintPrices itself
+// (not only showResult) rewrites the shown result's title and checkout link.
+const paintBody = siteJs.slice(siteJs.indexOf('const paintPrices = () => {'), siteJs.indexOf('\n};', siteJs.indexOf('const paintPrices = () => {')));
+assert.ok(siteJs.includes("billing.addEventListener('change', paintPrices)"), 'site.js: a billing change repaints');
+assert.ok(paintBody.includes('checkoutHref(rl.dataset.checkoutPlan, yearly, root.lang)') && paintBody.includes('planTitle({ name: rp.dataset.name'), 'site.js: paintPrices rewrites the shown quiz result');
+assert.ok(siteJs.includes('paintPrices(); // the title follows'), 'site.js: showResult paints the result for the current period');
+
+// Polish live wording (CHECKOUT=live): no "planned" copy anywhere.
+assert.equal(pl.evaluate({ ...base, team: 'more' }, true).plan.note, 'Plany kończą się na 6 runach naraz. Napisz, czego potrzebujesz.');
+assert.equal(pl.evaluate({ ...base, team: 'more' }).plan.note, 'Planowane plany kończą się na 6 runach naraz. Napisz, czego potrzebujesz.');
+assert.equal(pl.evaluate({ ...base, tests: 'sometimes' }, true).alt, `Tańszy pierwszy krok: 7-dniowy dostęp Solo za ${plEuro(PASS)}, zaliczany na poczet pierwszego miesiąca, jeśli zostaniesz.`);
+assert.ok(pl.evaluate({ ...base, models: ['api'] }, true).promises.includes('W planach hostowanych modele działają na twoich własnych kluczach API, bez naszej marży.'));
+assert.ok(pl.evaluate({ ...base, models: ['api'] }).promises.includes('W planach dla hostingu: modele działają na twoich własnych kluczach API, bez naszej marży.'));
 
 console.log('quiz rules and prices ok');

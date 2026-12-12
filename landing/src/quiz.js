@@ -6,6 +6,7 @@ import { PASS, PRICES, YEARLY, money } from './prices.js';
 const plan = (id, name, limits) => ({
   id,
   name: `${name}, ${money(PRICES[id])} a month`,
+  nameYearly: `${name}, ${money(PRICES[id] * YEARLY)} a month, billed yearly`,
   note: `${limits} ${money(PRICES[id] * YEARLY)} a month when billed yearly.`,
   action: `Request ${name}`,
   buy: `Subscribe to ${name}`,
@@ -59,3 +60,9 @@ export function evaluate(a, live = false) {
     : '';
   return { level, fixes, promises, plan: a.team === 'more' ? more(live) : PLANS[a.team], alt };
 }
+
+/** The result's plan title for the selected billing period; "talk to us" has no yearly variant. */
+export const planTitle = (plan, yearly) => (yearly && plan.nameYearly) || plan.name;
+
+/** The result's checkout link for the selected billing period. */
+export const checkoutHref = (id, yearly, lang) => `/checkout?plan=${id}&period=${yearly ? 'yearly' : 'monthly'}&lang=${lang}`;
