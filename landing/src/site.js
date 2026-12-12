@@ -2,7 +2,7 @@
 // Every preview plays on its own while it is on screen, phones included; reduced motion gets one still frame; no WebGL keeps the poster.
 import { STEPS, hubAnimator } from './hub-data.js';
 import { PRICES, YEARLY, localise, money } from './prices.js';
-import { evaluate } from './quiz.js';
+import { checkoutHref, evaluate, planTitle } from './quiz.js';
 
 const root = document.documentElement;
 const phone = matchMedia('(max-width: 640px)').matches;
@@ -155,6 +155,11 @@ const paintPrices = () => {
       a.href = `/checkout?plan=${a.dataset.buy}&period=${yearly ? 'yearly' : 'monthly'}&lang=${root.lang}${root.dataset.checkout === 'test' ? '&test=1' : ''}`;
     }
   }
+  // A quiz result already on screen follows the period too.
+  const rp = document.getElementById('r-plan');
+  if (rp?.dataset.name) rp.textContent = planTitle({ name: rp.dataset.name, nameYearly: rp.dataset.nameYearly }, yearly);
+  const rl = document.getElementById('r-plan-link');
+  if (rl?.dataset.checkoutPlan) rl.href = checkoutHref(rl.dataset.checkoutPlan, yearly, root.lang);
   // Yearly złoty prices ("279,20 zł") are too wide for a card at the full size; every card shrinks together.
   const amounts = [...document.querySelectorAll('[data-price] span')];
   amounts[0].closest('.plans').classList.toggle('long', amounts.some((el) => el.textContent.length > 7));
@@ -189,18 +194,21 @@ const showResult = () => {
   byId('r-level').textContent = r.level;
   byId('r-fix-block').hidden = r.fixes.length === 0;
   fill(byId('r-fix'), r.fixes);
-  byId('r-plan').textContent = r.plan.name;
+  byId('r-plan').dataset.name = r.plan.name;
+  byId('r-plan').dataset.nameYearly = r.plan.nameYearly ?? '';
   byId('r-plan-note').textContent = r.plan.note;
   byId('r-alt').textContent = r.alt;
   byId('r-alt').hidden = !r.alt;
   // With CHECKOUT=live (the Worker sets data-checkout) the plan link is its checkout, not the request page.
   const live = root.dataset.checkout === 'live' && r.plan.id;
   byId('r-plan-link').textContent = live ? r.plan.buy : r.plan.action;
-  byId('r-plan-link').href = live ? `/checkout?plan=${r.plan.id}&period=${billing.querySelector(':checked').value}&lang=${root.lang}` : r.plan.id ? `/hosting/?plan=${r.plan.id}` : 'https://github.com/spietrza/taskcell/issues';
+  byId('r-plan-link').dataset.checkoutPlan = live ? r.plan.id : '';
+  byId('r-plan-link').href = live ? checkoutHref(r.plan.id, billing.querySelector(':checked').value === 'yearly', root.lang) : r.plan.id ? `/hosting/?plan=${r.plan.id}` : 'https://github.com/spietrza/taskcell/issues';
   // The Worker drops the planned hint with CHECKOUT=live.
   const planned = byId('r-planned');
   if (planned) planned.hidden = !r.plan.id;
   fill(byId('r-promises'), r.promises);
+  paintPrices(); // the title follows the selected billing period
   steps.forEach((s) => (s.hidden = true));
   byId('quiz-meter').hidden = true;
   byId('quiz-nav').hidden = true;
