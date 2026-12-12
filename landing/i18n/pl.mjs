@@ -255,6 +255,7 @@ const prices = [
 
 const quiz = [
   ['name: `${name}, ${money(PRICES[id])} a month`,', 'name: `${name}, ${money(PRICES[id])} miesięcznie`,'],
+  ['nameYearly: `${name}, ${money(PRICES[id] * YEARLY)} a month, billed yearly`,', 'nameYearly: `${name}, ${money(PRICES[id] * YEARLY)} miesięcznie, płatne rocznie`,'],
   ['note: `${limits} ${money(PRICES[id] * YEARLY)} a month when billed yearly.`,', 'note: `${limits} ${money(PRICES[id] * YEARLY)} miesięcznie przy płatności rocznej.`,'],
   ['action: `Request ${name}`,', 'action: `Poproś o ${name}`,'],
   ['buy: `Subscribe to ${name}`,', 'buy: `Subskrybuj ${name}`,'],
