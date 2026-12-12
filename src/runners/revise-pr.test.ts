@@ -2975,6 +2975,13 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(agentCalls).toBeGreaterThan(0);
   });
 
+  it('a request bullet placed before the watch preamble is human feedback and runs', async () => {
+    await cleanFeature();
+    const pasted = ['## CI failed on 0123456', '', '- Please rename this.', '', 'Required checks failed on the current head:', '', '- build', '', ciFailedMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
+    const { agentCalls } = await run({}, { notice: pasted });
+    expect(agentCalls).toBeGreaterThan(0);
+  });
+
   it('a human comment that merely carries a copied older-head marker runs', async () => {
     await cleanFeature();
     const { agentCalls } = await run({}, { body: `${REAL_ASK} ${ciFailedMarker('0123456789abcdef0123456789abcdef01234567')}` });
