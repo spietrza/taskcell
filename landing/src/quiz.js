@@ -14,15 +14,20 @@ const PLANS = {
   1: plan('solo', 'Solo', '1 run at a time, 1 person.'),
   '2-5': plan('team', 'Team', '3 runs at a time, no limit on people.'),
   '6-10': plan('pro', 'Pro', '6 runs at a time, no limit on people.'),
-  more: { id: null, name: 'More than 10 people: talk to us', note: 'The planned plans stop at 6 runs at a time. Tell us what you need.', action: 'Open an issue on GitHub' },
 };
+const more = (live) => ({
+  id: null,
+  name: 'More than 10 people: talk to us',
+  note: live ? 'The plans stop at 6 runs at a time. Tell us what you need.' : 'The planned plans stop at 6 runs at a time. Tell us what you need.',
+  action: 'Open an issue on GitHub',
+});
 
 /**
  * Turns the quiz answers into the result screen's content. "Ready" always comes with an empty fix list.
  * @param {{ host: string, tests: string, criteria: string, team: string, models: string[], review: string }} a
  *   `models` without the "none yet" answer: an empty list means no model yet.
  */
-export function evaluate(a) {
+export function evaluate(a, live = false) {
   const hosted = a.host === 'github' || a.host === 'gitlab';
   const fixes = [
     !hosted && 'Taskcell opens pull requests on GitHub and GitLab. Other code hosts are not supported.',
@@ -33,9 +38,15 @@ export function evaluate(a) {
   ].filter(Boolean);
   const level = !hosted || a.tests === 'none' ? 'Foundations first' : fixes.length ? 'Almost ready' : 'Ready';
   const codexOnly = a.models.length > 0 && a.models.every((m) => m === 'codex');
+  // Hosted plans run on a provider API key only; a Claude subscription or ChatGPT plan is for self-hosting.
+  const keyless = !a.models.some((m) => m === 'api' || m === 'openrouter');
+  const hostedKeys = keyless
+    ? 'Hosted plans run on a provider API key; a Claude subscription or ChatGPT plan works when you self-host.'
+    : live ? 'On hosted plans the models run on your own API keys, with no margin added by us.'
+    : 'Planned for hosting: models run on your own API keys, with no margin added by us.';
   const promises = [
     'MIT licensed: you can move the factory to your own server at any time.',
-    a.models.length > 0 && 'Planned for hosting: models run on your own keys, with no margin added by us.',
+    a.models.length > 0 && hostedKeys,
     !codexOnly && 'Every run records its tokens, cache use and cost.',
     a.review === 'auto' && 'A reviewer reads every diff in a fresh context, and it can be a second model.',
     a.tests !== 'none' && 'Agent code runs in a sealed Docker cell, and its edits to CI configuration are dropped.',
@@ -44,7 +55,7 @@ export function evaluate(a) {
   // Not ready yet: the plan stays named, and a cheaper first step goes under it.
   const alt =
     level === 'Foundations first' ? 'Before you pay for anything: self-host for €0 on your own machine and fix the list.'
-    : level === 'Almost ready' ? `A cheaper first step: the planned 7-day Solo pass for ${money(PASS)}, credited toward your first month if you stay.`
+    : level === 'Almost ready' ? (live ? `A cheaper first step: the 7-day Solo pass for ${money(PASS)}, credited toward your first month if you stay.` : `A cheaper first step: the planned 7-day Solo pass for ${money(PASS)}, credited toward your first month if you stay.`)
     : '';
-  return { level, fixes, promises, plan: PLANS[a.team], alt };
+  return { level, fixes, promises, plan: a.team === 'more' ? more(live) : PLANS[a.team], alt };
 }

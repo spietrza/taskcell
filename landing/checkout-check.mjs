@@ -140,11 +140,11 @@ const ASSETS = {
   },
 };
 globalThis.fetch = async () => new Response('', { status: 503 }); // the security scores keep the page's text
-const page = async (path, CHECKOUT) => {
+const page = async (path, CHECKOUT, query = '') => {
   const log = console.log;
   console.log = () => {};
   try {
-    const res = await worker.fetch(Object.assign(new Request(`https://taskcell.dev${path}`), { cf: { country: 'DE' } }), { ASSETS, CHECKOUT }, {});
+    const res = await worker.fetch(Object.assign(new Request(`https://taskcell.dev${path}${query}`), { cf: { country: 'DE' } }), { ASSETS, CHECKOUT }, {});
     return await res.text();
   } finally {
     console.log = log;
@@ -170,13 +170,20 @@ assert.equal(await logged('/', 'https://news.ycombinator.com/item?id=1'), 'news.
 const LIVE = ['data-live', 'Hosting is open', 'Hosting już działa', 'Subscribe to', 'Subskrybuj', 'Buy the', 'Kup 7', 'Payment received', 'Płatność przyjęta', 'Hosted factory ·', 'Fabryka w hostingu ·'];
 const PLANNED = ['data-planned', 'Request Solo', 'Poproś o Solo', 'Request a hosted factory', 'Poproś o fabrykę', 'Hosting is planned', 'Hosting w planach', 'not open yet', 'jeszcze nie ruszył',
   'None of this exists yet', 'Nic z tego jeszcze nie istnieje', 'planned price', 'planowaną', '· planned', '· w planach', 'Test payment', 'Płatność testowa', 'placeholder form'];
-for (const path of ['/', '/pl/', '/hosting/', '/pl/hosting/']) {
-  for (const mode of [undefined, 'test']) {
-    const html = await page(path, mode);
-    for (const s of LIVE) assert.ok(!html.includes(s), `${path} with CHECKOUT=${mode}: live copy "${s}" is served`);
-    assert.ok(html.includes('data-planned') || !path.includes('hosting'), `${path} with CHECKOUT=${mode}: planned copy kept`);
+// Every mode and the query that selects it: unset and unknown values are closed, "test" opens only with ?checkout=test.
+const CLOSED = [[undefined, ''], ['test', ''], ['test', '?checkout=live'], ['bogus', '?checkout=test'], [undefined, '?checkout=test']];
+for (const path of ['/', '/pl/', '/hosting/', '/pl/hosting/', '/terms/', '/pl/terms/', '/privacy/', '/pl/privacy/', '/dpa/', '/pl/dpa/']) {
+  for (const [mode, query] of CLOSED) {
+    const html = await page(path, mode, query);
+    for (const s of LIVE) assert.ok(!html.includes(s), `${path}${query} with CHECKOUT=${mode}: live copy "${s}" is served`);
+    assert.ok(html.includes('data-planned'), `${path}${query} with CHECKOUT=${mode}: planned copy kept`);
+    assert.ok(!html.includes('data-checkout'), `${path}${query} with CHECKOUT=${mode}: not marked open`);
   }
-  const live = await page(path, 'live');
+  const test = await page(path, 'test', '?checkout=test');
+  assert.ok(test.includes('data-checkout="test"'), `${path} with CHECKOUT=test and ?checkout=test: page marked test`);
+  assert.ok(test.includes('data-planned'), `${path} in test mode: planned copy kept`);
+  for (const s of LIVE) assert.ok(!test.includes(s), `${path} in test mode: live copy "${s}" is served`);
+  const live = await page(path, 'live', '?checkout=test');
   for (const s of PLANNED) assert.ok(!live.includes(s), `${path} with CHECKOUT=live: planned copy "${s}" is served`);
   assert.ok(live.includes('data-checkout="live"'), `${path} with CHECKOUT=live: page marked live`);
 }
@@ -186,5 +193,43 @@ for (const path of ['/hosting/', '/pl/hosting/']) {
   assert.equal((await page(path, 'live')).match(/<title[^>]*>/g).length, 1, `${path} live: one <title>`);
   assert.ok(planned.includes('>support@taskcell.dev</a>.</p>'), `${path}: contact address`);
 }
+assert.ok((await page('/')).includes('Hosting is not open yet'), 'unset: hosting is not open');
+// Live without JavaScript: every plan button reaches the checkout, in the page's language.
+for (const [path, lang] of [['/', 'en'], ['/pl/', 'pl']]) {
+  const html = await page(path, 'live');
+  for (const plan of ['solo', 'team', 'pro', 'pass']) assert.ok(html.includes(`href="/checkout?plan=${plan}&period=monthly&lang=${lang}"`), `${path}: ${plan} button reaches checkout`);
+  assert.ok(!html.includes('/hosting/?plan='), `${path}: no plan button loops to the request page`);
+}
 assert.ok((await page('/', 'live')).includes('Subscribe to Solo') && (await page('/pl/', 'live')).includes('Subskrybuj Solo'), 'live plan buttons');
+// llms.txt, served directly and as the home page's Markdown, says only what fits the mode, with no markers left.
+const llmsOf = async (CHECKOUT, markdown) => {
+  const asset = new Response(readFileSync(new URL('src/llms.txt', import.meta.url)));
+  const res = await worker.fetch(new Request(`https://taskcell.dev${markdown ? '/' : '/llms.txt'}`, { headers: markdown ? { accept: 'text/markdown' } : {} }), { ASSETS: { fetch: async () => asset }, CHECKOUT }, {});
+  return res.text();
+};
+for (const markdown of [false, true]) {
+  for (const mode of [undefined, 'test']) {
+    const text = await llmsOf(mode, markdown);
+    assert.ok(text.includes('cannot be bought today') && !text.includes('is open and can be bought') && !text.includes('<!--'), `llms.txt with CHECKOUT=${mode}: closed`);
+  }
+  const text = await llmsOf('live', markdown);
+  assert.ok(text.includes('is open and can be bought') && !text.includes('cannot be bought') && !text.includes('<!--'), 'llms.txt with CHECKOUT=live: open');
+}
+
+// A live plan button, followed through the Worker with Stripe stubbed, ends at a Stripe checkout and not on the request page.
+const stripeCalls = [];
+globalThis.fetch = async (url, init) => {
+  stripeCalls.push(String(url));
+  return Response.json(String(url).includes('/prices') ? { data: [{ id: 'price_live' }] } : { url: 'https://checkout.stripe.com/c/pay/cs_live_1' });
+};
+for (const [path, lang] of [['/', 'en'], ['/pl/', 'pl']]) {
+  const html = await page(path, 'live');
+  for (const plan of ['solo', 'team', 'pro', 'pass']) {
+    const href = html.match(new RegExp(`href="(/checkout\\?plan=${plan}[^"]*)"`))[1].replaceAll('&amp;', '&');
+    const res = await worker.fetch(Object.assign(new Request(`https://taskcell.dev${href}`), { cf: { country: 'DE' } }), { ASSETS, CHECKOUT: 'live', STRIPE_KEY_LIVE: 'sk_live_x', ORDERS }, {});
+    assert.equal(res.status, 303, `${path} ${plan}: live link redirects`);
+    assert.equal(res.headers.get('location'), 'https://checkout.stripe.com/c/pay/cs_live_1', `${path} ${plan}: live link ends at Stripe`);
+  }
+}
+assert.ok(stripeCalls.length > 0, 'the live links reached Stripe');
 console.log('checkout-check: ok');

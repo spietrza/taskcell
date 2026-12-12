@@ -111,6 +111,11 @@ for (const page of [request, plRequest]) {
   assert.match(page, /<p data-live><b>(Payment received|Płatność przyjęta)\. /, 'live payment notice');
   assert.doesNotMatch(page.match(/<p data-live>.*<\/p>/g).join(''), /test/i, 'no test wording in live copy');
 }
+// Hosted plans take an API key only: a subscription-only answer says so, EN and PL; live copy drops "planned".
+assert.ok(evaluate({ ...base, models: ['claude'] }).promises.some((p) => /provider API key.*self-host/.test(p)));
+assert.ok(pl.evaluate({ ...base, models: ['claude'] }).promises.some((p) => /kluczu API dostawcy/.test(p)));
+assert.ok(!evaluate({ ...base, models: ['api'] }, true).promises.some((p) => /planned/i.test(p)));
+assert.ok(!evaluate({ ...base, tests: 'sometimes' }, true).alt.includes('planned') && !evaluate({ ...base, team: 'more' }, true).plan.note.includes('planned'));
 const siteJs = read('site.js');
 assert.ok(siteJs.includes("root.dataset.checkout === 'live'") && siteJs.includes('/checkout?plan=${r.plan.id}'), 'quiz links to checkout when live');
 
