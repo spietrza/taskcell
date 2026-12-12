@@ -46,13 +46,12 @@ export default {
     const llms = async () => {
       const text = await (await env.ASSETS.fetch(new URL('/llms.txt', url))).text();
       const body = text.replace(/<!--(live|planned)-->\n([\s\S]*?)<!--\/\1-->\n/g, (_, kind, copy) => ((kind === 'live') === (checkout === 'live') ? copy : ''));
-      return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response(body, { headers: { 'Content-Type': 'text/markdown; charset=utf-8' } });
     };
     if (url.pathname === '/llms.txt') return llms();
     const wantsMarkdown = (request.headers.get('accept') ?? '').includes('text/markdown');
     if (wantsMarkdown && (url.pathname === '/' || url.pathname === '/index.html')) {
       const res = await llms();
-      res.headers.set('Content-Type', 'text/markdown; charset=utf-8');
       res.headers.set('Vary', 'Accept');
       return res;
     }

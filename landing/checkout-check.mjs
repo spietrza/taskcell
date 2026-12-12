@@ -194,6 +194,15 @@ for (const path of ['/hosting/', '/pl/hosting/']) {
   assert.ok(planned.includes('>support@taskcell.dev</a>.</p>'), `${path}: contact address`);
 }
 assert.ok((await page('/')).includes('Hosting is not open yet'), 'unset: hosting is not open');
+// The quiz's hosting hint follows the mode, EN and PL.
+for (const [path, planned, live] of [['/', 'In the planned hosted version', '>In the hosted version'], ['/pl/', 'W planowanej wersji z hostingiem', '>W wersji z hostingiem']]) {
+  for (const [mode, query] of CLOSED) {
+    const html = await page(path, mode, query);
+    assert.ok(html.includes(planned) && !html.includes(live), `${path}${query} with CHECKOUT=${mode}: planned quiz hint`);
+  }
+  const html = await page(path, 'live');
+  assert.ok(html.includes(live) && !html.includes(planned), `${path} with CHECKOUT=live: live quiz hint`);
+}
 // Live without JavaScript: every plan button reaches the checkout, in the page's language.
 for (const [path, lang] of [['/', 'en'], ['/pl/', 'pl']]) {
   const html = await page(path, 'live');
@@ -205,6 +214,7 @@ assert.ok((await page('/', 'live')).includes('Subscribe to Solo') && (await page
 const llmsOf = async (CHECKOUT, markdown) => {
   const asset = new Response(readFileSync(new URL('src/llms.txt', import.meta.url)));
   const res = await worker.fetch(new Request(`https://taskcell.dev${markdown ? '/' : '/llms.txt'}`, { headers: markdown ? { accept: 'text/markdown' } : {} }), { ASSETS: { fetch: async () => asset }, CHECKOUT }, {});
+  assert.equal(res.headers.get('content-type'), 'text/markdown; charset=utf-8', `llms.txt with CHECKOUT=${CHECKOUT}: served as Markdown`);
   return res.text();
 };
 for (const markdown of [false, true]) {
