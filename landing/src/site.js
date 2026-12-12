@@ -151,7 +151,6 @@ const paintPrices = () => {
   }
   // The Worker marks the page when a checkout is open (data-checkout); until then the buttons keep the request page.
   if (root.dataset.checkout) {
-    for (const a of document.querySelectorAll('#pricing a[href*="/hosting/?plan="]')) a.dataset.buy = new URL(a.href).searchParams.get('plan');
     for (const a of document.querySelectorAll('#pricing a[data-buy]')) {
       a.href = `/checkout?plan=${a.dataset.buy}&period=${yearly ? 'yearly' : 'monthly'}&lang=${root.lang}${root.dataset.checkout === 'test' ? '&test=1' : ''}`;
     }
@@ -186,7 +185,7 @@ const fill = (ul, lines) => ul.replaceChildren(...lines.map((t) => Object.assign
 const showResult = () => {
   const d = new FormData(quiz);
   const models = d.getAll('models').filter((m) => m !== 'none');
-  const r = evaluate({ host: d.get('host'), tests: d.get('tests'), criteria: d.get('criteria'), team: d.get('team'), models, review: d.get('review') });
+  const r = evaluate({ host: d.get('host'), tests: d.get('tests'), criteria: d.get('criteria'), team: d.get('team'), models, review: d.get('review') }, root.dataset.checkout === 'live');
   byId('r-level').textContent = r.level;
   byId('r-fix-block').hidden = r.fixes.length === 0;
   fill(byId('r-fix'), r.fixes);
@@ -197,7 +196,7 @@ const showResult = () => {
   // With CHECKOUT=live (the Worker sets data-checkout) the plan link is its checkout, not the request page.
   const live = root.dataset.checkout === 'live' && r.plan.id;
   byId('r-plan-link').textContent = live ? r.plan.buy : r.plan.action;
-  byId('r-plan-link').href = live ? `/checkout?plan=${r.plan.id}&period=monthly&lang=${root.lang}` : r.plan.id ? `/hosting/?plan=${r.plan.id}` : 'https://github.com/spietrza/taskcell/issues';
+  byId('r-plan-link').href = live ? `/checkout?plan=${r.plan.id}&period=${billing.querySelector(':checked').value}&lang=${root.lang}` : r.plan.id ? `/hosting/?plan=${r.plan.id}` : 'https://github.com/spietrza/taskcell/issues';
   // The Worker drops the planned hint with CHECKOUT=live.
   const planned = byId('r-planned');
   if (planned) planned.hidden = !r.plan.id;

@@ -252,7 +252,7 @@
     <p class="eyebrow" data-reveal>Your keys</p>
     <h2 id="keys-h" data-reveal data-letters class="d1">Your keys, no margin</h2>
   </div>
-  <p class="intro d2" data-reveal>Taskcell runs on the plan or the keys you already have, and you pay the model provider directly. Nothing is added to what the models cost.</p>
+  <p class="intro d2" data-reveal>Taskcell runs on the plan or the keys you already have, and you pay the model provider directly. Nothing is added to what the models cost. A Claude subscription or a ChatGPT plan is for self-hosting; hosted plans take a provider API key.</p>
   <ul class="pairs two">
     <li data-reveal class="d1"><b>Claude subscription<small>Claude Code on the plan you already pay for</small></b><span>yours</span></li>
     <li data-reveal class="d2"><b>API key<small>Anthropic or OpenAI, billed per token</small></b><span>yours</span></li>
@@ -261,7 +261,7 @@
     <li data-reveal class="d1"><b>Cursor<small>Auto modes, or Claude, GPT and Composer by Cursor id</small></b><span>your key</span></li>
     <li data-reveal class="d2"><b>z.ai GLM Coding Plan<small>GLM models at a flat monthly rate</small></b><span>your key</span></li>
   </ul>
-  <p class="plans-note" data-reveal>That is how self-hosting works today, and how the <a href="#pricing">planned hosted plans</a> are meant to work. With <code>--llm-proxy</code> the real key stays on the host and the cell gets a one-run nonce: <a href="#security">Security</a> lists the engines that covers.</p>
+  <p class="plans-note" data-reveal>That is how self-hosting works today, and how the <a href="#pricing"><span data-planned>planned </span>hosted plans</a> <span data-planned>are meant to </span>work, on an API key. With <code>--llm-proxy</code> the real key stays on the host and the cell gets a one-run nonce: <a href="#security">Security</a> lists the engines that covers.</p>
 </section>
 
 <section class="section wrap" id="security" aria-labelledby="sec-h">
@@ -468,7 +468,7 @@ taskcell hub --repo ../app
         <li>A dedicated server, backed up daily</li>
         <li>Updates done for you</li>
       </ul>
-      <a class="btn ghost" href="/hosting/?plan=solo"><span data-planned>Request Solo</span><span data-live>Subscribe to Solo</span></a>
+      <a class="btn ghost" href="/hosting/?plan=solo" data-buy="solo"><span data-planned>Request Solo</span><span data-live>Subscribe to Solo</span></a>
     </li>
     <li data-reveal class="d3">
       <span class="tag" data-planned>Planned</span>
@@ -481,7 +481,7 @@ taskcell hub --repo ../app
         <li>A dedicated server, backed up daily</li>
         <li>Updates done for you</li>
       </ul>
-      <a class="btn ghost" href="/hosting/?plan=team"><span data-planned>Request Team</span><span data-live>Subscribe to Team</span></a>
+      <a class="btn ghost" href="/hosting/?plan=team" data-buy="team"><span data-planned>Request Team</span><span data-live>Subscribe to Team</span></a>
     </li>
     <li data-reveal class="d4">
       <span class="tag" data-planned>Planned</span>
@@ -494,14 +494,14 @@ taskcell hub --repo ../app
         <li>A dedicated server, backed up daily</li>
         <li>Updates done for you</li>
       </ul>
-      <a class="btn ghost" href="/hosting/?plan=pro"><span data-planned>Request Pro</span><span data-live>Subscribe to Pro</span></a>
+      <a class="btn ghost" href="/hosting/?plan=pro" data-buy="pro"><span data-planned>Request Pro</span><span data-live>Subscribe to Pro</span></a>
     </li>
   </ul>
 
-  <p class="plans-note" data-reveal>On every hosted plan the models run on <a href="#keys">your own keys</a>, and we add no margin to what they cost.</p>
+  <p class="plans-note" data-reveal>On every hosted plan the models run on <a href="#keys">your own API keys</a>, and we add no margin to what they cost.</p>
   <div class="report pass" data-reveal>
     <p><b>7-day Solo pass, €8.</b> If you stay, the €8 is credited toward your first month.</p>
-    <a class="btn ghost" href="/hosting/?plan=pass"><span data-planned>Request the 7-day pass</span><span data-live>Buy the 7-day pass</span></a>
+    <a class="btn ghost" href="/hosting/?plan=pass" data-buy="pass"><span data-planned>Request the 7-day pass</span><span data-live>Buy the 7-day pass</span></a>
   </div>
 </section>
 
@@ -522,7 +522,7 @@ taskcell hub --repo ../app
       </ul>
       <p class="plans-note" data-reveal data-planned>None of this exists yet. Today you can run the Hub on a server of your own: see <a href="#self-host">Self-host</a>.</p>
     </div>
-    <div class="ticket d2" data-reveal role="img" aria-label="A sample of the planned server panel: one customer, a backup every day at 03:00, your own model keys, and a maintenance log of daily backups and two factory updates.">
+    <div class="ticket d2" data-reveal role="img" aria-label="A sample of the server panel: one customer, a backup every day at 03:00, your own model keys, and a maintenance log of daily backups and two factory updates.">
       <div class="ticket-head"><b>Dedicated server</b><span class="tag">Sample<span data-planned> · planned</span></span></div>
       <dl>
         <dt>Customer</dt><dd>one, you</dd>
@@ -571,7 +571,7 @@ taskcell hub --repo ../app
         <label class="opt"><input type="radio" name="host" value="gitlab">GitLab</label>
         <label class="opt"><input type="radio" name="host" value="other">Somewhere else</label>
       </div>
-      <p class="hint">The repository alone is enough. In the planned hosted version the factory runs on our server, not in your CI minutes.</p>
+      <p class="hint">The repository alone is enough. <span data-planned>In the planned hosted version the factory runs on our server, not in your CI minutes.</span><span data-live>In the hosted version the factory runs on our server, not in your CI minutes.</span></p>
     </fieldset>
     <fieldset>
       <legend>Do tests and CI pass on the main branch?</legend>
@@ -613,10 +613,10 @@ taskcell hub --repo ../app
     <fieldset>
       <legend>Which models do you use? Pick all that apply.</legend>
       <div class="opts two">
-        <label class="opt"><input type="checkbox" name="models" value="claude">Claude subscription</label>
-        <label class="opt"><input type="checkbox" name="models" value="api">API key</label>
+        <label class="opt"><input type="checkbox" name="models" value="claude">Claude subscription (self-hosting only)</label>
+        <label class="opt"><input type="checkbox" name="models" value="api">API key (Anthropic or OpenAI)</label>
         <label class="opt"><input type="checkbox" name="models" value="openrouter">OpenRouter</label>
-        <label class="opt"><input type="checkbox" name="models" value="codex">Codex</label>
+        <label class="opt"><input type="checkbox" name="models" value="codex">Codex on a ChatGPT plan (self-hosting only)</label>
         <label class="opt"><input type="checkbox" name="models" value="none">None yet</label>
       </div>
     </fieldset>

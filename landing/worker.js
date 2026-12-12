@@ -40,11 +40,24 @@ export default {
     if (url.pathname === '/stripe/webhook') return handleStripeWebhook(request, env, ctx);
     if (url.pathname === '/withdraw') return handleWithdraw(request, env);
     if (url.pathname === '/checkout') return handleCheckout(request, env, url);
+    // A page opened with ?checkout=test asks for the sandbox checkout; checkoutMode says whether that is allowed.
+    const checkout = checkoutMode(env, new URLSearchParams(url.searchParams.get('checkout') === 'test' ? 'test=1' : ''));
+    // llms.txt keeps both hosting paragraphs, each between <!--live--> and <!--planned--> markers: only the mode's one is served.
+    const llms = async () => {
+      const asset = await env.ASSETS.fetch(new URL('/llms.txt', url));
+      // A 404 or 503 stays one, never an empty Markdown 200; copied, since a fetched response's headers are immutable.
+      if (!asset.ok) return new Response(asset.body, asset);
+      const body = (await asset.text()).replace(/<!--(live|planned)-->\n([\s\S]*?)<!--\/\1-->\n/g, (_, kind, copy) => ((kind === 'live') === (checkout === 'live') ? copy : ''));
+      // Keep the asset's headers (_headers), drop the length the filtering changed.
+      const headers = new Headers(asset.headers);
+      headers.delete('Content-Length');
+      headers.set('Content-Type', 'text/markdown; charset=utf-8');
+      return new Response(body, { status: asset.status, headers });
+    };
+    if (url.pathname === '/llms.txt') return llms();
     const wantsMarkdown = (request.headers.get('accept') ?? '').includes('text/markdown');
     if (wantsMarkdown && (url.pathname === '/' || url.pathname === '/index.html')) {
-      const md = await env.ASSETS.fetch(new URL('/llms.txt', url));
-      const res = new Response(md.body, md);
-      res.headers.set('Content-Type', 'text/markdown; charset=utf-8');
+      const res = await llms();
       res.headers.set('Vary', 'Accept');
       return res;
     }
@@ -52,8 +65,6 @@ export default {
     if (!(res.headers.get('content-type') ?? '').includes('text/html')) return res;
     // theme.js reads the country to offer Polish to a first visit from Poland; prices.js reads the currency.
     const country = request.cf?.country;
-    // A page opened with ?checkout=test asks for the sandbox checkout; checkoutMode says whether that is allowed.
-    const checkout = checkoutMode(env, new URLSearchParams(url.searchParams.get('checkout') === 'test' ? 'test=1' : ''));
     // One line per page view for Workers Logs (Observability): which page and from where. No cookies, no client script.
     // shortcut: Workers Logs keep 3 days on the Free plan; move to Analytics Engine if we need history.
     console.log(JSON.stringify({ event: 'page_view', path: url.pathname, source: sourceOf(request, url), country: country ?? null }));
@@ -74,6 +85,11 @@ export default {
       // only see what fits the mode. site.css hides the same copy on pages served without the Worker.
       element: (el) => {
         if (el.hasAttribute('data-live') !== (checkout === 'live')) el.remove();
+      },
+    }).on('[data-buy]', {
+      // Live without JavaScript: the plan buttons reach the checkout (site.js adds the billing period and keeps it current).
+      element: (el) => {
+        if (checkout === 'live') el.setAttribute('href', `/checkout?plan=${el.getAttribute('data-buy')}&period=monthly&lang=${url.pathname.startsWith('/pl/') ? 'pl' : 'en'}`);
       },
     }).on('[data-score]', {
       // Only pages that show a score wait for it; an unknown or failed value keeps the page's own text.
