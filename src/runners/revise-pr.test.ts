@@ -2952,6 +2952,14 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
   });
 
+  it('an untrusted note does not veto skipping a trusted older-head note that predates the head commit', async () => {
+    await cleanFeature();
+    const { agentCalls, ghCalls } = await run({}, { notice: STALE_CI, noticeAt: '2024-01-09T00:00:00Z', forged: CURRENT_CI });
+    expect(agentCalls).toBe(0);
+    expect(comments(ghCalls)).toBe('');
+    expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
   it('an older-head conflict note under the `the base` fallback heading skips the round', async () => {
     await cleanFeature();
     const stale = ['## Conflicts with the base on 0123456', '', 'This branch conflicts with the base. Merge the base into it and resolve the conflicts.', '', conflictMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');

@@ -520,7 +520,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   const watchNotes = selectActionableFeedback(fb, { ...actionableOpts, headCommittedDate: '' }).filter((i) => ciWatchHeads(i.body).length > 0);
   const staleRequest = actionable.length > 0
     ? actionable.every((i) => ciWatchHeads(i.body).length > 0)
-    : notes.length === 0 && watchNotes.length > 0;
+    : watchNotes.length > 0; // untrusted feedback (logged above) never keeps a stale-only request alive
   if (staleRequest && !watchNotes.some((i) => ciWatchHeads(i.body).includes(pr.headRefOid))) {
     log(`revise-pr ${id}: CI-watch request was for an older head, not ${pr.headRefOid.slice(0, 7)} — skipping (the watch evaluates the new head on its own)`);
     if (deps.out === undefined) {
