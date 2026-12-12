@@ -3823,7 +3823,7 @@ it('on Actions a rate limit goes through the hold and never removes `needs revis
 });
 
 describe('on Actions a marker that never posts', () => {
-  const run = async (env: Record<string, string>, events: string, patFails = false): Promise<{ edits: { args: string; token?: string }[]; logs: string[] }> => {
+  const run = async (env: Record<string, string>, events: string, patFails = false, restoreFails = false): Promise<{ edits: { args: string; token?: string }[]; logs: string[] }> => {
     vi.stubEnv('GITHUB_ACTIONS', 'true');
     for (const k of ['TASKCELL_APP_CLIENT_ID', 'TASKCELL_PUSH_TOKEN', 'VANGUARD_PUSH_TOKEN']) vi.stubEnv(k, env[k] ?? '');
     const logs: string[] = [];
@@ -3835,6 +3835,7 @@ describe('on Actions a marker that never posts', () => {
       if (args[0] === 'api' && String(args[1]).endsWith('/issues/7/events')) return events;
       if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
       if (args[0] === 'pr' && args[1] === 'edit' && patFails && extraEnv?.['GH_TOKEN'] === 'pat') throw new Error('HTTP 502');
+      if (args[0] === 'pr' && args[1] === 'edit' && restoreFails && extraEnv?.['GH_TOKEN'] === undefined && args.includes('--add-label') && args.includes('needs revision')) throw new Error('HTTP 502');
       if (args[0] === 'pr' && args[1] === 'edit') { edits.push({ args: args.join(' '), ...(extraEnv?.['GH_TOKEN'] !== undefined ? { token: extraEnv['GH_TOKEN'] } : {}) }); return ''; }
       throw new Error('Unexpected mutation: ' + args.join(' '));
     });
@@ -3873,6 +3874,11 @@ describe('on Actions a marker that never posts', () => {
     expect(edits.at(-1)?.args).toContain('--add-label needs revision');
     expect(edits.at(-1)?.token).toBeUndefined();
     expect(logs.some((m) => m.includes('re-apply "needs revision"'))).toBe(true);
+  });
+
+  it('a re-fire whose restores all fail goes on to the last-resort marker, hold and final re-add, then logs', async () => {
+    const { logs } = await run({ TASKCELL_PUSH_TOKEN: 'pat' }, '', true, true);
+    expect(logs.some((m) => m.includes('and the rate-limit hold both failed'))).toBe(true);
   });
 
   it('with no push token (an App alone does not pass the revise author gate) keeps `needs revision` and logs that a human must re-apply it', async () => {
