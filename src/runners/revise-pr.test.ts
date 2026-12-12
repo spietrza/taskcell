@@ -2905,8 +2905,8 @@ describe('runRevisePullRequest base conflicts', () => {
   // The CI watch's base-conflict notice (ci-watch.ts) as posted on the PR.
   const NOTICE = ['## Conflicts with main on deadbee', '', 'This branch conflicts with main. Merge the base into it and resolve the conflicts.', '', conflictMarker('deadbeef')].join('\n');
 
-  const STALE_CI = ['## CI failed on 0123456', '', ciFailedMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
-  const CURRENT_CI = ['## CI failed on deadbee', '', ciFailedMarker('deadbeef')].join('\n');
+  const STALE_CI = ['## CI failed on 0123456', '', 'Required checks failed on the current head:', '', '- build', '', ciFailedMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
+  const CURRENT_CI = ['## CI failed on deadbee', '', 'Required checks failed on the current head:', '', '- build', '', ciFailedMarker('deadbeef')].join('\n');
 
   it('a CI-failed note for an older head skips the round: no agent call, needs revision removed, nothing posted', async () => {
     await cleanFeature();
@@ -2966,6 +2966,13 @@ describe('runRevisePullRequest base conflicts', () => {
     const { agentCalls, ghCalls } = await run({}, { notice: stale });
     expect(agentCalls).toBe(0);
     expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
+  it('an older-head CI heading with a request bullet but no watch preamble is human feedback and runs', async () => {
+    await cleanFeature();
+    const partial = ['## CI failed on 0123456', '', '- Please rename this.', '', ciFailedMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
+    const { agentCalls } = await run({}, { notice: partial });
+    expect(agentCalls).toBeGreaterThan(0);
   });
 
   it('a human comment that merely carries a copied older-head marker runs', async () => {

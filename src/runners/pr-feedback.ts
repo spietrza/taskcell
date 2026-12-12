@@ -1167,7 +1167,9 @@ export function ciWatchHeads(body: string): string[] {
   if (ci !== null) {
     // The failed checks (one bullet each), then their log tails in fences the log cannot close (ciLogTail).
     const rest = middle.replace(/(?:^|\n)Failed log of [^\n]*:\n\n```\n[\s\S]*?\n```(?=\n|$)/g, '');
-    const watchText = rest.split('\n').every((l) => l === '' || l.startsWith('- ') || /^(?:Required checks|The pipeline) failed on the current head:$/.test(l));
+    const preamble = /^(?:Required checks|The pipeline) failed on the current head:$/;
+    // Both watchers always write the preamble line, so a heading plus bullets without it is not their notice.
+    const watchText = rest.split('\n').some((l) => preamble.test(l)) && rest.split('\n').every((l) => l === '' || l.startsWith('- ') || preamble.test(l));
     return watchText ? heads('ci-failed', ci[1]!) : [];
   }
   // `the base` when the MR watch had no target branch name (mr-ci-watch.ts).
