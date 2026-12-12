@@ -1150,3 +1150,31 @@ export function summaryContradictsDiff(
 
   return { ok: violations.length === 0, violations };
 }
+
+/**
+ * Head SHAs named by a genuine CI-watch note (CI failed / base conflict): the whole body is the watch's own notice (its
+ * heading, the watch's text, then the marker for the same head as its last line). Empty for any other comment, so a
+ * notice pasted next to a request, or a copied marker, is human feedback.
+ */
+export function ciWatchHeads(body: string): string[] {
+  const lines = body.trim().split(/\r?\n/);
+  const first = lines[0] ?? '';
+  const last = lines.at(-1) ?? '';
+  if (lines.length < 2 || !/^<!--(?:(?!-->).)*-->$/.test(last)) return [];
+  const middle = lines.slice(1, -1).join('\n');
+  const heads = (kind: string, short: string): string[] => parseMarkers<string>(kind, last).filter((sha) => sha.startsWith(short));
+  const ci = /^## CI failed on ([0-9a-f]{7})$/.exec(first);
+  if (ci !== null) {
+    // The failed checks (one bullet each), then their log tails in fences the log cannot close (ciLogTail).
+    const rest = middle.replace(/(?:^|\n)Failed log of [^\n]*:\n\n```\n[\s\S]*?\n```(?=\n|$)/g, '');
+    const preamble = /^(?:Required checks|The pipeline) failed on the current head:$/;
+    // The watchers' exact order (ci-watch.ts commentBody, mr-ci-watch.ts failureBody): the preamble, then only check bullets (none when GitLab's filtered job list is empty).
+    const [intro, ...bullets] = rest.split('\n').filter((l) => l !== '');
+    const watchText = intro !== undefined && preamble.test(intro) && bullets.every((l) => l.startsWith('- '));
+    return watchText ? heads('ci-failed', ci[1]!) : [];
+  }
+  // `the base` when the MR watch had no target branch name (mr-ci-watch.ts).
+  const conflict = /^## Conflicts with (.+) on ([0-9a-f]{7})$/.exec(first);
+  if (conflict === null || middle.trim() !== `This branch conflicts with ${conflict[1]!}. Merge the base into it and resolve the conflicts.`) return [];
+  return heads('base-conflict', conflict[2]!);
+}
