@@ -3823,7 +3823,7 @@ it('on Actions a rate limit goes through the hold and never removes `needs revis
 });
 
 describe('on Actions a marker that never posts', () => {
-  const run = async (env: Record<string, string>, events: string): Promise<{ edits: { args: string; token?: string }[]; logs: string[] }> => {
+  const run = async (env: Record<string, string>, events: string, patFails = false): Promise<{ edits: { args: string; token?: string }[]; logs: string[] }> => {
     vi.stubEnv('GITHUB_ACTIONS', 'true');
     for (const k of ['TASKCELL_APP_CLIENT_ID', 'TASKCELL_PUSH_TOKEN', 'VANGUARD_PUSH_TOKEN']) vi.stubEnv(k, env[k] ?? '');
     const logs: string[] = [];
@@ -3834,6 +3834,7 @@ describe('on Actions a marker that never posts', () => {
       if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
       if (args[0] === 'api' && String(args[1]).endsWith('/issues/7/events')) return events;
       if (args[0] === 'pr' && args[1] === 'review') throw new Error('HTTP 502');
+      if (args[0] === 'pr' && args[1] === 'edit' && patFails && extraEnv?.['GH_TOKEN'] === 'pat') throw new Error('HTTP 502');
       if (args[0] === 'pr' && args[1] === 'edit') { edits.push({ args: args.join(' '), ...(extraEnv?.['GH_TOKEN'] !== undefined ? { token: extraEnv['GH_TOKEN'] } : {}) }); return ''; }
       throw new Error('Unexpected mutation: ' + args.join(' '));
     });
@@ -3860,18 +3861,24 @@ describe('on Actions a marker that never posts', () => {
     expect(logs.some((m) => m.includes('re-apply "needs revision"'))).toBe(false);
   });
 
-  it('holds back after three re-fires in the hour: the label goes back as `github.token` and the run logs the manual re-apply', async () => {
+  it('holds back after three re-fires in the hour without ever taking the label off, and logs the manual re-apply', async () => {
     const { edits, logs } = await run({ TASKCELL_PUSH_TOKEN: 'pat' }, '1\n2\n3\n');
-    expect(edits.some((e) => e.token === 'pat')).toBe(false);
-    expect(edits.at(-1)?.args).toContain('--add-label needs revision');
+    expect(edits.some((e) => e.args.includes('needs revision'))).toBe(false);
     expect(logs.some((m) => m.includes('not re-firing it again'))).toBe(true);
     expect(logs.some((m) => m.includes('marker could not be written') && m.includes('re-apply "needs revision"'))).toBe(true);
   });
 
+  it('a failed re-fire puts `needs revision` back as `github.token`', async () => {
+    const { edits, logs } = await run({ TASKCELL_PUSH_TOKEN: 'pat' }, '', true);
+    expect(edits.at(-1)?.args).toContain('--add-label needs revision');
+    expect(edits.at(-1)?.token).toBeUndefined();
+    expect(logs.some((m) => m.includes('re-apply "needs revision"'))).toBe(true);
+  });
+
   it('with no push token (an App alone does not pass the revise author gate) keeps `needs revision` and logs that a human must re-apply it', async () => {
     const { edits, logs } = await run({ TASKCELL_APP_CLIENT_ID: 'app' }, '');
-    expect(edits.some((e) => e.token !== undefined)).toBe(false);
-    expect(edits.at(-1)?.args).toContain('--add-label needs revision');
+    expect(edits.some((e) => e.args.includes('needs revision'))).toBe(false);
+    expect(edits.some((e) => e.args.includes('--remove-label taskcell:revising'))).toBe(true);
     expect(edits.some((e) => e.args.includes('--add-label taskcell:rate-limited'))).toBe(false);
     expect(logs.some((m) => m.includes('marker could not be written') && m.includes('re-apply "needs revision"'))).toBe(true);
   });
