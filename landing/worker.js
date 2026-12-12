@@ -44,9 +44,14 @@ export default {
     const checkout = checkoutMode(env, new URLSearchParams(url.searchParams.get('checkout') === 'test' ? 'test=1' : ''));
     // llms.txt keeps both hosting paragraphs, each between <!--live--> and <!--planned--> markers: only the mode's one is served.
     const llms = async () => {
-      const text = await (await env.ASSETS.fetch(new URL('/llms.txt', url))).text();
-      const body = text.replace(/<!--(live|planned)-->\n([\s\S]*?)<!--\/\1-->\n/g, (_, kind, copy) => ((kind === 'live') === (checkout === 'live') ? copy : ''));
-      return new Response(body, { headers: { 'Content-Type': 'text/markdown; charset=utf-8' } });
+      const asset = await env.ASSETS.fetch(new URL('/llms.txt', url));
+      if (!asset.ok) return asset; // a 404 or 503 stays one, never an empty Markdown 200
+      const body = (await asset.text()).replace(/<!--(live|planned)-->\n([\s\S]*?)<!--\/\1-->\n/g, (_, kind, copy) => ((kind === 'live') === (checkout === 'live') ? copy : ''));
+      // Keep the asset's headers (_headers), drop the length the filtering changed.
+      const headers = new Headers(asset.headers);
+      headers.delete('Content-Length');
+      headers.set('Content-Type', 'text/markdown; charset=utf-8');
+      return new Response(body, { status: asset.status, headers });
     };
     if (url.pathname === '/llms.txt') return llms();
     const wantsMarkdown = (request.headers.get('accept') ?? '').includes('text/markdown');

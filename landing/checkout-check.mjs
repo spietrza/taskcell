@@ -210,6 +210,19 @@ for (const [path, lang] of [['/', 'en'], ['/pl/', 'pl']]) {
   assert.ok(!html.includes('/hosting/?plan='), `${path}: no plan button loops to the request page`);
 }
 assert.ok((await page('/', 'live')).includes('Subscribe to Solo') && (await page('/pl/', 'live')).includes('Subskrybuj Solo'), 'live plan buttons');
+// A failed llms.txt asset keeps its status and headers instead of becoming a Markdown 200.
+{
+  const missing = new Response('gone', { status: 503, headers: { 'X-Asset': 'kept' } });
+  const res = await worker.fetch(new Request('https://taskcell.dev/llms.txt'), { ASSETS: { fetch: async () => missing }, CHECKOUT: 'live' }, {});
+  assert.equal(res.status, 503, 'llms.txt: an asset failure keeps its status');
+  assert.equal(res.headers.get('x-asset'), 'kept', 'llms.txt: an asset failure keeps its headers');
+}
+{
+  const asset = new Response('# Taskcell\n', { headers: { 'X-Robots-Tag': 'all' } });
+  const res = await worker.fetch(new Request('https://taskcell.dev/llms.txt'), { ASSETS: { fetch: async () => asset }, CHECKOUT: 'live' }, {});
+  assert.equal(res.headers.get('x-robots-tag'), 'all', 'llms.txt: _headers survive the mode filter');
+}
+
 // llms.txt, served directly and as the home page's Markdown, says only what fits the mode, with no markers left.
 const llmsOf = async (CHECKOUT, markdown) => {
   const asset = new Response(readFileSync(new URL('src/llms.txt', import.meta.url)));
