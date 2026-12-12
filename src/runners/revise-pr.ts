@@ -1,6 +1,6 @@
 import { REVIEW_TRIGGER_LABEL, resolveAdds, resolveRemovals } from '../core/labels.js';
 import { readEnv } from '../core/env.js';
-import { hubIdentity } from '../hub/hub-gh.js';
+import { hubIdentity, userGhRunner } from '../hub/hub-gh.js';
 import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -216,6 +216,14 @@ export interface ReviseForge {
   notice(body: string): Promise<void>;
   comment(body: string): Promise<void>;
   editLabels(labels: { add?: string[]; remove?: string[]; ensure?: string[] }, log: (line: string) => void): Promise<void>;
+  /**
+   * Add `label` as TASKCELL_PUSH_TOKEN, whose label events start the caller workflow, for Actions, where a `github.token`
+   * label event starts nothing. Not the App: the revise caller's author gate admits listed people only, so the token's
+   * account must be one of them. Eligibility is checked before the label comes off (a fresh event needs it off); a failed
+   * re-add is restored as `github.token`, retried: 'lost' when even that fails. 'kept' (the label untouched or restored) when no push token is set, a write fails, or
+   * the label was already applied RETRIGGERS_PER_HOUR times in the last hour (a provider still at its limit fails the new run at once).
+   */
+  retrigger?(label: string, alsoRemove: readonly string[], log: (line: string) => void): Promise<'fired' | 'kept' | 'lost'>;
   /** Best-effort: the secret-blocked marker. */
   flagSecretBlocked(): Promise<void>;
   /** NOT best-effort: the label is the gate for a gate-config change. */
@@ -229,6 +237,9 @@ export interface ReviseForge {
   fetchTask(taskId: string): Promise<Task>;
   tokenProvider(repoPath: string): () => Promise<string | undefined>;
 }
+
+/** Loop guard for ReviseForge.retrigger. */
+const RETRIGGERS_PER_HOUR = 3;
 
 /** The GitHub side of a revision round. */
 function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge {
@@ -254,6 +265,22 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
     notice: (body) => postPullRequestReview(target, body, 'comment', gh),
     comment: (body) => commentPullRequest(target, body, gh),
     editLabels: async (labels, l) => { await editPrLabels(gh, repoSlug, number, labels, l); },
+    retrigger: async (label, alsoRemove, l) => {
+      if (!readEnv('TASKCELL_PUSH_TOKEN')) return 'kept';
+      const since = new Date(Date.now() - 3_600_000).toISOString();
+      const filter = `.[] | select(.event == "labeled" and .label.name == ${JSON.stringify(label)} and .created_at >= ${JSON.stringify(since)}) | .id`;
+      const recent = await gh(['api', `repos/${repoSlug}/issues/${number}/events`, '--paginate', '--jq', filter]).catch(() => undefined);
+      if (recent === undefined) return 'kept';
+      if (recent.split('\n').filter((x) => x.trim() !== '').length >= RETRIGGERS_PER_HOUR) {
+        l(`revise-pr ${repoSlug}#${number}: "${label}" was applied ${RETRIGGERS_PER_HOUR}+ times in the last hour; not re-firing it again`);
+        return 'kept';
+      }
+      const edit = (labels: { add?: string[]; remove?: string[] }): Promise<boolean> => editPrLabels(gh, repoSlug, number, labels, l).then(() => true, () => false);
+      if (!(await edit({ remove: [label, ...alsoRemove] }))) return 'kept';
+      if (await userGhRunner(process.env, gh)(['pr', 'edit', String(number), '--repo', repoSlug, '--add-label', label]).then(() => true, () => false)) return 'fired';
+      for (let attempt = 0; attempt < 3; attempt++) if (await edit({ add: [label] })) return 'kept';
+      return 'lost';
+    },
     flagSecretBlocked: async () => {
       // A repo that has only the legacy spelling gets that one, not a second label beside it.
       const [blocked = GITHUB_SECRET_BLOCKED_LABEL] = await resolveAdds([GITHUB_SECRET_BLOCKED_LABEL], repoSlug, gh, [GITHUB_SECRET_BLOCKED_LABEL]);
@@ -1204,19 +1231,31 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         log(`revise-pr ${id}: ${error instanceof UsageCapError ? 'at the usage cap' : 'provider rate-limited'}, marking rate-limited until ${until.toISOString()}`);
         // Marker first, hold second: a hold without its marker is never resumed. A failed marker leaves
         // `needs revision` in place with no hold, so the request stays eligible for the next watch tick.
-        const posted = await forge.notice(comment).then(() => true, () => false);
+        // On Actions a `needs revision` restored by `github.token` starts no workflow, so the marker and hold (the
+        // `taskcell-resume` sweep) are the way back: the notice is retried, and when the marker or its hold never lands the
+        // trigger is re-fired as TASKCELL_PUSH_TOKEN (retrigger); with no push token it stays for a human to re-apply.
+        const onActions = process.env['GITHUB_ACTIONS'] === 'true';
+        let posted = false;
+        for (let attempt = 0; attempt < (onActions ? 3 : 1) && !posted; attempt++) posted = await forge.notice(comment).then(() => true, () => false);
         // A posted marker without its hold is found by no sweep, so the hold write is retried, then handled like no marker.
         let holdLanded = false;
         for (let attempt = 0; attempt < 3 && !holdLanded; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], ...(posted ? { add: [L.rateLimited], ensure: [L.rateLimited] } : {}) }, log).then(() => true, () => false);
         // No marker: nothing will resume this request. A fresh `needs revision` event (the hub dedupes on the label event, the Actions caller triggers on it) retries it.
         // Once the removal landed the re-add is the request's only copy: it is retried, so one failed write does not lose it.
-        const triggerRemoved = (!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
+        const triggerRemoved = !onActions && (!posted || !holdLanded) && (await forge.editLabels({ remove: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false));
         // The trigger could not be re-fired: the posted marker's hold stays the only way back, so keep trying it. Each hold
         // write also drops the in-flight claim, which the sweep would otherwise skip after the hold is released.
         for (let attempt = 0; posted && !holdLanded && !triggerRemoved && attempt < 3; attempt++) holdLanded = await forge.editLabels({ remove: [L.revising], add: [L.rateLimited], ensure: [L.rateLimited] }, log).then(() => true, () => false);
-        if (triggerRemoved) {
+        // On Actions a `github.token` re-add starts nothing and the resume sweep needs a marker and hold: without them,
+        // re-fire the trigger as TASKCELL_PUSH_TOKEN (a fresh label event needs the label off first).
+        const refire = onActions && !(posted && holdLanded) && forge.retrigger !== undefined ? await forge.retrigger(NEEDS_REVISION_LABEL, [L.revising], log) : 'kept';
+        const retriggered = refire === 'fired';
+        // A re-fire that lost the label (re-add and restores all failed) takes the same last-resort path as a failed cycle below.
+        const lost = refire === 'lost';
+        if (onActions && !(posted && holdLanded) && !retriggered) log(`revise-pr ${id}: the rate-limit ${posted ? 'hold' : 'marker'} could not be written, so no scheduled resume will pick this up; re-apply "${NEEDS_REVISION_LABEL}" after ${until.toISOString()} to retry`);
+        if (triggerRemoved || lost) {
           let back = false; // each re-add also drops the in-flight claim, or the sweep would skip the restored trigger
-          for (let attempt = 0; attempt < 3 && !back; attempt++) back = await forge.editLabels({ remove: [L.revising], add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
+          for (let attempt = 0; !lost && attempt < 3 && !back; attempt++) back = await forge.editLabels({ remove: [L.revising], add: [NEEDS_REVISION_LABEL] }, log).then(() => true, () => false);
           // Still no trigger: try the marker and hold again, so the resume sweep re-applies `needs revision` after the reset.
           // The hold is retried on its own: a posted marker without its hold is found by no sweep.
           const marked = !back && (posted || (await forge.notice(comment).then(() => true, () => false)));
