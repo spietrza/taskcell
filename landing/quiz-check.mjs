@@ -131,7 +131,12 @@ for (const [mod, lang, monthly, yearly] of [[{ evaluate, planTitle, checkoutHref
   assert.equal((mod.checkoutHref ?? checkoutHref)(plan.id, true, lang), `/checkout?plan=team&period=yearly&lang=${lang}`);
 }
 assert.equal(planTitle(evaluate({ ...base, team: 'more' }).plan, true), evaluate({ ...base, team: 'more' }).plan.name);
-assert.ok(siteJs.includes('paintPrices(); // the title follows') && siteJs.includes('checkoutHref(rl.dataset.checkoutPlan, yearly, root.lang)') && siteJs.includes('planTitle({ name: rp.dataset.name'), 'site.js repaints the result on a billing change');
+// site.js needs a DOM, so the wiring is checked in its source: the billing listener calls paintPrices, and paintPrices itself
+// (not only showResult) rewrites the shown result's title and checkout link.
+const paintBody = siteJs.slice(siteJs.indexOf('const paintPrices = () => {'), siteJs.indexOf('\n};', siteJs.indexOf('const paintPrices = () => {')));
+assert.ok(siteJs.includes("billing.addEventListener('change', paintPrices)"), 'site.js: a billing change repaints');
+assert.ok(paintBody.includes('checkoutHref(rl.dataset.checkoutPlan, yearly, root.lang)') && paintBody.includes('planTitle({ name: rp.dataset.name'), 'site.js: paintPrices rewrites the shown quiz result');
+assert.ok(siteJs.includes('paintPrices(); // the title follows'), 'site.js: showResult paints the result for the current period');
 
 // Polish live wording (CHECKOUT=live): no "planned" copy anywhere.
 assert.equal(pl.evaluate({ ...base, team: 'more' }, true).plan.note, 'Plany kończą się na 6 runach naraz. Napisz, czego potrzebujesz.');
