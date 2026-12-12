@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.18.0](https://github.com/spietrza/taskcell/compare/v1.17.12...v1.18.0) (2026-12-12)
+
+
+### Features
+
+* Actions revise: a restored needs revision label cannot start the caller workflow (spietrza/taskcell[#1684](https://github.com/spietrza/taskcell/issues/1684)) ([#1686](https://github.com/spietrza/taskcell/issues/1686)) ([21f7c3a](https://github.com/spietrza/taskcell/commit/21f7c3a5894a2d82fb9ac8b5dcc474181754966c))
+* Approver suppressions: bounded exact matching of directives (spietrza/taskcell[#1680](https://github.com/spietrza/taskcell/issues/1680)) ([#1687](https://github.com/spietrza/taskcell/issues/1687)) ([7a90d79](https://github.com/spietrza/taskcell/commit/7a90d79fb1212bf63a02c90424c74fd298b2a649))
+* Landing: finish before CHECKOUT=live (spietrza/taskcell[#1402](https://github.com/spietrza/taskcell/issues/1402)) ([#1692](https://github.com/spietrza/taskcell/issues/1692)) ([998053a](https://github.com/spietrza/taskcell/commit/998053a7f9a45f53345bfb2fe3f16a7fcd11b6da))
+* PR review: match GitHub's PR merge base when pinning the reviewed head (spietrza/taskcell[#1682](https://github.com/spietrza/taskcell/issues/1682)) ([#1689](https://github.com/spietrza/taskcell/issues/1689)) ([3fd2f3e](https://github.com/spietrza/taskcell/commit/3fd2f3eea49a00f95f79bf5c35ec6ceb41b5e893))
+* Revise: skip a CI-watch request whose note names an older head (spietrza/taskcell[#1683](https://github.com/spietrza/taskcell/issues/1683)) ([#1691](https://github.com/spietrza/taskcell/issues/1691)) ([29b9ead](https://github.com/spietrza/taskcell/commit/29b9ead197905d2016fc97f9bc63d749e931967b))
+
 ## [1.17.12](https://github.com/spietrza/taskcell/compare/v1.17.11...v1.17.12) (2026-12-11)
 
 
