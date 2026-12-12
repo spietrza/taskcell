@@ -1168,9 +1168,9 @@ export function ciWatchHeads(body: string): string[] {
     // The failed checks (one bullet each), then their log tails in fences the log cannot close (ciLogTail).
     const rest = middle.replace(/(?:^|\n)Failed log of [^\n]*:\n\n```\n[\s\S]*?\n```(?=\n|$)/g, '');
     const preamble = /^(?:Required checks|The pipeline) failed on the current head:$/;
-    // The watchers' exact order (ci-watch.ts commentBody, mr-ci-watch.ts failureBody): the preamble, then only check bullets.
+    // The watchers' exact order (ci-watch.ts commentBody, mr-ci-watch.ts failureBody): the preamble, then only check bullets (none when GitLab's filtered job list is empty).
     const [intro, ...bullets] = rest.split('\n').filter((l) => l !== '');
-    const watchText = intro !== undefined && preamble.test(intro) && bullets.length > 0 && bullets.every((l) => l.startsWith('- '));
+    const watchText = intro !== undefined && preamble.test(intro) && bullets.every((l) => l.startsWith('- '));
     return watchText ? heads('ci-failed', ci[1]!) : [];
   }
   // `the base` when the MR watch had no target branch name (mr-ci-watch.ts).

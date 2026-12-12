@@ -2975,6 +2975,14 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(agentCalls).toBeGreaterThan(0);
   });
 
+  it('an older-head GitLab failure note with no job bullets still skips the round', async () => {
+    await cleanFeature();
+    const noJobs = ['## CI failed on 0123456', '', 'The pipeline failed on the current head:', '', '', ciFailedMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
+    const { agentCalls, ghCalls } = await run({}, { notice: noJobs });
+    expect(agentCalls).toBe(0);
+    expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
   it('a request bullet placed before the watch preamble is human feedback and runs', async () => {
     await cleanFeature();
     const pasted = ['## CI failed on 0123456', '', '- Please rename this.', '', 'Required checks failed on the current head:', '', '- build', '', ciFailedMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
