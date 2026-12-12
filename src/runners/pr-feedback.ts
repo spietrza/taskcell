@@ -1150,3 +1150,13 @@ export function summaryContradictsDiff(
 
   return { ok: violations.length === 0, violations };
 }
+
+/**
+ * Head SHAs named by a genuine CI-watch note (CI failed / base conflict): the body is the note itself (its heading, then the
+ * marker for the same head), not other text that happens to carry a copied marker. Empty for any other comment.
+ */
+export function ciWatchHeads(body: string): string[] {
+  const short = /^## (?:CI failed on|Conflicts with \S+ on) ([0-9a-f]{7})\b/.exec(body)?.[1];
+  if (short === undefined) return [];
+  return [...parseMarkers<string>('ci-failed', body), ...parseMarkers<string>('base-conflict', body)].filter((sha) => sha.startsWith(short));
+}

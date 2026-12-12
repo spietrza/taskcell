@@ -36,6 +36,7 @@ import {
   formatFileChanges,
   describeItemChange,
   guardedPoint,
+  ciWatchHeads,
 } from './pr-feedback.js';
 import type { FeedbackItem, PullRequestFeedback } from './pr-feedback.js';
 import { refreshSandboxWorkspace } from '../core/taskcell.js';
@@ -509,6 +510,22 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     await forge.notice(message);
     await handBackLabels(forge, log);
   };
+
+  // CI-watch notes (CI failed / conflict) name the head they evaluated. When nothing else was asked and none names the
+  // current head, a push landed after the request: the watch evaluates the new head on its own, so skip the paid run.
+  // A note older than the new head's commit is dropped by the watermark, so the stale check also reads the raw feedback.
+  const watchNotes = fb.items.filter((i) => i.isResolved !== true && ciWatchHeads(i.body).length > 0);
+  const staleRequest = actionable.length > 0
+    ? actionable.every((i) => ciWatchHeads(i.body).length > 0)
+    : notes.length === 0 && watchNotes.length > 0;
+  if (staleRequest && !watchNotes.some((i) => ciWatchHeads(i.body).includes(pr.headRefOid))) {
+    log(`revise-pr ${id}: CI-watch request was for an older head, not ${pr.headRefOid.slice(0, 7)} — skipping (the watch evaluates the new head on its own)`);
+    if (deps.out === undefined) {
+      await forge.editLabels({ remove: [NEEDS_REVISION_LABEL, L.revising] }, log).catch((err: unknown) =>
+        log(`revise-pr ${id}: labels -> manual label check (${err instanceof Error ? err.message : String(err)})`));
+    }
+    return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
+  }
 
   if (actionable.length === 0) {
     if (notes.length > 0) {

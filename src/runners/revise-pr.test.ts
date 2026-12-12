@@ -8,7 +8,7 @@ import { WorktreeManager } from '../worktree/manager.js';
 import { revisionStagePick, runRevisePullRequest } from './revise-pr.js';
 import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { StagePick } from './model-pool-routing.js';
-import { conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
+import { ciFailedMarker, conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import { watchCiFailures } from './ci-watch.js';
 import * as registry from '../agents/registry.js';
@@ -2778,7 +2778,7 @@ describe('runRevisePullRequest base conflicts', () => {
     await execa('git', ['push', 'origin', 'main'], { cwd: repo });
   }
 
-  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; notice?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
+  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; notice?: string; noticeAt?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
     result: Awaited<ReturnType<typeof runRevisePullRequest>>;
     ghCalls: string[][];
     pushed: string[];
@@ -2799,10 +2799,10 @@ describe('runRevisePullRequest base conflicts', () => {
       ghCalls.push(args);
       if (args[0] === 'pr' && args[1] === 'review') return '';
       if (opts.headRef !== undefined && args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ headRefName: opts.headRef });
-      if (args[0] === 'api' && opts.body !== undefined && (args.find((a) => a.startsWith('query=')) ?? '').includes('reviewThreads')) {
+      if (args[0] === 'api' && (opts.body !== undefined || opts.notice !== undefined) && (args.find((a) => a.startsWith('query=')) ?? '').includes('reviewThreads')) {
         // `notice`: also a PR comment (the CI watch's base-conflict notice, posted with the push token's user).
-        const notice = opts.notice === undefined ? {} : { comments: { nodes: [{ author: { login: 'maintainer' }, authorAssociation: 'OWNER', body: opts.notice, createdAt: '2024-01-11T11:00:00Z' }] } };
-        return (opts.capped === true ? makeFeedbackJsonWithRevisions() : makeFeedbackJson(notice)).replace('Please rename this.', opts.body);
+        const notice = opts.notice === undefined ? {} : { ...(opts.body === undefined ? { reviewThreads: { nodes: [] } } : {}), comments: { nodes: [{ author: { login: 'maintainer' }, authorAssociation: 'OWNER', body: opts.notice, createdAt: opts.noticeAt ?? '2024-01-11T11:00:00Z' }] } };
+        return (opts.capped === true ? makeFeedbackJsonWithRevisions() : makeFeedbackJson(notice)).replace('Please rename this.', opts.body ?? '');
       }
       return base(args);
     };
@@ -2902,6 +2902,45 @@ describe('runRevisePullRequest base conflicts', () => {
 
   // The CI watch's base-conflict notice (ci-watch.ts) as posted on the PR.
   const NOTICE = ['## Conflicts with main on deadbee', '', 'This branch conflicts with main. Merge the base into it and resolve the conflicts.', '', conflictMarker('deadbeef')].join('\n');
+
+  const STALE_CI = ['## CI failed on 0123456', '', ciFailedMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
+  const CURRENT_CI = ['## CI failed on deadbee', '', ciFailedMarker('deadbeef')].join('\n');
+
+  it('a CI-failed note for an older head skips the round: no agent call, needs revision removed, nothing posted', async () => {
+    await cleanFeature();
+    const { result, ghCalls, agentCalls } = await run({}, { notice: STALE_CI });
+    expect(agentCalls).toBe(0);
+    expect(result.pushed).toBe(false);
+    expect(comments(ghCalls)).toBe('');
+    expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
+  it('the same CI-failed note on the current head runs', async () => {
+    await cleanFeature();
+    const { agentCalls } = await run({}, { notice: CURRENT_CI });
+    expect(agentCalls).toBeGreaterThan(0);
+  });
+
+  it('an older-head CI-failed note next to a human comment runs', async () => {
+    await cleanFeature();
+    const { agentCalls, prompt } = await run({}, { body: REAL_ASK, notice: STALE_CI });
+    expect(agentCalls).toBeGreaterThan(0);
+    expect(prompt).toContain(REAL_ASK);
+  });
+
+  it('an older-head CI-failed note older than the head commit still skips the round and removes needs revision', async () => {
+    await cleanFeature();
+    const { agentCalls, ghCalls } = await run({}, { notice: STALE_CI, noticeAt: '2024-01-09T00:00:00Z' });
+    expect(agentCalls).toBe(0);
+    expect(comments(ghCalls)).toBe('');
+    expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
+  it('a human comment that merely carries a copied older-head marker runs', async () => {
+    await cleanFeature();
+    const { agentCalls } = await run({}, { body: `${REAL_ASK} ${ciFailedMarker('0123456789abcdef0123456789abcdef01234567')}` });
+    expect(agentCalls).toBeGreaterThan(0);
+  });
 
   it('the base-conflict notice next to a merge ask, on a clean merge: no agent call, merge-only', async () => {
     await cleanFeature();
