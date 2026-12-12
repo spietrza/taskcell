@@ -2778,7 +2778,7 @@ describe('runRevisePullRequest base conflicts', () => {
     await execa('git', ['push', 'origin', 'main'], { cwd: repo });
   }
 
-  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; notice?: string; noticeAt?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
+  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; notice?: string; noticeAt?: string; forged?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
     result: Awaited<ReturnType<typeof runRevisePullRequest>>;
     ghCalls: string[][];
     pushed: string[];
@@ -2801,7 +2801,9 @@ describe('runRevisePullRequest base conflicts', () => {
       if (opts.headRef !== undefined && args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ headRefName: opts.headRef });
       if (args[0] === 'api' && (opts.body !== undefined || opts.notice !== undefined) && (args.find((a) => a.startsWith('query=')) ?? '').includes('reviewThreads')) {
         // `notice`: also a PR comment (the CI watch's base-conflict notice, posted with the push token's user).
-        const notice = opts.notice === undefined ? {} : { ...(opts.body === undefined ? { reviewThreads: { nodes: [] } } : {}), comments: { nodes: [{ author: { login: 'maintainer' }, authorAssociation: 'OWNER', body: opts.notice, createdAt: opts.noticeAt ?? '2024-01-11T11:00:00Z' }] } };
+        // `forged`: a comment from an untrusted author next to it.
+        const forged = opts.forged === undefined ? [] : [{ author: { login: 'mallory' }, authorAssociation: 'NONE', body: opts.forged, createdAt: '2024-01-11T12:00:00Z' }];
+        const notice = opts.notice === undefined ? {} : { ...(opts.body === undefined ? { reviewThreads: { nodes: [] } } : {}), comments: { nodes: [{ author: { login: 'maintainer' }, authorAssociation: 'OWNER', body: opts.notice, createdAt: opts.noticeAt ?? '2024-01-11T11:00:00Z' }, ...forged] } };
         return (opts.capped === true ? makeFeedbackJsonWithRevisions() : makeFeedbackJson(notice)).replace('Please rename this.', opts.body ?? '');
       }
       return base(args);
@@ -2933,6 +2935,28 @@ describe('runRevisePullRequest base conflicts', () => {
     const { agentCalls, ghCalls } = await run({}, { notice: STALE_CI, noticeAt: '2024-01-09T00:00:00Z' });
     expect(agentCalls).toBe(0);
     expect(comments(ghCalls)).toBe('');
+    expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
+  it('a pasted older-head CI-failed note followed by a request is human feedback and runs', async () => {
+    await cleanFeature();
+    const { agentCalls, prompt } = await run({}, { notice: `${STALE_CI}\n\n${REAL_ASK}` });
+    expect(agentCalls).toBeGreaterThan(0);
+    expect(prompt).toContain(REAL_ASK);
+  });
+
+  it('an untrusted current-head CI-failed note does not veto skipping a trusted older-head one', async () => {
+    await cleanFeature();
+    const { agentCalls, ghCalls } = await run({}, { notice: STALE_CI, forged: CURRENT_CI });
+    expect(agentCalls).toBe(0);
+    expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
+  it('an older-head conflict note under the `the base` fallback heading skips the round', async () => {
+    await cleanFeature();
+    const stale = ['## Conflicts with the base on 0123456', '', 'This branch conflicts with the base. Merge the base into it and resolve the conflicts.', '', conflictMarker('0123456789abcdef0123456789abcdef01234567')].join('\n');
+    const { agentCalls, ghCalls } = await run({}, { notice: stale });
+    expect(agentCalls).toBe(0);
     expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
   });
 

@@ -11,6 +11,7 @@ import type { Task } from '../tasks/fetcher.js';
 import {
   fetchPullRequestFeedback,
   partitionActionableFeedback,
+  selectActionableFeedback,
   buildRevisionPrompt,
   replyAndResolveThread,
   countRevisionRoundsFromFeedback,
@@ -484,13 +485,14 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     return path;
   };
 
-  const { actionable, ignoredAuthors } = partitionActionableFeedback(fb, {
+  const actionableOpts = {
     feedbackAuthors: deps.feedbackAuthors,
     headRefOid: pr.headRefOid,
     ...(ownLogin !== undefined ? { ownLogin } : {}),
     ...(ciApp !== undefined ? { ciApp } : {}),
     ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}),
-  });
+  };
+  const { actionable, ignoredAuthors } = partitionActionableFeedback(fb, actionableOpts);
 
   const ignoredFeedback = [...new Map(ignoredAuthors.map((item) => [
     `${item.author}\0${item.authorAssociation}`,
@@ -513,8 +515,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
 
   // CI-watch notes (CI failed / conflict) name the head they evaluated. When nothing else was asked and none names the
   // current head, a push landed after the request: the watch evaluates the new head on its own, so skip the paid run.
-  // A note older than the new head's commit is dropped by the watermark, so the stale check also reads the raw feedback.
-  const watchNotes = fb.items.filter((i) => i.isResolved !== true && ciWatchHeads(i.body).length > 0);
+  // A note older than the new head's commit is dropped by the watermark, so the stale check reads the trusted feedback
+  // without it; an untrusted (forged) note never counts.
+  const watchNotes = selectActionableFeedback(fb, { ...actionableOpts, headCommittedDate: '' }).filter((i) => ciWatchHeads(i.body).length > 0);
   const staleRequest = actionable.length > 0
     ? actionable.every((i) => ciWatchHeads(i.body).length > 0)
     : notes.length === 0 && watchNotes.length > 0;
