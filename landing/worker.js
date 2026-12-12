@@ -45,7 +45,8 @@ export default {
     // llms.txt keeps both hosting paragraphs, each between <!--live--> and <!--planned--> markers: only the mode's one is served.
     const llms = async () => {
       const asset = await env.ASSETS.fetch(new URL('/llms.txt', url));
-      if (!asset.ok) return asset; // a 404 or 503 stays one, never an empty Markdown 200
+      // A 404 or 503 stays one, never an empty Markdown 200; copied, since a fetched response's headers are immutable.
+      if (!asset.ok) return new Response(asset.body, asset);
       const body = (await asset.text()).replace(/<!--(live|planned)-->\n([\s\S]*?)<!--\/\1-->\n/g, (_, kind, copy) => ((kind === 'live') === (checkout === 'live') ? copy : ''));
       // Keep the asset's headers (_headers), drop the length the filtering changed.
       const headers = new Headers(asset.headers);

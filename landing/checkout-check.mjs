@@ -218,6 +218,14 @@ assert.ok((await page('/', 'live')).includes('Subscribe to Solo') && (await page
   assert.equal(res.headers.get('x-asset'), 'kept', 'llms.txt: an asset failure keeps its headers');
 }
 {
+  // The Markdown route sets Vary on the result: an immutable failed asset must not make it throw.
+  const missing = new Response('gone', { status: 503 });
+  Object.defineProperty(missing.headers, 'set', { value: () => { throw new TypeError('immutable headers'); } });
+  const res = await worker.fetch(new Request('https://taskcell.dev/', { headers: { accept: 'text/markdown' } }), { ASSETS: { fetch: async () => missing }, CHECKOUT: 'live' }, {});
+  assert.equal(res.status, 503, 'markdown home: an asset failure keeps its status');
+  assert.equal(res.headers.get('vary'), 'Accept', 'markdown home: Vary set on a failed asset');
+}
+{
   const asset = new Response('# Taskcell\n', { headers: { 'X-Robots-Tag': 'all' } });
   const res = await worker.fetch(new Request('https://taskcell.dev/llms.txt'), { ASSETS: { fetch: async () => asset }, CHECKOUT: 'live' }, {});
   assert.equal(res.headers.get('x-robots-tag'), 'all', 'llms.txt: _headers survive the mode filter');
