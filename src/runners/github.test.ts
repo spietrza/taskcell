@@ -6,11 +6,12 @@ vi.mock('../tasks/github.js', async (importOriginal) => ({
 }));
 import { addPrFailureLabel, addPrGateLabel } from '../tasks/github.js';
 import { publishReviewVerdict } from '../pipeline/review-publish.js';
-import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives } from './github.js';
+import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives, vouchGuard } from './github.js';
 import { GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
 import type { RunGithubIssueDeps } from './github.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { Task } from '../tasks/fetcher.js';
+import { taskToVariables } from '../tasks/fetcher.js';
 
 function makeDeps(): RunGithubIssueDeps {
   return { repoPath: '/repo', repoSlug: 'owner/repo' };
@@ -137,7 +138,7 @@ describe('githubIssueWatchPrimitives labeller vouching', () => {
     edited?: string | null;
     extra?: unknown[];
     noIssue?: boolean;
-    after?: { edited: string };
+    after?: { edited?: string; title?: string };
     needsInfo?: boolean;
   }): Promise<{ ids: string[]; logs: string[] }> => {
     let listed = false;
@@ -151,7 +152,8 @@ describe('githubIssueWatchPrimitives labeller vouching', () => {
       if (a.includes('/permission')) return JSON.stringify({ permission: opts.perm });
       if (a.startsWith('api graphql')) {
         if (opts.noIssue === true) return JSON.stringify({ data: { repository: { issue: null } } });
-        return JSON.stringify({ data: { repository: { issue: { lastEditedAt: (listed && opts.after?.edited) || opts.edited || null } } } });
+        const title = (listed && opts.after?.title) || 'swapped';
+        return JSON.stringify({ data: { repository: { issue: { title, body: 'evil', lastEditedAt: (listed && opts.after?.edited) || opts.edited || null } } } });
       }
       return '[]';
     };
@@ -203,5 +205,39 @@ describe('githubIssueWatchPrimitives labeller vouching', () => {
     const { ids, logs } = await run({ assoc: 'NONE', actor: maint, perm: 'admin', edited: '2026-01-01T11:00:00Z' });
     expect(ids).toEqual([]);
     expect(logs.join('\n')).toContain('re-apply the label');
+  });
+  it('skips an edit in the same second as the label', async () => {
+    const { ids } = await run({ assoc: 'NONE', actor: maint, perm: 'write', edited: '2026-01-01T10:00:00Z' });
+    expect(ids).toEqual([]);
+  });
+  it('refuses a run whose fetched text is not the text the verdict covers', async () => {
+    // No edit time past the label, but the current text differs from the snapshot the run read.
+    const { ids } = await run({ assoc: 'NONE', actor: maint, perm: 'write', after: { title: 'changed' } });
+    expect(ids).toHaveLength(1);
+  });
+});
+
+describe('vouchGuard', () => {
+  const task = {
+    id: 'owner/repo#7', ref: '7', title: 't', description: 'b', labels: [], children: [], author: 'outsider',
+    comments: [{ author: 'outsider', authorAssociation: 'NONE', body: 'injected' }],
+  };
+  const ghFor = (assoc: string): GhRunner => async (args) => {
+    const a = args.join(' ');
+    if (a.startsWith('api repos/owner/repo/issues/7/timeline'))
+      return JSON.stringify([[{ event: 'labeled', created_at: '2026-01-01T10:00:00Z', label: { name: 'ready for agent' }, actor: { login: 'maint', type: 'User' } }]]);
+    if (a.startsWith('api repos/owner/repo/issues/7')) return JSON.stringify({ user: { login: 'outsider' }, author_association: assoc });
+    if (a.includes('/permission')) return JSON.stringify({ permission: 'write' });
+    return JSON.stringify({ data: { repository: { issue: { title: 't', body: 'b', lastEditedAt: null } } } });
+  };
+
+  it('drops the author from a label-vouched task so its comments get no issue-author trust', async () => {
+    const guarded = await vouchGuard('owner/repo', undefined, ghFor('NONE'), ['ready for agent'])(task);
+    expect(guarded.author).toBeUndefined();
+    expect(taskToVariables(guarded).COMMENTS).toBe('');
+  });
+  it('keeps the author of a trusted author', async () => {
+    const guarded = await vouchGuard('owner/repo', undefined, ghFor('MEMBER'), ['ready for agent'])(task);
+    expect(guarded.author).toBe('outsider');
   });
 });

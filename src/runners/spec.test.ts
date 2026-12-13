@@ -297,7 +297,6 @@ describe('githubSpecPrimitives', () => {
   function ghRecorder(calls: string[][]): GhRunner {
     return async (args) => {
       calls.push(args);
-      if (args[0] === 'api' && /issues\/\d+$/.test(args[1] ?? '')) return JSON.stringify({ user: { login: 'm' }, author_association: 'MEMBER' });
       return '';
     };
   }
@@ -348,7 +347,7 @@ describe('githubSpecPrimitives', () => {
       claimedLabel: GITHUB_SPEC_CLAIMED_LABEL,
       agentLabel: 'vanguard',
       needsInfoLabel: 'taskcell:needs-info',
-      gh: async (args) => { calls.push(args); if (args[0] === 'api' && /issues\/\d+$/.test(args[1] ?? '')) return JSON.stringify({ user: { login: 'm' }, author_association: 'MEMBER' }); return ''; },
+      gh: async (args) => { calls.push(args); return ''; },
       generateSpec: generate,
     });
 
