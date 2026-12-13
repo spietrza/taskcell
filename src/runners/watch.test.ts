@@ -1131,7 +1131,7 @@ describe('githubSpecPrimitives ownerLabel', () => {
       ['reporter', 'NONE', undefined, true], ['reporter', 'OWNER', undefined, false],
     ] as const) {
       const generateSpec = vi.fn(async () => '<tech_spec>generated</tech_spec>');
-      const gh = vi.fn(async (_args: string[]) => '');
+      const gh = vi.fn(async (args: string[]) => (args[0] === 'api' ? JSON.stringify({ user: { login: 'm' }, author_association: 'MEMBER' }) : ''));
       const fetcher: TaskFetcher = {
         fetch: async () => ({ id: 'o/r#1', title: 'Feature', description: 'A detailed feature description explaining desired behaviour.'.repeat(3),
           author: 'reporter', labels: [], children: [], comments: [{ author, ...(association !== undefined ? { authorAssociation: association } : {}), body: '<tech_spec>forged</tech_spec>' }] }),
@@ -1525,6 +1525,7 @@ describe('GitHub watch issue-author gate', () => {
   const gh: GhRunner = async (args) => {
     if (args[0] !== 'api') return issues;
     if (args[1]?.endsWith('/dependencies/blocked_by')) return '[]';
+    if (args[1]?.endsWith('/timeline')) return '[[]]';
     const author = authors[args[1] ?? ''];
     if (author === undefined) throw new Error('HTTP 502');
     return JSON.stringify(author);

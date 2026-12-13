@@ -297,6 +297,7 @@ describe('githubSpecPrimitives', () => {
   function ghRecorder(calls: string[][]): GhRunner {
     return async (args) => {
       calls.push(args);
+      if (args[0] === 'api' && /issues\/\d+$/.test(args[1] ?? '')) return JSON.stringify({ user: { login: 'm' }, author_association: 'MEMBER' });
       return '';
     };
   }
@@ -347,7 +348,7 @@ describe('githubSpecPrimitives', () => {
       claimedLabel: GITHUB_SPEC_CLAIMED_LABEL,
       agentLabel: 'vanguard',
       needsInfoLabel: 'taskcell:needs-info',
-      gh: async (args) => { calls.push(args); return ''; },
+      gh: async (args) => { calls.push(args); if (args[0] === 'api' && /issues\/\d+$/.test(args[1] ?? '')) return JSON.stringify({ user: { login: 'm' }, author_association: 'MEMBER' }); return ''; },
       generateSpec: generate,
     });
 
@@ -440,6 +441,7 @@ describe('agent-pass triage gate', () => {
     const calls: string[][] = [];
     const gh: GhRunner = async (args) => {
       calls.push(args);
+      if (args[0] === 'api' && /issues\/\d+$/.test(args[1] ?? '')) return JSON.stringify({ user: { login: 'm' }, author_association: 'MEMBER' });
       if (args[0] === 'issue' && args[1] === 'view') return JSON.stringify({ number: 9, title: task.title, body: task.description, labels: [{ name: 'vanguard' }] });
       return '';
     };
@@ -468,6 +470,7 @@ describe('agent-pass triage gate', () => {
     const calls: string[][] = [];
     const gh: GhRunner = async (args) => {
       calls.push(args);
+      if (args[0] === 'api' && /issues\/\d+$/.test(args[1] ?? '')) return JSON.stringify({ user: { login: 'm' }, author_association: 'MEMBER' });
       if (args[0] === 'issue' && args[1] === 'view') return JSON.stringify({ number: 10, title: 'retry', body, labels: [{ name: 'vanguard' }] });
       return '';
     };

@@ -58,10 +58,11 @@ export function githubReviewHost(repoPath: string): ReviewHost {
  * @internal Exported for unit tests; production callers use runGithubIssue. Only the issue
  * write-backs go through the injected `gh`; `prepare` and `linkPr` still reach the real CLI.
  */
-export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGhRunner): Tracker {
+export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGhRunner, guard?: (issueRef: string) => Promise<void>): Tracker {
   return {
     async prepare(issueRef: string) {
       const task = await new GitHubTaskFetcher(deps.repoSlug).fetch(issueRef);
+      await guard?.(issueRef); // after the fetch: an edit past this point cannot reach the text already read
       return { task };
     },
     taskId: (task) => `gh-${task.id.replace(/[^a-zA-Z0-9]/g, '-')}`,
@@ -93,8 +94,12 @@ export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGh
  * pipeline (the issue title/body go in as variables — no skill needed), open a draft PR, and comment
  * the PR link back onto the issue. GitHub is both the source and the review surface.
  */
-export async function runGithubIssue(issueRef: string, deps: RunGithubIssueDeps): Promise<RunGithubIssueResult> {
-  return runSourcedIssue(issueRef, deps, githubTracker(deps), githubReviewHost(deps.repoPath));
+export async function runGithubIssue(
+  issueRef: string,
+  deps: RunGithubIssueDeps,
+  guard?: (issueRef: string) => Promise<void>,
+): Promise<RunGithubIssueResult> {
+  return runSourcedIssue(issueRef, deps, githubTracker(deps, undefined, guard), githubReviewHost(deps.repoPath));
 }
 
 /**
@@ -211,9 +216,35 @@ async function markGithubIssueRateLimited(
   await commentGithubIssue(repo, id, error instanceof UsageCapError ? hold.comment : `${failureComment}\n\n${hold.comment}`, gh);
 }
 
+function skipReason(verdict: Awaited<ReturnType<typeof isTrustedIssueAuthor>>): string {
+  if (verdict.error !== undefined) return `author lookup failed: ${verdict.error}`;
+  const why =
+    verdict.reason === 'edited-after-label'
+      ? 'the issue was edited after it was labelled; a maintainer must re-apply the label to vouch for the current text'
+      : 'no trusted labeller found (a repo member or --feedback-authors user applying the label vouches for it)';
+  return `issue author ${describeIgnoredAuthor(verdict.author || '?', verdict.association)} is not trusted (repo member or --feedback-authors): ${why}`;
+}
+
+/**
+ * Re-check trust right after an issue's text was fetched for a run. The sweep's verdict is only as
+ * fresh as the listing; this closes the approve-then-swap window between listing and reading.
+ */
+function vouchGuard(
+  repo: string,
+  allowedAuthors: readonly string[] | undefined,
+  gh: GhRunner | undefined,
+  triggerLabels: readonly string[],
+): (issueRef: string) => Promise<void> {
+  return async (issueRef) => {
+    const verdict = await isTrustedIssueAuthor(repo, issueRef, allowedAuthors, gh, triggerLabels);
+    if (!verdict.trusted) throw new Error(`${issueRef} not run -> ${skipReason(verdict)}`);
+  };
+}
+
 /**
  * Drop ready GitHub issues whose author is not trusted (OWNER/MEMBER/COLLABORATOR, --feedback-authors or
- * a GitHub App bot). A label alone is not consent: issue templates can apply the trigger label to an
+ * a GitHub App bot), unless a trusted user applied the trigger label and the text was not edited since.
+ * A label alone is not consent: issue templates can apply the trigger label to an
  * outsider's issue. Applied to both passes, so the spec pass never advances one into the agent pass.
  */
 async function withTrustedIssueAuthors(
@@ -221,16 +252,13 @@ async function withTrustedIssueAuthors(
   tasks: Task[],
   allowedAuthors: readonly string[] | undefined,
   gh: GhRunner | undefined,
+  triggerLabels: readonly string[],
 ): Promise<Task[]> {
-  const verdicts = await Promise.all(tasks.map((task) => isTrustedIssueAuthor(repo, task.ref ?? task.id, allowedAuthors, gh)));
+  const verdicts = await Promise.all(tasks.map((task) => isTrustedIssueAuthor(repo, task.ref ?? task.id, allowedAuthors, gh, triggerLabels)));
   return tasks.filter((task, i) => {
     const verdict = verdicts[i]!;
     if (verdict.trusted) return true;
-    if (verdict.error !== undefined) {
-      console.log(`taskcell: ${task.id} skipped -> author lookup failed: ${verdict.error}`);
-      return false;
-    }
-    console.log(`taskcell: ${task.id} skipped -> issue author ${describeIgnoredAuthor(verdict.author || '?', verdict.association)} is not trusted (repo member or --feedback-authors)`);
+    console.log(`taskcell: ${task.id} skipped -> ${skipReason(verdict)}`);
     return false;
   });
 }
@@ -274,6 +302,14 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
   const fetcher = new GitHubTaskFetcher(repo, opts.gh);
   const needsInfoLabel = opts.needsInfoLabel;
   const agentLabels = opts.ownerLabel !== undefined ? [opts.ownerLabel, opts.label] : [opts.label];
+  const guard = vouchGuard(repo, opts.deps.feedbackAuthors, opts.gh, [opts.label]);
+  const guardedFetcher = {
+    fetch: async (id: string): Promise<Task> => {
+      const task = await fetcher.fetch(id);
+      await guard(id);
+      return task;
+    },
+  };
   // Ready issues still carrying the hold label from an earlier secret block: a human re-triggered
   // them, so the claim clears it too. Only for issues seen with the label — a blind `--remove-label`
   // makes `gh issue edit` fail in a repo that never created it.
@@ -285,7 +321,7 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
         opts.issueRef !== undefined
           ? await fetchHintedIssue(fetcher, opts.issueRef, agentLabels, opts.claimedLabel)
           : await fetcher.list({ labels: agentLabels });
-      const trusted = await withTrustedIssueAuthors(repo, listed, opts.deps.feedbackAuthors, opts.gh);
+      const trusted = await withTrustedIssueAuthors(repo, listed, opts.deps.feedbackAuthors, opts.gh, [opts.label]);
       const tasks = await applyDependencyGate(trusted, {
         repo,
         trigger: opts.label,
@@ -328,9 +364,9 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       ),
     runOne:
       needsInfoLabel === undefined
-        ? (id) => runGithubIssue(id, opts.deps)
+        ? (id) => runGithubIssue(id, opts.deps, guard)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runGithubIssue(i, opts.deps), {
+            triageAgentRun(id, guardedFetcher, (i) => runGithubIssue(i, opts.deps, guard), {
               comment: (body) => commentGithubIssue(repo, id, body, opts.gh),
               toNeedsInfo: () => editGithubLabels(repo, id, { remove: [opts.claimedLabel], add: [needsInfoLabel] }, opts.gh, log),
             }, opts.deps.feedbackAuthors),
@@ -415,13 +451,14 @@ export function githubSpecPrimitives(opts: WatchGithubSpecOptions, log?: (msg: s
   const fetcher = opts.deps.fetcher;
   const generate = opts.generateSpec ?? runSpecGenerator;
   const specLabels = opts.ownerLabel !== undefined ? [opts.ownerLabel, opts.specLabel] : [opts.specLabel];
+  const guard = vouchGuard(repo, opts.deps.feedbackAuthors, opts.gh, [opts.specLabel]);
   return {
     listReady: async () => {
       const listed =
         opts.issueRef !== undefined
           ? await fetchHintedIssue(fetcher, opts.issueRef, specLabels, opts.claimedLabel)
           : await fetcher.list({ labels: specLabels });
-      const trusted = await withTrustedIssueAuthors(repo, listed, opts.deps.feedbackAuthors, opts.gh);
+      const trusted = await withTrustedIssueAuthors(repo, listed, opts.deps.feedbackAuthors, opts.gh, [opts.specLabel]);
       // Gate here too: a blocked issue must never be specced or advanced (a --once run carries
       // advanced ids straight into the agent pass, past its own gate).
       const tasks = await applyDependencyGate(trusted, {
@@ -436,6 +473,7 @@ export function githubSpecPrimitives(opts: WatchGithubSpecOptions, log?: (msg: s
     claim: (id) => editGithubLabels(repo, id, { remove: [opts.specLabel], add: [opts.claimedLabel] }, opts.gh, log),
     runSpec: async (id) => {
       const task = await fetcher.fetch(id);
+      await guard(id);
       return runSpecCore(task, id, opts.deps, generate, {
         postComment: (body) => commentGithubIssue(repo, id, body, opts.gh),
         advance: () => editGithubLabels(repo, id, { remove: [opts.claimedLabel], add: [opts.agentLabel] }, opts.gh, log),
