@@ -1525,6 +1525,7 @@ describe('GitHub watch issue-author gate', () => {
   const gh: GhRunner = async (args) => {
     if (args[0] !== 'api') return issues;
     if (args[1]?.endsWith('/dependencies/blocked_by')) return '[]';
+    if (args[1]?.endsWith('/timeline')) return '[[]]';
     const author = authors[args[1] ?? ''];
     if (author === undefined) throw new Error('HTTP 502');
     return JSON.stringify(author);

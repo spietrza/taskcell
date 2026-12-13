@@ -96,18 +96,29 @@ export function toTask(repo: string, issue: GitHubIssue): Task {
   };
 }
 
+/** The issue title/body a trust verdict is bound to. */
+interface IssueText {
+  title: string;
+  body: string;
+}
+
 /**
  * Whether the author of issue or PR `number` is trusted to start work: OWNER/MEMBER/COLLABORATOR, an
  * allowlisted login (--feedback-authors) or a GitHub App bot. `gh issue/pr --json` exposes no author
  * association, so this reads the REST issue (PRs are issues there). A failed lookup fails closed and
- * carries the reason in `error`, so callers can log it apart from an untrusted author.
+ * carries the reason in `error`, so callers can log it apart from an untrusted author. With `labels`, an
+ * untrusted author's issue is still trusted (`vouched`) when a trusted user applied the latest of those
+ * labels and the issue text was not edited at or after it (the labeller vouches for the text as of
+ * labelling time). `snapshot` binds that verdict to the exact title/body a run read: any difference fails.
  */
 export async function isTrustedIssueAuthor(
   repo: string,
   number: number | string,
   allowedAuthors: readonly string[] | undefined,
   gh: GhRunner = defaultGhRunner,
-): Promise<{ trusted: boolean; author: string; association: string; error?: string }> {
+  labels?: readonly string[],
+  snapshot?: IssueText,
+): Promise<{ trusted: boolean; author: string; association: string; error?: string; vouched?: true; reason?: 'no-trusted-labeller' | 'edited-after-label' }> {
   try {
     const issue = JSON.parse(await gh(['api', `repos/${repo}/issues/${issueNumber(String(number))}`])) as {
       user?: { login?: string } | null;
@@ -116,10 +127,62 @@ export async function isTrustedIssueAuthor(
     const author = issue.user?.login ?? '';
     const association = issue.author_association ?? '';
     const trusted = author !== '' && classifyAuthor(author, association, { allowedAuthors }) !== 'untrusted';
-    return { trusted, author, association };
+    if (trusted || labels === undefined) return { trusted, author, association };
+    const vouch = await labellerVouches(repo, issueNumber(String(number)), labels, allowedAuthors, gh, snapshot);
+    return vouch === 'vouched' ? { trusted: true, author, association, vouched: true } : { trusted: false, author, association, reason: vouch };
   } catch (error) {
     return { trusted: false, author: '', association: '', error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * Whether the most recent trigger-label event on an untrusted author's issue was applied by a trusted,
+ * human actor (read from the timeline, never from issue text) and the title/body were not edited at or
+ * after it. With `snapshot`, the current title/body must equal it too, so the verdict covers that text.
+ */
+async function labellerVouches(
+  repo: string,
+  number: string,
+  labels: readonly string[],
+  allowedAuthors: readonly string[] | undefined,
+  gh: GhRunner,
+  snapshot?: IssueText,
+): Promise<'vouched' | 'no-trusted-labeller' | 'edited-after-label'> {
+  const events = (JSON.parse(await gh(['api', `repos/${repo}/issues/${number}/timeline`, '--paginate', '--slurp'])) as unknown[]).flat() as Array<{
+    event?: string;
+    created_at?: string;
+    label?: { name?: string };
+    actor?: { login?: string; type?: string } | null;
+  }>;
+  const wanted = new Set(labels.map((l) => l.toLowerCase()));
+  // The latest event of exactly these labels decides, whoever applied it: a bot re-applying a label
+  // (the factory's spec -> agent swap, a failure restore) must not revive an earlier human approval.
+  const labelled = events
+    .filter((e) => e.event === 'labeled' && wanted.has((e.label?.name ?? '').toLowerCase()))
+    .sort((a, b) => Date.parse(a.created_at ?? '') - Date.parse(b.created_at ?? ''))
+    .at(-1);
+  const actor = labelled?.actor;
+  const labelledAt = Date.parse(labelled?.created_at ?? '');
+  if (!actor?.login || actor.type !== 'User' || Number.isNaN(labelledAt)) return 'no-trusted-labeller';
+  const login = actor.login;
+  const allowed = (allowedAuthors ?? []).some((a) => a.toLowerCase() === login.toLowerCase());
+  if (!allowed) {
+    const perm = JSON.parse(await gh(['api', `repos/${repo}/collaborators/${login}/permission`])) as { permission?: string };
+    if (!['admin', 'maintain', 'write'].includes(perm.permission ?? '')) return 'no-trusted-labeller';
+  }
+  const [owner, name] = repo.split('/');
+  const gql = JSON.parse(
+    await gh(['api', 'graphql', '-f', `query=query{repository(owner:"${owner}",name:"${name}"){issue(number:${number}){title body lastEditedAt}}}`]),
+  ) as { data?: { repository?: { issue?: { title?: string; body?: string | null; lastEditedAt?: string | null } } } };
+  const issue = gql.data?.repository?.issue;
+  // A response without the issue (or with an unreadable edit time) is not "never edited": fail closed.
+  if (issue == null || (issue.lastEditedAt != null && Number.isNaN(Date.parse(issue.lastEditedAt)))) throw new Error('could not read the issue edit time');
+  // The text this verdict covers must be the text the run read; any difference is an edit.
+  if (snapshot !== undefined && (issue.title !== snapshot.title || (issue.body ?? '') !== snapshot.body)) return 'edited-after-label';
+  // `renamed` covers a title-only edit, which need not move lastEditedAt.
+  const editTimes = [issue.lastEditedAt, ...events.filter((e) => e.event === 'edited' || e.event === 'renamed').map((e) => e.created_at)].map((t) => Date.parse(t ?? ''));
+  // Timestamps are second-granular: an edit in the label's own second may have followed it, so it counts.
+  return editTimes.some((t) => t >= labelledAt) ? 'edited-after-label' : 'vouched';
 }
 
 /** Fetches GitHub issues (via the gh CLI) and maps them to Taskcell tasks. */

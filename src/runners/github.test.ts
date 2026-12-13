@@ -6,11 +6,12 @@ vi.mock('../tasks/github.js', async (importOriginal) => ({
 }));
 import { addPrFailureLabel, addPrGateLabel } from '../tasks/github.js';
 import { publishReviewVerdict } from '../pipeline/review-publish.js';
-import { githubTracker, githubReviewHost, sameRepoTasks } from './github.js';
+import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives, vouchGuard, VouchRejectedError } from './github.js';
 import { GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
 import type { RunGithubIssueDeps } from './github.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { Task } from '../tasks/fetcher.js';
+import { taskToVariables } from '../tasks/fetcher.js';
 
 function makeDeps(): RunGithubIssueDeps {
   return { repoPath: '/repo', repoSlug: 'owner/repo' };
@@ -125,5 +126,179 @@ describe('sameRepoTasks', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('githubIssueWatchPrimitives labeller vouching', () => {
+  const LABEL = 'ready for agent';
+  const run = async (opts: {
+    assoc: string;
+    actor: { login: string; type: string };
+    perm: string;
+    edited?: string | null;
+    extra?: unknown[];
+    noIssue?: boolean;
+    after?: { edited?: string; title?: string };
+    needsInfo?: boolean;
+  }): Promise<{ ids: string[]; logs: string[] }> => {
+    let listed = false;
+    const gh: GhRunner = async (args) => {
+      const a = args.join(' ');
+      if (a.startsWith('issue view')) return JSON.stringify({ number: 7, title: 'swapped', body: 'evil', labels: [{ name: LABEL }], comments: [] });
+      if (a.startsWith('issue list')) return JSON.stringify([{ number: 7, title: 't', body: 'b', labels: [{ name: LABEL }] }]);
+      if (a.startsWith('api repos/owner/repo/issues/7/timeline'))
+        return JSON.stringify([[{ event: 'labeled', created_at: '2026-01-01T10:00:00Z', label: { name: LABEL }, actor: opts.actor }, ...(opts.extra ?? [])]]);
+      if (a.startsWith('api repos/owner/repo/issues/7')) return JSON.stringify({ user: { login: 'outsider' }, author_association: opts.assoc });
+      if (a.includes('/permission')) return JSON.stringify({ permission: opts.perm });
+      if (a.startsWith('api graphql')) {
+        if (opts.noIssue === true) return JSON.stringify({ data: { repository: { issue: null } } });
+        const title = (listed && opts.after?.title) || 'swapped';
+        return JSON.stringify({ data: { repository: { issue: { title, body: 'evil', lastEditedAt: (listed && opts.after?.edited) || opts.edited || null } } } });
+      }
+      return '[]';
+    };
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((m: string) => void logs.push(String(m)));
+    try {
+      const p = githubIssueWatchPrimitives({ deps: makeDeps(), label: LABEL, claimedLabel: 'taskcell:running', reviewLabel: 'r', needsInfoLabel: 'needs info', gh } as never);
+      const tasks = await p.listReady();
+      listed = true;
+      if (opts.after !== undefined) {
+        // The issue is edited after the sweep listed it: the run must not read the swapped text.
+        await expect(p.runOne!('owner/repo#7')).rejects.toThrow('re-apply the label');
+      }
+      return { ids: tasks.map((t) => t.id), logs };
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  const maint = { login: 'maint', type: 'User' };
+
+  it('builds a trusted author without consulting the timeline', async () => {
+    const { ids } = await run({ assoc: 'MEMBER', actor: { login: 'x', type: 'User' }, perm: 'read' });
+    expect(ids).toHaveLength(1);
+  });
+  it('builds an untrusted author when a trusted user labelled it', async () => {
+    const { ids } = await run({ assoc: 'NONE', actor: maint, perm: 'write' });
+    expect(ids).toHaveLength(1);
+  });
+  it('skips when the labeller is untrusted or a bot', async () => {
+    for (const r of [{ actor: maint, perm: 'read' }, { actor: { login: 'app[bot]', type: 'Bot' }, perm: 'admin' }]) {
+      const { ids, logs } = await run({ assoc: 'NONE', ...r });
+      expect(ids).toEqual([]);
+      expect(logs.join('\n')).toContain('no trusted labeller found');
+    }
+  });
+  it('skips when a bot re-applied the label after the maintainer, or the edit time is unreadable', async () => {
+    const bot = { event: 'labeled', created_at: '2026-01-01T12:00:00Z', label: { name: LABEL }, actor: { login: 'app[bot]', type: 'Bot' } };
+    expect((await run({ assoc: 'NONE', actor: maint, perm: 'write', extra: [bot] })).ids).toEqual([]);
+    const other = { event: 'labeled', created_at: '2026-01-01T12:00:00Z', label: { name: 'not ready for agent' }, actor: maint };
+    expect((await run({ assoc: 'NONE', actor: { login: 'app[bot]', type: 'Bot' }, perm: 'write', extra: [other] })).ids).toEqual([]);
+    const missing = await run({ assoc: 'NONE', actor: maint, perm: 'write', noIssue: true });
+    expect(missing.ids).toEqual([]);
+  });
+  it('refuses to read an issue edited between the sweep and the run', async () => {
+    const { ids } = await run({ assoc: 'NONE', actor: maint, perm: 'write', after: { edited: '2026-01-01T11:00:00Z' } });
+    expect(ids).toHaveLength(1);
+  });
+  it('skips an untrusted author edited after the label', async () => {
+    const { ids, logs } = await run({ assoc: 'NONE', actor: maint, perm: 'admin', edited: '2026-01-01T11:00:00Z' });
+    expect(ids).toEqual([]);
+    expect(logs.join('\n')).toContain('re-apply the label');
+  });
+  it('skips a title-only edit after the label that left lastEditedAt null', async () => {
+    const renamed = { event: 'renamed', created_at: '2026-01-01T11:00:00Z', actor: { login: 'outsider', type: 'User' } };
+    const { ids, logs } = await run({ assoc: 'NONE', actor: maint, perm: 'write', edited: null, extra: [renamed] });
+    expect(ids).toEqual([]);
+    expect(logs.join('\n')).toContain('re-apply the label');
+  });
+  it('skips an edit in the same second as the label', async () => {
+    const { ids } = await run({ assoc: 'NONE', actor: maint, perm: 'write', edited: '2026-01-01T10:00:00Z' });
+    expect(ids).toEqual([]);
+  });
+  it('refuses a run whose fetched text is not the text the verdict covers', async () => {
+    // No edit time past the label, but the current text differs from the snapshot the run read.
+    const { ids } = await run({ assoc: 'NONE', actor: maint, perm: 'write', after: { title: 'changed' } });
+    expect(ids).toHaveLength(1);
+  });
+});
+
+describe('githubIssueWatchPrimitives vouch rejected after the claim', () => {
+  it('releases the claim without restoring the trigger, so a maintainer re-label runs it again', async () => {
+    const LABEL = 'ready for agent';
+    const CLAIMED = 'taskcell:running';
+    const labels = new Set([LABEL]);
+    const timeline: unknown[] = [{ event: 'labeled', created_at: '2026-01-01T10:00:00Z', label: { name: LABEL }, actor: { login: 'maint', type: 'User' } }];
+    let lastEditedAt: string | null = null;
+    const edits: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      const a = args.join(' ');
+      const issue = { number: 7, title: 't', body: 'b', labels: [...labels].map((name) => ({ name })), comments: [], state: 'OPEN' };
+      if (a.startsWith('issue view')) return JSON.stringify(issue);
+      if (a.startsWith('issue edit')) {
+        edits.push(args);
+        for (const [i, arg] of args.entries()) {
+          if (arg === '--add-label') labels.add(args[i + 1]!);
+          if (arg === '--remove-label') labels.delete(args[i + 1]!);
+        }
+        return '';
+      }
+      if (a.startsWith('api repos/owner/repo/issues/7/timeline')) return JSON.stringify([timeline]);
+      if (a.startsWith('api repos/owner/repo/issues/7')) return JSON.stringify({ user: { login: 'outsider' }, author_association: 'NONE' });
+      if (a.includes('/permission')) return JSON.stringify({ permission: 'write' });
+      if (a.startsWith('api graphql')) return JSON.stringify({ data: { repository: { issue: { title: 't', body: 'b', lastEditedAt } } } });
+      return '[]';
+    };
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const p = githubIssueWatchPrimitives(
+        { deps: makeDeps(), label: LABEL, claimedLabel: CLAIMED, reviewLabel: 'r', needsInfoLabel: 'needs info', issueRef: '7', gh } as never,
+        () => {},
+      );
+      expect(await p.listReady()).toEqual([{ id: 'owner/repo#7' }]);
+      await p.claim('owner/repo#7');
+      expect([...labels]).toEqual([CLAIMED]);
+      expect(edits).toHaveLength(1);
+      // The outsider edits the issue after the sweep: the run's re-check rejects it.
+      lastEditedAt = '2026-01-01T11:00:00Z';
+      const error = await p.runOne!('owner/repo#7').then(() => undefined, (e: unknown) => e);
+      expect(error).toBeInstanceOf(VouchRejectedError);
+      await p.onFailure('owner/repo#7', error);
+      expect([...labels]).toEqual([]);
+      expect(edits.slice(1).flat()).not.toContain('--add-label');
+      // Still unlabelled: nothing to pick up.
+      expect(await p.listReady()).toEqual([]);
+      // A maintainer re-labels the current text: the next sweep picks it up again.
+      labels.add(LABEL);
+      timeline.push({ event: 'labeled', created_at: '2026-01-01T12:00:00Z', label: { name: LABEL }, actor: { login: 'maint', type: 'User' } });
+      expect(await p.listReady()).toEqual([{ id: 'owner/repo#7' }]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('vouchGuard', () => {
+  const task = {
+    id: 'owner/repo#7', ref: '7', title: 't', description: 'b', labels: [], children: [], author: 'outsider',
+    comments: [{ author: 'outsider', authorAssociation: 'NONE', body: 'injected' }],
+  };
+  const ghFor = (assoc: string): GhRunner => async (args) => {
+    const a = args.join(' ');
+    if (a.startsWith('api repos/owner/repo/issues/7/timeline'))
+      return JSON.stringify([[{ event: 'labeled', created_at: '2026-01-01T10:00:00Z', label: { name: 'ready for agent' }, actor: { login: 'maint', type: 'User' } }]]);
+    if (a.startsWith('api repos/owner/repo/issues/7')) return JSON.stringify({ user: { login: 'outsider' }, author_association: assoc });
+    if (a.includes('/permission')) return JSON.stringify({ permission: 'write' });
+    return JSON.stringify({ data: { repository: { issue: { title: 't', body: 'b', lastEditedAt: null } } } });
+  };
+
+  it('drops the author from a label-vouched task so its comments get no issue-author trust', async () => {
+    const guarded = await vouchGuard('owner/repo', undefined, ghFor('NONE'), ['ready for agent'])(task);
+    expect(guarded.author).toBeUndefined();
+    expect(taskToVariables(guarded).COMMENTS).toBe('');
+  });
+  it('keeps the author of a trusted author', async () => {
+    const guarded = await vouchGuard('owner/repo', undefined, ghFor('MEMBER'), ['ready for agent'])(task);
+    expect(guarded.author).toBe('outsider');
   });
 });

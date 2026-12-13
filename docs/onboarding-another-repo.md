@@ -486,6 +486,8 @@ What does **not** pass: a plain `Acceptance criteria:` line with no `#` heading,
 
 So: do whatever you like for issue authoring (template, your own, freehand) — just make sure a `ready for agent` issue carries that heading + real bullets, or hand it to the spec pass with `ready for spec`.
 
+**Trusted authors, and vouching by label.** An issue is built when its author is trusted (a repo member or a login in `--feedback-authors`). An outsider's issue is also built when a trusted user applied its latest `ready for agent` label: the maintainer's label vouches for the title and body **as of labelling time**. The labeller is read from the issue timeline, never from issue text, and a bot/App label never vouches. If the author edits the title or body at or after the label (including between the sweep and the run), the issue is not built and a log line says why; re-apply the label to vouch for the new text. In a vouched run the outsider's own comments get no issue-author trust, so comments from untrusted authors, the reporter included, stay out of the prompt. An outsider's issue labelled `ready for spec` stays skipped: vouching applies to the agent pass only. The `taskcell-implement.yml` issue-event gate should check the sender alone (drop the `issue.user.login` condition) so the label event reaches the watcher; the sweep enforces the author/labeller rule.
+
 ## Label reference: routing vs enrichment
 
 | Label | Set by | Bot state | Meaning | Bot action | Auto-advance? |
