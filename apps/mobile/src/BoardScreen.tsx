@@ -159,7 +159,7 @@ export function BoardScreen(): ReactNode {
           renderItem={({ item }) => (
             <Pressable
               accessibilityRole="button"
-              onPress={() => router.push({ pathname: '/board/detail', params: { id: openCard(item) } })}
+              onPress={() => router.push({ pathname: '/board/detail', params: { id: openCard(item, credentials) } })}
               style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
             >
               <Text style={[styles.cardTitle, { color: theme.foreground }]}>{item.title}</Text>

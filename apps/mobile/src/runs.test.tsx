@@ -178,6 +178,15 @@ test('a finished run opens its https files-changed page', async () => {
   expect(open).toHaveBeenCalledWith('https://github.com/o/r/pull/9/files');
 });
 
+test('the run detail route says when the hub has rejected the session', async () => {
+  const dead = (async () => ({ ok: false, status: 401, json: async () => ({ error: { message: 'invalid hub token' } }) })) as unknown as typeof fetch;
+  await renderRuns(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText('Fix it'));
+  await screen.rerender(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds} fetchImpl={dead}><RunDetailRoute /></HubProvider></SafeAreaProvider>);
+  expect(await screen.findByText('Token rejected, reconnect in Settings.')).toBeTruthy();
+  expect(screen.getByTestId('run-view')).toBeTruthy();
+});
+
 test('a run detail opened with an unknown id shows no crash and no data', async () => {
   mockPush({ pathname: '/runs/detail', params: { id: 'nope' } });
   await render(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds}><RunDetailRoute /></HubProvider></SafeAreaProvider>);

@@ -7,6 +7,7 @@ import { BoardScreen as Board, CardDetail } from './BoardScreen';
 import CardDetailRoute from '../app/(tabs)/board/detail';
 import { light } from './theme';
 import { HubProvider } from './hubContext';
+import { switchSession } from './openItem';
 import { COLUMNS, failureText, toCards, type HubTask } from './board';
 
 const creds: Credentials = { url: 'http://hub.local:4317', token: 't', kind: 'owner' };
@@ -18,7 +19,9 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => (mockPush.mock.calls.at(-1)![0] as { params: unknown }).params,
   Stack: { Screen: ({ options }: { options: { title?: string } }) => ((mockTitle = options.title), null) },
 }));
-jest.mock('./session', () => ({ useSession: () => ({ credentials: { url: 'http://hub.local:4317', token: 't', kind: 'owner' } }) }));
+let mockCredentials: Credentials | null = creds;
+jest.mock('./session', () => ({ useSession: () => ({ credentials: mockCredentials }) }));
+beforeEach(() => void (mockCredentials = creds));
 const NOW = Date.parse('2026-07-06T12:00:00Z');
 const task = (o: Partial<HubTask>): HubTask => ({ id: 'gh-1', title: 'T', column: 'queued', state: 'ready', repoPath: '/r', repoName: 'o/r', ...o });
 const view = (at: number, run?: { state: string; prUrl?: string }) => ({ place: { at, failed: false }, ...(run ? { run: { ...run, taskId: 'gh-o-r-3', place: { at, failed: false }, timestamp: '2026-07-06T09:00:00Z' } } : {}) });
@@ -77,12 +80,53 @@ const renderBoard = (fetchImpl: typeof fetch): ReturnType<typeof render> =>
 const openCard = async (title: string): Promise<void> => {
   await fireEvent.press(await screen.findByText(title));
   expect((mockPush.mock.calls.at(-1)![0] as { pathname: string }).pathname).toBe('/board/detail');
-  // The pushed route resolves the card from the list's own data: no second board read is needed.
-  const live = current;
-  const failing = ((input: string, init?: unknown) => (input.includes('list_tasks_all') ? Promise.reject(new Error('hub down')) : (live as unknown as (i: string, n?: unknown) => Promise<unknown>)(input, init))) as unknown as typeof fetch;
-  await screen.rerender(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds} fetchImpl={failing}><CardDetailRoute /></HubProvider></SafeAreaProvider>);
+  // The pushed route resolves the card from the list's own data: it sends no board read of its own.
+  const live = current as unknown as (i: string, n?: unknown) => Promise<unknown>;
+  let boardReads = 0;
+  const counting = ((input: string, init?: unknown) => ((boardReads += input.includes('list_tasks_all') ? 1 : 0), live(input, init))) as unknown as typeof fetch;
+  await screen.rerender(route(counting));
   expect(mockTitle).toBe(title);
+  await screen.findByTestId('card-view');
+  await new Promise((r) => setTimeout(r, 50));
+  expect(boardReads).toBe(0);
 };
+const route = (fetchImpl?: typeof fetch): ReactElement => (
+  <SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds} {...(fetchImpl ? { fetchImpl } : {})}><CardDetailRoute /></HubProvider></SafeAreaProvider>
+);
+
+test('an opened card is shown only to the session that opened it; a session switch drops it', async () => {
+  await renderBoard(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+  await openCard('In review');
+  mockCredentials = { url: 'http://hub.local:4317', token: 'other', kind: 'member', name: 'Eve' };
+  await screen.rerender(route());
+  expect(screen.queryByTestId('card-view')).toBeNull();
+  expect(mockTitle).toBe('Card');
+  await screen.unmount();
+  switchSession(mockCredentials); // what SessionProvider does on the credential change
+  mockCredentials = creds;
+  await render(route());
+  expect(screen.queryByTestId('card-view')).toBeNull();
+});
+
+test('an opened card is released with its route', async () => {
+  await renderBoard(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+  await openCard('In review');
+  await screen.unmount();
+  await render(route());
+  expect(screen.queryByTestId('card-view')).toBeNull();
+});
+
+test('the card detail route says when the hub has rejected the session', async () => {
+  const dead = (async () => ({ ok: false, status: 401, json: async () => ({ error: { message: 'invalid hub token' } }) })) as unknown as typeof fetch;
+  await renderBoard(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+  await fireEvent.press(await screen.findByText('In review'));
+  await screen.rerender(route(dead));
+  expect(await screen.findByText('Token rejected, reconnect in Settings.')).toBeTruthy();
+  expect(screen.getByTestId('card-view')).toBeTruthy();
+});
 
 test('card view shows title, repository, status, https links and latest run', async () => {
   const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
