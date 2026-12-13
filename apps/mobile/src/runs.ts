@@ -37,6 +37,13 @@ export const https = (u: string | undefined): string | null => (u !== undefined 
 
 const costOf = (r: RunSummary): string => (r.costUnknown ? 'cost unknown' : `$${r.totalCostUsd.toFixed(2)}`);
 
+/** A readable title for a task off the Board: "#35 · owner-repo" for a GitHub/GitLab issue id, else the id. */
+export const fallbackTitle = (taskId: string, repo: string): string => {
+  const m = /^(?:gh|gl)-(?:(.+)-)?(\d+)$/.exec(taskId);
+  // The id's own repo (it can differ from the project's checkout name); a bare `gh-3` is the project's repo.
+  return m === null ? taskId : `#${m[2]} · ${m[1] ?? repo}`;
+};
+
 /** Active runs first (every project's `list_active`), then recent runs newest first (`list_runs_all`). */
 export async function loadRuns(client: HubClient, now: number = Date.now()): Promise<RunsData> {
   const [{ runs }, projects, tasks] = await Promise.all([
@@ -47,8 +54,8 @@ export async function loadRuns(client: HubClient, now: number = Date.now()): Pro
       () => new Map<string, Pick<RunRow, 'title' | 'issueUrl'>>(),
     ),
   ]);
-  const taskOf = (repoPath: string, taskId: string): Pick<RunRow, 'title' | 'issueUrl'> =>
-    tasks.get(`${repoPath}|${taskId}`) ?? { title: taskId, issueUrl: null };
+  const taskOf = (repoPath: string, taskId: string, repo: string): Pick<RunRow, 'title' | 'issueUrl'> =>
+    tasks.get(`${repoPath}|${taskId}`) ?? { title: fallbackTitle(taskId, repo), issueUrl: null };
   const actives = await Promise.all(
     projects.map((p) =>
       client.call('list_active', { repoPath: p.path }).then(
@@ -56,7 +63,7 @@ export async function loadRuns(client: HubClient, now: number = Date.now()): Pro
           id: `active|${p.path}|${a.taskId}`,
           taskId: a.taskId,
           repoPath: p.path,
-          ...taskOf(p.path, a.taskId),
+          ...taskOf(p.path, a.taskId, p.name),
           repo: p.name,
           status: 'running',
           active: true,
@@ -75,7 +82,7 @@ export async function loadRuns(client: HubClient, now: number = Date.now()): Pro
       id: `${r.repoPath}|${r.taskId}|${r.timestamp}`,
       taskId: r.taskId,
       repoPath: r.repoPath,
-      ...taskOf(r.repoPath, r.taskId),
+      ...taskOf(r.repoPath, r.taskId, r.repoName),
       repo: r.repoName,
       // An older hub sends no outcome: the state word from the row itself.
       status: r.outcome?.state ?? runStateWord(r),

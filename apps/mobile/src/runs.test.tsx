@@ -5,7 +5,7 @@ import { Alert, Linking } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { RunsScreen as Runs } from './RunsScreen';
 import { HubProvider } from './hubContext';
-import { MAX_LINES, diffSummary } from './runs';
+import { MAX_LINES, diffSummary, fallbackTitle } from './runs';
 
 const creds: Credentials = { url: 'http://hub.local:4317', token: 't', kind: 'owner' };
 const METRICS = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
@@ -57,13 +57,13 @@ test('active runs are listed above finished ones with title, repo, status, cost 
   await renderRuns(hub().fetchImpl);
   const live = await screen.findByText('Live one');
   const fin = screen.getByText('Fix it');
-  const titles = screen.getAllByText(/^(Live one|Fix it|gh-9)$/).map((n) => n.props.children);
+  const titles = screen.getAllByText(/^(Live one|Fix it|#9 · o\/r)$/).map((n) => n.props.children);
   expect(titles.indexOf('Live one')).toBe(0);
   expect(live).toBeTruthy();
   expect(fin).toBeTruthy();
   expect(screen.getByText(/o\/r · running · \d+s ago/)).toBeTruthy();
   expect(screen.getByText(/o\/r · PR open · \$0\.42 · /)).toBeTruthy();
-  expect(screen.getByText(/gh-9/)).toBeTruthy();
+  expect(screen.getByText('#9 · o/r')).toBeTruthy();
 });
 
 test('unreachable hub says so', async () => {
@@ -161,7 +161,7 @@ test('the run view shows the summary as plain text; a run without one shows no s
 
 test('a run without a summary shows no summary block', async () => {
   await renderRuns(hub().fetchImpl);
-  await fireEvent.press(await screen.findByText('gh-9'));
+  await fireEvent.press(await screen.findByText('#9 · o/r'));
   expect(await screen.findByText('Timeline')).toBeTruthy();
   expect(screen.queryByText('Summary')).toBeNull();
 });
@@ -198,10 +198,10 @@ test.each([
 ])('Re-run of %s calls %s after the dialog; cancel sends nothing', async (taskId, extra, cmd, args) => {
   const { fetchImpl, calls } = runsHub([{ ...run, taskId, prUrl: undefined, anyFailed: false, ...extra }], ALLOW, {});
   await renderRuns(fetchImpl);
-  await fireEvent.press(await screen.findByText(taskId));
+  await fireEvent.press(await screen.findByText(fallbackTitle(taskId, 'o/r')));
   const alert = confirmWith('Cancel');
   await fireEvent.press(await screen.findByText('Re-run'));
-  expect(alert.mock.calls[0]![1]).toBe(taskId);
+  expect(alert.mock.calls[0]![1]).toBe(fallbackTitle(taskId, 'o/r'));
   expect(calls).toEqual([]);
   alert.mockRestore();
   confirmWith('Re-run');
@@ -226,7 +226,7 @@ test('Re-run shows a hub refusal; it is absent for a read-only caller and for ru
   await waitFor(() => expect(screen.queryByText('Re-run')).toBeNull());
   await second.unmount();
   await renderRuns(runsHub([failedGh], ALLOW, {}).fetchImpl); // a failed (not paused) GitHub run
-  await fireEvent.press(await screen.findByText('gh-9'));
+  await fireEvent.press(await screen.findByText('#9 · o/r'));
   await screen.findByText(/Status: failed/);
   await new Promise((r) => setTimeout(r, 50));
   expect(screen.queryByText('Re-run')).toBeNull();
@@ -234,7 +234,7 @@ test('Re-run shows a hub refusal; it is absent for a read-only caller and for ru
 
 test.each(['gl-3', 'linear-ab12', 'o-r-7'])('a failed %s run offers no Re-run (no retry RPC accepts that id)', async (taskId) => {
   await renderRuns(runsHub([{ ...run, taskId, prUrl: undefined, anyFailed: true }], ALLOW, {}).fetchImpl);
-  await fireEvent.press(await screen.findByText(taskId));
+  await fireEvent.press(await screen.findByText(fallbackTitle(taskId, 'o/r')));
   await screen.findByText(/Status: failed/);
   await new Promise((r) => setTimeout(r, 50));
   expect(screen.queryByText('Re-run')).toBeNull();
@@ -261,4 +261,19 @@ test('run detail says "1 file changed" for a single file', async () => {
   await renderRuns(one);
   await fireEvent.press(await screen.findByText('Fix it'));
   expect(await screen.findByText('1 file changed, +2 −1')).toBeTruthy();
+});
+
+test.each([
+  ['gh-x-y-35', '#35 · x-y'],
+  ['gl-x-y-7', '#7 · x-y'],
+  ['gh-35', '#35 · o/r'],
+  ['hub-4', 'hub-4'],
+])('a run whose task is not on the Board shows a readable title: %s', async (taskId, title) => {
+  await renderRuns(runsHub([{ ...run, taskId, prUrl: undefined }], ALLOW, {}).fetchImpl);
+  await screen.findByText(title);
+  if (taskId !== title) expect(screen.queryByText(taskId)).toBeNull();
+  await fireEvent.press(screen.getByText(title));
+  // Detail-only text proves navigation happened; the heading shows the same title as the row.
+  await screen.findByText(/Status: /);
+  expect(screen.getAllByText(title).length).toBeGreaterThan(0);
 });
