@@ -262,9 +262,39 @@ test('a repository without a task source is a setup hint, not a read error', asy
     return { status: 200, json: async () => ({ result: input.includes('list_tasks_all') ? { tasks: [], capped: false, failures } : { runs: [], failures: [] } }) };
   }) as unknown as typeof fetch;
   await renderBoard(f);
+  fireEvent.press(await screen.findByText('1 repo has no card source'));
   expect(await screen.findByText(/No card source yet: alpha\./)).toBeTruthy();
   expect(screen.getByText('Could not read beta: gh: not logged in')).toBeTruthy();
   expect(screen.queryByText(/Could not read alpha/)).toBeNull();
+});
+
+test('notices collapse into one dismissible banner and empty stage chips are hidden', async () => {
+  const failures = [{ repoPath: '/r/a', repoName: 'alpha', error: 'Set a Task Source in Settings to load the board.' }];
+  const f = (async (input: string) => {
+    if (input.endsWith('/events')) return { ok: false, status: 404, body: null };
+    return { status: 200, json: async () => ({ result: input.includes('list_tasks_all') ? { tasks: [task({})], capped: true, failures } : { runs: [], failures: [] } }) };
+  }) as unknown as typeof fetch;
+  await renderBoard(f);
+  const summary = await screen.findByText('1 repo has no card source · some cards missing');
+  expect(screen.queryByText(/Choose one in the hub's Settings/)).toBeNull();
+  expect(screen.queryByText(/Some cards are missing/)).toBeNull();
+  expect(screen.queryByText(/^No card source yet/)).toBeNull();
+  fireEvent.press(summary);
+  expect(await screen.findByText(/No card source yet: alpha\..*Some cards are missing/)).toBeTruthy();
+  expect(screen.queryByText('Spec 0')).toBeNull();
+  expect(screen.queryByText('Gates 0')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Dismiss notice'));
+  await waitFor(() => expect(screen.queryByText(/Some cards are missing/)).toBeNull());
+});
+
+test('the selected stage chip stays even when empty, other empty chips are hidden', async () => {
+  const f = (async (input: string) => {
+    if (input.endsWith('/events')) return { ok: false, status: 404, body: null };
+    return { status: 200, json: async () => ({ result: input.includes('list_tasks_all') ? { tasks: [], capped: false, failures: [] } : { runs: [], failures: [] } }) };
+  }) as unknown as typeof fetch;
+  await renderBoard(f);
+  expect(await screen.findByText('Card 0')).toBeTruthy();
+  for (const label of ['Spec 0', 'Cell 0', 'Gates 0', 'Review / PR 0', 'Done 0']) expect(screen.queryByText(label)).toBeNull();
 });
 
 test('says so when the hub is unreachable', async () => {
