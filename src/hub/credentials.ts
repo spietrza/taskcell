@@ -838,7 +838,12 @@ export function parseCredentialInput(args: Record<string, unknown>): { name: str
     throw new BadRequestError(`name must be one of: ${CREDENTIAL_NAMES.join(', ')}`);
   }
   if (typeof value !== 'string' || value.trim() === '') throw new BadRequestError('value is required and must be a non-blank string');
-  return { name, value: value.trim() };
+  return { name, value: cleanSecret(name, value) };
+}
+
+/** A pasted Claude token or API key never holds whitespace (terminal wrapping adds it); other providers' values are just trimmed. */
+export function cleanSecret(name: string, value: string): string {
+  return PROVIDER_NAMES.claude!.includes(name) ? value.replace(/\s+/g, '') : value.trim();
 }
 
 export function parseCredentialName(args: Record<string, unknown>): string {
