@@ -69,7 +69,7 @@ test('card view shows title, repository, status, https links and latest run', as
   await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
   await fireEvent.press(await screen.findByText('In review'));
   expect(screen.getByText('Repository: o/r')).toBeTruthy();
-  expect(screen.getByText(/Status: /)).toBeTruthy();
+  expect(screen.getByText('Status: Review / PR')).toBeTruthy();
   expect(screen.getByText('Latest run: PR open')).toBeTruthy();
   expect(screen.getByText('Labels: bug')).toBeTruthy();
   await fireEvent.press(screen.getByText('Open issue'));
