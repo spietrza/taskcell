@@ -483,6 +483,7 @@ export async function runBudgetedStages(
         model: attempt.model,
         ...followUpOverrides(effectiveAgent, result.prompt, result.sessionId, stage.resumeNudge ?? RESUME_NUDGE),
         ...(isFiniteCap ? { maxBudgetUsd: effectiveCap - stageCost } : {}),
+        ...(isFiniteGlobal ? { remainingBudgetUsd: roundUsd(remainingGlobal - stageCost) } : {}),
       }));
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
       // the loop's cap check reads the same figure.

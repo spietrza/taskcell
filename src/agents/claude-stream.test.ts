@@ -102,6 +102,21 @@ describe('runClaudeCli', () => {
     expect(out.costUsd).toBe(1.67); // the rest of the result event is still honoured
   });
 
+  it('counts only this invocation on a resumed session with a cumulative total_cost_usd', async () => {
+    const resumed = [
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } }),
+      JSON.stringify({
+        type: 'result',
+        result: 'ok',
+        total_cost_usd: 1.6936318,
+        modelUsage: { m: { costUSD: 1.6936318 } },
+        model_usage_since_last_result: { m: { costUSD: 0.501074 } },
+      }),
+    ].join('\n');
+    const { out } = await drain(fakeSandbox(resumed, 0));
+    expect(out.costUsd).toBeCloseTo(0.501074, 6);
+  });
+
   it('does not throw on a non-zero exit when a result was produced (graceful stop e.g. max_turns)', async () => {
     const { out } = await drain(fakeSandbox(streamJson, 1));
     expect(out.finalText).toBe('done');
