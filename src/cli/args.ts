@@ -155,6 +155,7 @@ type CommandKind =
   | {
       kind: 'revise-pr';
       feedbackAuthors?: string[];
+      commentAuthors?: string[];
       /** A GitHub PR ref, or a GitLab MR (iid with `gitlabProject`, or its URL). */
       prRef: string;
       repoSlug?: string;

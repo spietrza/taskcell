@@ -451,7 +451,8 @@ describe('runRevisePullRequest happy path', () => {
   it.each([
     { name: 'T11: applies only trusted feedback in a mixed round', feedbackAuthors: undefined },
     { name: 'T12: an explicit allowlist promotes outsider feedback end to end', feedbackAuthors: ['ALICE'] },
-  ])('$name', async ({ feedbackAuthors }) => {
+    { name: 'T12b: comment authors promote outsider feedback end to end', feedbackAuthors: ['ALICE'], asCommenters: true },
+  ])('$name', async ({ feedbackAuthors, asCommenters }) => {
     const ghCalls: string[][] = [];
     const pushCalls: Array<{ file: string; args: string[]; cwd: string }> = [];
     const agentInputs: AgentRunInput[] = [];
@@ -504,7 +505,7 @@ describe('runRevisePullRequest happy path', () => {
       _pushRunner: pushRunner,
       _baseBranch: 'feature-branch',
       provider: 'claude',
-      ...(feedbackAuthors !== undefined ? { feedbackAuthors } : {}),
+      ...(feedbackAuthors !== undefined ? (asCommenters === true ? { commentAuthors: feedbackAuthors } : { feedbackAuthors }) : {}),
       log: (line) => logs.push(line),
     });
 

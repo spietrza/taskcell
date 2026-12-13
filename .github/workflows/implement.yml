@@ -21,10 +21,6 @@ on:
         description: 'JSON array of GitHub logins allowed to trigger this workflow, e.g. ["octocat"]. Enforced here as a backstop to the caller if:.'
         type: string
         required: true
-      feedback-authors:
-        description: 'JSON array of extra GitHub logins whose issue text and PR comments count as trusted feedback (--feedback-authors), on top of allowed-actors. They cannot trigger the workflow. Default none.'
-        type: string
-        default: '[]'
       provider:
         description: 'Implementation provider (--provider). Empty = CLI default.'
         type: string
@@ -307,12 +303,11 @@ jobs:
           IN_SANDBOX_MEMORY_MB: ${{ inputs.sandbox-memory-mb }}
           IN_SKILLS: ${{ inputs.skills }}
           IN_ALLOWED_ACTORS: ${{ inputs.allowed-actors }}
-          IN_FEEDBACK_AUTHORS: ${{ inputs.feedback-authors }}
         run: |
           # One sweep: spec pass advances "ready for spec" -> "ready for agent", agent pass builds it in the same run (#143).
           args=(watch --source github --github-repo "$GITHUB_REPOSITORY" --repo "$GITHUB_WORKSPACE" --once)
-          # Allowed actors and feedback authors count as trusted issue/comment authors (repo members always do).
-          feedback_authors=$(jq -rn --argjson a "$IN_ALLOWED_ACTORS" --argjson f "$IN_FEEDBACK_AUTHORS" '$a + $f | unique | join(",")')
+          # Allowed actors also count as trusted issue/comment authors (repo members always do).
+          feedback_authors=$(jq -r 'join(",")' <<<"$IN_ALLOWED_ACTORS")
           if [ -n "$feedback_authors" ]; then args+=(--feedback-authors "$feedback_authors"); fi
           [ -n "$IN_SKILLS" ] && args+=(--skills "$IN_SKILLS")
           [ -n "$IN_SPEC_MODEL" ] && args+=(--spec-model "$IN_SPEC_MODEL")

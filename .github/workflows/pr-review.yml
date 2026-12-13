@@ -12,10 +12,6 @@ on:
         description: 'JSON array of GitHub logins allowed to trigger this workflow, e.g. ["octocat"]. Enforced here as a backstop to the caller if:.'
         type: string
         required: true
-      feedback-authors:
-        description: 'JSON array of extra GitHub logins whose issue text and PR comments count as trusted feedback (--feedback-authors), on top of allowed-actors. They cannot trigger the workflow. Default none.'
-        type: string
-        default: '[]'
       pinned-only:
         description: 'Review only the PR named by the label event (--pinned-only), no label scan of other PRs. Set it with a per-PR concurrency group (one run per labelled PR), so a third request cannot cancel a pending run and leave its PR unreviewed (#1070). A dispatch run (no event PR) still sweeps every labelled PR.'
         type: boolean
@@ -217,10 +213,9 @@ jobs:
           IN_CONCURRENCY: ${{ inputs.review-concurrency }}
           IN_PINNED_ONLY: ${{ inputs.pinned-only }}
           IN_ALLOWED_ACTORS: ${{ inputs.allowed-actors }}
-          IN_FEEDBACK_AUTHORS: ${{ inputs.feedback-authors }}
         run: |
-          # Allowed actors and feedback authors count as trusted PR authors (repo members always do).
-          feedback_authors=$(jq -rn --argjson a "$IN_ALLOWED_ACTORS" --argjson f "$IN_FEEDBACK_AUTHORS" '$a + $f | unique | join(",")')
+          # Allowed actors also count as trusted PR authors (repo members always do).
+          feedback_authors=$(jq -r 'join(",")' <<<"$IN_ALLOWED_ACTORS")
           run_review() {
             local provider="$1" model="$2"
             local args=(watch-prs --once --github-repo "$GITHUB_REPOSITORY"

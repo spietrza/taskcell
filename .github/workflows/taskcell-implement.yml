@@ -47,8 +47,6 @@ jobs:
     uses: ./.github/workflows/implement.yml
     with:
       allowed-actors: '["spietrza","pawelkrystkiewicz"]'
-      # Trusted for issue text and PR comments only; not in the sender gate above, so cannot start a run.
-      feedback-authors: '["95987-AP"]'
       issue: ${{ github.event.issue.number || '' }}
       max-parallel: '5'
       # Each run gets its own 16 GB runner; at 2048 MB long sessions died with exit 134 (#789, #795).
