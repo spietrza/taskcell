@@ -1,0 +1,18 @@
+# Advisory review only: CodeRabbit never gates a merge (it reads this file from the PR branch).
+language: en-US
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  sequence_diagrams: false
+  changed_files_summary: false
+  collapse_walkthrough: true
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/pnpm-lock.yaml"
+    - "!**/__snapshots__/**"
+chat:
+  auto_reply: true
