@@ -64,6 +64,8 @@ export function BoardScreen(): ReactNode {
   const { state, reload: load } = useHubQuery(loadBoard);
   const [refreshing, setRefreshing] = useState(false);
   const [column, setColumn] = useState<string>(COLUMNS[0].key);
+  const [bannerOpen, setBannerOpen] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
   const router = useRouter();
 
   // An open card detail follows its card in each new read, so hub updates show while it is open.
@@ -75,6 +77,17 @@ export function BoardScreen(): ReactNode {
   const all = state.status === 'ready' ? state.failures : [];
   const unsourced = all.filter((f) => f.error.includes(NO_TASK_SOURCE_MESSAGE));
   const failures = all.filter((f) => !f.error.includes(NO_TASK_SOURCE_MESSAGE));
+
+  const notices: { summary: string; detail: string }[] = [];
+  if (unsourced.length > 0) {
+    notices.push({
+      summary: `${unsourced.length} ${unsourced.length === 1 ? 'repo has' : 'repos have'} no card source`,
+      detail: `No card source yet: ${unsourced.map((f) => f.repoName || f.repoPath).join(', ')}. Choose one in the hub's Settings on your computer.`,
+    });
+  }
+  if (state.status === 'ready' && state.capped) {
+    notices.push({ summary: 'some cards missing', detail: 'Some cards are missing: a repository hit the card limit.' });
+  }
 
   const refresh = async (): Promise<void> => {
     setRefreshing(true);
@@ -123,17 +136,24 @@ export function BoardScreen(): ReactNode {
             {failureText(f)}
           </Text>
         ))}
-        {unsourced.length > 0 ? (
-          <Text style={[styles.notice, { color: theme.mutedForeground }]}>
-            No card source yet: {unsourced.map((f) => f.repoName || f.repoPath).join(', ')}. Choose one in the hub's Settings on your computer.
-          </Text>
+        {notices.length > 0 && !bannerDismissed ? (
+          <View style={styles.banner}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: bannerOpen }} onPress={() => setBannerOpen(!bannerOpen)} style={styles.bannerText}>
+              <Text numberOfLines={bannerOpen ? undefined : 1} style={{ color: theme.mutedForeground }}>
+                {notices.map((n) => (bannerOpen ? n.detail : n.summary)).join(bannerOpen ? ' ' : ' · ')}
+              </Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss notice" onPress={() => setBannerDismissed(true)}>
+              <Text style={{ color: theme.mutedForeground }}>✕</Text>
+            </Pressable>
+          </View>
         ) : null}
-        {state.capped ? <Text style={[styles.notice, { color: theme.mutedForeground }]}>Some cards are missing: a repository hit the card limit.</Text> : null}
         <View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.segments}>
             {COLUMNS.map((c) => {
               const n = state.cards.filter((x) => x.column === c.key).length;
               const on = c.key === column;
+              if (n === 0 && !on) return null;
               return (
                 <Pressable
                   key={c.key}
@@ -191,6 +211,8 @@ const styles = StyleSheet.create({
   heading: { fontSize: 24, fontWeight: '700', paddingHorizontal: 16, paddingBottom: 8 },
   center: { alignItems: 'center', gap: 8, padding: 24 },
   title: { fontSize: 18, fontWeight: '600' },
+  banner: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingBottom: 8 },
+  bannerText: { flex: 1 },
   notice: { paddingHorizontal: 16, paddingBottom: 8 },
   retry: { alignSelf: 'center', padding: 12 },
   segments: { gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
