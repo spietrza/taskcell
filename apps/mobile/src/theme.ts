@@ -11,6 +11,8 @@ export interface Theme {
   input: string;
   caption: string;
   destructive: string;
+  success: string;
+  warning: string;
 }
 
 export const dark: Theme = {
@@ -25,6 +27,8 @@ export const dark: Theme = {
   input: '#3a5054',
   caption: '#79a9ad',
   destructive: '#ff6a5c',
+  success: '#3fbf8f',
+  warning: '#f0d23c',
 };
 
 export const light: Theme = {
@@ -39,6 +43,8 @@ export const light: Theme = {
   input: '#b9c3c7',
   caption: '#3f6b70',
   destructive: '#c4271a',
+  success: '#17744f',
+  warning: '#8a6d00',
 };
 
 export const themeFor = (scheme: string | null | undefined): Theme => (scheme === 'light' ? light : dark);

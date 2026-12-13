@@ -1,12 +1,14 @@
+import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Linking, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { HubClient } from '../../../packages/hub-client/src/client';
 import { useHub } from './hubContext';
+import { openRun } from './openItem';
 import { RejectedNotice } from './RejectedNotice';
 import { RerunButton, canRerun } from './Rerun';
 import { followRun, loadRunView, loadRuns, type RunRow, type RunView, type RunsData } from './runs';
 import { RunSummaryText } from './RunSummaryText';
+import { StatusPill } from './StatusPill';
 import { useTheme } from './useTheme';
 
 type State = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ready'; data: RunsData };
@@ -17,7 +19,7 @@ export function RunsScreen(): ReactNode {
   const insets = useSafeAreaInsets();
   const [state, setState] = useState<State>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
-  const [open, setOpen] = useState<RunRow | null>(null);
+  const router = useRouter();
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -29,7 +31,6 @@ export function RunsScreen(): ReactNode {
 
   useEffect(() => {
     setState({ status: 'loading' });
-    setOpen(null);
     void load();
   }, [load]);
 
@@ -50,7 +51,6 @@ export function RunsScreen(): ReactNode {
   );
 
   const body = (): ReactNode => {
-    if (open) return <RunDetailView client={client} row={open} onBack={() => setOpen(null)} />;
     if (state.status === 'loading') return message('Loading…');
     if (state.status === 'error') {
       return (
@@ -79,7 +79,7 @@ export function RunsScreen(): ReactNode {
         renderItem={({ item }) => (
           <Pressable
             accessibilityRole="button"
-            onPress={() => setOpen(item)}
+            onPress={() => router.push({ pathname: '/runs/detail', params: { id: openRun(item) } })}
             style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
           >
             <Text style={[styles.cardTitle, { color: theme.foreground }]}>{item.title}</Text>
@@ -99,7 +99,9 @@ export function RunsScreen(): ReactNode {
   );
 }
 
-function RunDetailView({ client, row, onBack }: { client: HubClient; row: RunRow; onBack: () => void }): ReactNode {
+/** A run's detail, shown as a pushed screen (the native header carries the title and back button). */
+export function RunDetail({ row }: { row: RunRow }): ReactNode {
+  const { client } = useHub();
   const theme = useTheme();
   const [view, setView] = useState<RunView | null>(null);
   const [lines, setLines] = useState<string[]>([]);
@@ -129,12 +131,8 @@ function RunDetailView({ client, row, onBack }: { client: HubClient; row: RunRow
 
   return (
     <ScrollView testID="run-view" contentContainerStyle={styles.list}>
-      <Pressable accessibilityRole="button" onPress={onBack}>
-        <Text style={{ color: theme.primary }}>‹ Back to runs</Text>
-      </Pressable>
-      <Text style={[styles.heading, { color: theme.foreground, paddingHorizontal: 0 }]}>{row.title}</Text>
-      <Text style={{ color: theme.mutedForeground }}>Repository: {row.repo || 'unknown'}</Text>
-      <Text style={{ color: theme.foreground }}>Status: {row.active ? (live ? 'running' : 'ended') : row.status}</Text>
+      <StatusPill status={row.active ? (live ? 'running' : 'ended') : row.status} />
+      <Text style={{ color: theme.mutedForeground }}>{[row.repo || 'unknown', row.cost, row.age].filter(Boolean).join(' · ')}</Text>
       {row.issueUrl ? link('Open issue', row.issueUrl) : null}
       {!row.active && canRerun(row.taskId, row.status) ? (
         <RerunButton repoPath={row.repoPath} taskId={row.taskId} title={row.title} />

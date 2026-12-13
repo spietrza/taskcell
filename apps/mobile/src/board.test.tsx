@@ -3,12 +3,22 @@ import type { Credentials } from './credentials';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Linking } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { BoardScreen as Board } from './BoardScreen';
+import { BoardScreen as Board, CardDetail } from './BoardScreen';
+import CardDetailRoute from '../app/(tabs)/board/detail';
+import { light } from './theme';
 import { HubProvider } from './hubContext';
 import { COLUMNS, failureText, toCards, type HubTask } from './board';
 
 const creds: Credentials = { url: 'http://hub.local:4317', token: 't', kind: 'owner' };
 const METRICS = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
+const mockPush = jest.fn();
+let mockTitle: unknown;
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: mockPush }),
+  useLocalSearchParams: () => (mockPush.mock.calls.at(-1)![0] as { params: unknown }).params,
+  Stack: { Screen: ({ options }: { options: { title?: string } }) => ((mockTitle = options.title), null) },
+}));
+jest.mock('./session', () => ({ useSession: () => ({ credentials: { url: 'http://hub.local:4317', token: 't', kind: 'owner' } }) }));
 const NOW = Date.parse('2026-07-06T12:00:00Z');
 const task = (o: Partial<HubTask>): HubTask => ({ id: 'gh-1', title: 'T', column: 'queued', state: 'ready', repoPath: '/r', repoName: 'o/r', ...o });
 const view = (at: number, run?: { state: string; prUrl?: string }) => ({ place: { at, failed: false }, ...(run ? { run: { ...run, taskId: 'gh-o-r-3', place: { at, failed: false }, timestamp: '2026-07-06T09:00:00Z' } } : {}) });
@@ -60,16 +70,27 @@ function hub(): { fetchImpl: typeof fetch; reads: () => number; emit: (f: string
   return { fetchImpl, reads: () => reads, emit: (f) => controller.enqueue(new TextEncoder().encode(f)), failNext: () => void (fail = true) };
 }
 const frame = (name: string): string => `event: ${name}\ndata: "/r"\n\n`;
+let current: typeof fetch;
 const renderBoard = (fetchImpl: typeof fetch): ReturnType<typeof render> =>
-  render(<SafeAreaProvider initialMetrics={METRICS}><BoardScreen credentials={creds} fetchImpl={fetchImpl} /></SafeAreaProvider>);
+  render(<SafeAreaProvider initialMetrics={METRICS}><BoardScreen credentials={creds} fetchImpl={(current = fetchImpl)} /></SafeAreaProvider>);
+/** Tap a card, then show the pushed detail screen it navigates to. */
+const openCard = async (title: string): Promise<void> => {
+  await fireEvent.press(await screen.findByText(title));
+  expect((mockPush.mock.calls.at(-1)![0] as { pathname: string }).pathname).toBe('/board/detail');
+  // The pushed route resolves the card from the list's own data: no second board read is needed.
+  const live = current;
+  const failing = ((input: string, init?: unknown) => (input.includes('list_tasks_all') ? Promise.reject(new Error('hub down')) : (live as unknown as (i: string, n?: unknown) => Promise<unknown>)(input, init))) as unknown as typeof fetch;
+  await screen.rerender(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds} fetchImpl={failing}><CardDetailRoute /></HubProvider></SafeAreaProvider>);
+  expect(mockTitle).toBe(title);
+};
 
 test('card view shows title, repository, status, https links and latest run', async () => {
   const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
   await renderBoard(hub().fetchImpl);
   await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
-  await fireEvent.press(await screen.findByText('In review'));
-  expect(screen.getByText('Repository: o/r')).toBeTruthy();
-  expect(screen.getByText('Status: Review / PR')).toBeTruthy();
+  await openCard('In review');
+  expect(await screen.findByText('Review / PR')).toBeTruthy();
+  expect(screen.getByText(/^o\/r · /)).toBeTruthy();
   expect(screen.getByText('Latest run: PR open')).toBeTruthy();
   expect(screen.getByText('Labels: bug')).toBeTruthy();
   await fireEvent.press(screen.getByText('Open issue'));
@@ -78,14 +99,21 @@ test('card view shows title, repository, status, https links and latest run', as
   expect(open).toHaveBeenCalledWith('https://github.com/o/r/pull/3');
 });
 
+test('a running card shows the running colour even when its previous run failed', async () => {
+  const [card] = toCards([task({ id: 'gh-2', title: 'Building', column: 'running', view: view(2, { state: 'failed' }) })], NOW);
+  await render(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds}><CardDetail card={card!} /></HubProvider></SafeAreaProvider>);
+  expect(screen.getByText('Cell').props.style.color).toBe(light.primary);
+});
+
 test('card view shows the latest run\'s summary as text; a card without a run shows none', async () => {
   await renderBoard(hub().fetchImpl);
   await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
-  await fireEvent.press(await screen.findByText('In review'));
+  await openCard('In review');
   expect(await screen.findByText('• Changed the <b>card</b>')).toBeTruthy();
-  await fireEvent.press(screen.getByText('‹ Back to the board'));
+  await screen.rerender(<SafeAreaProvider initialMetrics={METRICS}><BoardScreen credentials={creds} fetchImpl={current} /></SafeAreaProvider>);
   await fireEvent.press(await screen.findByText(/Card 1/));
-  await fireEvent.press(await screen.findByText('Queued one'));
+  await openCard('Queued one');
+  await screen.findByText('Latest run: no run yet');
   expect(screen.queryByText('Summary')).toBeNull();
 });
 
