@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -126,6 +126,17 @@ describe('WorktreeManager', () => {
     await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/target is 51 MB/);
     await rm(join(wt.path, 'target'));
     await expect(wm.outgoingDiff(wt.path)).resolves.toContain('link');
+  });
+
+  it('outgoingDiff lets a mode-only change to a large tracked file reach the secret gate', async () => {
+    const wt = await wm.create('task-big-mode', 'main');
+    await writeFile(join(wt.path, 'tool.bin'), Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await chmod(join(wt.path, 'tool.bin'), 0o755);
+    const diff = await wm.outgoingDiff(wt.path);
+    expect(diff).toContain('tool.bin');
+    expect(diff).toContain('new mode 100755');
   });
 
   it('removes a clean worktree', async () => {

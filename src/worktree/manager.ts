@@ -183,8 +183,17 @@ export class WorktreeManager {
       // `--text` prints binaries in full, so one huge file blows execa's buffer with an opaque error.
       // lstat: git diffs a symlink's link text, not its target.
       // Refuse it by name instead of skipping it: the secret scan must see every changed file.
-      const { stdout: names } = await execa('git', hostGitArgs(['diff', from, '--name-only', '--no-renames', '-z']), { cwd: worktreePath });
-      for (const path of names.split('\0').filter((p) => p !== '')) {
+      // --numstat, not --name-only: a mode-only change (0 added, 0 deleted) renders as a small patch at any file size.
+      const { stdout: stats } = await execa(
+        'git',
+        ['-c', 'core.attributesFile=/dev/null', 'diff', from, '--numstat', '--no-renames', '--no-textconv', '--no-ext-diff', '-z'],
+        { cwd: worktreePath },
+      );
+      const contentChanged = stats
+        .split('\0')
+        .filter((entry) => entry !== '' && !/^0\t0\t/.test(entry))
+        .map((entry) => entry.replace(/^[^\t]*\t[^\t]*\t/, ''));
+      for (const path of contentChanged) {
         const size = await lstat(join(worktreePath, path)).then((s) => s.size, () => 0);
         if (size > MAX_DIFF_FILE_BYTES) {
           throw new WorktreeError(`Changed file ${path} is ${Math.round(size / 1e6)} MB, over the ${MAX_DIFF_FILE_BYTES / 1e6} MB limit; remove it (e.g. a core dump) or add it to .gitignore`);
