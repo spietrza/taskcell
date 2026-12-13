@@ -179,7 +179,8 @@ async function labellerVouches(
   if (issue == null || (issue.lastEditedAt != null && Number.isNaN(Date.parse(issue.lastEditedAt)))) throw new Error('could not read the issue edit time');
   // The text this verdict covers must be the text the run read; any difference is an edit.
   if (snapshot !== undefined && (issue.title !== snapshot.title || (issue.body ?? '') !== snapshot.body)) return 'edited-after-label';
-  const editTimes = [issue.lastEditedAt, ...events.filter((e) => e.event === 'edited').map((e) => e.created_at)].map((t) => Date.parse(t ?? ''));
+  // `renamed` covers a title-only edit, which need not move lastEditedAt.
+  const editTimes = [issue.lastEditedAt, ...events.filter((e) => e.event === 'edited' || e.event === 'renamed').map((e) => e.created_at)].map((t) => Date.parse(t ?? ''));
   // Timestamps are second-granular: an edit in the label's own second may have followed it, so it counts.
   return editTimes.some((t) => t >= labelledAt) ? 'edited-after-label' : 'vouched';
 }

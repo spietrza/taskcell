@@ -226,6 +226,9 @@ function skipReason(verdict: Awaited<ReturnType<typeof isTrustedIssueAuthor>>): 
   return `issue author ${describeIgnoredAuthor(verdict.author || '?', verdict.association)} is not trusted (repo member or --feedback-authors): ${why}`;
 }
 
+/** A run's trust re-check refused the issue it fetched; the watch releases the claim without restoring the trigger. */
+export class VouchRejectedError extends Error {}
+
 /**
  * @internal Exported for unit tests.
  * Re-check trust against the exact task a run fetched. The sweep's verdict is only as fresh as the
@@ -240,7 +243,7 @@ export function vouchGuard(
 ): (task: Task) => Promise<Task> {
   return async (task) => {
     const verdict = await isTrustedIssueAuthor(repo, task.ref ?? task.id, allowedAuthors, gh, triggerLabels, { title: task.title, body: task.description });
-    if (!verdict.trusted) throw new Error(`${task.id} not run -> ${skipReason(verdict)}`);
+    if (!verdict.trusted) throw new VouchRejectedError(`${task.id} not run -> ${skipReason(verdict)}`);
     if (verdict.vouched !== true) return task;
     const { author: _author, ...vouched } = task;
     return vouched;
@@ -402,6 +405,15 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       const comment = formatFailureComment('Taskcell run failed', error);
       if (isRateLimitHold(error)) {
         await markGithubIssueRateLimited(repo, id, opts.claimedLabel, opts.label, comment, error, opts.gh, log);
+        return;
+      }
+      // A vouch rejected after the claim: drop the claim so a maintainer's re-label (fetchHintedIssue
+      // skips claimed issues) picks it up again. The trigger is not restored: that would vouch for nothing.
+      if (error instanceof VouchRejectedError) {
+        await commentAndRevert(
+          commentGithubIssue(repo, id, comment, opts.gh),
+          editGithubLabels(repo, id, { remove: [opts.claimedLabel] }, opts.gh, log),
+        );
         return;
       }
       await commentGithubIssue(repo, id, comment, opts.gh);
