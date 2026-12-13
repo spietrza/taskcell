@@ -1,20 +1,25 @@
+import { useRouter } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { FlatList, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NO_TASK_SOURCE_MESSAGE } from '../../../packages/hub-client/src/wire';
 import { COLUMNS, failureText, loadBoard, type Card } from './board';
 import { useHub } from './hubContext';
+import { followCards, openCard } from './openItem';
 import { useHubQuery } from './useHubQuery';
 import { RejectedNotice } from './RejectedNotice';
 import { RunSummaryText } from './RunSummaryText';
+import { StatusPill } from './StatusPill';
 import { useTheme } from './useTheme';
+
+const isLive = (card: Card): boolean => card.task.column === 'queued' || card.task.column === 'claimed' || card.task.column === 'running';
 
 /** The summary of the card's newest finished run, read from the run record; nothing while loading, on a failed read or without one. */
 function CardSummary({ card }: { card: Card }): ReactNode {
   const { client } = useHub();
   const [summary, setSummary] = useState<string | null>(null);
   const { taskId, timestamp } = card.runStatus === null ? {} : card.task.view?.run ?? {};
-  const live = card.task.column === 'queued' || card.task.column === 'claimed' || card.task.column === 'running';
+  const live = isLive(card);
   useEffect(() => {
     setSummary(null);
     if (taskId === undefined || timestamp === undefined || live || card.task.repoPath === undefined) return;
@@ -28,16 +33,44 @@ function CardSummary({ card }: { card: Card }): ReactNode {
   return <RunSummaryText summary={summary} />;
 }
 
+/** A card's detail, shown as a pushed screen (the native header carries the title and back button). */
+export function CardDetail({ card }: { card: Card }): ReactNode {
+  const theme = useTheme();
+  const link = (label: string, url: string): ReactNode => (
+    <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(url).catch(() => undefined)}>
+      <Text style={{ color: theme.primary }}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <ScrollView testID="card-view" contentContainerStyle={styles.list}>
+      <StatusPill status={card.task.view?.waiting ? 'needs you' : isLive(card) ? 'running' : card.runStatus ?? card.status} label={COLUMNS.find((c) => c.key === card.column)?.label} />
+      <Text style={{ color: theme.mutedForeground }}>{[card.repo || 'unknown', card.age].filter(Boolean).join(' · ')}</Text>
+      {/* No description or spec summary: the hub's card list (HubTask/CardView) carries no body field to show. */}
+      <Text style={{ color: theme.foreground }}>Latest run: {card.runStatus ?? 'no run yet'}</Text>
+      {card.task.stage ? <Text style={{ color: theme.mutedForeground }}>Stage: {card.task.stage}</Text> : null}
+      {card.task.schedule ? <Text style={{ color: theme.mutedForeground }}>{card.task.schedule.label}</Text> : null}
+      {card.labels.length > 0 ? <Text style={{ color: theme.mutedForeground }}>Labels: {card.labels.join(', ')}</Text> : null}
+      <CardSummary card={card} />
+      {card.prUrl ? link('Open pull request', card.prUrl) : null}
+      {card.issueUrl ? link('Open issue', card.issueUrl) : null}
+    </ScrollView>
+  );
+}
+
 export function BoardScreen(): ReactNode {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { credentials, client } = useHub();
+  const { credentials } = useHub();
   const { state, reload: load } = useHubQuery(loadBoard);
   const [refreshing, setRefreshing] = useState(false);
   const [column, setColumn] = useState<string>(COLUMNS[0].key);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const router = useRouter();
 
-  useEffect(() => setOpenId(null), [client]);
+  // An open card detail follows its card in each new read, so hub updates show while it is open.
+  useEffect(() => {
+    if (state.status === 'ready') followCards(state.cards, credentials);
+  }, [state, credentials]);
+
   // A repository with no task source chosen is a setup step, not a read error (desktop shows it as a hint too).
   const all = state.status === 'ready' ? state.failures : [];
   const unsourced = all.filter((f) => f.error.includes(NO_TASK_SOURCE_MESSAGE));
@@ -75,27 +108,6 @@ export function BoardScreen(): ReactNode {
             <Text style={{ color: theme.primary }}>Try again</Text>
           </Pressable>
         </>
-      );
-    }
-    const card = openId === null ? undefined : state.cards.find((c) => c.id === openId);
-    if (card) {
-      return (
-        <ScrollView testID="card-view" contentContainerStyle={styles.list}>
-          <Pressable accessibilityRole="button" onPress={() => setOpenId(null)}>
-            <Text style={{ color: theme.primary }}>‹ Back to the board</Text>
-          </Pressable>
-          <Text style={[styles.heading, { color: theme.foreground, paddingHorizontal: 0 }]}>{card.title}</Text>
-          {/* No description or spec summary: the hub's card list (HubTask/CardView) carries no body field to show. */}
-          <Text style={{ color: theme.mutedForeground }}>Repository: {card.repo || 'unknown'}</Text>
-          <Text style={{ color: theme.foreground }}>Status: {COLUMNS.find((c) => c.key === card.column)?.label ?? card.column}</Text>
-          <Text style={{ color: theme.foreground }}>Latest run: {card.runStatus ?? 'no run yet'}</Text>
-          {card.task.stage ? <Text style={{ color: theme.mutedForeground }}>Stage: {card.task.stage}</Text> : null}
-          {card.task.schedule ? <Text style={{ color: theme.mutedForeground }}>{card.task.schedule.label}</Text> : null}
-          {card.labels.length > 0 ? <Text style={{ color: theme.mutedForeground }}>Labels: {card.labels.join(', ')}</Text> : null}
-          <CardSummary card={card} />
-          {card.prUrl ? link('Open pull request', card.prUrl) : null}
-          {card.issueUrl ? link('Open issue', card.issueUrl) : null}
-        </ScrollView>
       );
     }
     const shown = state.cards.filter((c) => c.column === column);
@@ -152,7 +164,7 @@ export function BoardScreen(): ReactNode {
           renderItem={({ item }) => (
             <Pressable
               accessibilityRole="button"
-              onPress={() => setOpenId(item.id)}
+              onPress={() => router.push({ pathname: '/board/detail', params: { id: openCard(item, credentials) } })}
               style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
             >
               <Text style={[styles.cardTitle, { color: theme.foreground }]}>{item.title}</Text>

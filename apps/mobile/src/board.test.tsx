@@ -1,14 +1,28 @@
 import type { ReactElement } from 'react';
 import type { Credentials } from './credentials';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { Linking } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { BoardScreen as Board } from './BoardScreen';
+import { BoardScreen as Board, CardDetail } from './BoardScreen';
+import CardDetailRoute from '../app/(tabs)/board/detail';
+import { light } from './theme';
 import { HubProvider } from './hubContext';
+import { switchSession } from './openItem';
 import { COLUMNS, failureText, toCards, type HubTask } from './board';
 
 const creds: Credentials = { url: 'http://hub.local:4317', token: 't', kind: 'owner' };
 const METRICS = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
+const mockPush = jest.fn();
+const mockBack = jest.fn();
+let mockTitle: unknown;
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: mockPush, back: mockBack, canGoBack: () => true }),
+  useLocalSearchParams: () => (mockPush.mock.calls.at(-1)![0] as { params: unknown }).params,
+  Stack: { Screen: ({ options }: { options: { title?: string } }) => ((mockTitle = options.title), null) },
+}));
+let mockCredentials: Credentials | null = creds;
+jest.mock('./session', () => ({ useSession: () => ({ credentials: mockCredentials }) }));
+beforeEach(() => void (mockCredentials = creds));
 const NOW = Date.parse('2026-07-06T12:00:00Z');
 const task = (o: Partial<HubTask>): HubTask => ({ id: 'gh-1', title: 'T', column: 'queued', state: 'ready', repoPath: '/r', repoName: 'o/r', ...o });
 const view = (at: number, run?: { state: string; prUrl?: string }) => ({ place: { at, failed: false }, ...(run ? { run: { ...run, taskId: 'gh-o-r-3', place: { at, failed: false }, timestamp: '2026-07-06T09:00:00Z' } } : {}) });
@@ -60,16 +74,68 @@ function hub(): { fetchImpl: typeof fetch; reads: () => number; emit: (f: string
   return { fetchImpl, reads: () => reads, emit: (f) => controller.enqueue(new TextEncoder().encode(f)), failNext: () => void (fail = true) };
 }
 const frame = (name: string): string => `event: ${name}\ndata: "/r"\n\n`;
+let current: typeof fetch;
 const renderBoard = (fetchImpl: typeof fetch): ReturnType<typeof render> =>
-  render(<SafeAreaProvider initialMetrics={METRICS}><BoardScreen credentials={creds} fetchImpl={fetchImpl} /></SafeAreaProvider>);
+  render(<SafeAreaProvider initialMetrics={METRICS}><BoardScreen credentials={creds} fetchImpl={(current = fetchImpl)} /></SafeAreaProvider>);
+/** Tap a card, then show the pushed detail screen it navigates to. */
+const openCard = async (title: string): Promise<void> => {
+  await fireEvent.press(await screen.findByText(title));
+  expect((mockPush.mock.calls.at(-1)![0] as { pathname: string }).pathname).toBe('/board/detail');
+  // The pushed route resolves the card from the list's own data: it sends no board read of its own.
+  const live = current as unknown as (i: string, n?: unknown) => Promise<unknown>;
+  let boardReads = 0;
+  const counting = ((input: string, init?: unknown) => ((boardReads += input.includes('list_tasks_all') ? 1 : 0), live(input, init))) as unknown as typeof fetch;
+  await screen.rerender(route(counting));
+  expect(mockTitle).toBe(title);
+  await screen.findByTestId('card-view');
+  await new Promise((r) => setTimeout(r, 50));
+  expect(boardReads).toBe(0);
+};
+const route = (fetchImpl?: typeof fetch): ReactElement => (
+  <SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds} {...(fetchImpl ? { fetchImpl } : {})}><CardDetailRoute /></HubProvider></SafeAreaProvider>
+);
+
+test('an opened card is shown only to the session that opened it; a session switch drops it', async () => {
+  await renderBoard(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+  await openCard('In review');
+  mockCredentials = { url: 'http://hub.local:4317', token: 'other', kind: 'member', name: 'Eve' };
+  await screen.rerender(route());
+  expect(screen.queryByTestId('card-view')).toBeNull();
+  expect(mockTitle).toBe('Card');
+  await screen.unmount();
+  switchSession(mockCredentials); // what SessionProvider does on the credential change
+  mockCredentials = creds;
+  await render(route());
+  expect(screen.queryByTestId('card-view')).toBeNull();
+});
+
+test('an opened card is released with its route', async () => {
+  await renderBoard(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+  await openCard('In review');
+  await screen.unmount();
+  await render(route());
+  expect(screen.queryByTestId('card-view')).toBeNull();
+});
+
+test('the card detail route says when the hub has rejected the session', async () => {
+  const dead = (async () => ({ ok: false, status: 401, json: async () => ({ error: { message: 'invalid hub token' } }) })) as unknown as typeof fetch;
+  await renderBoard(hub().fetchImpl);
+  await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+  await fireEvent.press(await screen.findByText('In review'));
+  await screen.rerender(route(dead));
+  expect(await screen.findByText('Token rejected, reconnect in Settings.')).toBeTruthy();
+  expect(screen.getByTestId('card-view')).toBeTruthy();
+});
 
 test('card view shows title, repository, status, https links and latest run', async () => {
   const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
   await renderBoard(hub().fetchImpl);
   await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
-  await fireEvent.press(await screen.findByText('In review'));
-  expect(screen.getByText('Repository: o/r')).toBeTruthy();
-  expect(screen.getByText('Status: Review / PR')).toBeTruthy();
+  await openCard('In review');
+  expect(await screen.findByText('Review / PR')).toBeTruthy();
+  expect(screen.getByText(/^o\/r · /)).toBeTruthy();
   expect(screen.getByText('Latest run: PR open')).toBeTruthy();
   expect(screen.getByText('Labels: bug')).toBeTruthy();
   await fireEvent.press(screen.getByText('Open issue'));
@@ -78,14 +144,78 @@ test('card view shows title, repository, status, https links and latest run', as
   expect(open).toHaveBeenCalledWith('https://github.com/o/r/pull/3');
 });
 
+test('a running card shows the running colour even when its previous run failed', async () => {
+  const [card] = toCards([task({ id: 'gh-2', title: 'Building', column: 'running', view: view(2, { state: 'failed' }) })], NOW);
+  await render(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds}><CardDetail card={card!} /></HubProvider></SafeAreaProvider>);
+  expect(screen.getByText('Cell').props.style.color).toBe(light.primary);
+});
+
+const PR_ITEM = { id: 'o/r#3', kind: 'pr' as const, number: 3, repoSlug: 'o/r', title: 'In review', url: 'https://github.com/o/r/pull/3', reason: 'taskcell:needs-human-review' };
+
+test('a PR awaiting review shows the needs-you colour, not the PR-open one', async () => {
+  const [card] = toCards([task({ id: 'gh-3', title: 'In review', column: 'review', view: { ...view(5, { state: 'PR open', prUrl: PR_ITEM.url }), waiting: PR_ITEM } })], NOW);
+  await render(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds}><CardDetail card={card!} /></HubProvider></SafeAreaProvider>);
+  expect(screen.getByText('Review / PR').props.style.color).toBe(light.warning);
+});
+
+test('an open card detail follows the board\'s reads: a hub update shows while it is open', async () => {
+  const h = hub();
+  const original = TASKS[1]!;
+  try {
+    await renderBoard(h.fetchImpl);
+    await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+    await fireEvent.press(await screen.findByText('In review'));
+    // The pushed detail sits above the still-mounted board, both in the session's one hub connection.
+    await screen.rerender(
+      <SafeAreaProvider initialMetrics={METRICS}>
+        <HubProvider credentials={creds} fetchImpl={h.fetchImpl}><Board /><CardDetailRoute /></HubProvider>
+      </SafeAreaProvider>,
+    );
+    const detail = await screen.findByTestId('card-view');
+    expect(within(detail).getByText('Latest run: PR open')).toBeTruthy();
+    expect(within(detail).getByText('Review / PR').props.style.color).toBe(light.caption);
+    TASKS[1] = { ...original, title: 'In review (updated)', view: { ...view(5, { state: 'passed', prUrl: PR_ITEM.url }), waiting: PR_ITEM } };
+    h.emit(frame('vanguard:changed'));
+    expect(await within(screen.getByTestId('card-view')).findByText('Latest run: passed')).toBeTruthy();
+    expect(within(screen.getByTestId('card-view')).getByText('Review / PR').props.style.color).toBe(light.warning);
+    expect(mockTitle).toBe('In review (updated)');
+  } finally {
+    TASKS[1] = original;
+  }
+});
+
+test('an open card detail closes when the board\'s next read no longer has the card', async () => {
+  const h = hub();
+  const original = [...TASKS];
+  try {
+    await renderBoard(h.fetchImpl);
+    await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+    await fireEvent.press(await screen.findByText('In review'));
+    await screen.rerender(
+      <SafeAreaProvider initialMetrics={METRICS}>
+        <HubProvider credentials={creds} fetchImpl={h.fetchImpl}><Board /><CardDetailRoute /></HubProvider>
+      </SafeAreaProvider>,
+    );
+    expect(await screen.findByTestId('card-view')).toBeTruthy();
+    mockBack.mockClear();
+    TASKS.splice(1, 1);
+    h.emit(frame('vanguard:changed'));
+    await waitFor(() => expect(screen.queryByTestId('card-view')).toBeNull());
+    expect(mockBack).toHaveBeenCalled();
+  } finally {
+    TASKS.splice(0, TASKS.length, ...original);
+  }
+});
+
 test('card view shows the latest run\'s summary as text; a card without a run shows none', async () => {
   await renderBoard(hub().fetchImpl);
   await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
-  await fireEvent.press(await screen.findByText('In review'));
+  await openCard('In review');
   expect(await screen.findByText('• Changed the <b>card</b>')).toBeTruthy();
-  await fireEvent.press(screen.getByText('‹ Back to the board'));
+  await screen.rerender(<SafeAreaProvider initialMetrics={METRICS}><BoardScreen credentials={creds} fetchImpl={current} /></SafeAreaProvider>);
   await fireEvent.press(await screen.findByText(/Card 1/));
-  await fireEvent.press(await screen.findByText('Queued one'));
+  await openCard('Queued one');
+  await screen.findByText('Latest run: no run yet');
   expect(screen.queryByText('Summary')).toBeNull();
 });
 

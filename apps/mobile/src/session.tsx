@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { revokeSession } from './connect';
 import { clearCredentials, loadCredentials, saveCredentials, type Credentials } from './credentials';
 import { HubContext, useHubConnection } from './hubContext';
+import { switchSession } from './openItem';
 import { disablePush, enablePush, pushWanted, setPushWanted } from './push';
 
 interface Session {
@@ -27,6 +28,8 @@ export function SessionProvider({ children, fetchImpl }: { children: ReactNode; 
 
   // Permission is asked once the app is connected (never at first launch), unless Notifications was switched off.
   const connectedTo = credentials ? `${credentials.url}|${credentials.token}` : null;
+  // An opened run or card belongs to the session that opened it: sign-out or a new session drops them.
+  useEffect(() => switchSession(credentials), [credentials]);
   useEffect(() => {
     if (!credentials) return;
     void pushWanted().then(async (wanted) => {

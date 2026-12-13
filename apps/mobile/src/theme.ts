@@ -11,6 +11,10 @@ export interface Theme {
   input: string;
   caption: string;
   destructive: string;
+  /** Coloured text from tokens.css: light `--success-text`; dark has no override there, so the kit's own `--success`. */
+  success: string;
+  /** tokens.css `--warning` as text, its lightness clamped as the desktop's `--color-warning-text` does (light ≤ 0.51). */
+  warning: string;
 }
 
 export const dark: Theme = {
@@ -25,6 +29,8 @@ export const dark: Theme = {
   input: '#3a5054',
   caption: '#79a9ad',
   destructive: '#ff6a5c',
+  success: '#18cc99', // oklch(0.7514 0.1514 166.5)
+  warning: '#f2cf3b', // oklch(0.86 0.16 95)
 };
 
 export const light: Theme = {
@@ -39,6 +45,8 @@ export const light: Theme = {
   input: '#b9c3c7',
   caption: '#3f6b70',
   destructive: '#c4271a',
+  success: '#006e4d', // oklch(0.47 0.11 166.5)
+  warning: '#836100', // oklch(0.51 0.16 95), from oklch(0.82 0.16 95)
 };
 
 export const themeFor = (scheme: string | null | undefined): Theme => (scheme === 'light' ? light : dark);
