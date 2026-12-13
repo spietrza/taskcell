@@ -38,6 +38,14 @@ export const openCard = (card: Card, credentials: Credentials): string => open(c
 export function followCards(list: readonly Card[], credentials: Credentials): void {
   const session = sessionOf(credentials);
   let changed = false;
+  // As on the inline detail before: a read without the open card closes it (the hub removed it from the board).
+  const present = new Set(list.map((c) => c.id));
+  for (const [id, opened] of cards) {
+    if (opened.session === session && !present.has(id)) {
+      cards.delete(id);
+      changed = true;
+    }
+  }
   for (const card of list) {
     const opened = cards.get(card.id);
     if (opened === undefined || opened.session !== session || opened.item === card) continue;
@@ -58,7 +66,9 @@ function useOpened<T>(map: Map<string, Snapshot<T>>, id: string | undefined, cre
     // The list's next read of the same session replaces the shown snapshot.
     const follow = (): void => {
       const next = map.get(id);
-      if (next && shown.current && next.session === shown.current.session) setSnapshot(next);
+      if (!shown.current) return;
+      if (next === undefined) setSnapshot(undefined);
+      else if (next.session === shown.current.session) setSnapshot(next);
     };
     listeners.add(follow);
     follow();

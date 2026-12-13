@@ -13,9 +13,10 @@ import { COLUMNS, failureText, toCards, type HubTask } from './board';
 const creds: Credentials = { url: 'http://hub.local:4317', token: 't', kind: 'owner' };
 const METRICS = { frame: { x: 0, y: 0, width: 390, height: 844 }, insets: { top: 47, left: 0, right: 0, bottom: 34 } };
 const mockPush = jest.fn();
+const mockBack = jest.fn();
 let mockTitle: unknown;
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush }),
+  useRouter: () => ({ push: mockPush, back: mockBack, canGoBack: () => true }),
   useLocalSearchParams: () => (mockPush.mock.calls.at(-1)![0] as { params: unknown }).params,
   Stack: { Screen: ({ options }: { options: { title?: string } }) => ((mockTitle = options.title), null) },
 }));
@@ -180,6 +181,29 @@ test('an open card detail follows the board\'s reads: a hub update shows while i
     expect(mockTitle).toBe('In review (updated)');
   } finally {
     TASKS[1] = original;
+  }
+});
+
+test('an open card detail closes when the board\'s next read no longer has the card', async () => {
+  const h = hub();
+  const original = [...TASKS];
+  try {
+    await renderBoard(h.fetchImpl);
+    await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+    await fireEvent.press(await screen.findByText('In review'));
+    await screen.rerender(
+      <SafeAreaProvider initialMetrics={METRICS}>
+        <HubProvider credentials={creds} fetchImpl={h.fetchImpl}><Board /><CardDetailRoute /></HubProvider>
+      </SafeAreaProvider>,
+    );
+    expect(await screen.findByTestId('card-view')).toBeTruthy();
+    mockBack.mockClear();
+    TASKS.splice(1, 1);
+    h.emit(frame('vanguard:changed'));
+    await waitFor(() => expect(screen.queryByTestId('card-view')).toBeNull());
+    expect(mockBack).toHaveBeenCalled();
+  } finally {
+    TASKS.splice(0, TASKS.length, ...original);
   }
 });
 
