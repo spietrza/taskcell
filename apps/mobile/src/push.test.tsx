@@ -1,7 +1,7 @@
 import type { Credentials } from './credentials';
 import type { ReactElement } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { AppState, Platform, Text } from 'react-native';
+import { AppState, Linking, Platform, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import Settings from '../app/(tabs)/settings';
 import { HomeScreen as Home } from './HomeScreen';
@@ -187,4 +187,16 @@ test('a tapped notification for the second project sharing a PR still opens its 
     </SafeAreaProvider>,
   );
   expect(await screen.findByText('Open in GitHub')).toBeTruthy();
+});
+
+test('Open Settings is absent when granted; shown and opens system settings when denied', async () => {
+  const open = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined as never);
+  await renderSettings();
+  await waitFor(() => expect(screen.getByRole('switch').props.value).toBe(true));
+  expect(screen.queryByText('Open Settings')).toBeNull();
+  await screen.unmount();
+  mockPermission = 'denied';
+  await renderSettings();
+  await fireEvent.press(await screen.findByText('Open Settings'));
+  expect(open).toHaveBeenCalled();
 });
