@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -103,6 +103,52 @@ describe('WorktreeManager', () => {
     const sinceHead = await wm.outgoingDiff(wt.path, 'no-such-ref');
     expect(sinceHead).not.toContain('committed.txt');
     expect(sinceHead).toContain('pending.txt');
+  });
+
+  it('outgoingDiff refuses a changed file over the limit, naming it and its size', async () => {
+    const wt = await wm.create('task-big', 'main');
+    await writeFile(join(wt.path, 'core'), Buffer.alloc(51_000_000, 97));
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/core is 51 MB/);
+  });
+
+  it('outgoingDiff size check covers committed branch files and ignores symlink targets', async () => {
+    const wt = await wm.create('task-big2', 'main');
+    await writeFile(join(wt.path, 'big'), Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await expect(wm.outgoingDiff(wt.path, 'main')).rejects.toThrow(/big is 51 MB/);
+    await rm(join(wt.path, 'big'));
+    await execa('git', ['rm', '-q', '--cached', 'big'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'rm'], { cwd: wt.path });
+    await writeFile(join(wt.path, 'target'), Buffer.alloc(51_000_000, 97));
+    await symlink('target', join(wt.path, 'link'));
+    await execa('git', ['add', 'link'], { cwd: wt.path });
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/target is 51 MB/);
+    await rm(join(wt.path, 'target'));
+    await expect(wm.outgoingDiff(wt.path)).resolves.toContain('link');
+  });
+
+  it('outgoingDiff lets a mode-only change to a large tracked file reach the secret gate', async () => {
+    const wt = await wm.create('task-big-mode', 'main');
+    await writeFile(join(wt.path, 'tool.bin'), Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await chmod(join(wt.path, 'tool.bin'), 0o755);
+    const diff = await wm.outgoingDiff(wt.path);
+    expect(diff).toContain('tool.bin');
+    expect(diff).toContain('new mode 100755');
+  });
+
+  it('outgoingDiff lets an exact rename of a large tracked file reach the secret gate', async () => {
+    const wt = await wm.create('task-big-rename', 'main');
+    await writeFile(join(wt.path, 'old.bin'), Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await execa('git', ['mv', 'old.bin', 'new.bin'], { cwd: wt.path });
+    const diff = await wm.outgoingDiff(wt.path);
+    expect(diff).toContain('rename to new.bin');
+    await writeFile(join(wt.path, 'new.bin'), Buffer.alloc(51_000_000, 98));
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/new.bin is 51 MB/);
   });
 
   it('removes a clean worktree', async () => {

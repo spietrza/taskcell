@@ -1,10 +1,14 @@
 import { execa } from 'execa';
 import { randomUUID } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertSafeBaseBranch } from '../core/base-branch.js';
 import { assertStatePath, isUnderStateDir, stateDir } from '../core/state-path.js';
 import { WorktreeError } from '../core/errors.js';
 import { hostGitArgs } from './host-git.js';
+
+/** Largest changed file `outgoingDiff` will print; above this the diff would exceed execa's buffer. */
+export const MAX_DIFF_FILE_BYTES = 50_000_000;
 
 export interface Worktree {
   path: string;
@@ -176,6 +180,31 @@ export class WorktreeManager {
       const from = sinceBase === undefined
         ? 'HEAD'
         : (await execa('git', hostGitArgs(['merge-base', sinceBase, 'HEAD']), { cwd: worktreePath, reject: false })).stdout.trim() || 'HEAD';
+      // `--text` prints binaries in full, so one huge file blows execa's buffer with an opaque error.
+      // lstat: git diffs a symlink's link text, not its target.
+      // Refuse it by name instead of skipping it: the secret scan must see every changed file.
+      // --numstat, not --name-only: a mode-only change or an exact rename (0 added, 0 deleted) renders as a small
+      // patch at any file size. Renames stay on, as in the rendered diff below.
+      const { stdout: stats } = await execa(
+        'git',
+        ['-c', 'core.attributesFile=/dev/null', 'diff', from, '--numstat', '--no-textconv', '--no-ext-diff', '-z'],
+        { cwd: worktreePath },
+      );
+      const contentChanged: string[] = [];
+      const fields = stats.split('\0');
+      for (let i = 0; i < fields.length; i += 1) {
+        const m = /^([^\t]*)\t([^\t]*)\t(.*)$/s.exec(fields[i]!);
+        if (m === null) continue;
+        // -z rename: "added\tdeleted\t" then the old and new paths as their own fields.
+        const path = m[3] === '' ? fields[(i += 2)]! : m[3]!;
+        if (!(m[1] === '0' && m[2] === '0')) contentChanged.push(path);
+      }
+      for (const path of contentChanged) {
+        const size = await lstat(join(worktreePath, path)).then((s) => s.size, () => 0);
+        if (size > MAX_DIFF_FILE_BYTES) {
+          throw new WorktreeError(`Changed file ${path} is ${Math.round(size / 1e6)} MB, over the ${MAX_DIFF_FILE_BYTES / 1e6} MB limit; remove it (e.g. a core dump) or add it to .gitignore`);
+        }
+      }
       const { stdout } = await execa(
         'git',
         ['-c', 'core.attributesFile=/dev/null', 'diff', from, '--text', '--no-textconv', '--no-ext-diff', '--no-color'],
@@ -183,6 +212,7 @@ export class WorktreeManager {
       );
       return stdout;
     } catch (cause) {
+      if (cause instanceof WorktreeError) throw cause;
       throw new WorktreeError(`Failed to get outgoing diff ${worktreePath}`, { cause });
     }
   }
