@@ -2783,7 +2783,7 @@ describe('runRevisePullRequest base conflicts', () => {
     await execa('git', ['push', 'origin', 'main'], { cwd: repo });
   }
 
-  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; notice?: string; noticeAt?: string; forged?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
+  async function run(sandboxFiles: Record<string, string>, opts: { body?: string; notice?: string; noticeAt?: string; noticeBy?: string; forged?: string; noop?: boolean; only?: boolean; out?: string; headRef?: string; capped?: boolean } = {}): Promise<{
     result: Awaited<ReturnType<typeof runRevisePullRequest>>;
     ghCalls: string[][];
     pushed: string[];
@@ -2808,7 +2808,7 @@ describe('runRevisePullRequest base conflicts', () => {
         // `notice`: also a PR comment (the CI watch's base-conflict notice, posted with the push token's user).
         // `forged`: a comment from an untrusted author next to it.
         const forged = opts.forged === undefined ? [] : [{ author: { login: 'mallory' }, authorAssociation: 'NONE', body: opts.forged, createdAt: '2024-01-11T12:00:00Z' }];
-        const notice = opts.notice === undefined ? {} : { ...(opts.body === undefined ? { reviewThreads: { nodes: [] } } : {}), comments: { nodes: [{ author: { login: 'maintainer' }, authorAssociation: 'OWNER', body: opts.notice, createdAt: opts.noticeAt ?? '2024-01-11T11:00:00Z' }, ...forged] } };
+        const notice = opts.notice === undefined ? {} : { ...(opts.body === undefined ? { reviewThreads: { nodes: [] } } : {}), comments: { nodes: [{ author: { login: opts.noticeBy ?? 'maintainer' }, authorAssociation: opts.noticeBy === undefined ? 'OWNER' : 'NONE', body: opts.notice, createdAt: opts.noticeAt ?? '2024-01-11T11:00:00Z' }, ...forged] } };
         return (opts.capped === true ? makeFeedbackJsonWithRevisions() : makeFeedbackJson(notice)).replace('Please rename this.', opts.body ?? '');
       }
       return base(args);
@@ -2828,6 +2828,7 @@ describe('runRevisePullRequest base conflicts', () => {
       repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: agentThatCompletes(inputs),
       _worktrees: new WorktreeManager(repo), _baseBranch: opts.headRef ?? 'feature-branch', provider: 'claude',
       ...(opts.out !== undefined ? { out: opts.out } : {}),
+      ...(opts.noticeBy !== undefined ? { commentAuthors: [opts.noticeBy] } : {}),
       maxRounds: 2,
       _pushRunner: async (_f, args, cwd) => {
         if (args[0] === 'push') {
@@ -2920,6 +2921,12 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(result.pushed).toBe(false);
     expect(comments(ghCalls)).toBe('');
     expect(ghCalls.some((a) => a.includes('--remove-label') && a.includes('needs revision'))).toBe(true);
+  });
+
+  it('an older-head CI-failed look-alike from a comment author is plain feedback: the round runs, labels stay', async () => {
+    await cleanFeature();
+    const { agentCalls } = await run({}, { notice: STALE_CI, noticeBy: 'olek' });
+    expect(agentCalls).toBeGreaterThan(0);
   });
 
   it('the same CI-failed note on the current head runs', async () => {
