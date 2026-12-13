@@ -53,6 +53,7 @@ const OPT = {
   'pnpm-store': bool('Mount a persistent pnpm store, one per repo (see docs/cli.md)'),
   'allow-flow-refs': bool('Let a repo flow\'s `ref` stages run repository code in the controller, with its tokens (off by default; see docs/flows.md)'),
   'feedback-authors': str('<a,b>', 'Logins trusted beyond OWNER/MEMBER/COLLABORATOR'),
+  'comment-authors': str('<a,b>', 'Logins whose PR comments count as change requests only (not round or cap markers)'),
   'dependency-repos': str('<o/r,o/r>', 'Other repos a `Depends on` reference may be read from (default: only the watched repo)'),
   egress: bool('Run the sandbox with allow-listed network egress'),
   'llm-proxy': bool('Hold model credentials in a host sidecar instead of the sandbox'),
@@ -167,7 +168,7 @@ export const COMMANDS = [
     out: { help: 'Write the spec to this local file instead of posting an issue comment (pairs with run --spec-file)' },
     base: { help: 'Branch the spec worktree is cut from (default: main)' },
   }, '<issue ref>'),
-  command('revise-pr', 'Apply human review feedback on a Taskcell draft PR (or GitLab MR) and hand it back ready to merge.', ['repo', 'github-repo', 'gitlab-project', 'github', 'feedback-authors', 'provider', 'fallback-provider', 'fallback-model', 'provider-model', 'review-model', 'usage-cap', 'egress', 'llm-proxy', 'skills', 'commit-author', 'out'], {
+  command('revise-pr', 'Apply human review feedback on a Taskcell draft PR (or GitLab MR) and hand it back ready to merge.', ['repo', 'github-repo', 'gitlab-project', 'github', 'feedback-authors', 'comment-authors', 'provider', 'fallback-provider', 'fallback-model', 'provider-model', 'review-model', 'usage-cap', 'egress', 'llm-proxy', 'skills', 'commit-author', 'out'], {
     'github-pr': str('<n>', 'PR number (or pass the PR as a positional)'),
     'max-rounds': str('<n>', 'Maximum revision rounds'),
   }, { out: { help: 'Dry-run: write the diff and proposed thread replies to this file; push and comment nothing' } }, '<PR ref>'),

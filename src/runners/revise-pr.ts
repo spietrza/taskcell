@@ -102,6 +102,8 @@ const MAX_VERIFY_REPAIRS = 1;
 
 export interface ReviseGithubPrDeps extends CredentialDeps {
   feedbackAuthors?: string[];
+  /** Logins whose PR comments count as change requests only; never trusted for round, cap or CI-watch markers. */
+  commentAuthors?: string[];
   auth?: AgentAuth;
   repoPath: string;
   repoSlug?: string;
@@ -512,8 +514,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     return path;
   };
 
+  const commenters = [...(deps.feedbackAuthors ?? []), ...(deps.commentAuthors ?? [])];
   const actionableOpts = {
-    feedbackAuthors: deps.feedbackAuthors,
+    feedbackAuthors: commenters.length > 0 ? commenters : undefined,
     headRefOid: pr.headRefOid,
     ...(ownLogin !== undefined ? { ownLogin } : {}),
     ...(ciApp !== undefined ? { ciApp } : {}),
@@ -544,9 +547,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   // current head, a push landed after the request: the watch evaluates the new head on its own, so skip the paid run.
   // A note older than the new head's commit is dropped by the watermark, so the stale check reads the trusted feedback
   // without it; an untrusted (forged) note never counts.
-  const watchNotes = selectActionableFeedback(fb, { ...actionableOpts, headCommittedDate: '' }).filter((i) => ciWatchHeads(i.body).length > 0);
+  const watchNotes = selectActionableFeedback(fb, { ...actionableOpts, feedbackAuthors: deps.feedbackAuthors, headCommittedDate: '' }).filter((i) => ciWatchHeads(i.body).length > 0);
+  // Only a trusted producer's note (in watchNotes) is a CI-watch request; a comment author's look-alike is plain feedback.
   const staleRequest = actionable.length > 0
-    ? actionable.every((i) => ciWatchHeads(i.body).length > 0)
+    ? actionable.every((i) => ciWatchHeads(i.body).length > 0 && watchNotes.includes(i))
     : watchNotes.length > 0; // untrusted feedback (logged above) never keeps a stale-only request alive
   if (staleRequest && !watchNotes.some((i) => ciWatchHeads(i.body).includes(pr.headRefOid))) {
     log(`revise-pr ${id}: CI-watch request was for an older head, not ${pr.headRefOid.slice(0, 7)} — skipping (the watch evaluates the new head on its own)`);

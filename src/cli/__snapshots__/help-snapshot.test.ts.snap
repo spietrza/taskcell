@@ -368,6 +368,7 @@ exports[`--help output > revise-pr help is unchanged 1`] = `
     --gitlab-project <g/p>                                    GitLab project path (group/project)
     --github <ref>                                            GitHub issue or PR ref: owner/repo#n, URL, or a bare number with --github-repo
     --feedback-authors <a,b>                                  Logins trusted beyond OWNER/MEMBER/COLLABORATOR
+    --comment-authors <a,b>                                   Logins whose PR comments count as change requests only (not round or cap markers)
     --provider <claude|codex|cursor|zai|openrouter|meridian>  Provider that runs every stage (default: claude)
     --fallback-provider <name>                                Retry on this provider when the primary one fails (outage, limit, revoked credential); a comma list (codex,cursor) is a fallback chain
     --fallback-model <model>                                  Model for every stage that fell back (default: that provider's default); a comma list pairs with --fallback-provider
@@ -767,6 +768,7 @@ taskcell revise-pr <PR ref> [options]
     --gitlab-project <g/p>                                    GitLab project path (group/project)
     --github <ref>                                            GitHub issue or PR ref: owner/repo#n, URL, or a bare number with --github-repo
     --feedback-authors <a,b>                                  Logins trusted beyond OWNER/MEMBER/COLLABORATOR
+    --comment-authors <a,b>                                   Logins whose PR comments count as change requests only (not round or cap markers)
     --provider <claude|codex|cursor|zai|openrouter|meridian>  Provider that runs every stage (default: claude)
     --fallback-provider <name>                                Retry on this provider when the primary one fails (outage, limit, revoked credential); a comma list (codex,cursor) is a fallback chain
     --fallback-model <model>                                  Model for every stage that fell back (default: that provider's default); a comma list pairs with --fallback-provider

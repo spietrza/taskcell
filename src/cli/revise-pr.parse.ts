@@ -14,9 +14,11 @@ export function parseRevisePrCommand(ctx: ParseCtx): Command {
   if (prRef === undefined) return { kind: 'help' };
   const maxRounds = parseLimit(values['max-rounds']);
   const feedbackAuthors = parseFeedbackAuthors(values['feedback-authors']);
+  const commentAuthors = parseFeedbackAuthors(values['comment-authors']);
   return {
     kind: 'revise-pr',
     ...(feedbackAuthors !== undefined ? { feedbackAuthors } : {}),
+    ...(commentAuthors !== undefined ? { commentAuthors } : {}),
     prRef,
     repoPath,
     ...(typeof values.skills === 'string' ? { skillsDir: values.skills } : {}),

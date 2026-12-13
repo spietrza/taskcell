@@ -39,6 +39,12 @@ describe('parseCli revise-pr', () => {
     expect(without.kind === 'revise-pr' && 'out' in without).toBe(false);
   });
 
+  it('parses --comment-authors into its own list, separate from --feedback-authors', () => {
+    const cmd = parseCli(['revise-pr', 'o/r#1', '--feedback-authors', 'seba', '--comment-authors', 'olek, ola'], '/work');
+    expect(cmd).toMatchObject({ feedbackAuthors: ['seba'], commentAuthors: ['olek', 'ola'] });
+    expect(parseCli(['revise-pr', 'o/r#1'], '/work')).not.toHaveProperty('commentAuthors');
+  });
+
   it('T26: parses feedback authors consistently and preserves first spelling', () => {
     for (const argv of [['revise-pr', 'o/r#1'], ['run', '--github', 'o/r#1'], ['watch', '--source', 'github', '--label', 'vanguard']]) {
       expect(parseCli([...argv, '--feedback-authors', 'a, b ,A,,'], '/work')).toMatchObject({ feedbackAuthors: ['a', 'b'] });

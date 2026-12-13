@@ -30,6 +30,7 @@ export async function revisePrCommand(cmd: RevisePrCommand, deps: RevisePrComman
   const baseDeps = {
     ...choice,
     ...(cmd.feedbackAuthors !== undefined ? { feedbackAuthors: cmd.feedbackAuthors } : {}),
+    ...(cmd.commentAuthors !== undefined ? { commentAuthors: cmd.commentAuthors } : {}),
     repoPath: cmd.repoPath,
     signal: controller.signal,
     ...(cmd.repoSlug !== undefined ? { repoSlug: cmd.repoSlug } : {}),
