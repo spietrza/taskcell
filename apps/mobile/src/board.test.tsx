@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { Credentials } from './credentials';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { Linking } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BoardScreen as Board, CardDetail } from './BoardScreen';
@@ -147,6 +147,40 @@ test('a running card shows the running colour even when its previous run failed'
   const [card] = toCards([task({ id: 'gh-2', title: 'Building', column: 'running', view: view(2, { state: 'failed' }) })], NOW);
   await render(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds}><CardDetail card={card!} /></HubProvider></SafeAreaProvider>);
   expect(screen.getByText('Cell').props.style.color).toBe(light.primary);
+});
+
+const PR_ITEM = { id: 'o/r#3', kind: 'pr' as const, number: 3, repoSlug: 'o/r', title: 'In review', url: 'https://github.com/o/r/pull/3', reason: 'taskcell:needs-human-review' };
+
+test('a PR awaiting review shows the needs-you colour, not the PR-open one', async () => {
+  const [card] = toCards([task({ id: 'gh-3', title: 'In review', column: 'review', view: { ...view(5, { state: 'PR open', prUrl: PR_ITEM.url }), waiting: PR_ITEM } })], NOW);
+  await render(<SafeAreaProvider initialMetrics={METRICS}><HubProvider credentials={creds}><CardDetail card={card!} /></HubProvider></SafeAreaProvider>);
+  expect(screen.getByText('Review / PR').props.style.color).toBe(light.warning);
+});
+
+test('an open card detail follows the board\'s reads: a hub update shows while it is open', async () => {
+  const h = hub();
+  const original = TASKS[1]!;
+  try {
+    await renderBoard(h.fetchImpl);
+    await fireEvent.press(await screen.findByText(/Review \/ PR 1/));
+    await fireEvent.press(await screen.findByText('In review'));
+    // The pushed detail sits above the still-mounted board, both in the session's one hub connection.
+    await screen.rerender(
+      <SafeAreaProvider initialMetrics={METRICS}>
+        <HubProvider credentials={creds} fetchImpl={h.fetchImpl}><Board /><CardDetailRoute /></HubProvider>
+      </SafeAreaProvider>,
+    );
+    const detail = await screen.findByTestId('card-view');
+    expect(within(detail).getByText('Latest run: PR open')).toBeTruthy();
+    expect(within(detail).getByText('Review / PR').props.style.color).toBe(light.caption);
+    TASKS[1] = { ...original, title: 'In review (updated)', view: { ...view(5, { state: 'passed', prUrl: PR_ITEM.url }), waiting: PR_ITEM } };
+    h.emit(frame('vanguard:changed'));
+    expect(await within(screen.getByTestId('card-view')).findByText('Latest run: passed')).toBeTruthy();
+    expect(within(screen.getByTestId('card-view')).getByText('Review / PR').props.style.color).toBe(light.warning);
+    expect(mockTitle).toBe('In review (updated)');
+  } finally {
+    TASKS[1] = original;
+  }
 });
 
 test('card view shows the latest run\'s summary as text; a card without a run shows none', async () => {

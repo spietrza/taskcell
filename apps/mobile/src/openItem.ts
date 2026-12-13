@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Card } from './board';
 import type { Credentials } from './credentials';
 import type { RunRow } from './runs';
@@ -13,6 +13,7 @@ interface Snapshot<T> {
 const runs = new Map<string, Snapshot<RunRow>>();
 const cards = new Map<string, Snapshot<Card>>();
 let current: string | null = null;
+const listeners = new Set<() => void>();
 
 const sessionOf = (credentials: Credentials): string => `${credentials.kind}|${credentials.url}|${credentials.token}`;
 
@@ -33,16 +34,39 @@ const open = <T extends { id: string }>(map: Map<string, Snapshot<T>>, item: T, 
 export const openRun = (row: RunRow, credentials: Credentials): string => open(runs, row, credentials);
 export const openCard = (card: Card, credentials: Credentials): string => open(cards, card, credentials);
 
+/** The board's newest read: each opened card of this session follows its card by id, so hub updates show while it is open. */
+export function followCards(list: readonly Card[], credentials: Credentials): void {
+  const session = sessionOf(credentials);
+  let changed = false;
+  for (const card of list) {
+    const opened = cards.get(card.id);
+    if (opened === undefined || opened.session !== session || opened.item === card) continue;
+    cards.set(card.id, { session, item: card });
+    changed = true;
+  }
+  if (changed) listeners.forEach((l) => l());
+}
+
 /** The snapshot a detail route shows, for this session only; released when the route goes away. */
 function useOpened<T>(map: Map<string, Snapshot<T>>, id: string | undefined, credentials: Credentials | null): T | undefined {
   // Kept in state so a re-render after the release still shows it; the session check still applies on every render.
-  const [snapshot] = useState(() => (id === undefined ? undefined : map.get(id)));
-  useEffect(
-    () => () => {
-      if (id !== undefined && map.get(id) === snapshot) map.delete(id);
-    },
-    [map, id, snapshot],
-  );
+  const [snapshot, setSnapshot] = useState(() => (id === undefined ? undefined : map.get(id)));
+  const shown = useRef(snapshot);
+  shown.current = snapshot;
+  useEffect(() => {
+    if (id === undefined) return;
+    // The list's next read of the same session replaces the shown snapshot.
+    const follow = (): void => {
+      const next = map.get(id);
+      if (next && shown.current && next.session === shown.current.session) setSnapshot(next);
+    };
+    listeners.add(follow);
+    follow();
+    return () => {
+      listeners.delete(follow);
+      if (map.get(id) === shown.current) map.delete(id);
+    };
+  }, [map, id]);
   return snapshot && credentials && snapshot.session === sessionOf(credentials) ? snapshot.item : undefined;
 }
 export const useOpenedRun = (id: string | undefined, credentials: Credentials | null): RunRow | undefined => useOpened(runs, id, credentials);

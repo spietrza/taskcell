@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NO_TASK_SOURCE_MESSAGE } from '../../../packages/hub-client/src/wire';
 import { COLUMNS, failureText, loadBoard, type Card } from './board';
 import { useHub } from './hubContext';
-import { openCard } from './openItem';
+import { followCards, openCard } from './openItem';
 import { useHubQuery } from './useHubQuery';
 import { RejectedNotice } from './RejectedNotice';
 import { RunSummaryText } from './RunSummaryText';
@@ -43,7 +43,7 @@ export function CardDetail({ card }: { card: Card }): ReactNode {
   );
   return (
     <ScrollView testID="card-view" contentContainerStyle={styles.list}>
-      <StatusPill status={isLive(card) ? 'running' : card.runStatus ?? card.status} label={COLUMNS.find((c) => c.key === card.column)?.label} />
+      <StatusPill status={card.task.view?.waiting ? 'needs you' : isLive(card) ? 'running' : card.runStatus ?? card.status} label={COLUMNS.find((c) => c.key === card.column)?.label} />
       <Text style={{ color: theme.mutedForeground }}>{[card.repo || 'unknown', card.age].filter(Boolean).join(' · ')}</Text>
       {/* No description or spec summary: the hub's card list (HubTask/CardView) carries no body field to show. */}
       <Text style={{ color: theme.foreground }}>Latest run: {card.runStatus ?? 'no run yet'}</Text>
@@ -65,6 +65,11 @@ export function BoardScreen(): ReactNode {
   const [refreshing, setRefreshing] = useState(false);
   const [column, setColumn] = useState<string>(COLUMNS[0].key);
   const router = useRouter();
+
+  // An open card detail follows its card in each new read, so hub updates show while it is open.
+  useEffect(() => {
+    if (state.status === 'ready') followCards(state.cards, credentials);
+  }, [state, credentials]);
 
   // A repository with no task source chosen is a setup step, not a read error (desktop shows it as a hint too).
   const all = state.status === 'ready' ? state.failures : [];
