@@ -183,16 +183,22 @@ export class WorktreeManager {
       // `--text` prints binaries in full, so one huge file blows execa's buffer with an opaque error.
       // lstat: git diffs a symlink's link text, not its target.
       // Refuse it by name instead of skipping it: the secret scan must see every changed file.
-      // --numstat, not --name-only: a mode-only change (0 added, 0 deleted) renders as a small patch at any file size.
+      // --numstat, not --name-only: a mode-only change or an exact rename (0 added, 0 deleted) renders as a small
+      // patch at any file size. Renames stay on, as in the rendered diff below.
       const { stdout: stats } = await execa(
         'git',
-        ['-c', 'core.attributesFile=/dev/null', 'diff', from, '--numstat', '--no-renames', '--no-textconv', '--no-ext-diff', '-z'],
+        ['-c', 'core.attributesFile=/dev/null', 'diff', from, '--numstat', '--no-textconv', '--no-ext-diff', '-z'],
         { cwd: worktreePath },
       );
-      const contentChanged = stats
-        .split('\0')
-        .filter((entry) => entry !== '' && !/^0\t0\t/.test(entry))
-        .map((entry) => entry.replace(/^[^\t]*\t[^\t]*\t/, ''));
+      const contentChanged: string[] = [];
+      const fields = stats.split('\0');
+      for (let i = 0; i < fields.length; i += 1) {
+        const m = /^([^\t]*)\t([^\t]*)\t(.*)$/s.exec(fields[i]!);
+        if (m === null) continue;
+        // -z rename: "added\tdeleted\t" then the old and new paths as their own fields.
+        const path = m[3] === '' ? fields[(i += 2)]! : m[3]!;
+        if (!(m[1] === '0' && m[2] === '0')) contentChanged.push(path);
+      }
       for (const path of contentChanged) {
         const size = await lstat(join(worktreePath, path)).then((s) => s.size, () => 0);
         if (size > MAX_DIFF_FILE_BYTES) {

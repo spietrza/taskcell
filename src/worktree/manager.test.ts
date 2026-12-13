@@ -139,6 +139,18 @@ describe('WorktreeManager', () => {
     expect(diff).toContain('new mode 100755');
   });
 
+  it('outgoingDiff lets an exact rename of a large tracked file reach the secret gate', async () => {
+    const wt = await wm.create('task-big-rename', 'main');
+    await writeFile(join(wt.path, 'old.bin'), Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await execa('git', ['mv', 'old.bin', 'new.bin'], { cwd: wt.path });
+    const diff = await wm.outgoingDiff(wt.path);
+    expect(diff).toContain('rename to new.bin');
+    await writeFile(join(wt.path, 'new.bin'), Buffer.alloc(51_000_000, 98));
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/new.bin is 51 MB/);
+  });
+
   it('removes a clean worktree', async () => {
     const wt = await wm.create('task-4', 'main');
     await wm.remove(wt.path);
