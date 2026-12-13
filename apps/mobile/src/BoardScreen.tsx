@@ -138,7 +138,7 @@ export function BoardScreen(): ReactNode {
         ))}
         {notices.length > 0 && !bannerDismissed ? (
           <View style={styles.banner}>
-            <Pressable accessibilityRole="button" onPress={() => setBannerOpen(!bannerOpen)} style={styles.bannerText}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: bannerOpen }} onPress={() => setBannerOpen(!bannerOpen)} style={styles.bannerText}>
               <Text numberOfLines={bannerOpen ? undefined : 1} style={{ color: theme.mutedForeground }}>
                 {notices.map((n) => (bannerOpen ? n.detail : n.summary)).join(bannerOpen ? ' ' : ' · ')}
               </Text>

@@ -276,15 +276,19 @@ test('notices collapse into one dismissible banner and empty stage chips are hid
   }) as unknown as typeof fetch;
   await renderBoard(f);
   const summary = await screen.findByText('1 repo has no card source · some cards missing');
+  expect(summary.props.numberOfLines).toBe(1);
   expect(screen.queryByText(/Choose one in the hub's Settings/)).toBeNull();
   expect(screen.queryByText(/Some cards are missing/)).toBeNull();
   expect(screen.queryByText(/^No card source yet/)).toBeNull();
   fireEvent.press(summary);
-  expect(await screen.findByText(/No card source yet: alpha\..*Some cards are missing/)).toBeTruthy();
+  const detail = await screen.findByText(/No card source yet: alpha\..*Some cards are missing/);
+  expect(detail.props.numberOfLines).toBeUndefined();
   expect(screen.queryByText('Spec 0')).toBeNull();
   expect(screen.queryByText('Gates 0')).toBeNull();
   fireEvent.press(screen.getByLabelText('Dismiss notice'));
   await waitFor(() => expect(screen.queryByText(/Some cards are missing/)).toBeNull());
+  expect(screen.queryByText(/no card source/)).toBeNull();
+  expect(screen.queryByLabelText('Dismiss notice')).toBeNull();
 });
 
 test('the selected stage chip stays even when empty, other empty chips are hidden', async () => {
