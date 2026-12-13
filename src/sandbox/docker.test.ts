@@ -491,6 +491,11 @@ describe('DockerSandboxProvider buildRunArgs (hardening flags)', () => {
     expect(args[args.indexOf('--security-opt') + 1]).toBe('no-new-privileges');
   });
 
+  it('disables core dumps', () => {
+    const args = new DockerSandboxProvider({ profile: profileFor() }).buildRunArgs();
+    expect(args[args.indexOf('--ulimit') + 1]).toBe('core=0');
+  });
+
   it('runs an init as PID 1 by default, so orphaned children are reaped instead of filling --pids-limit', () => {
     expect(new DockerSandboxProvider({ profile: profileFor() }).buildRunArgs()).toContain('--init');
     expect(new DockerSandboxProvider({ profile: profileFor({}, { init: false }) }).buildRunArgs()).not.toContain('--init');

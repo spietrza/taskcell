@@ -105,6 +105,29 @@ describe('WorktreeManager', () => {
     expect(sinceHead).toContain('pending.txt');
   });
 
+  it('outgoingDiff refuses a changed file over the limit, naming it and its size', async () => {
+    const wt = await wm.create('task-big', 'main');
+    await writeFile(join(wt.path, 'core'), Buffer.alloc(51_000_000, 97));
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/core is 51 MB/);
+  });
+
+  it('outgoingDiff size check covers committed branch files and ignores symlink targets', async () => {
+    const wt = await wm.create('task-big2', 'main');
+    await writeFile(join(wt.path, 'big'), Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await expect(wm.outgoingDiff(wt.path, 'main')).rejects.toThrow(/big is 51 MB/);
+    await rm(join(wt.path, 'big'));
+    await execa('git', ['rm', '-q', '--cached', 'big'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'rm'], { cwd: wt.path });
+    await writeFile(join(wt.path, 'target'), Buffer.alloc(51_000_000, 97));
+    await symlink('target', join(wt.path, 'link'));
+    await execa('git', ['add', 'link'], { cwd: wt.path });
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/target is 51 MB/);
+    await rm(join(wt.path, 'target'));
+    await expect(wm.outgoingDiff(wt.path)).resolves.toContain('link');
+  });
+
   it('removes a clean worktree', async () => {
     const wt = await wm.create('task-4', 'main');
     await wm.remove(wt.path);
