@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.17.13](https://github.com/spietrza/taskcell/compare/v1.17.12...v1.17.13) (2026-12-13)
+
+
+### Features
+
+* Actions revise: a restored needs revision label cannot start the caller workflow (spietrza/taskcell[#1684](https://github.com/spietrza/taskcell/issues/1684)) ([#1686](https://github.com/spietrza/taskcell/issues/1686)) ([21f7c3a](https://github.com/spietrza/taskcell/commit/21f7c3a5894a2d82fb9ac8b5dcc474181754966c))
+* Approver suppressions: bounded exact matching of directives (spietrza/taskcell[#1680](https://github.com/spietrza/taskcell/issues/1680)) ([#1687](https://github.com/spietrza/taskcell/issues/1687)) ([7a90d79](https://github.com/spietrza/taskcell/commit/7a90d79fb1212bf63a02c90424c74fd298b2a649))
+* **hub:** remove spaces and line breaks from pasted Claude tokens (spietrza/taskcell[#1695](https://github.com/spietrza/taskcell/issues/1695)) ([#1714](https://github.com/spietrza/taskcell/issues/1714)) ([fd3f5c9](https://github.com/spietrza/taskcell/commit/fd3f5c9ef54a410e71fb0ce51cd38f567ffbf8ff))
+* Landing quiz: refresh the result's checkout link when the billing period changes (spietrza/taskcell[#1693](https://github.com/spietrza/taskcell/issues/1693)) ([#1694](https://github.com/spietrza/taskcell/issues/1694)) ([5ac64b7](https://github.com/spietrza/taskcell/commit/5ac64b71e6d6085deb2fbe2f61317a459ff8dbe0))
+* Landing: finish before CHECKOUT=live (spietrza/taskcell[#1402](https://github.com/spietrza/taskcell/issues/1402)) ([#1692](https://github.com/spietrza/taskcell/issues/1692)) ([998053a](https://github.com/spietrza/taskcell/commit/998053a7f9a45f53345bfb2fe3f16a7fcd11b6da))
+* Mobile: Board notices as one banner, hide empty stage chips (spietrza/taskcell[#1702](https://github.com/spietrza/taskcell/issues/1702)) ([#1717](https://github.com/spietrza/taskcell/issues/1717)) ([f26e2e8](https://github.com/spietrza/taskcell/commit/f26e2e8f903a6d113f6e12372104605ee86bdaec))
+* Mobile: card detail shows a label as Status instead of the card's stage (spietrza/taskcell[#1699](https://github.com/spietrza/taskcell/issues/1699)) ([#1708](https://github.com/spietrza/taskcell/issues/1708)) ([581df47](https://github.com/spietrza/taskcell/commit/581df4799065b2db170b30885a787cbd5eb11098))
+* Mobile: run and card detail use the native stack header and a status pill (spietrza/taskcell[#1700](https://github.com/spietrza/taskcell/issues/1700)) ([#1709](https://github.com/spietrza/taskcell/issues/1709)) ([96a600c](https://github.com/spietrza/taskcell/commit/96a600c645f4869dd59a7738f06f6c57a7e67cd5))
+* Mobile: Runs shows the raw task id when the task is not on the Board (spietrza/taskcell[#1698](https://github.com/spietrza/taskcell/issues/1698)) ([#1703](https://github.com/spietrza/taskcell/issues/1703)) ([4cbf469](https://github.com/spietrza/taskcell/commit/4cbf469b8450baa1fca2eb461fa83a291ddc2e88))
+* Mobile: Settings as a grouped list with Open Settings when notifications are denied (spietrza/taskcell[#1701](https://github.com/spietrza/taskcell/issues/1701)) ([#1713](https://github.com/spietrza/taskcell/issues/1713)) ([a5ef733](https://github.com/spietrza/taskcell/commit/a5ef73345d0013e74ba663f61b489b51a70984e0))
+* PR review: match GitHub's PR merge base when pinning the reviewed head (spietrza/taskcell[#1682](https://github.com/spietrza/taskcell/issues/1682)) ([#1689](https://github.com/spietrza/taskcell/issues/1689)) ([3fd2f3e](https://github.com/spietrza/taskcell/commit/3fd2f3eea49a00f95f79bf5c35ec6ceb41b5e893))
+* Revise: skip a CI-watch request whose note names an older head (spietrza/taskcell[#1683](https://github.com/spietrza/taskcell/issues/1683)) ([#1691](https://github.com/spietrza/taskcell/issues/1691)) ([29b9ead](https://github.com/spietrza/taskcell/commit/29b9ead197905d2016fc97f9bc63d749e931967b))
+* Trust the labeller: a maintainer's ready label vouches for an outsider's issue as of labelling time (spietrza/taskcell[#1705](https://github.com/spietrza/taskcell/issues/1705)) ([#1706](https://github.com/spietrza/taskcell/issues/1706)) ([24e70d4](https://github.com/spietrza/taskcell/commit/24e70d46a00b9f4cbda3627cd705e19213008f0a))
+
+
+### Bug Fixes
+
+* **metrics:** resumed Claude sessions are counted more than once in run cost and budget (spietrza/taskcell[#1696](https://github.com/spietrza/taskcell/issues/1696)) ([#1711](https://github.com/spietrza/taskcell/issues/1711)) ([3d90d54](https://github.com/spietrza/taskcell/commit/3d90d54e6e30a6e4e1880024bf72d01206061d1d))
+* **worktree:** a very large untracked file (e.g. a core dump) fails the run with "Failed to get outgoing diff" (spietrza/taskcell[#1697](https://github.com/spietrza/taskcell/issues/1697)) ([#1712](https://github.com/spietrza/taskcell/issues/1712)) ([2f6cbf2](https://github.com/spietrza/taskcell/commit/2f6cbf21d33dc62b288e44cc998f2888a13636ca))
+
+
+### Miscellaneous
+
+* pin next release to 1.17.13 ([#1718](https://github.com/spietrza/taskcell/issues/1718)) ([aa6d6fa](https://github.com/spietrza/taskcell/commit/aa6d6fa4fdd6fca6aef250880ddc942c456a30a6))
+
 ## [1.17.12](https://github.com/spietrza/taskcell/compare/v1.17.11...v1.17.12) (2026-12-11)
 
 
