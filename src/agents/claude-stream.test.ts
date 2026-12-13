@@ -3,6 +3,7 @@ import { runClaudeCli, IDLE_STOP_REASON } from './claude-stream.js';
 import type { IsolatedSandboxProvider, ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentRunOutput } from './provider.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
+import { buildClaudeArgs } from './claude-code.js';
 
 function fakeSandbox(stdout: string, exitCode: number = 0): IsolatedSandboxProvider {
   return {
@@ -100,6 +101,50 @@ describe('runClaudeCli', () => {
     const { out } = await drain(fakeSandbox(emptyResult, 0));
     expect(out.finalText).toBe('<tech_spec>S</tech_spec>');
     expect(out.costUsd).toBe(1.67); // the rest of the result event is still honoured
+  });
+
+  it('counts only this invocation on a resumed session with a cumulative total_cost_usd', async () => {
+    const resumed = [
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } }),
+      JSON.stringify({
+        type: 'result',
+        result: 'ok',
+        total_cost_usd: 1.6936318,
+        modelUsage: { m: { costUSD: 1.6936318 } },
+        model_usage_since_last_result: { m: { costUSD: 0.501074 } },
+      }),
+    ].join('\n');
+    const { out } = await drain(fakeSandbox(resumed, 0));
+    expect(out.costUsd).toBeCloseTo(0.501074, 6);
+  });
+
+  it('falls back to total_cost_usd when the since-last-result breakdown is invalid', async () => {
+    const withSince = (since: Record<string, unknown>): string =>
+      JSON.stringify({ type: 'result', result: 'ok', total_cost_usd: 0.42, model_usage_since_last_result: since });
+    for (const since of [
+      { m: { costUSD: -0.1 } },
+      { m: { costUSD: Number.NaN } },
+      { a: { costUSD: Number.MAX_VALUE }, b: { costUSD: Number.MAX_VALUE } },
+      { m: { costUSD: '0.1' } },
+    ]) {
+      const { out } = await drain(fakeSandbox(withSince(since), 0));
+      expect(out.costUsd).toBe(0.42);
+    }
+  });
+
+  it('a resumed run passes --resume and returns only this invocation\'s cost', async () => {
+    const resumed = JSON.stringify({
+      type: 'result',
+      result: 'ok',
+      total_cost_usd: 1.69,
+      model_usage_since_last_result: { m: { costUSD: 0.5 } },
+    });
+    const { sandbox, captured } = capturingSandbox(resumed, 0);
+    const gen = runClaudeCli(input(sandbox, { resumeSessionId: 'sess-prev' }), buildClaudeArgs);
+    let n = await gen.next();
+    while (!n.done) n = await gen.next();
+    expect(captured.command).toMatch(/'--resume' 'sess-prev'/);
+    expect(n.value.costUsd).toBe(0.5);
   });
 
   it('does not throw on a non-zero exit when a result was produced (graceful stop e.g. max_turns)', async () => {

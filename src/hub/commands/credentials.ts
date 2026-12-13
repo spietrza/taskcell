@@ -1,7 +1,7 @@
 // Hub commands: instance and per-user provider credentials, and the credential policy. One module per feature — contract, validation and handler live here;
 // `pnpm gen:wire` derives Commands, COMMAND_NAMES and dispatch from it (see CONTRIBUTING.md).
 import { BadRequestError } from '../../sidecar/sidecar.js';
-import { USER_SCOPE, CREDENTIAL_NAMES, termsWarningFor, CREDENTIAL_POLICIES, ACCOUNT_PROVIDERS, ACCOUNT_TYPES, parseCredentialInput, parseCredentialName, type AccountInput, type CredentialService, type HubUser } from '../credentials.js';
+import { USER_SCOPE, CREDENTIAL_NAMES, termsWarningFor, CREDENTIAL_POLICIES, ACCOUNT_PROVIDERS, ACCOUNT_TYPES, parseCredentialInput, parseCredentialName, cleanSecret, type AccountInput, type CredentialService, type HubUser } from '../credentials.js';
 import type { AccountType, CredentialAccountView, CredentialPolicy } from '../../wire.js';
 import type { RpcContext } from '../rpc.js';
 import { usageCapPct } from '../../core/usage-cap.js';
@@ -43,7 +43,7 @@ function requireUser(ctx: RpcContext): HubUser {
   return ctx.user;
 }
 
-/** Validate an account save. `value` is trimmed and non-blank when present, and required when `id` is absent. Unknown keys are ignored. */
+/** Validate an account save. `value` has all whitespace removed, is non-blank when present, and required when `id` is absent. Unknown keys are ignored. */
 export function parseAccountInput(args: Record<string, unknown>): AccountInput & { provider: 'claude'; name: string; type: AccountType } {
   const { id, provider, name, type, value, enabled, acknowledgeTerms } = args;
   if (id !== undefined && typeof id !== 'string') throw new BadRequestError('id must be a string');
@@ -58,7 +58,7 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
     provider: 'claude',
     name: name.trim(),
     type: type as AccountType,
-    ...(value !== undefined ? { value: (value as string).trim() } : {}),
+    ...(value !== undefined ? { value: cleanSecret('CLAUDE_CODE_OAUTH_TOKEN', value as string) } : {}),
     ...(enabled !== undefined ? { enabled } : {}),
     ...(acknowledgeTerms === true ? { acknowledgeTerms: true } : {}),
   };

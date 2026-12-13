@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { BadRequestError, type SidecarDeps } from '../sidecar/sidecar.js';
-import { CREDENTIAL_NAMES, createCredentialService, termsWarningFor, migrateLegacyCredentials, parseCredentialInput, ScopedCredentialStore } from './credentials.js';
+import { parseAccountInput } from './commands/credentials.js';
+import { CREDENTIAL_NAMES, cleanSecret, createCredentialService, termsWarningFor, migrateLegacyCredentials, parseCredentialInput, ScopedCredentialStore } from './credentials.js';
 import { openAiJwks } from '../sandbox/codex-rotation.js';
 import { createHubServer } from './server.js';
 import { dispatchRpc, makeCtx, tmpRepo } from './test-kit.js';
@@ -1102,5 +1103,24 @@ describe('Codex direct-mode write-back', () => {
     expect(warn).toHaveBeenCalledWith("vanguard-hub: Codex login not written back: the run's access token was not issued after the stored one.");
     await credential.codexWriteBack!(auth('r2', '2026-01-02T00:00:00Z'));
     expect(await stored()).toBe(auth('r2', '2026-01-02T00:00:00Z'));
+  });
+});
+
+describe('cleanSecret', () => {
+  it('removes all whitespace from a wrapped token, leaves a clean one, only trims CODEX_AUTH_JSON', () => {
+    expect(cleanSecret('CLAUDE_CODE_OAUTH_TOKEN', ' sk-ant-oat01-AAAA\n  BB\tBB ')).toBe('sk-ant-oat01-AAAABBBB');
+    expect(cleanSecret('CLAUDE_CODE_OAUTH_TOKEN', 'sk-ant-oat01-AAAA')).toBe('sk-ant-oat01-AAAA');
+    expect(parseCredentialInput({ name: 'ANTHROPIC_API_KEY', value: 'a b\nc' }).value).toBe('abc');
+    expect(parseCredentialInput({ name: 'OPENAI_API_KEY', value: ' a b\nc ' }).value).toBe('a b\nc');
+    expect(parseCredentialInput({ name: 'CODEX_AUTH_JSON', value: ' {"a": 1,\n "b": 2} ' }).value).toBe('{"a": 1,\n "b": 2}');
+  });
+});
+
+describe('parseAccountInput whitespace', () => {
+  const base = { provider: 'claude', name: 'n', type: 'subscription' };
+  it('strips whitespace from new and replacement values', () => {
+    expect(parseAccountInput({ ...base, value: ' sk-ant-AAAA\n  BB BB ' }).value).toBe('sk-ant-AAAABBBB');
+    expect(parseAccountInput({ ...base, id: 'acc1', value: 'sk-ant-AAAA\n  BB' }).value).toBe('sk-ant-AAAABB');
+    expect(parseAccountInput({ ...base, value: 'sk-ant-AAAA' }).value).toBe('sk-ant-AAAA');
   });
 });

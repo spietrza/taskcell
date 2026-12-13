@@ -26,6 +26,7 @@ interface StreamMessage {
   result?: string;
   usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
   total_cost_usd?: number;
+  model_usage_since_last_result?: Record<string, { costUSD?: number }>;
 }
 
 /**
@@ -191,7 +192,14 @@ export async function* runClaudeCli(
       // streamed. Overwriting here would silently discard it (and any <tech_spec> it contained).
       if (typeof msg.result === 'string' && msg.result !== '') finalText = msg.result;
       usage = toUsage(msg.usage);
-      if (typeof msg.total_cost_usd === 'number') costUsd = msg.total_cost_usd;
+      // On `--resume`, total_cost_usd is the whole session's running total; the since-last-result
+      // breakdown is this invocation only, so prefer it to avoid recounting earlier attempts.
+      // An invalid breakdown (negative, non-finite, or summing to non-finite) falls back to the total: it feeds the budget.
+      const valid = (c: unknown): c is number => typeof c === 'number' && Number.isFinite(c) && c >= 0;
+      const sinceCosts = Object.values(msg.model_usage_since_last_result ?? {}).map((m) => m?.costUSD);
+      const sinceSum = sinceCosts.length > 0 && sinceCosts.every(valid) ? sinceCosts.reduce((a, b) => a + b, 0) : undefined;
+      if (sinceSum !== undefined && Number.isFinite(sinceSum)) costUsd = sinceSum;
+      else if (typeof msg.total_cost_usd === 'number') costUsd = msg.total_cost_usd;
       // The CLI's own classification of why the turn ended (e.g. 'success', 'error_max_turns',
       // 'error_during_execution') — the terminal_reason/stop-reason callers need when finalText is empty.
       if (typeof msg.subtype === 'string') stopReason = msg.subtype;
