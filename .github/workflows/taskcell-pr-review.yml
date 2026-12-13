@@ -66,6 +66,8 @@ jobs:
     uses: ./.github/workflows/pr-review.yml
     with:
       allowed-actors: '["spietrza","pawelkrystkiewicz"]'
+      # Trusted for issue text and PR comments only; not in the sender gate above, so cannot start a run.
+      feedback-authors: '["95987-AP"]'
       # Codex (gpt-6.2-sol) reviews; Opus 5.5 is the fallback. The proxy holds both plan credentials.
       llm-proxy: true
       provider: codex

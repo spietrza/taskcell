@@ -30,6 +30,8 @@ jobs:
     uses: ./.github/workflows/revise.yml
     with:
       allowed-actors: '["spietrza","pawelkrystkiewicz"]'
+      # Trusted for issue text and PR comments only; not in the sender gate above, so cannot start a run.
+      feedback-authors: '["95987-AP"]'
       number: ${{ github.event.pull_request.number || inputs.pr }}
       llm-proxy: true
       upload-run-records: true
