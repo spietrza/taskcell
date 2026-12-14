@@ -803,6 +803,9 @@ const REFERENCE_KIND: Record<FeedbackItem['source'], string> = {
   comment: 'comment',
 };
 
+/** Defuse hidden `<!--` openers in copied feedback so a copy never reads as a live control marker. */
+const neutraliseMarkers = (text: string): string => text.replace(/<!--/g, '&lt;!--');
+
 /**
  * A short referencing snippet for a feedback item, used to open
  * per-item acknowledgement replies and the final summary.
@@ -810,7 +813,7 @@ const REFERENCE_KIND: Record<FeedbackItem['source'], string> = {
 export function referenceSnippet(item: FeedbackItem): string {
   const normalised = item.body.replace(/\r?\n/g, ' ').trim();
   const preview = normalised.length > 120 ? `${normalised.slice(0, 120)}…` : normalised;
-  return `Re: your ${REFERENCE_KIND[item.source]} by @${item.author} — "${preview}"`;
+  return `Re: your ${REFERENCE_KIND[item.source]} by @${item.author} — "${neutraliseMarkers(preview)}"`;
 }
 
 /**
@@ -826,13 +829,14 @@ export function buildItemReply(
   whiteLabel = false,
   mergeOnly = false,
 ): string {
-  const detail = point.trim() !== '' ? `: ${point.trim()}` : '.';
+  const detail = point.trim() !== '' ? `: ${neutraliseMarkers(point.trim())}` : '.';
   return [referenceSnippet(item), '', `Addressed in commit ${commitSha}${detail}`, '', revisionMarker(headRefOid, whiteLabel, mergeOnly)].join('\n');
 }
 
 /** Summary label of an entry: the whole item, or one point split from its list. */
 function pointSnippet(item: FeedbackItem, text?: string): string {
-  return text === undefined ? referenceSnippet(item) : `Re: @${item.author}, point — "${text.length > 120 ? `${text.slice(0, 120)}…` : text}"`;
+  if (text === undefined) return referenceSnippet(item);
+  return `Re: @${item.author}, point — "${neutraliseMarkers(text.length > 120 ? `${text.slice(0, 120)}…` : text)}"`;
 }
 
 export interface RevisionSummaryInput {
@@ -870,14 +874,14 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     lines.push('(none)');
   } else {
     for (const { item, point, text } of input.addressed) {
-      const detail = point.trim() !== '' ? ` — ${point.trim()}` : '';
+      const detail = point.trim() !== '' ? ` — ${neutraliseMarkers(point.trim())}` : '';
       lines.push(`- ${pointSnippet(item, text)}${detail}`);
     }
   }
 
   if (input.checklist !== undefined && input.checklist.length > 0) {
     lines.push('', '### Checklist', '');
-    input.checklist.forEach(({ text, answer }, i) => lines.push(`${i + 1}. ${text} — **${answer.status}**: ${answer.detail}`));
+    input.checklist.forEach(({ text, answer }, i) => lines.push(`${i + 1}. ${neutraliseMarkers(text)} — **${answer.status}**: ${neutraliseMarkers(answer.detail)}`));
   }
 
   lines.push('', '### Deferred / not addressed', '');
@@ -885,7 +889,7 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     lines.push('(none)');
   } else {
     for (const { item, reason, text } of input.deferred) {
-      lines.push(`- ${pointSnippet(item, text)}: ${reason}`);
+      lines.push(`- ${pointSnippet(item, text)}: ${neutraliseMarkers(reason)}`);
     }
   }
 
@@ -968,7 +972,7 @@ export function buildRevisionDryRun(input: RevisionDryRunInput): string {
     lines.push('(none)');
   } else {
     for (const { item, point } of input.items) {
-      lines.push(`### ${referenceSnippet(item)}`, '', point.trim() === '' ? 'Addressed.' : `Addressed: ${point.trim()}`, '');
+      lines.push(`### ${referenceSnippet(item)}`, '', point.trim() === '' ? 'Addressed.' : `Addressed: ${neutraliseMarkers(point.trim())}`, '');
     }
   }
   lines.push('## Verification', '', `- Typecheck: ${input.verification.typecheck}`, `- Tests: ${input.verification.test}`);

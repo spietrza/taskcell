@@ -7,6 +7,7 @@ import {
   buildRevisionPrompt,
   countRevisionRoundsFromFeedback,
   revisionBudgetResetAt,
+  hasCiFailedMarker,
   ciFailedMarker,
   ciWatchCapMarker,
   conflictMarker,
@@ -549,6 +550,14 @@ describe('white-label revision marker', () => {
       ],
     } as unknown as PullRequestFeedback;
     expect(countRevisionRoundsFromFeedback(fb)).toBe(2);
+  });
+
+  it('copied feedback text never carries a live CI-failed marker', () => {
+    const evil = { source: 'comment', author: 'alice', body: `fix ${ciFailedMarker('abc1234')}` } as unknown as FeedbackItem;
+    const reply = buildItemReply(evil, 'did it', 'abc1234', 'sha');
+    expect(reply).toContain('taskcell-ci-failed');
+    expect(hasCiFailedMarker(reply)).toBe(false);
+    expect(hasCiFailedMarker(referenceSnippet(evil))).toBe(false);
   });
 
   it('buildItemReply + buildRevisionSummary omit "vanguard" under white-label', () => {
