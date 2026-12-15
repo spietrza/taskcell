@@ -139,3 +139,42 @@ describe('repairUntilGreen', () => {
     expect(run).not.toHaveBeenCalled();
   });
 });
+
+describe('repairUntilGreen idle retry', () => {
+  it('resumes an idle repair once and counts it done when the retry completes', async () => {
+    const answers = [result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' }), result({ sessionId: 'sess-3' })];
+    const run = vi.fn<Run>(() => Promise.resolve(answers.shift()!));
+    const outcomes = outcomesWith('sonnet');
+    // Green only when the merged implementer outcome is complete.
+    const gate = async () => ({ pass: outcomes[0]!.result.completed && outcomes[0]!.result.attempts === 3, feedback: 'gap' });
+    const out = await repairUntilGreen(ctx, { label: 't', gate, agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
+    expect(out).toEqual(expect.objectContaining({ passed: true, iterations: 1 }));
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1]![1]).toEqual(expect.objectContaining({ resumeSessionId: 'sess-2', model: 'sonnet' }));
+    expect(outcomes[0]!.result.attempts).toBe(3);
+    expect(outcomes[0]!.result.exitReasons).toEqual(['completed', 'idle', 'completed']);
+  });
+
+  it('does not retry a second idle exit', async () => {
+    let n = 0;
+    const run = stubRun(() => result({ exitReason: 'idle', completed: false, sessionId: `s${++n}` }));
+    const outcomes = outcomesWith();
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
+    expect(out.iterations).toBe(1);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0]![1]).toEqual(expect.objectContaining({ resumeSessionId: 'sess-1' }));
+    expect(run.mock.calls[1]![1]).toEqual(expect.objectContaining({ resumeSessionId: 's1' }));
+    expect(outcomes[0]!.result.exitReasons).toEqual(['completed', 'idle', 'idle']);
+  });
+
+  it('caps the retry at what the run has left and skips it when the idle call spent the budget', async () => {
+    const run = stubRun(() => result({ exitReason: 'idle', completed: false, costUsd: 1 }));
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 3, run, log: () => {} });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0]![1]['maxBudgetUsd']).toBe(1.8);
+    expect(run.mock.calls[1]![1]['maxBudgetUsd']).toBe(1);
+    const spent = stubRun(() => result({ exitReason: 'idle', completed: false, costUsd: 2 }));
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 3, run: spent, log: () => {} });
+    expect(spent).toHaveBeenCalledTimes(1);
+  });
+});

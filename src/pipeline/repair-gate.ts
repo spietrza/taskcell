@@ -126,18 +126,32 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
       assertUnderUsageCap(ctx, resumeAgent);
       // Gate output is author-controlled text (test output, spec); see literalPrompt.
       // A provider that cannot resume gets the implementer's original prompt ahead of the feedback.
-      const followUp = followUpOverrides(resumeAgent, opts.outcomes[implementerIdx]?.result.prompt, resumeSessionId, `${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`);
-      repaired = await run(ctx, stageInput(
-        { name: STAGE.IMPLEMENTER, promptTemplate: followUp.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
-        resumeAgent,
-        {
-          ...followUp,
-          model,
-          ...(budgetUsd !== undefined ? { maxBudgetUsd: budgetUsd } : {}),
-          // Honor cancel here too, else an aborted run keeps burning repair iterations.
-          ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-        },
-      ));
+      const repairPrompt = `${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`;
+      const attempt = (sessionId: string, capUsd: number | undefined): Promise<RunResult> => {
+        const followUp = followUpOverrides(resumeAgent, opts.outcomes[implementerIdx]?.result.prompt, sessionId, repairPrompt);
+        return run(ctx, stageInput(
+          { name: STAGE.IMPLEMENTER, promptTemplate: followUp.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
+          resumeAgent,
+          {
+            ...followUp,
+            model,
+            ...(capUsd !== undefined ? { maxBudgetUsd: capUsd } : {}),
+            // Honor cancel here too, else an aborted run keeps burning repair iterations.
+            ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+          },
+        ));
+      };
+      repaired = await attempt(resumeSessionId, budgetUsd);
+      // An idle exit is a hang, not a failed fix: resume that session once with the same prompt and
+      // model before the attempt counts as spent. The retry is folded in (attempts / exitReasons), so
+      // `taskcell stats` shows it; a second idle exit is not retried.
+      // The retry is capped by what the run has left after the idle call's own cost, and not started when that is spent.
+      const left = remaining === undefined ? undefined : roundUsd(remaining - (repaired.costUsd ?? 0));
+      if (repaired.exitReason === 'idle' && repaired.sessionId !== undefined && opts.signal?.aborted !== true && (left === undefined || left > 0)) {
+        log(`taskcell: repair for ${opts.label} ended idle — resuming the session once`);
+        assertUnderUsageCap(ctx, resumeAgent);
+        repaired = mergeAttempts(repaired, await attempt(repaired.sessionId, left === undefined ? perCallUsd : roundUsd(Math.min(perCallUsd ?? left, left))));
+      }
     } catch (error) {
       // Always rethrow so the caller sees what actually ended the run; if it was a provider
       // limit (not a gate failure), log that context first.
