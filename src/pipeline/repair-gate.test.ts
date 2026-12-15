@@ -186,6 +186,17 @@ describe('repairUntilGreen idle retry', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps an unreported idle cost reserved for later iterations', async () => {
+    const answers = [(() => { const { costUsd: _cost, ...r } = result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' }); return r; })(), result({ costUsd: 0.1 }), result({ costUsd: 0.1 })];
+    const run = vi.fn<Run>(() => Promise.resolve(answers.shift()!));
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 3, run, log: () => {} });
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls[0]![1]['maxBudgetUsd']).toBe(1.8);
+    expect(run.mock.calls[1]![1]['maxBudgetUsd']).toBe(0.2);
+    // $3 − $1 implementer − $1.8 reserved idle cap − $0.1 retry.
+    expect(run.mock.calls[2]![1]['maxBudgetUsd']).toBe(0.1);
+  });
+
   it('keeps the idle attempt and evaluates the gate when the retry is refused', async () => {
     let n = 0;
     const run = vi.fn<Run>(() => {

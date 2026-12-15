@@ -98,10 +98,16 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
   const perCallUsd = stage?.stageCostFraction !== undefined
     ? Math.max(stage.stageCostFraction * (opts.maxCostUsd ?? DEFAULT_RUN_MAX_COST_USD), stage.stageCostFloorUsd ?? 0)
     : undefined;
+  // An idle exit can end before the CLI reports a cost: count it then as its whole cap, never as free.
+  // mergeAttempts drops a missing cost, so the reservation is kept here for every later budget check.
+  let reservedUsd = 0;
+  const reserveIfUnreported = (r: RunResult, capUsd: number | undefined): void => {
+    if (r.exitReason === 'idle' && r.costUsd === undefined && capUsd !== undefined) reservedUsd = roundUsd(reservedUsd + capUsd);
+  };
   // What the run has left.
   const remainingUsd = (): number | undefined => opts.maxCostUsd === undefined
     ? undefined
-    : roundUsd(opts.maxCostUsd - spentUsd(opts.outcomes));
+    : roundUsd(opts.maxCostUsd - spentUsd(opts.outcomes) - reservedUsd);
 
   let iterations = 0;
   for (;;) {
@@ -143,17 +149,22 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
         ));
       };
       repaired = await attempt(resumeSessionId, budgetUsd);
+      reserveIfUnreported(repaired, budgetUsd);
       // An idle exit is a hang, not a failed fix: resume that session once with the same prompt and
       // model before the attempt counts as spent. The retry is folded in (attempts / exitReasons), so
       // `taskcell stats` shows it; a second idle exit is not retried.
       // The retry is capped by what the run has left after the idle call's own cost, and not started when that is spent.
-      // An idle exit can end before the CLI reports a cost: count it then as its whole cap, never as free.
-      const left = remaining === undefined ? undefined : roundUsd(remaining - (repaired.costUsd ?? budgetUsd ?? remaining));
+      // An unreported idle cost is already reserved in remainingUsd (see reserveIfUnreported).
+      const afterIdle = remainingUsd();
+      const left = afterIdle === undefined ? undefined : roundUsd(afterIdle - (repaired.costUsd ?? 0));
       if (repaired.exitReason === 'idle' && repaired.sessionId !== undefined && opts.signal?.aborted !== true && (left === undefined || left > 0)) {
         log(`taskcell: repair for ${opts.label} ended idle — resuming the session once`);
         try {
           assertUnderUsageCap(ctx, resumeAgent);
-          repaired = mergeAttempts(repaired, await attempt(repaired.sessionId, left === undefined ? perCallUsd : roundUsd(Math.min(perCallUsd ?? left, left))));
+          const retryCapUsd = left === undefined ? perCallUsd : roundUsd(Math.min(perCallUsd ?? left, left));
+          const retry = await attempt(repaired.sessionId, retryCapUsd);
+          reserveIfUnreported(retry, retryCapUsd);
+          repaired = mergeAttempts(repaired, retry);
         } catch (error) {
           // A refused retry (usage cap, provider limit) keeps the idle attempt: it is recorded and its
           // edits go through the gate below. Anything else still ends the run.
