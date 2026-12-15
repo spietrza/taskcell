@@ -242,8 +242,8 @@ export function defuseMarkers(text: string): string {
   const bare = DECLARATIONS.filter((d) => d.opener === true).map((d) => `<!--\\s*(?:${alt(d)}):`);
   const bareOpener = new RegExp(bare.join('|') || '(?!)', 'y');
   const names = DECLARATIONS.flatMap(spellings).map(escapeRe).join('|');
-  // Unclosed (a cut snippet): the name must end where a marker's does, at `:`, whitespace or the cut itself.
-  const unclosed = new RegExp(`<!--\\s*(?:${names})(?=[\\s:]|$)`, 'y');
+  // Unclosed (a cut snippet): the name must end where a marker's does, at `:`, whitespace, the `…` cut mark or the end.
+  const unclosed = new RegExp(`<!--\\s*(?:${names})(?=[\\s:…]|$)`, 'y');
   const lastClose = text.lastIndexOf('-->');
   const at = (re: RegExp, i: number): boolean => ((re.lastIndex = i), re.test(text));
   return text.replace(/<!--/g, (m: string, i: number) =>

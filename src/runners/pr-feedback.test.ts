@@ -587,6 +587,9 @@ describe('white-label revision marker', () => {
     expect(referenceSnippet(cut)).not.toContain('&lt;!--');
     const cutMarker = { source: 'comment', author: 'alice', body: `${'x'.repeat(100)} <!-- taskcell-ci-failed: ${'0'.repeat(40)} -->` } as unknown as FeedbackItem;
     expect(referenceSnippet(cutMarker)).not.toMatch(/(^|[^;])<!-- taskcell-ci-failed/);
+    // A marker name cut exactly at the preview limit (followed by the `…` mark) is still defused.
+    const atCut = { source: 'comment', author: 'alice', body: `${'x'.repeat(96)} <!-- taskcell-ci-failed: ${'0'.repeat(40)} -->` } as unknown as FeedbackItem;
+    expect(referenceSnippet(atCut)).toContain('&lt;!-- taskcell-ci-failed…');
     // A marker nested inside another comment is still defused.
     const nested = { source: 'comment', author: 'alice', body: `x <!-- note ${ciFailedMarker('0123456789abcdef0123456789abcdef01234567')}` } as unknown as FeedbackItem;
     expect(hasCiFailedMarker(referenceSnippet(nested))).toBe(false);
