@@ -205,9 +205,11 @@ export interface RunStagesOptions {
    * Deterministic gate (verify, secret scan, repair loop) run once, before the first reviewer stage, on
    * the implementer's output. `pass: false` stops the pipeline there: the reviewer (and every later stage)
    * never runs on a change that is still red. `diff` replaces the diff the reviewer is shown when the
-   * gate's repairs changed the tree. Never called when the pipeline has no reviewer stage.
+   * gate's repairs changed the tree. `reservedUsd` is repair cost the gate counts but no outcome reports
+   * (an idle exit before the CLI reported a cost); it is added to the spend the reviewer is capped and frozen on.
+   * Never called when the pipeline has no reviewer stage.
    */
-  gateBeforeReview?: (outcomes: StageOutcome[]) => Promise<{ pass: boolean; diff?: string }>;
+  gateBeforeReview?: (outcomes: StageOutcome[]) => Promise<{ pass: boolean; diff?: string; reservedUsd?: number }>;
   /** Decides, from the diff the previous stages left, that a stage does not run at all (no outcome is recorded for it). */
   skipStage?: (stage: PipelineStage, previousDiff: string) => boolean;
   /**
@@ -372,8 +374,8 @@ export async function runBudgetedStages(
       const gate = await opts.gateBeforeReview(outcomes);
       if (!gate.pass) break;
       // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
-      // reviewer's cap (and the freeze) see what the repairs spent.
-      spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0));
+      // reviewer's cap (and the freeze) see what the repairs spent, plus any unreported idle cost the gate reserved.
+      spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), gate.reservedUsd ?? 0));
       if (spentUsd >= maxCostUsd) return frozenByRunBudget();
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.

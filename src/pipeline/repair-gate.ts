@@ -4,6 +4,7 @@ import { AgentError, isProviderLimitError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { assertUnderUsageCap, followUpOverrides, stageInput } from './stage-attempt.js';
 import { roundUsd } from '../core/usd.js';
+import { UsageCapError } from '../core/usage-cap.js';
 import { DEFAULT_RUN_MAX_COST_USD, STAGE } from './pipeline.js';
 import type { RunContext } from '../core/taskcell.js';
 import type { AgentProvider } from '../agents/provider.js';
@@ -32,9 +33,18 @@ import type { PipelineStage, StageOutcome } from './pipeline.js';
  *   call is also capped at what the run has left (`spentUsd`), and no repair starts once that is spent.
  */
 
-/** Every outcome's cost so far (repairs are merged into the implementer's). */
-export function spentUsd(outcomes: readonly StageOutcome[]): number {
-  return outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0);
+/** Every outcome's cost so far (repairs are merged into the implementer's), plus any reserved unreported idle cost. */
+export function spentUsd(outcomes: readonly StageOutcome[], reserved?: RepairReservation): number {
+  return outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), reserved?.usd ?? 0);
+}
+
+/**
+ * Idle repair calls that ended before the CLI reported a cost, counted at their whole cap. mergeAttempts
+ * drops a missing cost, so the caller owns this, passes the same one to every repairUntilGreen call and
+ * uses it in its own budget checks (`spentUsd(outcomes, reserved)`): the reservation outlives one call.
+ */
+export interface RepairReservation {
+  usd: number;
 }
 
 export interface GateResult {
@@ -59,6 +69,8 @@ export interface RepairGateOptions<G extends GateResult> {
   maxIterations: number;
   /** The run's budget in USD (app.json `budgetUsd` on hub runs); unset = DEFAULT_RUN_MAX_COST_USD for the per-call cap and no run-wide cap. */
   maxCostUsd?: number;
+  /** Unreported idle cost reserved so far; shared across calls when the caller passes one (a fresh one otherwise). */
+  reserved?: RepairReservation;
   /** Fleet-wide escalation model for the 2nd+ repair; ignored when `modelPinned`. */
   escalateModel?: string;
   /** A per-task label pinned the model: the human's own escalation call, never overridden. */
@@ -97,10 +109,16 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
   const perCallUsd = stage?.stageCostFraction !== undefined
     ? Math.max(stage.stageCostFraction * (opts.maxCostUsd ?? DEFAULT_RUN_MAX_COST_USD), stage.stageCostFloorUsd ?? 0)
     : undefined;
+  // An idle exit can end before the CLI reports a cost: count it then as its whole cap, never as free.
+  // mergeAttempts drops a missing cost, so the reservation is kept in the ledger for every later budget check.
+  const reserved = opts.reserved ?? { usd: 0 };
+  const reserveIfUnreported = (r: RunResult, capUsd: number | undefined): void => {
+    if (r.exitReason === 'idle' && r.costUsd === undefined && capUsd !== undefined) reserved.usd = roundUsd(reserved.usd + capUsd);
+  };
   // What the run has left.
   const remainingUsd = (): number | undefined => opts.maxCostUsd === undefined
     ? undefined
-    : roundUsd(opts.maxCostUsd - spentUsd(opts.outcomes));
+    : roundUsd(opts.maxCostUsd - spentUsd(opts.outcomes, reserved));
 
   let iterations = 0;
   for (;;) {
@@ -126,18 +144,45 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
       assertUnderUsageCap(ctx, resumeAgent);
       // Gate output is author-controlled text (test output, spec); see literalPrompt.
       // A provider that cannot resume gets the implementer's original prompt ahead of the feedback.
-      const followUp = followUpOverrides(resumeAgent, opts.outcomes[implementerIdx]?.result.prompt, resumeSessionId, `${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`);
-      repaired = await run(ctx, stageInput(
-        { name: STAGE.IMPLEMENTER, promptTemplate: followUp.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
-        resumeAgent,
-        {
-          ...followUp,
-          model,
-          ...(budgetUsd !== undefined ? { maxBudgetUsd: budgetUsd } : {}),
-          // Honor cancel here too, else an aborted run keeps burning repair iterations.
-          ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-        },
-      ));
+      const repairPrompt = `${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`;
+      const attempt = (sessionId: string, capUsd: number | undefined): Promise<RunResult> => {
+        const followUp = followUpOverrides(resumeAgent, opts.outcomes[implementerIdx]?.result.prompt, sessionId, repairPrompt);
+        return run(ctx, stageInput(
+          { name: STAGE.IMPLEMENTER, promptTemplate: followUp.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
+          resumeAgent,
+          {
+            ...followUp,
+            model,
+            ...(capUsd !== undefined ? { maxBudgetUsd: capUsd } : {}),
+            // Honor cancel here too, else an aborted run keeps burning repair iterations.
+            ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+          },
+        ));
+      };
+      repaired = await attempt(resumeSessionId, budgetUsd);
+      reserveIfUnreported(repaired, budgetUsd);
+      // An idle exit is a hang, not a failed fix: resume that session once with the same prompt and
+      // model before the attempt counts as spent. The retry is folded in (attempts / exitReasons), so
+      // `taskcell stats` shows it; a second idle exit is not retried.
+      // The retry is capped by what the run has left after the idle call's own cost, and not started when that is spent.
+      // An unreported idle cost is already reserved in remainingUsd (see reserveIfUnreported).
+      const afterIdle = remainingUsd();
+      const left = afterIdle === undefined ? undefined : roundUsd(afterIdle - (repaired.costUsd ?? 0));
+      if (repaired.exitReason === 'idle' && repaired.sessionId !== undefined && opts.signal?.aborted !== true && (left === undefined || left > 0)) {
+        log(`taskcell: repair for ${opts.label} ended idle — resuming the session once`);
+        try {
+          assertUnderUsageCap(ctx, resumeAgent);
+          const retryCapUsd = left === undefined ? perCallUsd : roundUsd(Math.min(perCallUsd ?? left, left));
+          const retry = await attempt(repaired.sessionId, retryCapUsd);
+          reserveIfUnreported(retry, retryCapUsd);
+          repaired = mergeAttempts(repaired, retry);
+        } catch (error) {
+          // A refused retry (usage cap, provider limit) keeps the idle attempt: it is recorded and its
+          // edits go through the gate below. Anything else still ends the run.
+          if (!(error instanceof UsageCapError || (error instanceof AgentError && isProviderLimitError(error)))) throw error;
+          log(`taskcell: idle retry for ${opts.label} refused — keeping the idle attempt (${redactForPublish(error.message)})`);
+        }
+      }
     } catch (error) {
       // Always rethrow so the caller sees what actually ended the run; if it was a provider
       // limit (not a gate failure), log that context first.

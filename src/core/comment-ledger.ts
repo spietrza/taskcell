@@ -230,6 +230,28 @@ export function stripAllMarkers(text: string): string {
   return out;
 }
 
+/**
+ * Escape every `<!--` in copied text that starts something the ledger would read as a marker: a complete declared
+ * marker, an `opener` kind's bare `<!-- name:`, or an unclosed opener of any kind (a snippet cut mid-marker). Each
+ * opener is judged at its own position, so a marker nested inside another comment is caught too. The copy shows it
+ * but never counts; other HTML comments, including ones that only start with a marker name, stay hidden.
+ */
+export function defuseMarkers(raw: string): string {
+  // GitLab drops carriage returns when it saves a note, so judge (and return) the text as it will be stored.
+  const text = raw.replace(/\r/g, '');
+  if (DECLARATIONS.length === 0) return text;
+  const complete = new RegExp(DECLARATIONS.map((d) => `<!--${ws(d)}(?:${alt(d)})${d.tail}${ws(d)}-->`).join('|'), 'y');
+  const bare = DECLARATIONS.filter((d) => d.opener === true).map((d) => `<!--\\s*(?:${alt(d)}):`);
+  const bareOpener = new RegExp(bare.join('|') || '(?!)', 'y');
+  const names = DECLARATIONS.flatMap(spellings).map(escapeRe).join('|');
+  // Unclosed (a cut snippet): the name must end where a marker's does, at `:`, whitespace, the `…` cut mark or the end.
+  const unclosed = new RegExp(`<!--\\s*(?:${names})(?=[\\s:…]|$)`, 'y');
+  const lastClose = text.lastIndexOf('-->');
+  const at = (re: RegExp, i: number): boolean => ((re.lastIndex = i), re.test(text));
+  return text.replace(/<!--/g, (m: string, i: number) =>
+    at(complete, i) || at(bareOpener, i) || (lastClose < i + 4 && at(unclosed, i)) ? '&lt;!--' : m);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Declarations
 // ---------------------------------------------------------------------------------------------------------------

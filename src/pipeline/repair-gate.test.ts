@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { repairUntilGreen } from './repair-gate.js';
+import { repairUntilGreen, spentUsd } from './repair-gate.js';
 import type { RepairGateOptions, GateResult } from './repair-gate.js';
 import { STAGE } from './pipeline.js';
 import { AgentError } from '../core/errors.js';
+import { UsageCapError } from '../core/usage-cap.js';
 import type { PipelineStage, StageOutcome } from './pipeline.js';
 import type { RunContext } from '../core/taskcell.js';
 import type { RunResult } from '../core/types.js';
@@ -137,5 +138,90 @@ describe('repairUntilGreen', () => {
     const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith('m'), pipeline, maxIterations: 2, maxCostUsd: 1, run, log: () => {} });
     expect(out).toEqual(expect.objectContaining({ passed: false, iterations: 0 }));
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('repairUntilGreen idle retry', () => {
+  it('resumes an idle repair once and counts it done when the retry completes', async () => {
+    const answers = [result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' }), result({ sessionId: 'sess-3' })];
+    const run = vi.fn<Run>(() => Promise.resolve(answers.shift()!));
+    const outcomes = outcomesWith('sonnet');
+    // Green only when the merged implementer outcome is complete.
+    const gate = async () => ({ pass: outcomes[0]!.result.completed && outcomes[0]!.result.attempts === 3, feedback: 'gap' });
+    const out = await repairUntilGreen(ctx, { label: 't', gate, agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
+    expect(out).toEqual(expect.objectContaining({ passed: true, iterations: 1 }));
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1]![1]).toEqual(expect.objectContaining({ resumeSessionId: 'sess-2', model: 'sonnet' }));
+    expect(outcomes[0]!.result.attempts).toBe(3);
+    expect(outcomes[0]!.result.exitReasons).toEqual(['completed', 'idle', 'completed']);
+  });
+
+  it('does not retry a second idle exit', async () => {
+    let n = 0;
+    const run = stubRun(() => result({ exitReason: 'idle', completed: false, sessionId: `s${++n}` }));
+    const outcomes = outcomesWith();
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
+    expect(out.iterations).toBe(1);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0]![1]).toEqual(expect.objectContaining({ resumeSessionId: 'sess-1' }));
+    expect(run.mock.calls[1]![1]).toEqual(expect.objectContaining({ resumeSessionId: 's1' }));
+    expect(outcomes[0]!.result.exitReasons).toEqual(['completed', 'idle', 'idle']);
+  });
+
+  it('caps the retry at what the run has left and skips it when the idle call spent the budget', async () => {
+    const run = stubRun(() => result({ exitReason: 'idle', completed: false, costUsd: 1 }));
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 3, run, log: () => {} });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0]![1]['maxBudgetUsd']).toBe(1.8);
+    expect(run.mock.calls[1]![1]['maxBudgetUsd']).toBe(1);
+    const spent = stubRun(() => result({ exitReason: 'idle', completed: false, costUsd: 2 }));
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 3, run: spent, log: () => {} });
+    expect(spent).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts an idle call with no reported cost as its whole cap and does not retry past the budget', async () => {
+    const run = stubRun(() => { const { costUsd: _cost, ...r } = result({ exitReason: 'idle', completed: false }); return r; });
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 2, run, log: () => {} });
+    // $1 left, capped at $1 for the first call; with no cost reported nothing is assumed left.
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unreported idle cost reserved for later iterations', async () => {
+    const answers = [(() => { const { costUsd: _cost, ...r } = result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' }); return r; })(), result({ costUsd: 0.1 }), result({ costUsd: 0.1 })];
+    const run = vi.fn<Run>(() => Promise.resolve(answers.shift()!));
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 3, run, log: () => {} });
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls[0]![1]['maxBudgetUsd']).toBe(1.8);
+    expect(run.mock.calls[1]![1]['maxBudgetUsd']).toBe(0.2);
+    // $3 − $1 implementer − $1.8 reserved idle cap − $0.1 retry.
+    expect(run.mock.calls[2]![1]['maxBudgetUsd']).toBe(0.1);
+  });
+
+  it('carries the reservation into a later call through the caller-owned ledger', async () => {
+    const answers = [(() => { const { costUsd: _cost, ...r } = result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' }); return r; })(), result({ costUsd: 0.1 }), result({ costUsd: 0.1 })];
+    const run = vi.fn<Run>(() => Promise.resolve(answers.shift()!));
+    const outcomes = outcomesWith();
+    const reserved = { usd: 0 };
+    const opts = { label: 't', agents: { agent }, outcomes, pipeline, maxIterations: 1, maxCostUsd: 3, reserved, run, log: (): void => {} };
+    await repairUntilGreen(ctx, { ...opts, gate: gateRedThenGreen(1) });
+    expect(reserved.usd).toBe(1.8);
+    expect(spentUsd(outcomes, reserved)).toBeCloseTo(2.9);
+    await repairUntilGreen(ctx, { ...opts, gate: gateRedThenGreen(1) });
+    // $3 − $1 implementer − $1.8 reserved in the first call − $0.1 retry.
+    expect(run.mock.calls[2]![1]['maxBudgetUsd']).toBe(0.1);
+  });
+
+  it('keeps the idle attempt and evaluates the gate when the retry is refused', async () => {
+    let n = 0;
+    const run = vi.fn<Run>(() => {
+      n += 1;
+      return n === 1 ? Promise.resolve(result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' })) : Promise.reject(new UsageCapError('claude-code', 95, 90, new Date(0)));
+    });
+    const outcomes = outcomesWith();
+    const gate = vi.fn(gateRedThenGreen(1));
+    const out = await repairUntilGreen(ctx, { label: 't', gate, agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
+    expect(out.passed).toBe(true);
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(outcomes[0]!.result.exitReasons).toEqual(['completed', 'idle']);
   });
 });
