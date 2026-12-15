@@ -582,6 +582,9 @@ describe('white-label revision marker', () => {
     expect(referenceSnippet(hyphen)).toContain('<!-- revision-notes: internal triage -->');
     const dotted = { source: 'comment', author: 'alice', body: 'see <!-- taskcell-ci-failed.md -->' } as unknown as FeedbackItem;
     expect(referenceSnippet(dotted)).toContain('<!-- taskcell-ci-failed.md -->');
+    // A marker nested inside another comment is still defused.
+    const nested = { source: 'comment', author: 'alice', body: `x <!-- note ${ciFailedMarker('0123456789abcdef0123456789abcdef01234567')}` } as unknown as FeedbackItem;
+    expect(hasCiFailedMarker(referenceSnippet(nested))).toBe(false);
   });
 
   it('buildItemReply + buildRevisionSummary omit "vanguard" under white-label', () => {

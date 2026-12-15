@@ -231,17 +231,21 @@ export function stripAllMarkers(text: string): string {
 }
 
 /**
- * Escape the `<!--` opener of every HTML comment in copied text that the ledger would read as a marker: a complete
- * declared marker, or an unclosed opener of one (a snippet cut mid-marker). The copy shows it but never counts.
- * Other HTML comments, including ones that only start with a marker name, stay hidden.
+ * Escape every `<!--` in copied text that starts something the ledger would read as a marker: a complete declared
+ * marker, an `opener` kind's bare `<!-- name:`, or an unclosed opener of any kind (a snippet cut mid-marker). Each
+ * opener is judged at its own position, so a marker nested inside another comment is caught too. The copy shows it
+ * but never counts; other HTML comments, including ones that only start with a marker name, stay hidden.
  */
 export function defuseMarkers(text: string): string {
-  const full = DECLARATIONS.map((d) => `<!--${ws(d)}(?:${alt(d)})${d.tail}${ws(d)}-->`);
-  if (full.length === 0) return text;
-  const complete = new RegExp(full.join('|'));
-  const opener = new RegExp(`^<!--\\s*(?:${DECLARATIONS.flatMap(spellings).map(escapeRe).join('|')})(?!\\w|-(?!->))`);
-  return text.replace(/<!--(?:[\s\S]*?-->|[\s\S]*$)/g, (c) =>
-    complete.test(c) || (!c.endsWith('-->') && opener.test(c)) ? `&lt;!--${c.slice(4)}` : c);
+  if (DECLARATIONS.length === 0) return text;
+  const complete = new RegExp(DECLARATIONS.map((d) => `<!--${ws(d)}(?:${alt(d)})${d.tail}${ws(d)}-->`).join('|'), 'y');
+  const bare = DECLARATIONS.filter((d) => d.opener === true).map((d) => `<!--\\s*(?:${alt(d)}):`);
+  const bareOpener = new RegExp(bare.join('|') || '(?!)', 'y');
+  const names = DECLARATIONS.flatMap(spellings).map(escapeRe).join('|');
+  const unclosed = new RegExp(`<!--\\s*(?:${names})(?!\\w|-(?!->))`, 'y');
+  const at = (re: RegExp, i: number): boolean => ((re.lastIndex = i), re.test(text));
+  return text.replace(/<!--/g, (m: string, i: number) =>
+    at(complete, i) || at(bareOpener, i) || (!text.includes('-->', i + 4) && at(unclosed, i)) ? '&lt;!--' : m);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
