@@ -590,6 +590,9 @@ describe('white-label revision marker', () => {
     // A marker name cut exactly at the preview limit (followed by the `…` mark) is still defused.
     const atCut = { source: 'comment', author: 'alice', body: `${'x'.repeat(96)} <!-- taskcell-ci-failed: ${'0'.repeat(40)} -->` } as unknown as FeedbackItem;
     expect(referenceSnippet(atCut)).toContain('&lt;!-- taskcell-ci-failed…');
+    // A carriage return inside the opener is dropped when GitLab saves the note; the marker is defused anyway.
+    const cr = { source: 'comment', author: 'alice', body: `x ${ciFailedMarker('0123456789abcdef0123456789abcdef01234567').replace('<!--', '<\r!--')}` } as unknown as FeedbackItem;
+    expect(hasCiFailedMarker(referenceSnippet(cr).replace(/\r/g, ''))).toBe(false);
     // A marker nested inside another comment is still defused.
     const nested = { source: 'comment', author: 'alice', body: `x <!-- note ${ciFailedMarker('0123456789abcdef0123456789abcdef01234567')}` } as unknown as FeedbackItem;
     expect(hasCiFailedMarker(referenceSnippet(nested))).toBe(false);
