@@ -242,10 +242,12 @@ export function defuseMarkers(text: string): string {
   const bare = DECLARATIONS.filter((d) => d.opener === true).map((d) => `<!--\\s*(?:${alt(d)}):`);
   const bareOpener = new RegExp(bare.join('|') || '(?!)', 'y');
   const names = DECLARATIONS.flatMap(spellings).map(escapeRe).join('|');
-  const unclosed = new RegExp(`<!--\\s*(?:${names})(?!\\w|-(?!->))`, 'y');
+  // Unclosed (a cut snippet): the name must end where a marker's does, at `:`, whitespace or the cut itself.
+  const unclosed = new RegExp(`<!--\\s*(?:${names})(?=[\\s:]|$)`, 'y');
+  const lastClose = text.lastIndexOf('-->');
   const at = (re: RegExp, i: number): boolean => ((re.lastIndex = i), re.test(text));
   return text.replace(/<!--/g, (m: string, i: number) =>
-    at(complete, i) || at(bareOpener, i) || (!text.includes('-->', i + 4) && at(unclosed, i)) ? '&lt;!--' : m);
+    at(complete, i) || at(bareOpener, i) || (lastClose < i + 4 && at(unclosed, i)) ? '&lt;!--' : m);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

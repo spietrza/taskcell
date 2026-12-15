@@ -582,6 +582,11 @@ describe('white-label revision marker', () => {
     expect(referenceSnippet(hyphen)).toContain('<!-- revision-notes: internal triage -->');
     const dotted = { source: 'comment', author: 'alice', body: 'see <!-- taskcell-ci-failed.md -->' } as unknown as FeedbackItem;
     expect(referenceSnippet(dotted)).toContain('<!-- taskcell-ci-failed.md -->');
+    // Cut before its closing delimiter, a dotted name is still not a marker.
+    const cut = { source: 'comment', author: 'alice', body: `${'x'.repeat(90)} <!-- taskcell-ci-failed.md ${'y'.repeat(60)} -->` } as unknown as FeedbackItem;
+    expect(referenceSnippet(cut)).not.toContain('&lt;!--');
+    const cutMarker = { source: 'comment', author: 'alice', body: `${'x'.repeat(100)} <!-- taskcell-ci-failed: ${'0'.repeat(40)} -->` } as unknown as FeedbackItem;
+    expect(referenceSnippet(cutMarker)).not.toMatch(/(^|[^;])<!-- taskcell-ci-failed/);
     // A marker nested inside another comment is still defused.
     const nested = { source: 'comment', author: 'alice', body: `x <!-- note ${ciFailedMarker('0123456789abcdef0123456789abcdef01234567')}` } as unknown as FeedbackItem;
     expect(hasCiFailedMarker(referenceSnippet(nested))).toBe(false);
