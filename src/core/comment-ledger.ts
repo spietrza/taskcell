@@ -230,10 +230,18 @@ export function stripAllMarkers(text: string): string {
   return out;
 }
 
-/** Escape the `<!--` opener of every declared marker spelling in copied text: the copy shows it but never reads as a live marker. Other HTML comments stay hidden. */
+/**
+ * Escape the `<!--` opener of every HTML comment in copied text that the ledger would read as a marker: a complete
+ * declared marker, or an unclosed opener of one (a snippet cut mid-marker). The copy shows it but never counts.
+ * Other HTML comments, including ones that only start with a marker name, stay hidden.
+ */
 export function defuseMarkers(text: string): string {
-  const names = DECLARATIONS.flatMap(spellings).map(escapeRe).join('|');
-  return names === '' ? text : text.replace(new RegExp(`<!--(?=\\s*(?:${names})(?!\\w|-(?!->)))`, 'g'), '&lt;!--');
+  const full = DECLARATIONS.map((d) => `<!--${ws(d)}(?:${alt(d)})${d.tail}${ws(d)}-->`);
+  if (full.length === 0) return text;
+  const complete = new RegExp(full.join('|'));
+  const opener = new RegExp(`^<!--\\s*(?:${DECLARATIONS.flatMap(spellings).map(escapeRe).join('|')})(?!\\w|-(?!->))`);
+  return text.replace(/<!--(?:[\s\S]*?-->|[\s\S]*$)/g, (c) =>
+    complete.test(c) || (!c.endsWith('-->') && opener.test(c)) ? `&lt;!--${c.slice(4)}` : c);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

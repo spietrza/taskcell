@@ -580,6 +580,8 @@ describe('white-label revision marker', () => {
     // A hyphenated name that only starts with a marker name is not a marker.
     const hyphen = { source: 'comment', author: 'alice', body: 'see <!-- revision-notes: internal triage -->' } as unknown as FeedbackItem;
     expect(referenceSnippet(hyphen)).toContain('<!-- revision-notes: internal triage -->');
+    const dotted = { source: 'comment', author: 'alice', body: 'see <!-- taskcell-ci-failed.md -->' } as unknown as FeedbackItem;
+    expect(referenceSnippet(dotted)).toContain('<!-- taskcell-ci-failed.md -->');
   });
 
   it('buildItemReply + buildRevisionSummary omit "vanguard" under white-label', () => {
