@@ -12,6 +12,7 @@ import type { RunGithubIssueDeps } from './github.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { Task } from '../tasks/fetcher.js';
 import { taskToVariables } from '../tasks/fetcher.js';
+import { revisionMarker } from './pr-feedback.js';
 
 function makeDeps(): RunGithubIssueDeps {
   return { repoPath: '/repo', repoSlug: 'owner/repo' };
@@ -99,25 +100,43 @@ describe('githubReviewHost', () => {
     expect(addPrFailureLabel).toHaveBeenCalledWith('/repo', 'https://github.com/owner/repo/pull/7', GITHUB_VERIFY_FAILED_LABEL);
   });
 
-  it('handOffToRevise labels a factory-authored PR with needs revision and needs-human-review', async () => {
-    const edits: string[][] = [];
-    const gh = async (args: string[]): Promise<string> => {
-      if (args[1] === 'view' && args.includes('author,headRefName,isCrossRepository')) return JSON.stringify({ author: { login: 'app/bot' }, headRefName: 'chore/taskcell-gh-owner-repo-7-x', isCrossRepository: false });
-      if (args[1] === 'edit') edits.push(args);
+  const handOffGh = (author: string, opts: { labels?: string[]; rounds?: number } = {}): { gh: GhRunner; writes: string[][] } => {
+    const writes: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[1] === 'view' && args.includes('author,headRefName,isCrossRepository,labels')) {
+        return JSON.stringify({ author: { login: author }, headRefName: 'chore/taskcell-gh-owner-repo-7-x', isCrossRepository: false, labels: (opts.labels ?? []).map((name) => ({ name })) });
+      }
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        const comments = Array.from({ length: opts.rounds ?? 0 }, (_, i) => ({ body: revisionMarker(`sha${i}`), author: { login: 'github-actions' }, createdAt: `2026-01-0${i + 1}T00:00:00Z`, authorAssociation: 'NONE' }));
+        return JSON.stringify({ data: { repository: { pullRequest: { headRefOid: 'abc', isDraft: true, reviews: { nodes: [] }, reviewThreads: { nodes: [] }, comments: { nodes: comments } } } } });
+      }
+      if (args[1] === 'edit' || args[1] === 'ready') writes.push(args);
       return args[0] === 'label' ? '[]' : '{"labels":[]}';
     };
-    await githubReviewHost('/repo', gh).handOffToRevise!('https://github.com/owner/repo/pull/7');
-    expect(edits.flat()).toEqual(expect.arrayContaining(['needs revision', 'taskcell:needs-human-review']));
+    return { gh, writes };
+  };
+
+  it('handOffToRevise drafts a factory-authored PR and labels it with needs revision and needs-human-review', async () => {
+    const { gh, writes } = handOffGh('app/bot');
+    await githubReviewHost('/repo', gh).handOffToRevise!('https://github.com/owner/repo/pull/7', { draft: true, label: true });
+    expect(writes).toContainEqual(['pr', 'ready', '7', '--repo', 'owner/repo', '--undo']);
+    expect(writes.flat()).toEqual(expect.arrayContaining(['needs revision', 'taskcell:needs-human-review']));
   });
 
-  it('handOffToRevise leaves a PR a human opened alone', async () => {
-    const edits: string[][] = [];
-    const gh = async (args: string[]): Promise<string> => {
-      if (args[1] === 'edit') edits.push(args);
-      return JSON.stringify({ author: { login: 'alice' }, headRefName: 'chore/taskcell-gh-owner-repo-7-x', isCrossRepository: false });
-    };
-    await githubReviewHost('/repo', gh).handOffToRevise!('https://github.com/owner/repo/pull/7');
-    expect(edits).toEqual([]);
+  it('handOffToRevise leaves a PR a human opened as opened: no draft, no label', async () => {
+    const { gh, writes } = handOffGh('alice');
+    await githubReviewHost('/repo', gh).handOffToRevise!('https://github.com/owner/repo/pull/7', { draft: true, label: true });
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    { why: 'at the round cap', labels: [], rounds: 2 },
+    { why: 'already queued', labels: ['needs revision'], rounds: 0 },
+    { why: 'a revise in flight', labels: ['taskcell:revising'], rounds: 0 },
+  ])('handOffToRevise drafts but does not label a factory PR $why', async ({ labels, rounds }) => {
+    const { gh, writes } = handOffGh('app/bot', { labels, rounds });
+    await githubReviewHost('/repo', gh).handOffToRevise!('https://github.com/owner/repo/pull/7', { draft: true, label: true });
+    expect(writes).toEqual([['pr', 'ready', '7', '--repo', 'owner/repo', '--undo']]);
   });
 
   it('addGateConfigLabel flags the PR with the gate-config label', async () => {

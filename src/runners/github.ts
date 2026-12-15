@@ -6,9 +6,9 @@ import { createOverlapChecker, overlapHoldMs } from '../tasks/overlap.js';
 import { formatFailureComment } from '../core/errors.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
-import { hasLabel, NEEDS_REVISION_LABEL } from '../core/labels.js';
-import { editPullRequestLabels } from './pr-watch.js';
+import { hasLabel } from '../core/labels.js';
 import { isFactoryPullRequest } from './pr-review.js';
+import { reviseAfterBlockingReview, reviseMaxRounds } from './auto-revise.js';
 import { runSpecGenerator } from './spec.js';
 import { NO_CHANGE_MSG, holdMessage, commentAndRevert, failureOrCapComment, runSpecCore, triageAgentRun } from './watch-shared.js';
 import type { WatchPrimitives, SpecWatchPrimitives, GenerateSpec } from './watch-shared.js';
@@ -50,13 +50,17 @@ export function githubReviewHost(repoPath: string, gh: GhRunner = defaultGhRunne
     async addFailureLabel(prUrl: string, kind: ProofFailureKind) {
       await addPrFailureLabel(repoPath, prUrl, githubFailureLabel(kind));
     },
-    async handOffToRevise(prUrl: string) {
-      // Only a factory-authored PR (same check as the review hand-off): a factory branch opened under a human credential is left alone.
+    async handOffToRevise(prUrl: string, opts: { draft: boolean; label: boolean }) {
+      // Only a factory-authored PR (same check as the review hand-off): a factory branch opened under a human credential is left as opened.
       const m = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(prUrl);
       if (m === null) return;
-      const view = JSON.parse(await gh(['pr', 'view', m[2]!, '--repo', m[1]!, '--json', 'author,headRefName,isCrossRepository'])) as { author?: { login?: string } | null; headRefName?: string; isCrossRepository?: boolean };
-      if (!isFactoryPullRequest({ repoSlug: m[1]!, author: view.author?.login ?? '', headRefName: view.headRefName ?? '', isCrossRepository: view.isCrossRepository ?? false })) return;
-      await editPullRequestLabels(gh, m[1]!, Number(m[2]), { add: [NEEDS_REVISION_LABEL, GITHUB_REVIEW_LABEL], ensure: [NEEDS_REVISION_LABEL, GITHUB_REVIEW_LABEL] });
+      const [repoSlug, number] = [m[1]!, Number(m[2])];
+      const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'author,headRefName,isCrossRepository,labels'])) as { author?: { login?: string } | null; headRefName?: string; isCrossRepository?: boolean; labels?: Array<{ name: string }> };
+      const pr = { repoSlug, number, author: view.author?.login ?? '', headRefName: view.headRefName ?? '', isCrossRepository: view.isCrossRepository ?? false, labels: (view.labels ?? []).map((l) => l.name) };
+      if (!isFactoryPullRequest(pr)) return;
+      if (opts.draft) await gh(['pr', 'ready', String(number), '--repo', repoSlug, '--undo']);
+      // The same queue and round-cap checks as the review hand-off.
+      if (opts.label) await reviseAfterBlockingReview(pr, '', { gh, maxRounds: await reviseMaxRounds(repoPath), addLabels: [GITHUB_REVIEW_LABEL] });
     },
     async addGateConfigLabel(prUrl: string) {
       await addPrGateLabel(repoPath, prUrl, GITHUB_GATE_CONFIG_LABEL);

@@ -561,7 +561,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
   }
 
-  if (actionable.length === 0) {
+  // The blocking findings of the trusted bot review of the current head (the review that handed the PR here) are asks of
+  // their own: that review is never actionable feedback (its author is a bot), so it alone must not end the round here.
+  const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
+  if (actionable.length === 0 && checklist.length === 0) {
     if (notes.length > 0) {
       // Everything this round was gated out on author trust — hand it back exactly as the round cap
       // does. --out is a dry-run that touches NEITHER the branch NOR the PR, so it only logs.
@@ -593,7 +596,6 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   // merges a base that git merges cleanly. Whether it WAS merge-only (uncounted, see revisionMarker) is decided
   // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
   // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
-  const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
   const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
   const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);

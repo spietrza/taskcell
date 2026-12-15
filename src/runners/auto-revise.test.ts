@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { inRunReviewHandOff, onlyCiConfigFindings, reviseAfterBlockingReview } from './auto-revise.js';
 import type { PullRequestForReview } from './pr-review.js';
 import { revisionMarker } from './pr-feedback.js';
+import { buildPullRequestReviewComment } from './pr-review.js';
 
 const pr = (over: Partial<PullRequestForReview> = {}): PullRequestForReview => ({
   repoSlug: 'o/r', number: 7, title: 't', body: '', url: 'u', author: 'app/bot', headRefName: 'chore/taskcell-gh-o-r-1-x', headRefOid: 'abc', baseRefName: 'main',
@@ -71,5 +72,15 @@ describe('CI-only filter', () => {
   it('a source finding that mentions a workflow is not CI-only', () => {
     expect(onlyCiConfigFindings(['Fix `src/check.ts`: it breaks `.github/workflows/ci.yml`'])).toBe(false);
     expect(onlyCiConfigFindings(['bad `.github/workflows/ci.yml:12`'])).toBe(true);
+  });
+});
+
+describe('host notes before the verdict', () => {
+  it.each([
+    ['the fallback-provider note', { fallbackNote: '⚠️ Reviewed by codex because the primary reviewer failed.' }],
+    ['the truncation note', { completed: false }],
+  ])('keeps a CI-only blocking review carrying %s out of revise', async (_why, opts) => {
+    const body = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n- [high] bad `.github/workflows/ci.yml`\n', 'abc', opts);
+    expect((await run(pr(), body)).added).toBe(false);
   });
 });

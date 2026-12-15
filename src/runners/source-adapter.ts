@@ -201,8 +201,12 @@ export interface ReviewHost {
    * host that has no labelable review surface.
    */
   addGateConfigLabel(prUrl: string): Promise<void>;
-  /** Hand a draft PR whose in-run review still blocks to the revise loop (`needs revision` plus the needs-human-review label). Best-effort; absent on a host with no revise loop. */
-  handOffToRevise?(prUrl: string): Promise<void>;
+  /**
+   * A PR whose in-run review still blocks: a factory-authored one is turned to draft (`draft`) and, when `label` and the revise
+   * queue and round cap allow, handed to the revise loop (`needs revision` plus the needs-human-review label). A PR opened under a
+   * human credential is left as opened. Best-effort; absent on a host with no revise loop.
+   */
+  handOffToRevise?(prUrl: string, opts: { draft: boolean; label: boolean }): Promise<void>;
 }
 
 const none = async (): Promise<void> => undefined;

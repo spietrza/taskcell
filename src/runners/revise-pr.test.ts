@@ -9,6 +9,7 @@ import { revisionStagePick, runRevisePullRequest } from './revise-pr.js';
 import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { StagePick } from './model-pool-routing.js';
 import { ciFailedMarker, conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
+import { buildPullRequestReviewComment } from './pr-review.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import { watchCiFailures } from './ci-watch.js';
 import * as registry from '../agents/registry.js';
@@ -1199,6 +1200,24 @@ describe('runRevisePullRequest — no actionable feedback', () => {
     expect(pushCalls.filter((a) => a[0] === 'push')).toHaveLength(0);
     // No undraft
     expect(ghCalls.find((a) => a[1] === 'ready')).toBeUndefined();
+  });
+
+  it('runs on the blocking bot review of the current head alone, its findings as the checklist', async () => {
+    const review = { author: { login: 'github-actions' }, authorAssociation: 'NONE', createdAt: '2024-01-12T00:00:00Z',
+      body: buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n- [high] `parse()` in src/a.ts drops the last row\n', 'deadbeef') };
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'api' && args[1] === 'graphql' && (args.find((x) => x.startsWith('query=')) ?? '').includes('reviewThreads')) {
+        return makeFeedbackJson({ reviewThreads: { nodes: [] }, comments: { nodes: [review] } });
+      }
+      return makeGh()(args);
+    };
+    const received: AgentRunInput[] = [];
+    await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: agentThatCompletes(received),
+      _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+    }).catch(() => undefined);
+    expect(received.length).toBeGreaterThan(0);
+    expect(received[0]!.prompt).toContain('<blocking_checklist>\n1. [high] `parse()` in src/a.ts drops the last row');
   });
 
   it('admits the hub App\'s CI note, whose GraphQL author is the bare slug typed Bot', async () => {

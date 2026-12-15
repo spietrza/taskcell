@@ -548,22 +548,23 @@ describe('executeIssueRun: verdict publishing', () => {
     expect(body.indexOf('Review:')).toBeGreaterThan(body.indexOf('## Proof of work'));
   });
 
-  it('a reviewer that still blocks after the repairs opens a draft and hands the PR to revise', async () => {
+  it('a reviewer that still blocks after the repairs keeps the delivery draft decision and hands the PR to the host', async () => {
     const f = fakes(true);
     await dirtyTree(f);
     const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING } : {}));
     await run(f, verifyDeps, [], { stages: STAGES, agent });
-    expect(f.targets[0]).toMatchObject({ draft: true });
-    expect(f.host.handOffToRevise).toHaveBeenCalledWith(PR_URL);
+    // The PR opens as delivery decided (a human-authored PR keeps it); the host drafts a factory PR only.
+    expect(f.targets[0]).toMatchObject({ draft: false });
+    expect(f.host.handOffToRevise).toHaveBeenCalledWith(PR_URL, { draft: true, label: true });
   });
 
-  it('no hand-off to revise when every blocking finding is on CI config', async () => {
+  it('drafts but does not label when every blocking finding is on CI config', async () => {
     const f = fakes(true);
     await dirtyTree(f);
     const ci = '<findings>' + JSON.stringify({ findings: [{ severity: 'high', kind: 'correctness', title: 'unpinned action', evidence: '.github/workflows/ci.yml:3' }] }) + '</findings>';
     const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: ci } : {}));
     await run(f, verifyDeps, [], { stages: STAGES, agent });
-    expect(f.host.handOffToRevise).not.toHaveBeenCalled();
+    expect(f.host.handOffToRevise).toHaveBeenCalledWith(PR_URL, { draft: true, label: false });
   });
 
   it('no hand-off to revise when the re-review is clean', async () => {

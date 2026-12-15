@@ -291,7 +291,7 @@ export function buildRevisionPrompt(
 ): string {
   const feedbackSection =
     actionable.length === 0
-      ? '(no actionable feedback)'
+      ? checklist.length > 0 ? '(no review comments: address the blocking findings of the latest review, listed in the blocking checklist)' : '(no actionable feedback)'
       : actionable
           .map((item, i) => `${i + 1}. [${SOURCE_LABEL[item.source]}] @${item.author}:\n${item.body.trim()}`)
           .join('\n\n');

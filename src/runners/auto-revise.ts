@@ -6,7 +6,7 @@ import type { GhRunner } from '../tasks/github.js';
 import { editPullRequestLabels } from './pr-watch.js';
 import { countRevisionRoundsFromFeedback, fetchPullRequestFeedback, reviewBlockingFindings, revisionBudgetResetAt } from './pr-feedback.js';
 import { isFactoryPullRequest } from './pr-review.js';
-import { hasBlockingFinding } from './review-prompt.js';
+import { hasBlockingFinding, VERDICT_WITHOUT_COMPLETION_NOTE } from './review-prompt.js';
 import type { PullRequestForReview } from './pr-review.js';
 import { DEFAULT_MAX_ROUNDS } from './revise-pr.js';
 
@@ -32,9 +32,9 @@ export function onlyCiConfigFindings(findings: readonly string[]): boolean {
  * Returns whether the label was added.
  */
 export async function reviseAfterBlockingReview(
-  pr: PullRequestForReview,
+  pr: Pick<PullRequestForReview, 'repoSlug' | 'number' | 'labels' | 'author' | 'headRefName' | 'isCrossRepository'>,
   commentBody: string,
-  opts: { gh: GhRunner; maxRounds?: number; feedbackAuthors?: readonly string[] | undefined; log?: (line: string) => void },
+  opts: { gh: GhRunner; maxRounds?: number; feedbackAuthors?: readonly string[] | undefined; log?: (line: string) => void; addLabels?: readonly string[] },
 ): Promise<boolean> {
   const id = `${pr.repoSlug}#${pr.number}`;
   const skip = (why: string): false => {
@@ -43,13 +43,15 @@ export async function reviseAfterBlockingReview(
   };
   if (!isFactoryPullRequest(pr)) return skip('not a factory PR');
   if (hasLabel(pr.labels, NEEDS_REVISION_LABEL) || hasInFlightLabel(pr.labels.filter((l) => !sameLabel(l, REVIEWING_LABEL)))) return skip('revise already queued or running');
-  if (onlyCiConfigFindings(reviewBlockingFindings(commentBody))) return skip('every blocking finding is on CI config');
+  // The caller saw the BLOCKING verdict: the truncation note (which hides it from extractCommentVerdict) must not hide the findings.
+  if (onlyCiConfigFindings(reviewBlockingFindings(commentBody.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')))) return skip('every blocking finding is on CI config');
   const trust = { feedbackAuthors: opts.feedbackAuthors };
   const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, opts.gh, opts.log);
   const rounds = countRevisionRoundsFromFeedback(fb, trust, revisionBudgetResetAt(fb, trust));
   const maxRounds = opts.maxRounds ?? DEFAULT_MAX_ROUNDS;
   if (rounds >= maxRounds) return skip(`revise round cap ${rounds}/${maxRounds}`);
-  await editPullRequestLabels(opts.gh, pr.repoSlug, pr.number, { add: [NEEDS_REVISION_LABEL], ensure: [NEEDS_REVISION_LABEL] }, opts.log);
+  const add = [NEEDS_REVISION_LABEL, ...(opts.addLabels ?? [])];
+  await editPullRequestLabels(opts.gh, pr.repoSlug, pr.number, { add, ensure: add }, opts.log);
   opts.log?.(`review-pr ${id}: blocking verdict -> ${NEEDS_REVISION_LABEL} (round ${rounds + 1}/${maxRounds})`);
   return true;
 }

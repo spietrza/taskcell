@@ -38,9 +38,12 @@ export function extractReviewVerdict(text: string): ReviewVerdict | undefined {
   return m[1]!.toUpperCase() === 'BLOCKING' ? 'blocking' : 'clean';
 }
 
-/** extractReviewVerdict of a posted review comment, past its `## …` heading. */
+/**
+ * extractReviewVerdict of a posted review comment, past its `## …` heading and the `> …` fallback-provider note
+ * buildPullRequestReviewComment puts before the verdict. The truncation note is not skipped: such a review is incomplete.
+ */
 export function extractCommentVerdict(body: string): ReviewVerdict | undefined {
-  return extractReviewVerdict(body.replace(/^\s*##[^\n]*\n/, ''));
+  return extractReviewVerdict(body.replace(/^\s*##[^\n]*\n/, '').replace(/^\s*(?:>[^\n]*\n)+/, ''));
 }
 
 // Same prefix tolerance as VERDICT_RE, and for the same reason: the diff and PR body are untrusted, so a
