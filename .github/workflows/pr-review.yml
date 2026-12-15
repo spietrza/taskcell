@@ -61,6 +61,10 @@ on:
         required: false
       CODEX_AUTH_JSON:
         required: false
+      # Optional PAT of an allowed actor: re-fires `needs revision` on a factory PR left blocked by its review, so
+      # revise starts (a label written with github.token starts no workflow). Never reaches the review step.
+      VANGUARD_PUSH_TOKEN:
+        required: false
 
 # The job declares its permissions: a ceiling on what the caller grants. A caller must grant at least these
 # (GitHub refuses a called job that asks for more than its caller gave).
@@ -213,6 +217,8 @@ jobs:
           IN_CONCURRENCY: ${{ inputs.review-concurrency }}
           IN_PINNED_ONLY: ${{ inputs.pinned-only }}
           IN_ALLOWED_ACTORS: ${{ inputs.allowed-actors }}
+          # The review records each factory PR it handed to revise here (numbers only), for the next step.
+          TASKCELL_HANDOFF_FILE: ${{ runner.temp }}/taskcell-handoff
         run: |
           # Allowed actors also count as trusted PR authors (repo members always do).
           feedback_authors=$(jq -r 'join(",")' <<<"$IN_ALLOWED_ACTORS")
@@ -245,3 +251,32 @@ jobs:
           else
             run_review "$IN_PROVIDER" "$IN_REVIEW_MODEL"
           fi
+
+      # A deterministic step (no model, no PR code): the PAT is kept out of the review step above, which reads untrusted PR text.
+      - name: Hand blocked factory PRs to revise
+        if: ${{ always() }}
+        env:
+          PUSH_TOKEN: ${{ secrets.VANGUARD_PUSH_TOKEN }}
+          HANDOFF_FILE: ${{ runner.temp }}/taskcell-handoff
+        run: |
+          # Lines are "<PR number> <reviewed head SHA>", written by the review's hand-off. GH_TOKEN (job env) is github.token.
+          [ -s "$HANDOFF_FILE" ] || exit 0
+          if [ -z "$PUSH_TOKEN" ]; then
+            echo "::notice::no VANGUARD_PUSH_TOKEN: needs revision was added with github.token, which starts no revise run"
+            exit 0
+          fi
+          sort -u "$HANDOFF_FILE" | while read -r pr sha; do
+            [[ "$pr" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+            now=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json headRefOid,labels --jq '[.headRefOid, (.labels|map(.name)|index("needs revision") != null)] | @tsv') || continue
+            # Skip a PR whose head moved since the review, or whose label revise or a human has already taken.
+            [ "$now" = "$sha"$'\t'"true" ] || { echo "#$pr: head moved or label gone -> not re-fired"; continue; }
+            # Remove and re-add with the PAT so the event's sender passes the revise sender gate. A failed re-add puts
+            # the label back with github.token, so the request is never dropped, only left for a human.
+            GH_TOKEN="$PUSH_TOKEN" gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --remove-label 'needs revision' || { echo "::warning::#$pr: push token could not edit labels"; continue; }
+            if GH_TOKEN="$PUSH_TOKEN" gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --add-label 'needs revision'; then
+              echo "#$pr: needs revision re-fired with the push token"
+            else
+              gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --add-label 'needs revision'
+              echo "::warning::#$pr: re-fire failed; label restored with github.token (no revise run)"
+            fi
+          done
