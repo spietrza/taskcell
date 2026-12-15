@@ -584,6 +584,7 @@ describe('white-label revision marker', () => {
     expect(referenceSnippet(dotted)).toContain('<!-- taskcell-ci-failed.md -->');
     // Cut before its closing delimiter, a dotted name is still not a marker.
     const cut = { source: 'comment', author: 'alice', body: `${'x'.repeat(90)} <!-- taskcell-ci-failed.md ${'y'.repeat(60)} -->` } as unknown as FeedbackItem;
+    expect(referenceSnippet(cut)).toContain('<!-- taskcell-ci-failed.md');
     expect(referenceSnippet(cut)).not.toContain('&lt;!--');
     const cutMarker = { source: 'comment', author: 'alice', body: `${'x'.repeat(100)} <!-- taskcell-ci-failed: ${'0'.repeat(40)} -->` } as unknown as FeedbackItem;
     expect(referenceSnippet(cutMarker)).not.toMatch(/(^|[^;])<!-- taskcell-ci-failed/);
