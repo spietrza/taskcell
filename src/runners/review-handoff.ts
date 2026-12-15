@@ -47,11 +47,28 @@ function pathsOf(finding: string): string[] {
   return finding.split(/[\s`'"()[\],;]+/).map((t) => t.replace(/:\d+(?::\d+)?$/, '').replace(/[.:]+$/, '')).filter((t) => REPO_PATH_RE.test(t));
 }
 
-/** True when every blocking finding names CI-config paths only: a revision cannot change those, so it would only fail. */
+/** The text of the review's blocking section(s): from a `Blocking` heading to the next heading at its level or above. */
+function blockingSectionText(body: string): string {
+  const out: string[] = [];
+  let level = 0;
+  for (const line of body.split('\n')) {
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (h !== null && h[1]!.length <= (level || 6)) level = /^blocking\b/i.test(h[2]!.trim()) ? h[1]!.length : 0;
+    else if (level > 0) out.push(line);
+  }
+  return out.join('\n');
+}
+
+/**
+ * True when every blocking finding names CI-config paths only: a revision cannot change those, so it would only fail.
+ * A finding whose title names no path (its path sits in a detail line below) is judged by the paths of the blocking section.
+ */
 export function blockingOnlyOnCiConfig(commentBody: string): boolean {
   const findings = reviewBlockingFindings(commentBody);
+  const sectionPaths = pathsOf(blockingSectionText(commentBody));
   return findings.length > 0 && findings.every((f) => {
-    const paths = pathsOf(f);
+    const own = pathsOf(f);
+    const paths = own.length > 0 ? own : sectionPaths;
     return paths.length > 0 && paths.every(isCiConfigPath);
   });
 }
@@ -67,7 +84,8 @@ const routingOf = (labels: readonly string[]): string => labels.filter(isRouting
  * The label is bound to the reviewed head by revise itself: it answers only the blocking review of the current head.
  * Records the PR in TASKCELL_HANDOFF_FILE when set, so a workflow step can re-fire the label with a workflow-triggering token.
  */
-export async function handOffBlockingReview(result: ReviewPullRequestResult, gh: GhRunner, log: (line: string) => void): Promise<boolean> {
+/** `maxRounds`: the cap of the revise runner that will consume the label (the hub's own); omitted, the repo's Actions revise caller is read. */
+export async function handOffBlockingReview(result: ReviewPullRequestResult, gh: GhRunner, log: (line: string) => void, maxRounds?: number): Promise<boolean> {
   const { pr } = result;
   const id = `${pr.repoSlug}#${pr.number}`;
   if (result.verdict !== 'blocking' || result.skipped === true || pr.headRefOid === '') return false;
@@ -87,7 +105,7 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     }
     // A spent budget (counted as revise counts it, with the caller's cap) gets no label: revise would only refuse it.
     // Unreadable cap: label anyway, revise decides. A reset only revise's wider trust sees errs toward a human.
-    const cap = await reviseMaxRounds(gh, pr.repoSlug);
+    const cap = maxRounds ?? (await reviseMaxRounds(gh, pr.repoSlug));
     if (cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
       log(`review-pr ${id}: revision budget spent -> left for a human`);
       return false;

@@ -168,3 +168,23 @@ describe('a review the hub App posted', () => {
     expect(currentBlockingReview(fb('taskcell', true))).toBeUndefined();
   });
 });
+
+describe('hand-off cap and CI evidence', () => {
+  it('the hub passes its own cap: the Actions caller\'s larger cap does not apply', async () => {
+    const edits: string[][] = [];
+    const base = ghFor({ rounds: 2 }).gh;
+    const gh: GhRunner = async (a, ...r) => {
+      if (a[0] === 'api' && a[1]?.includes('contents/.github/workflows/taskcell-revise.yml')) return "max-rounds: '5'\n";
+      if (a[0] === 'pr' && a[1] === 'edit') edits.push(a);
+      return base(a, ...r);
+    };
+    expect(await handOffBlockingReview(result(), gh, () => undefined, 2)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+  it('a finding whose only path is in its detail line is still CI-only', () => {
+    const body = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n**1. Missing permissions**\n\n- The job in `.github/workflows/ci.yml` lacks `contents: read`.', HEAD);
+    expect(blockingOnlyOnCiConfig(body)).toBe(true);
+    const mixed = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n**1. Missing permissions**\n\n- `.github/workflows/ci.yml` and `src/a.ts` disagree.', HEAD);
+    expect(blockingOnlyOnCiConfig(mixed)).toBe(false);
+  });
+});
