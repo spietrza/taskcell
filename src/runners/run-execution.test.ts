@@ -93,6 +93,7 @@ function fakes(openPr = false, cli: 'gh' | 'glab' = 'gh'): Fakes {
     publishVerdict: vi.fn(async () => {}),
     addFailureLabel: vi.fn(async () => {}),
     addGateConfigLabel: vi.fn(async () => {}),
+    handOffToRevise: vi.fn(async () => {}),
   };
   return { tracker, host, targets, exec, prepare: vi.fn<() => void>(), prCreates, state };
 }
@@ -545,6 +546,32 @@ describe('executeIssueRun: verdict publishing', () => {
     const body = bodyOf(f);
     expect(body.match(/^Review: CHANGES \(1 finding\)$/gm)).toHaveLength(1);
     expect(body.indexOf('Review:')).toBeGreaterThan(body.indexOf('## Proof of work'));
+  });
+
+  it('a reviewer that still blocks after the repairs opens a draft and hands the PR to revise', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING } : {}));
+    await run(f, verifyDeps, [], { stages: STAGES, agent });
+    expect(f.targets[0]).toMatchObject({ draft: true });
+    expect(f.host.handOffToRevise).toHaveBeenCalledWith(PR_URL);
+  });
+
+  it('no hand-off to revise when every blocking finding is on CI config', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const ci = '<findings>' + JSON.stringify({ findings: [{ severity: 'high', kind: 'correctness', title: 'unpinned action', evidence: '.github/workflows/ci.yml:3' }] }) + '</findings>';
+    const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: ci } : {}));
+    await run(f, verifyDeps, [], { stages: STAGES, agent });
+    expect(f.host.handOffToRevise).not.toHaveBeenCalled();
+  });
+
+  it('no hand-off to revise when the re-review is clean', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent } = scriptedAgent((input, n) => (isReview(input) && n === 1 ? { finalText: BLOCKING } : isReview(input) ? { finalText: 'No blocking issues.' } : {}));
+    await run(f, verifyDeps, [], { stages: STAGES, agent });
+    expect(f.host.handOffToRevise).not.toHaveBeenCalled();
   });
 
   it('a white-label run posts no verdict and no link-back', async () => {

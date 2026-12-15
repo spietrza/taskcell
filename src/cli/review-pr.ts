@@ -16,6 +16,8 @@ import type { SandboxContext } from '../sandbox/sandbox-context.js';
 import type { AgentAuth } from '../agents/auth.js';
 import type { PullRequestForReview, PullRequestReviewAttempt, PullRequestReviewOutcome, PullRequestReviewer, ReviewPullRequestDeps, ReviewPullRequestResult } from '../runners/pr-review.js';
 import { runReviewAgent } from './review-agent.js';
+import { tokenProviderFor } from '../core/push-token.js';
+import { reviseAfterBlockingReview, reviseMaxRounds } from '../runners/auto-revise.js';
 import { OMITTED_DIFF_PATH, omittedDiff } from '../context/diff-summary.js';
 import type { OpenAgentSession } from './review-agent.js';
 import type { Command } from './args.js';
@@ -101,6 +103,15 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       return; // --out leaves no trace, a run record included
     }
     await recordReview(result);
+    // A factory PR the review blocks goes on to revise by itself (within the round cap); never fails the review.
+    if (result.verdict === 'blocking') {
+      const base = deps.gh ?? defaultGhRunner;
+      // The default `github.token` starts no workflow from a label; the push credential (App or PAT) does, so the revise caller runs.
+      const token = await tokenProviderFor(cmd.repoPath, result.pr.repoSlug)().catch(() => undefined);
+      const gh: GhRunner = token === undefined ? base : (args, env, opts) => base(args, { ...env, GH_TOKEN: token }, opts);
+      await reviseAfterBlockingReview(result.pr, result.commentBody, { gh, log, maxRounds: await reviseMaxRounds(cmd.repoPath), feedbackAuthors: cmd.feedbackAuthors })
+        .catch((error: unknown) => log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: hand-off to revise failed: ${String(error)}`));
+    }
     log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: done`);
   };
 

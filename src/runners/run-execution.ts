@@ -37,6 +37,8 @@ import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
 import { reviewRequestBody } from './review-body.js';
 import { prNotesSection, prSummarySection, prSummaryText, withPrSummary } from './pr-notes.js';
+import { inRunReviewHandOff } from './auto-revise.js';
+import { spentUsd } from '../pipeline/repair-gate.js';
 import { SANDBOX_WORKDIR, gitHostScreens, sandboxBaseCheckout, sandboxCapture, screensSection } from './ui-screens.js';
 import { testWeakeningWarningBlock } from '../pipeline/test-weakening.js';
 import { deliverChange, conventionalPrTitle } from './deliver-change.js';
@@ -477,7 +479,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // the diff the gate already checked (`gateDiff`, the final one — the loop re-runs the gate after
     // every repair) and the real PR body — '' is accurate here, not a placeholder: no PR exists yet,
     // so there is genuinely no human-authored body text to check prBody items against.
-    const { partial, draft, delivered } = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed });
+    const decision = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed });
+    const { partial, delivered } = decision;
+    // The last review still blocks (after the repair attempts): a draft, handed to the revise loop below.
+    const reviewHandOff = inRunReviewHandOff(outcomes.filter((o) => o.name === STAGE.REVIEWER).at(-1)?.result.finalText, { reviewUnavailable: g.reviewUnavailable, budgetSpent: reviewRepairSkippedForBudget || budgetSpentBeforeReview || (deps.maxCostUsd !== undefined && spentUsd(outcomes) >= deps.maxCostUsd) });
+    const draft = decision.draft || reviewHandOff.blocking;
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
     const deviationBlock = (manifest?.steps ?? []).length > 0 ? renderDeviationTable(implementerDeviationTable(outcomes)) : '';
     // The implementer's in-run justification lines ride along, so the reviewers see and judge them (and revise-pr carries them).
@@ -621,6 +627,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // human review relies on (GATE_CONFIG_REVIEW_INSTRUCTION keys off it), so a failed flip is
     // reported rather than handing back an unflagged PR for review.
     if (configPaths.length > 0) await host.addGateConfigLabel(pr.prUrl);
+    if (reviewHandOff.handOff) await host.handOffToRevise?.(pr.prUrl).catch((err: unknown) => console.error(`taskcell: hand-off of ${pr.prUrl} to revise failed: ${String(err)}`));
     if (!whiteLabel) await tracker.linkPr(issueRef, task, pr.prUrl);
     onEvent({ type: 'run-end', prUrl: pr.prUrl });
     return { task, prUrl: pr.prUrl, ...(verificationFailed ? { verificationFailed: true } : {}), ...(!implementerDone ? { implementerIncomplete: true } : {}) };

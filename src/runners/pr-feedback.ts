@@ -497,7 +497,7 @@ function soleMrReviewMarkerSha(body: string): string | undefined {
 }
 
 /** Blocking findings of a bot review: its structured (high/critical) findings, else those in its Markdown. */
-function reviewBlockingFindings(body: string): string[] {
+export function reviewBlockingFindings(body: string): string[] {
   const blockingVerdict = extractCommentVerdict(body) === 'blocking';
   try {
     const { findings } = extractFindings(body);

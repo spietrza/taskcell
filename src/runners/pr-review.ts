@@ -642,3 +642,8 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   const risk = extractReviewRisk(reviewed.text);
   return { pr, commentBody, ...(verdict !== undefined ? { verdict } : {}), ...(risk !== undefined ? { risk } : {}) };
 }
+
+/** True for a factory PR: a same-repo head on a factory branch, opened by a bot (the check the linked-issue read trusts). */
+export function isFactoryPullRequest(pr: Pick<PullRequestForReview, 'repoSlug' | 'author' | 'headRefName' | 'isCrossRepository'>): boolean {
+  return ownFactoryBot(pr.repoSlug, { author: { login: pr.author }, headRefName: pr.headRefName, isCrossRepository: pr.isCrossRepository }).length > 0;
+}

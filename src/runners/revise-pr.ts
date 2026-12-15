@@ -95,7 +95,7 @@ import type { AgentProvider } from '../agents/provider.js';
 
 const NEEDS_REVISION_LABEL = 'needs revision';
 const TASKCELL_REVISING_LABEL = 'taskcell:revising';
-const DEFAULT_MAX_ROUNDS = 2;
+export const DEFAULT_MAX_ROUNDS = 2;
 
 /** Cap on implement-session resumes triggered by a red verification in the revise pass — one bounded repair. */
 const MAX_VERIFY_REPAIRS = 1;

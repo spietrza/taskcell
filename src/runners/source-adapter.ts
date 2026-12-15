@@ -201,6 +201,8 @@ export interface ReviewHost {
    * host that has no labelable review surface.
    */
   addGateConfigLabel(prUrl: string): Promise<void>;
+  /** Hand a draft PR whose in-run review still blocks to the revise loop (`needs revision` plus the needs-human-review label). Best-effort; absent on a host with no revise loop. */
+  handOffToRevise?(prUrl: string): Promise<void>;
 }
 
 const none = async (): Promise<void> => undefined;

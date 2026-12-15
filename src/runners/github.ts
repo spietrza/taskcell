@@ -6,7 +6,9 @@ import { createOverlapChecker, overlapHoldMs } from '../tasks/overlap.js';
 import { formatFailureComment } from '../core/errors.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
-import { hasLabel } from '../core/labels.js';
+import { hasLabel, NEEDS_REVISION_LABEL } from '../core/labels.js';
+import { editPullRequestLabels } from './pr-watch.js';
+import { isFactoryPullRequest } from './pr-review.js';
 import { runSpecGenerator } from './spec.js';
 import { NO_CHANGE_MSG, holdMessage, commentAndRevert, failureOrCapComment, runSpecCore, triageAgentRun } from './watch-shared.js';
 import type { WatchPrimitives, SpecWatchPrimitives, GenerateSpec } from './watch-shared.js';
@@ -20,7 +22,7 @@ import { githubForgeCi } from '../pipeline/base-ci.js';
 import { fanOut } from '../pipeline/fan-out.js';
 import { runSourcedIssue } from './source-adapter.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
-import { githubFailureLabel, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
+import { githubFailureLabel, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL, GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import type { Task } from '../tasks/fetcher.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { ProviderChoice } from '../agents/registry.js';
@@ -38,7 +40,7 @@ export interface RunGithubIssueDeps extends RunIssueDeps {
 export type RunGithubIssueResult = RunIssueResult;
 
 /** The GitHub review host (`gh`): draft PR, verdict comment and labels. Shared by every source whose result is a GitHub PR. */
-export function githubReviewHost(repoPath: string): ReviewHost {
+export function githubReviewHost(repoPath: string, gh: GhRunner = defaultGhRunner): ReviewHost {
   return {
     kind: 'gh',
     // Same PAT revise pushes with: a PR it opens fires the repo's pull_request workflows (CI).
@@ -47,6 +49,14 @@ export function githubReviewHost(repoPath: string): ReviewHost {
     publishVerdict: publishReviewVerdict,
     async addFailureLabel(prUrl: string, kind: ProofFailureKind) {
       await addPrFailureLabel(repoPath, prUrl, githubFailureLabel(kind));
+    },
+    async handOffToRevise(prUrl: string) {
+      // Only a factory-authored PR (same check as the review hand-off): a factory branch opened under a human credential is left alone.
+      const m = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(prUrl);
+      if (m === null) return;
+      const view = JSON.parse(await gh(['pr', 'view', m[2]!, '--repo', m[1]!, '--json', 'author,headRefName,isCrossRepository'])) as { author?: { login?: string } | null; headRefName?: string; isCrossRepository?: boolean };
+      if (!isFactoryPullRequest({ repoSlug: m[1]!, author: view.author?.login ?? '', headRefName: view.headRefName ?? '', isCrossRepository: view.isCrossRepository ?? false })) return;
+      await editPullRequestLabels(gh, m[1]!, Number(m[2]), { add: [NEEDS_REVISION_LABEL, GITHUB_REVIEW_LABEL], ensure: [NEEDS_REVISION_LABEL, GITHUB_REVIEW_LABEL] });
     },
     async addGateConfigLabel(prUrl: string) {
       await addPrGateLabel(repoPath, prUrl, GITHUB_GATE_CONFIG_LABEL);

@@ -99,6 +99,27 @@ describe('githubReviewHost', () => {
     expect(addPrFailureLabel).toHaveBeenCalledWith('/repo', 'https://github.com/owner/repo/pull/7', GITHUB_VERIFY_FAILED_LABEL);
   });
 
+  it('handOffToRevise labels a factory-authored PR with needs revision and needs-human-review', async () => {
+    const edits: string[][] = [];
+    const gh = async (args: string[]): Promise<string> => {
+      if (args[1] === 'view' && args.includes('author,headRefName,isCrossRepository')) return JSON.stringify({ author: { login: 'app/bot' }, headRefName: 'chore/taskcell-gh-owner-repo-7-x', isCrossRepository: false });
+      if (args[1] === 'edit') edits.push(args);
+      return args[0] === 'label' ? '[]' : '{"labels":[]}';
+    };
+    await githubReviewHost('/repo', gh).handOffToRevise!('https://github.com/owner/repo/pull/7');
+    expect(edits.flat()).toEqual(expect.arrayContaining(['needs revision', 'taskcell:needs-human-review']));
+  });
+
+  it('handOffToRevise leaves a PR a human opened alone', async () => {
+    const edits: string[][] = [];
+    const gh = async (args: string[]): Promise<string> => {
+      if (args[1] === 'edit') edits.push(args);
+      return JSON.stringify({ author: { login: 'alice' }, headRefName: 'chore/taskcell-gh-owner-repo-7-x', isCrossRepository: false });
+    };
+    await githubReviewHost('/repo', gh).handOffToRevise!('https://github.com/owner/repo/pull/7');
+    expect(edits).toEqual([]);
+  });
+
   it('addGateConfigLabel flags the PR with the gate-config label', async () => {
     vi.mocked(addPrGateLabel).mockClear();
     await githubReviewHost('/repo').addGateConfigLabel('https://github.com/owner/repo/pull/7');
