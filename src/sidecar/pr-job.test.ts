@@ -59,3 +59,18 @@ test('park: marker and trigger restore both failing leaves the in-flight claim, 
   await expect(runPrJob(job, { ...(deps as object), gh: pr.gh } as never)).rejects.toThrow(/restoring the review trigger failed too/);
   expect(pr.labels).toEqual(['taskcell:reviewing']);
 });
+
+test('a blocking review of a factory PR hands it to revise (the hub job calls the hand-off)', async () => {
+  const head = 'a'.repeat(40);
+  const edits: string[][] = [];
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'api' && a[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: head, commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: [] } } } } });
+    if (a[0] === 'pr' && a[1] === 'view') return JSON.stringify({ headRefOid: head, labels: [{ name: 'taskcell:reviewing' }] });
+    if (a[0] === 'pr' && a[1] === 'edit') edits.push(a);
+    return '';
+  };
+  const pr = { repoSlug: 'o/r', number: 5, url: 'u', author: 'app/github-actions', headRefName: 'chore/taskcell-gh-o-r-5-x', headRefOid: head, isCrossRepository: false, labels: ['taskcell:reviewing'] };
+  reviewPullRequest.mockResolvedValueOnce({ pr, verdict: 'blocking', commentBody: '## Taskcell Review\n\nVerdict: BLOCKING\n\n## Blocking\n\n- `src/a.ts` loses data' });
+  await runPrJob(job, { ...(deps as object), gh } as never);
+  expect(edits.some((e) => e.includes('needs revision'))).toBe(true);
+});

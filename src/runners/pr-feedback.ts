@@ -7,7 +7,7 @@ import type { LedgerComment } from '../core/comment-ledger.js';
 import { hasPullRequestReviewIncompleteMarker, hasPullRequestReviewMarker, soleReviewMarkerSha } from './pr-review.js';
 import { extractFindings } from '../structured/findings.js';
 import { defaultGhRunner } from '../tasks/github.js';
-import { AUTHORITATIVE_BLOCK_INSTRUCTION, extractCommentVerdict, neutralizePromptTags, stripReviewMarkers } from './review-prompt.js';
+import { AUTHORITATIVE_BLOCK_INSTRUCTION, VERDICT_WITHOUT_COMPLETION_NOTE, extractCommentVerdict, neutralizePromptTags, stripReviewMarkers } from './review-prompt.js';
 import type { PullRequestReviewTarget } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
@@ -36,6 +36,9 @@ export interface ReviewThread {
   isResolved: boolean;
   items: FeedbackItem[];
 }
+
+/** Revision rounds a PR gets before it is handed to a human. */
+export const DEFAULT_MAX_ROUNDS = 2;
 
 export interface PullRequestFeedback {
   headRefOid: string;
@@ -497,8 +500,9 @@ function soleMrReviewMarkerSha(body: string): string | undefined {
 }
 
 /** Blocking findings of a bot review: its structured (high/critical) findings, else those in its Markdown. */
-function reviewBlockingFindings(body: string): string[] {
-  const blockingVerdict = extractCommentVerdict(body) === 'blocking';
+export function reviewBlockingFindings(body: string): string[] {
+  // The completion warning (a reviewer that stated its verdict but never signalled completion) does not hide the verdict.
+  const blockingVerdict = extractCommentVerdict(body.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')) === 'blocking';
   try {
     const { findings } = extractFindings(body);
     const blocking = findings
@@ -515,22 +519,32 @@ function reviewBlockingFindings(body: string): string[] {
   return prose.length > 0 ? prose : ['Every blocking finding of the latest Taskcell review (answer each one it lists)'];
 }
 
+/** The latest completed bot review of the current head: exact bot logins only (classifyAuthor, not the substring isBotLogin), exactly one marker SHA, the head's. */
+function latestHeadReview(fb: PullRequestFeedback, botLogins: readonly string[], ownLogin?: string): FeedbackItem | undefined {
+  // GitLab (`ownLogin` set): anyone can register `github-actions` or a `[bot]` name there, so only the glab user and
+  // the operator's explicit botLogins count (classifyAuthor with no association ignores the built-in GitHub names).
+  const isGitLab = ownLogin !== undefined;
+  const authorBots = isGitLab ? [...botLogins, ownLogin] : botLogins;
+  return fb.items
+    // An outsider named `mallory-vanguard` must not plant checklist items.
+    .filter((i) => classifyAuthor(i.author, isGitLab ? undefined : i.authorAssociation, { botLogins: authorBots }) === 'bot' && hasReviewHeading(i.body) && (soleReviewMarkerSha(i.body) ?? soleMrReviewMarkerSha(i.body)) === fb.headRefOid)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .at(-1);
+}
+
+/** The trusted blocking review of the current head, in whatever format it was posted: a revision answers it even though no human commented. */
+export function currentBlockingReview(fb: PullRequestFeedback, botLogins: readonly string[] = [], ownLogin?: string): FeedbackItem | undefined {
+  const latest = latestHeadReview(fb, botLogins, ownLogin);
+  return latest !== undefined && reviewBlockingFindings(latest.body).length > 0 ? latest : undefined;
+}
+
 /**
  * Every item the revision must answer: the blocking (high/critical) findings of the latest completed
  * bot review of the current head (one of an older head is stale), plus the list items under a
  * "Findings to address:" line in the actionable comments.
  */
 export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: readonly FeedbackItem[], botLogins: readonly string[] = [], ownLogin?: string): string[] {
-  // GitLab (`ownLogin` set): anyone can register `github-actions` or a `[bot]` name there, so only the glab user and
-  // the operator's explicit botLogins count (classifyAuthor with no association ignores the built-in GitHub names).
-  const isGitLab = ownLogin !== undefined;
-  const authorBots = isGitLab ? [...botLogins, ownLogin] : botLogins;
-  const reviews = fb.items
-    // Exact bot logins only (classifyAuthor, not the substring isBotLogin): an outsider named `mallory-vanguard`
-    // must not plant checklist items. Exactly one marker SHA, the head's (soleReviewMarkerSha, as in the approver).
-    .filter((i) => classifyAuthor(i.author, isGitLab ? undefined : i.authorAssociation, { botLogins: authorBots }) === 'bot' && hasReviewHeading(i.body) && (soleReviewMarkerSha(i.body) ?? soleMrReviewMarkerSha(i.body)) === fb.headRefOid)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const latest = reviews[reviews.length - 1];
+  const latest = latestHeadReview(fb, botLogins, ownLogin);
   const out: string[] = [];
   if (latest !== undefined) out.push(...reviewBlockingFindings(latest.body));
   for (const item of actionable) {

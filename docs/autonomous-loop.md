@@ -47,6 +47,8 @@ These are the GitHub names. GitLab (`watch --source gitlab`) uses the same `read
 | `vanguard:speccing` · `:running` · `:researching` · `:revising` · `:reviewing` | issue/PR | transient state | Taskcell is working (seconds–minutes) |
 | `vanguard:needs-human-review` · `:reviewed` · `:verify-failed` · `:visual-proof-failed` | issue/PR | resting state | waiting on a human |
 
+**Blocking review hands off to revise.** When a PR review of a factory PR (same-repo factory branch, bot author) ends `Verdict: BLOCKING`, `review-pr` adds `needs revision` itself, and revise answers that current-head review as feedback however it was posted (a notice or `Reviewed by …` line before the verdict is fine). It does not when the revision cap is reached (the PR stays at `taskcell:needs-human-review`), when every blocking finding names CI-config paths only, when the PR is not a factory PR, or when the head or routing labels changed since the review started. A label added with `github.token` starts no workflow: the revise caller needs a workflow-triggering credential (or the hub's PR loop) for the label to start a round.
+
 The word "review" means two things: `ready for taskcell review` (PR) is **Taskcell reviewing your PR** (read-only comment); `needs revision` (PR) is **Taskcell acting on your review of its own PR** (edits + pushes). `vanguard:needs-human-review` is the post-build resting state — your turn to review the PR.
 
 ```bash

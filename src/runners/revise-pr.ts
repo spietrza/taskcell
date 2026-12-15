@@ -5,11 +5,14 @@ import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { isFactoryAuthored } from './review-handoff.js';
 import { parsePullRequestRef, fetchPullRequestForReview, postPullRequestReview, commentPullRequest } from './pr-review.js';
 import type { PullRequestReviewTarget } from './pr-review.js';
 import type { Task } from '../tasks/fetcher.js';
 import {
   fetchPullRequestFeedback,
+  DEFAULT_MAX_ROUNDS,
+  currentBlockingReview,
   partitionActionableFeedback,
   selectActionableFeedback,
   buildRevisionPrompt,
@@ -95,7 +98,6 @@ import type { AgentProvider } from '../agents/provider.js';
 
 const NEEDS_REVISION_LABEL = 'needs revision';
 const TASKCELL_REVISING_LABEL = 'taskcell:revising';
-const DEFAULT_MAX_ROUNDS = 2;
 
 /** Cap on implement-session resumes triggered by a red verification in the revise pass — one bounded repair. */
 const MAX_VERIFY_REPAIRS = 1;
@@ -522,7 +524,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     ...(ciApp !== undefined ? { ciApp } : {}),
     ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}),
   };
-  const { actionable, ignoredAuthors } = partitionActionableFeedback(fb, actionableOpts);
+  const partition = partitionActionableFeedback(fb, actionableOpts);
+  const { ignoredAuthors } = partition;
+  // The trusted blocking review of the current head is itself the ask (the factory hands it over by label): the partition drops it as a bot's own.
+  const blockingReview = isFactoryAuthored(pr) ? currentBlockingReview(fb, deps.botLogins, ownLogin) : undefined;
+  const actionable = blockingReview !== undefined && !partition.actionable.includes(blockingReview) ? [...partition.actionable, blockingReview] : partition.actionable;
 
   const ignoredFeedback = [...new Map(ignoredAuthors.map((item) => [
     `${item.author}\0${item.authorAssociation}`,

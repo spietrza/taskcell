@@ -3,6 +3,7 @@
 import { failureReason } from '../core/errors.js';
 import { openAgentSession, type CredentialDeps } from '../runners/agent-session.js';
 import { commentPullRequest, reviewPullRequest } from '../runners/pr-review.js';
+import { handOffBlockingReview } from '../runners/review-handoff.js';
 import { runRevisePullRequest } from '../runners/revise-pr.js';
 import { runDefaultReviewer } from '../cli/review-pr.js';
 import { editPullRequestLabels } from '../runners/pr-watch.js';
@@ -74,6 +75,7 @@ export async function runPrJob(job: NonNullable<CreateRunParams['prJob']>, deps:
       ...(deps.reviewAuthors !== undefined ? { reviewAuthors: deps.reviewAuthors } : {}),
       reviewer: (pr, opts) => runDefaultReviewer(pr, cmd, deps.auth, deps.sandboxContext, opts, outcomes, deps.gh, openAgentSession),
     });
+    await handOffBlockingReview(result, deps.gh, log);
     return { prUrl: result.pr.url, prJobOutcome: 'reviewed', ...(result.pr.headRefOid !== '' ? { prJobHeadSha: result.pr.headRefOid } : {}) };
   } catch (error) {
     // A provider limit parks the PR for the scheduled resume, as the watch loop does; any other failure is the caller's.
