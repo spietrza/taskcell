@@ -5,11 +5,14 @@ import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { isFactoryAuthored, openerAppSlugs } from './review-handoff.js';
 import { parsePullRequestRef, fetchPullRequestForReview, postPullRequestReview, commentPullRequest } from './pr-review.js';
 import type { PullRequestReviewTarget } from './pr-review.js';
 import type { Task } from '../tasks/fetcher.js';
 import {
   fetchPullRequestFeedback,
+  DEFAULT_MAX_ROUNDS,
+  currentBlockingReview,
   partitionActionableFeedback,
   selectActionableFeedback,
   buildRevisionPrompt,
@@ -95,7 +98,6 @@ import type { AgentProvider } from '../agents/provider.js';
 
 const NEEDS_REVISION_LABEL = 'needs revision';
 const TASKCELL_REVISING_LABEL = 'taskcell:revising';
-const DEFAULT_MAX_ROUNDS = 2;
 
 /** Cap on implement-session resumes triggered by a red verification in the revise pass — one bounded repair. */
 const MAX_VERIFY_REPAIRS = 1;
@@ -522,7 +524,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     ...(ciApp !== undefined ? { ciApp } : {}),
     ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}),
   };
-  const { actionable, ignoredAuthors } = partitionActionableFeedback(fb, actionableOpts);
+  const partition = partitionActionableFeedback(fb, actionableOpts);
+  const { ignoredAuthors } = partition;
+  // The trusted blocking review of the current head is itself the ask (the factory hands it over by label): the partition drops it as a bot's own.
+  const blockingReview = isFactoryAuthored(pr) ? currentBlockingReview(fb, deps.botLogins, ownLogin, openerAppSlugs(pr.author)) : undefined;
+  const actionable = blockingReview !== undefined && !partition.actionable.includes(blockingReview) ? [...partition.actionable, blockingReview] : partition.actionable;
 
   const ignoredFeedback = [...new Map(ignoredAuthors.map((item) => [
     `${item.author}\0${item.authorAssociation}`,
@@ -593,7 +599,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   // merges a base that git merges cleanly. Whether it WAS merge-only (uncounted, see revisionMarker) is decided
   // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
   // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
-  const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin);
+  const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin, isFactoryAuthored(pr) ? openerAppSlugs(pr.author) : []);
   const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
   const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);

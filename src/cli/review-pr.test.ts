@@ -450,3 +450,26 @@ it('a failed default-branch API call posts neither a verdict nor an incomplete n
     expect(calls.some((args) => args[1] === 'review' || args[1] === 'comment')).toBe(false);
   } finally { vi.unstubAllEnvs(); }
 });
+
+describe('reviewPrCommand revise hand-off', () => {
+  it('labels a blocking factory PR `needs revision` after posting, and not a human PR', async () => {
+    const head = 'a'.repeat(40);
+    const edits: string[][] = [];
+    const gh: GhRunner = async (a) => {
+      if (a[0] === 'api' && a[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: head, commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: [] } } } } });
+      if (a[0] === 'pr' && a[1] === 'view') return JSON.stringify({ headRefOid: head, labels: [] });
+      if (a[0] === 'pr' && a[1] === 'edit') edits.push(a);
+      return '';
+    };
+    const result = (author: string): ReviewPullRequestResult => {
+      const base = fakeResult();
+      return { ...base, verdict: 'blocking', commentBody: '## Taskcell Review\n\nVerdict: BLOCKING\n\n## Blocking\n\n- `src/a.ts` loses data', pr: { ...base.pr, author, headRefName: 'chore/taskcell-gh-o-r-12-x', headRefOid: head } };
+    };
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'tok');
+    const cmd = { kind: 'review-pr', prRef: '12', repoSlug: 'o/r', repoPath: '/repo', egress: false } as unknown as Command;
+    await reviewPrCommand(cmd as never, { gh, reviewPullRequest: async () => result('alice'), log: () => undefined });
+    expect(edits).toEqual([]);
+    await reviewPrCommand(cmd as never, { gh, reviewPullRequest: async () => result('app/github-actions'), log: () => undefined });
+    expect(edits.some((e) => e.includes('needs revision'))).toBe(true);
+  });
+});
