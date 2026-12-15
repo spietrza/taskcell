@@ -1,9 +1,10 @@
 // A blocking review of a factory PR hands the PR to revise by itself: the `needs revision` label, within the round cap.
-import { NEEDS_REVISION_LABEL, currentLabel } from '../core/labels.js';
+import { appendFile } from 'node:fs/promises';
+import { NEEDS_REVISION_LABEL, currentLabel, resolveAdds } from '../core/labels.js';
+import { readEnv } from '../core/env.js';
 import { isCiConfigPath } from '../sandbox/copy-back.js';
 import { isFactoryBranch } from '../worktree/manager.js';
-import { editPullRequestLabels } from './pr-watch.js';
-import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, fetchPullRequestFeedback, revisionBudgetResetAt, reviewBlockingFindings } from './pr-feedback.js';
+import { fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
 import { labelNames } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { ReviewPullRequestResult } from './pr-review.js';
@@ -16,18 +17,9 @@ export function isFactoryAuthored(pr: { author: string; headRefName: string; isC
   return /\[bot\]$|^app\/|^github-actions$/.test(pr.author) && !pr.isCrossRepository && isFactoryBranch(pr.headRefName);
 }
 
-/** The revise round cap the repo's own revise caller passes (`max-rounds: 'N'`), else the built-in default: hand-off and revise must agree. */
-export async function reviseMaxRounds(gh: GhRunner, repoSlug: string): Promise<number> {
-  for (const name of ['taskcell-revise.yml', 'vanguard-revise.yml', 'taskcell-revise.yaml', 'vanguard-revise.yaml']) {
-    try {
-      const text = await gh(['api', `repos/${repoSlug}/contents/.github/workflows/${name}`, '-H', 'Accept: application/vnd.github.raw']);
-      const n = Number(/^\s*max-rounds:\s*['"]?(\d+)/m.exec(text)?.[1]);
-      return n > 0 ? n : DEFAULT_MAX_ROUNDS;
-    } catch {
-      // not this file
-    }
-  }
-  return DEFAULT_MAX_ROUNDS;
+/** The opener App's slug(s) of a factory PR (`app/<slug>` in `gh pr view`): its reviews arrive under the bare slug. */
+export function openerAppSlugs(author: string): string[] {
+  return author.startsWith('app/') ? [author.slice(4).toLowerCase()] : [];
 }
 
 /** Repo paths a finding names (backticks, parentheses, `:line` suffixes and trailing punctuation dropped). */
@@ -49,10 +41,13 @@ const routingOf = (labels: readonly string[]): string => labels.filter(isRouting
 
 /**
  * After a posted `Verdict: BLOCKING` on a factory PR (same-repo factory branch, bot author), adds `needs revision`.
- * Not when: the review was not posted, the round cap is reached, every blocking finding is on CI config, or the PR head
- * or routing labels changed since the review started. Returns whether the label was added.
+ * Revise owns the round cap and budget (it hands an at-cap PR back with a notice); this only skips a PR revise already
+ * refused at this head (a cap notice newer than the head commit, no budget reset since). Also not when the review was
+ * not posted, every blocking finding is on CI config, or the head or routing labels changed since the review started.
+ * The label is bound to the reviewed head by revise itself: it answers only the blocking review of the current head.
+ * Records the PR in TASKCELL_HANDOFF_FILE when set, so a workflow step can re-fire the label with a workflow-triggering token.
  */
-export async function handOffBlockingReview(result: ReviewPullRequestResult, gh: GhRunner, log: (line: string) => void, maxRounds?: number): Promise<boolean> {
+export async function handOffBlockingReview(result: ReviewPullRequestResult, gh: GhRunner, log: (line: string) => void): Promise<boolean> {
   const { pr } = result;
   const id = `${pr.repoSlug}#${pr.number}`;
   if (result.verdict !== 'blocking' || result.skipped === true || pr.headRefOid === '') return false;
@@ -62,22 +57,24 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     return false;
   }
   try {
-    const bot = pr.author.startsWith('app/') ? `${pr.author.slice(4)}[bot]` : pr.author;
     const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
-    const opts = { botLogins: [bot] };
-    const cap = maxRounds ?? (await reviseMaxRounds(gh, pr.repoSlug));
-    if (countRevisionRoundsFromFeedback(fb, opts, revisionBudgetResetAt(fb, opts)) >= cap) {
-      log(`review-pr ${id}: revision cap reached -> left for a human`);
+    const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
+    const capAt = revisionCapNoticeAt(fb, opts);
+    if (capAt !== undefined && capAt > fb.headCommittedDate && revisionBudgetResetAt(fb, opts) === undefined) {
+      log(`review-pr ${id}: revise already refused this head at its cap -> left for a human`);
       return false;
     }
+    // Create the label first: the freshness check below must be the last read before the PR edit.
+    const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], pr.repoSlug, gh, [NEEDS_REVISION_LABEL]);
     const now = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', pr.repoSlug, '--json', 'headRefOid,labels'])) as { headRefOid?: string; labels?: Array<{ name?: string }> };
-    const labels = labelNames(now.labels);
-    if (now.headRefOid !== pr.headRefOid || routingOf(labels) !== routingOf(pr.labels)) {
+    if (now.headRefOid !== pr.headRefOid || routingOf(labelNames(now.labels)) !== routingOf(pr.labels)) {
       log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
       return false;
     }
-    await editPullRequestLabels(gh, pr.repoSlug, pr.number, { add: [NEEDS_REVISION_LABEL], ensure: [NEEDS_REVISION_LABEL] }, log);
-    log(`review-pr ${id}: blocking review -> ${NEEDS_REVISION_LABEL}`);
+    await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
+    const file = readEnv('TASKCELL_HANDOFF_FILE');
+    if (file) await appendFile(file, `${pr.number}\n`);
+    log(`review-pr ${id}: blocking review -> ${label}`);
     return true;
   } catch (error) {
     log(`review-pr ${id}: revise hand-off failed (${error instanceof Error ? error.message : String(error)}); left for a human`);

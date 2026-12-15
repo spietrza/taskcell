@@ -74,3 +74,16 @@ test('a blocking review of a factory PR hands it to revise (the hub job calls th
   await runPrJob(job, { ...(deps as object), gh } as never);
   expect(edits.some((e) => e.includes('needs revision'))).toBe(true);
 });
+
+test('a blocking review of a human PR is not handed to revise by the hub job', async () => {
+  const head = 'a'.repeat(40);
+  const edits: string[][] = [];
+  const gh = async (a: string[]): Promise<string> => {
+    if (a[0] === 'pr' && a[1] === 'edit') edits.push(a);
+    return '';
+  };
+  const pr = { repoSlug: 'o/r', number: 6, url: 'u', author: 'alice', headRefName: 'feature/x', headRefOid: head, isCrossRepository: false, labels: ['taskcell:reviewing'] };
+  reviewPullRequest.mockResolvedValueOnce({ pr, verdict: 'blocking', commentBody: '## Taskcell Review\n\nVerdict: BLOCKING\n\n## Blocking\n\n- `src/a.ts` loses data' });
+  await runPrJob(job, { ...(deps as object), gh } as never);
+  expect(edits.some((e) => e.includes('needs revision'))).toBe(false);
+});

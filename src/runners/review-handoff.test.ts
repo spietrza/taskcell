@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { GhRunner } from '../tasks/github.js';
-import { blockingOnlyOnCiConfig, handOffBlockingReview } from './review-handoff.js';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { blockingOnlyOnCiConfig, handOffBlockingReview, openerAppSlugs } from './review-handoff.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
 import { extractCommentVerdict } from './review-prompt.js';
 import { buildRevisionChecklist, currentBlockingReview } from './pr-feedback.js';
@@ -17,29 +20,61 @@ function result(over: Partial<PullRequestForReview> = {}, body = blocking('`src/
 
 const revisionSummary = (n: number): unknown => ({ author: { login: 'github-actions' }, body: `## Revision Summary\n\n<!-- taskcell-revision: ${String(n).repeat(40)} -->`, createdAt: `2024-01-0${n}T00:00:00Z` });
 
-function ghFor(opts: { rounds?: number; head?: string; labels?: string[] } = {}): { gh: GhRunner; edits: string[][] } {
+const capNotice = (at: string): unknown => ({ author: { login: 'github-actions', __typename: 'Bot' }, body: `Revision cap reached.\n\n<!-- taskcell-revision-cap -->`, createdAt: at });
+
+function ghFor(opts: { rounds?: number; head?: string; labels?: string[]; headDate?: string; capAt?: string } = {}): { gh: GhRunner; edits: string[][]; calls: string[][] } {
   const edits: string[][] = [];
+  const calls: string[][] = [];
   const gh: GhRunner = async (args) => {
+    calls.push(args);
     if (args[0] === 'api' && args[1] === 'graphql') {
-      return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: HEAD, commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: Array.from({ length: opts.rounds ?? 0 }, (_, i) => revisionSummary(i + 1)) } } } } });
+      const comments = [...Array.from({ length: opts.rounds ?? 0 }, (_, i) => revisionSummary(i + 1)), ...(opts.capAt !== undefined ? [capNotice(opts.capAt)] : [])];
+      const commits = opts.headDate !== undefined ? [{ commit: { committedDate: opts.headDate } }] : [];
+      return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: HEAD, commits: { nodes: commits }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: comments } } } } });
     }
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: opts.head ?? HEAD, labels: (opts.labels ?? ['taskcell:needs-human-review']).map((name) => ({ name })) });
     if (args[0] === 'pr' && args[1] === 'edit') edits.push(args);
     return '';
   };
-  return { gh, edits };
+  return { gh, edits, calls };
 }
 
 describe('handOffBlockingReview', () => {
-  it('labels a blocking factory PR below the cap', async () => {
-    const { gh, edits } = ghFor({ rounds: 1 });
-    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
-    expect(edits[0]).toContain('needs revision');
+  it('labels a blocking factory PR, whatever its round count: revise owns the cap', async () => {
+    for (const rounds of [1, 5]) {
+      const { gh, edits } = ghFor({ rounds });
+      expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+      expect(edits[0]).toContain('needs revision');
+    }
   });
-  it('does not label at the cap', async () => {
-    const { gh, edits } = ghFor({ rounds: 2 });
+  it('does not label a head revise already refused at its cap', async () => {
+    const { gh, edits } = ghFor({ headDate: '2024-01-03T00:00:00Z', capAt: '2024-01-04T00:00:00Z' });
     expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
     expect(edits).toEqual([]);
+  });
+  it('labels again after a new head lands past an old cap notice', async () => {
+    const { gh, edits } = ghFor({ headDate: '2024-01-05T00:00:00Z', capAt: '2024-01-04T00:00:00Z' });
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    expect(edits.length).toBe(1);
+  });
+  it('creates the label before the last freshness read, so nothing runs between that read and the edit', async () => {
+    const { gh, calls } = ghFor();
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    const lastView = calls.map((c) => c.slice(0, 2).join(' ')).lastIndexOf('pr view');
+    const edit = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit');
+    expect(calls.findIndex((c) => c[0] === 'label')).toBeLessThan(lastView);
+    expect(edit).toBe(lastView + 1);
+  });
+  it('records the handed-off PR for the workflow step that re-fires the label', async () => {
+    const file = join(await mkdtemp(join(tmpdir(), 'handoff-')), 'prs');
+    const prev = process.env.TASKCELL_HANDOFF_FILE;
+    process.env.TASKCELL_HANDOFF_FILE = file;
+    try {
+      expect(await handOffBlockingReview(result(), ghFor().gh, () => undefined)).toBe(true);
+      expect(await readFile(file, 'utf8')).toBe('7\n');
+    } finally {
+      if (prev === undefined) delete process.env.TASKCELL_HANDOFF_FILE; else process.env.TASKCELL_HANDOFF_FILE = prev;
+    }
   });
   it('does not label when every blocking finding is on CI config', async () => {
     const { gh, edits } = ghFor();
@@ -100,20 +135,22 @@ describe('hand-off details', () => {
     expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
     expect(edits).toEqual([]);
   });
-  it('uses the cap from the repo revise caller', async () => {
-    const edits: string[][] = [];
-    const base = ghFor({ rounds: 3 }).gh;
-    const gh: GhRunner = async (a, ...r) => {
-      if (a[0] === 'api' && a[1]?.includes('contents/.github/workflows/taskcell-revise.yml')) return "with:\n      max-rounds: '5'\n";
-      if (a[0] === 'pr' && a[1] === 'edit') edits.push(a);
-      return base(a, ...r);
-    };
-    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
-    expect(edits.length).toBe(1);
-  });
   it('a completion warning before the verdict does not hide it from revise', () => {
     const body = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n- a thing', HEAD, { completed: false });
     const fb: PullRequestFeedback = { headRefOid: HEAD, headCommittedDate: '', isDraft: false, threads: [], items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body, createdAt: '2024-01-02T00:00:00Z' } as PullRequestFeedback['items'][number]] };
     expect(currentBlockingReview(fb)).toBeDefined();
+  });
+});
+
+describe('a review the hub App posted', () => {
+  const fb = (author: string, authorIsBot: boolean): PullRequestFeedback => ({ headRefOid: HEAD, headCommittedDate: '', isDraft: false, threads: [], items: [{ source: 'review', author, authorAssociation: 'NONE', ...(authorIsBot ? { authorIsBot: true } : {}), body: blocking('`src/a.ts:3` loses data'), createdAt: '2024-01-02T00:00:00Z' } as PullRequestFeedback['items'][number]] });
+  it('is answered under its bare slug when the opener App is named', () => {
+    expect(currentBlockingReview(fb('taskcell', true), [], undefined, openerAppSlugs('app/taskcell'))).toBeDefined();
+    expect(buildRevisionChecklist(fb('taskcell', true), [], [], undefined, ['taskcell']).length).toBeGreaterThan(0);
+  });
+  it('is not trusted without the Bot type, or for another slug', () => {
+    expect(currentBlockingReview(fb('taskcell', false), [], undefined, ['taskcell'])).toBeUndefined();
+    expect(currentBlockingReview(fb('taskcell', true), [], undefined, ['other'])).toBeUndefined();
+    expect(currentBlockingReview(fb('taskcell', true))).toBeUndefined();
   });
 });
