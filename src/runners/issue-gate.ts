@@ -321,7 +321,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
         secretBlock = scanned.secretBlock;
         if (scanned.secretBlock !== undefined) return { pass: false };
         reviewerSkipped = !scanned.pass;
-        return scanned;
+        // The reviewer's freeze check and cap count the unreported idle repair cost too.
+        return { ...scanned, reservedUsd: reserved.usd };
       },
     });
     setOutcomes(staged.outcomes);
