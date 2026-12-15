@@ -230,6 +230,12 @@ export function stripAllMarkers(text: string): string {
   return out;
 }
 
+/** Escape the `<!--` opener of every declared marker spelling in copied text: the copy shows it but never reads as a live marker. Other HTML comments stay hidden. */
+export function defuseMarkers(text: string): string {
+  const names = DECLARATIONS.flatMap(spellings).map(escapeRe).join('|');
+  return names === '' ? text : text.replace(new RegExp(`<!--(?=\\s*(?:${names})(?!\\w))`, 'g'), '&lt;!--');
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Declarations
 // ---------------------------------------------------------------------------------------------------------------

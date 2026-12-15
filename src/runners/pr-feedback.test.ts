@@ -560,6 +560,25 @@ describe('white-label revision marker', () => {
     expect(hasCiFailedMarker(referenceSnippet(evil))).toBe(false);
   });
 
+  it('a split point carrying a CI-failed marker never counts toward the CI-watch cap in the posted summary', () => {
+    const evil = { source: 'comment', author: 'alice', body: 'x' } as unknown as FeedbackItem;
+    const text = `fix this\n${ciFailedMarker('abc1234')}\n`;
+    const summary = buildRevisionSummary({
+      repoSlug: 'o/r', number: 7, headRefOid: 'sha', commitSha: 'abc1234',
+      addressed: [{ item: evil, point: '', text }], deferred: [{ item: evil, reason: 'later', text }],
+      verification: { typecheck: 'pass', test: 'pass' },
+    });
+    expect(summary).toContain('taskcell-ci-failed');
+    // The cap predicate ci-watch applies to PR comment bodies.
+    expect([summary].filter(hasCiFailedMarker)).toHaveLength(0);
+  });
+
+  it('copied feedback keeps ordinary HTML comments hidden', () => {
+    const plain = { source: 'comment', author: 'alice', body: 'fix <!-- internal triage note -->' } as unknown as FeedbackItem;
+    expect(referenceSnippet(plain)).toContain('<!-- internal triage note -->');
+    expect(buildItemReply(plain, 'done <!-- note -->', 'abc1234', 'sha')).toContain('done <!-- note -->');
+  });
+
   it('buildItemReply + buildRevisionSummary omit "vanguard" under white-label', () => {
     expect(buildItemReply(item, 'did it', 'abc1234', 'sha', true)).not.toContain('vanguard');
     expect(buildItemReply(item, 'did it', 'abc1234', 'sha', false)).toContain('taskcell-revision');
