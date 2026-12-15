@@ -2,7 +2,7 @@ import { PR_NOTES_INSTRUCTION } from './pr-notes.js';
 import { prDiffSummary } from '../context/diff-summary.js';
 import { hasReviewHeading } from '../core/labels.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
-import { hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
+import { defuseMarkers, hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
 import type { LedgerComment } from '../core/comment-ledger.js';
 import { hasPullRequestReviewIncompleteMarker, hasPullRequestReviewMarker, soleReviewMarkerSha } from './pr-review.js';
 import { extractFindings } from '../structured/findings.js';
@@ -810,7 +810,7 @@ const REFERENCE_KIND: Record<FeedbackItem['source'], string> = {
 export function referenceSnippet(item: FeedbackItem): string {
   const normalised = item.body.replace(/\r?\n/g, ' ').trim();
   const preview = normalised.length > 120 ? `${normalised.slice(0, 120)}…` : normalised;
-  return `Re: your ${REFERENCE_KIND[item.source]} by @${item.author} — "${preview}"`;
+  return `Re: your ${REFERENCE_KIND[item.source]} by @${item.author} — "${defuseMarkers(preview)}"`;
 }
 
 /**
@@ -826,13 +826,14 @@ export function buildItemReply(
   whiteLabel = false,
   mergeOnly = false,
 ): string {
-  const detail = point.trim() !== '' ? `: ${point.trim()}` : '.';
+  const detail = point.trim() !== '' ? `: ${defuseMarkers(point.trim())}` : '.';
   return [referenceSnippet(item), '', `Addressed in commit ${commitSha}${detail}`, '', revisionMarker(headRefOid, whiteLabel, mergeOnly)].join('\n');
 }
 
 /** Summary label of an entry: the whole item, or one point split from its list. */
 function pointSnippet(item: FeedbackItem, text?: string): string {
-  return text === undefined ? referenceSnippet(item) : `Re: @${item.author}, point — "${text.length > 120 ? `${text.slice(0, 120)}…` : text}"`;
+  if (text === undefined) return referenceSnippet(item);
+  return `Re: @${item.author}, point — "${defuseMarkers(text.length > 120 ? `${text.slice(0, 120)}…` : text)}"`;
 }
 
 export interface RevisionSummaryInput {
@@ -870,14 +871,14 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     lines.push('(none)');
   } else {
     for (const { item, point, text } of input.addressed) {
-      const detail = point.trim() !== '' ? ` — ${point.trim()}` : '';
+      const detail = point.trim() !== '' ? ` — ${defuseMarkers(point.trim())}` : '';
       lines.push(`- ${pointSnippet(item, text)}${detail}`);
     }
   }
 
   if (input.checklist !== undefined && input.checklist.length > 0) {
     lines.push('', '### Checklist', '');
-    input.checklist.forEach(({ text, answer }, i) => lines.push(`${i + 1}. ${text} — **${answer.status}**: ${answer.detail}`));
+    input.checklist.forEach(({ text, answer }, i) => lines.push(`${i + 1}. ${defuseMarkers(text)} — **${answer.status}**: ${defuseMarkers(answer.detail)}`));
   }
 
   lines.push('', '### Deferred / not addressed', '');
@@ -885,7 +886,7 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     lines.push('(none)');
   } else {
     for (const { item, reason, text } of input.deferred) {
-      lines.push(`- ${pointSnippet(item, text)}: ${reason}`);
+      lines.push(`- ${pointSnippet(item, text)}: ${defuseMarkers(reason)}`);
     }
   }
 
@@ -968,7 +969,7 @@ export function buildRevisionDryRun(input: RevisionDryRunInput): string {
     lines.push('(none)');
   } else {
     for (const { item, point } of input.items) {
-      lines.push(`### ${referenceSnippet(item)}`, '', point.trim() === '' ? 'Addressed.' : `Addressed: ${point.trim()}`, '');
+      lines.push(`### ${referenceSnippet(item)}`, '', point.trim() === '' ? 'Addressed.' : `Addressed: ${defuseMarkers(point.trim())}`, '');
     }
   }
   lines.push('## Verification', '', `- Typecheck: ${input.verification.typecheck}`, `- Tests: ${input.verification.test}`);
