@@ -38,9 +38,15 @@ export function extractReviewVerdict(text: string): ReviewVerdict | undefined {
   return m[1]!.toUpperCase() === 'BLOCKING' ? 'blocking' : 'clean';
 }
 
-/** extractReviewVerdict of a posted review comment, past its `## …` heading. */
+/** A line the poster puts between the heading and the verdict: a quoted notice (`> …`) or the main loop's `Reviewed by …` line. */
+const PRE_VERDICT_LINE_RE = /^(?:>|Reviewed by\b)/;
+
+/** extractReviewVerdict of a posted review comment, past its `## …` heading and any notice or `Reviewed by …` lines before the verdict. */
 export function extractCommentVerdict(body: string): ReviewVerdict | undefined {
-  return extractReviewVerdict(body.replace(/^\s*##[^\n]*\n/, ''));
+  const lines = body.replace(/^\s*##[^\n]*\n/, '').split('\n');
+  let i = 0;
+  while (i < lines.length && (lines[i]!.trim() === '' || PRE_VERDICT_LINE_RE.test(lines[i]!.trimStart()))) i++;
+  return extractReviewVerdict(lines.slice(i).join('\n'));
 }
 
 // Same prefix tolerance as VERDICT_RE, and for the same reason: the diff and PR body are untrusted, so a

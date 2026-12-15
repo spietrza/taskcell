@@ -2,12 +2,12 @@ import { PR_NOTES_INSTRUCTION } from './pr-notes.js';
 import { prDiffSummary } from '../context/diff-summary.js';
 import { hasReviewHeading } from '../core/labels.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
-import { hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
+import { defuseMarkers, hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
 import type { LedgerComment } from '../core/comment-ledger.js';
 import { hasPullRequestReviewIncompleteMarker, hasPullRequestReviewMarker, soleReviewMarkerSha } from './pr-review.js';
 import { extractFindings } from '../structured/findings.js';
 import { defaultGhRunner } from '../tasks/github.js';
-import { AUTHORITATIVE_BLOCK_INSTRUCTION, extractCommentVerdict, neutralizePromptTags, stripReviewMarkers } from './review-prompt.js';
+import { AUTHORITATIVE_BLOCK_INSTRUCTION, VERDICT_WITHOUT_COMPLETION_NOTE, extractCommentVerdict, neutralizePromptTags, stripReviewMarkers } from './review-prompt.js';
 import type { PullRequestReviewTarget } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
@@ -24,7 +24,7 @@ export interface FeedbackItem {
   isResolved?: boolean;
   author: string;
   authorAssociation: string;
-  /** GitHub: the author's account is an App/bot (GraphQL `__typename`), which a user login cannot claim. Comments only. */
+  /** GitHub: the author's account is an App/bot (GraphQL `__typename`), which a user login cannot claim. Comments and reviews. */
   authorIsBot?: boolean;
   body: string;
   /** ISO timestamp; empty string when GitHub omits it. */
@@ -36,6 +36,9 @@ export interface ReviewThread {
   isResolved: boolean;
   items: FeedbackItem[];
 }
+
+/** Revision rounds a PR gets before it is handed to a human. */
+export const DEFAULT_MAX_ROUNDS = 2;
 
 export interface PullRequestFeedback {
   headRefOid: string;
@@ -78,7 +81,7 @@ const FEEDBACK_QUERY = [
   '      reviewThreads(first:100){',
   '        nodes{ id isResolved comments(first:50){ nodes{ author{ login } authorAssociation body createdAt } } }',
   '      }',
-  '      reviews(first:100){ nodes{ author{ login } authorAssociation body state submittedAt } }',
+  '      reviews(first:100){ nodes{ author{ login __typename } authorAssociation body state submittedAt } }',
   '      comments(first:100){ nodes{ author{ login __typename } authorAssociation body createdAt } }',
   '    }',
   '  }',
@@ -93,7 +96,7 @@ interface GqlComment {
 }
 
 interface GqlReview {
-  author?: { login?: string } | null;
+  author?: { login?: string; __typename?: string } | null;
   authorAssociation?: string;
   body?: string;
   state?: string;
@@ -192,6 +195,7 @@ export async function fetchPullRequestFeedback(
       source: 'review',
       author: review?.author?.login ?? '',
       authorAssociation: review?.authorAssociation ?? '',
+      ...(review?.author?.__typename === 'Bot' ? { authorIsBot: true } : {}),
       body: review?.body ?? '',
       createdAt: review?.submittedAt ?? '',
     });
@@ -497,8 +501,9 @@ function soleMrReviewMarkerSha(body: string): string | undefined {
 }
 
 /** Blocking findings of a bot review: its structured (high/critical) findings, else those in its Markdown. */
-function reviewBlockingFindings(body: string): string[] {
-  const blockingVerdict = extractCommentVerdict(body) === 'blocking';
+export function reviewBlockingFindings(body: string): string[] {
+  // The completion warning (a reviewer that stated its verdict but never signalled completion) does not hide the verdict.
+  const blockingVerdict = extractCommentVerdict(body.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')) === 'blocking';
   try {
     const { findings } = extractFindings(body);
     const blocking = findings
@@ -515,22 +520,34 @@ function reviewBlockingFindings(body: string): string[] {
   return prose.length > 0 ? prose : ['Every blocking finding of the latest Taskcell review (answer each one it lists)'];
 }
 
+/** The latest completed bot review of the current head: exact bot logins only (classifyAuthor, not the substring isBotLogin), exactly one marker SHA, the head's. */
+function latestHeadReview(fb: PullRequestFeedback, botLogins: readonly string[], ownLogin?: string, appSlugs: readonly string[] = []): FeedbackItem | undefined {
+  // GitLab (`ownLogin` set): anyone can register `github-actions` or a `[bot]` name there, so only the glab user and
+  // the operator's explicit botLogins count (classifyAuthor with no association ignores the built-in GitHub names).
+  const isGitLab = ownLogin !== undefined;
+  const authorBots = isGitLab ? [...botLogins, ownLogin] : botLogins;
+  // GitHub GraphQL names an App's review by its bare slug: trusted only with the Bot type (a user cannot claim it) and a slug the caller names.
+  const isApp = (i: FeedbackItem): boolean => !isGitLab && i.authorIsBot === true && appSlugs.includes(i.author.toLowerCase().replace(/\[bot\]$/, ''));
+  return fb.items
+    // An outsider named `mallory-vanguard` must not plant checklist items.
+    .filter((i) => (isApp(i) || classifyAuthor(i.author, isGitLab ? undefined : i.authorAssociation, { botLogins: authorBots }) === 'bot') && hasReviewHeading(i.body) && (soleReviewMarkerSha(i.body) ?? soleMrReviewMarkerSha(i.body)) === fb.headRefOid)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .at(-1);
+}
+
+/** The trusted blocking review of the current head, in whatever format it was posted: a revision answers it even though no human commented. */
+export function currentBlockingReview(fb: PullRequestFeedback, botLogins: readonly string[] = [], ownLogin?: string, appSlugs: readonly string[] = []): FeedbackItem | undefined {
+  const latest = latestHeadReview(fb, botLogins, ownLogin, appSlugs);
+  return latest !== undefined && reviewBlockingFindings(latest.body).length > 0 ? latest : undefined;
+}
+
 /**
  * Every item the revision must answer: the blocking (high/critical) findings of the latest completed
  * bot review of the current head (one of an older head is stale), plus the list items under a
  * "Findings to address:" line in the actionable comments.
  */
-export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: readonly FeedbackItem[], botLogins: readonly string[] = [], ownLogin?: string): string[] {
-  // GitLab (`ownLogin` set): anyone can register `github-actions` or a `[bot]` name there, so only the glab user and
-  // the operator's explicit botLogins count (classifyAuthor with no association ignores the built-in GitHub names).
-  const isGitLab = ownLogin !== undefined;
-  const authorBots = isGitLab ? [...botLogins, ownLogin] : botLogins;
-  const reviews = fb.items
-    // Exact bot logins only (classifyAuthor, not the substring isBotLogin): an outsider named `mallory-vanguard`
-    // must not plant checklist items. Exactly one marker SHA, the head's (soleReviewMarkerSha, as in the approver).
-    .filter((i) => classifyAuthor(i.author, isGitLab ? undefined : i.authorAssociation, { botLogins: authorBots }) === 'bot' && hasReviewHeading(i.body) && (soleReviewMarkerSha(i.body) ?? soleMrReviewMarkerSha(i.body)) === fb.headRefOid)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const latest = reviews[reviews.length - 1];
+export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: readonly FeedbackItem[], botLogins: readonly string[] = [], ownLogin?: string, appSlugs: readonly string[] = []): string[] {
+  const latest = latestHeadReview(fb, botLogins, ownLogin, appSlugs);
   const out: string[] = [];
   if (latest !== undefined) out.push(...reviewBlockingFindings(latest.body));
   for (const item of actionable) {
@@ -746,6 +763,11 @@ export function revisionCommitsFromFeedback(fb: PullRequestFeedback, opts: Feedb
  * fresh human ask for more revision starts a new budget instead of being refused again. Returns
  * undefined when there is no cap notice, or nothing trusted-human came after it — the cap still holds.
  */
+/** When the latest trusted revision-cap notice was posted, if any. */
+export function revisionCapNoticeAt(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}): string | undefined {
+  return lastMarkerAt('revision-cap', fb.items.map((item) => ledgerItem(item, opts)));
+}
+
 export function revisionBudgetResetAt(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}): string | undefined {
   const lastCapNoticeAt = lastMarkerAt('revision-cap', fb.items.map((item) => ledgerItem(item, opts)));
   if (lastCapNoticeAt === undefined) return undefined;
@@ -810,7 +832,7 @@ const REFERENCE_KIND: Record<FeedbackItem['source'], string> = {
 export function referenceSnippet(item: FeedbackItem): string {
   const normalised = item.body.replace(/\r?\n/g, ' ').trim();
   const preview = normalised.length > 120 ? `${normalised.slice(0, 120)}…` : normalised;
-  return `Re: your ${REFERENCE_KIND[item.source]} by @${item.author} — "${preview}"`;
+  return `Re: your ${REFERENCE_KIND[item.source]} by @${item.author} — "${defuseMarkers(preview)}"`;
 }
 
 /**
@@ -826,13 +848,14 @@ export function buildItemReply(
   whiteLabel = false,
   mergeOnly = false,
 ): string {
-  const detail = point.trim() !== '' ? `: ${point.trim()}` : '.';
+  const detail = point.trim() !== '' ? `: ${defuseMarkers(point.trim())}` : '.';
   return [referenceSnippet(item), '', `Addressed in commit ${commitSha}${detail}`, '', revisionMarker(headRefOid, whiteLabel, mergeOnly)].join('\n');
 }
 
 /** Summary label of an entry: the whole item, or one point split from its list. */
 function pointSnippet(item: FeedbackItem, text?: string): string {
-  return text === undefined ? referenceSnippet(item) : `Re: @${item.author}, point — "${text.length > 120 ? `${text.slice(0, 120)}…` : text}"`;
+  if (text === undefined) return referenceSnippet(item);
+  return `Re: @${item.author}, point — "${defuseMarkers(text.length > 120 ? `${text.slice(0, 120)}…` : text)}"`;
 }
 
 export interface RevisionSummaryInput {
@@ -870,14 +893,14 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     lines.push('(none)');
   } else {
     for (const { item, point, text } of input.addressed) {
-      const detail = point.trim() !== '' ? ` — ${point.trim()}` : '';
+      const detail = point.trim() !== '' ? ` — ${defuseMarkers(point.trim())}` : '';
       lines.push(`- ${pointSnippet(item, text)}${detail}`);
     }
   }
 
   if (input.checklist !== undefined && input.checklist.length > 0) {
     lines.push('', '### Checklist', '');
-    input.checklist.forEach(({ text, answer }, i) => lines.push(`${i + 1}. ${text} — **${answer.status}**: ${answer.detail}`));
+    input.checklist.forEach(({ text, answer }, i) => lines.push(`${i + 1}. ${defuseMarkers(text)} — **${answer.status}**: ${defuseMarkers(answer.detail)}`));
   }
 
   lines.push('', '### Deferred / not addressed', '');
@@ -885,7 +908,7 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     lines.push('(none)');
   } else {
     for (const { item, reason, text } of input.deferred) {
-      lines.push(`- ${pointSnippet(item, text)}: ${reason}`);
+      lines.push(`- ${pointSnippet(item, text)}: ${defuseMarkers(reason)}`);
     }
   }
 
@@ -968,7 +991,7 @@ export function buildRevisionDryRun(input: RevisionDryRunInput): string {
     lines.push('(none)');
   } else {
     for (const { item, point } of input.items) {
-      lines.push(`### ${referenceSnippet(item)}`, '', point.trim() === '' ? 'Addressed.' : `Addressed: ${point.trim()}`, '');
+      lines.push(`### ${referenceSnippet(item)}`, '', point.trim() === '' ? 'Addressed.' : `Addressed: ${defuseMarkers(point.trim())}`, '');
     }
   }
   lines.push('## Verification', '', `- Typecheck: ${input.verification.typecheck}`, `- Tests: ${input.verification.test}`);
