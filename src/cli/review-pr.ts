@@ -6,6 +6,7 @@ import { openRunEnvironment, readOnlyRunEnvRequest } from '../runners/run-enviro
 import { openAgentSession } from '../runners/agent-session.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
 import { buildPullRequestReviewPrompt, parsePullRequestRef, PullRequestReviewIncompleteError, reviewPullRequest } from '../runners/pr-review.js';
+import { handOffBlockingReview } from '../runners/review-handoff.js';
 import { appendStepSummary } from '../core/step-summary.js';
 import { beginRun } from '../core/run-store.js';
 import { emitFallbackWarning, fallbackReviewNote } from '../core/primary-failure.js';
@@ -101,6 +102,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       return; // --out leaves no trace, a run record included
     }
     await recordReview(result);
+    await handOffBlockingReview(result, deps.gh ?? defaultGhRunner, log);
     log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: done`);
   };
 
