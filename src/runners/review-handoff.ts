@@ -4,7 +4,7 @@ import { NEEDS_REVISION_LABEL, currentLabel, resolveAdds } from '../core/labels.
 import { readEnv } from '../core/env.js';
 import { isCiConfigPath } from '../sandbox/copy-back.js';
 import { isFactoryBranch } from '../worktree/manager.js';
-import { fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
+import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
 import { labelNames } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { ReviewPullRequestResult } from './pr-review.js';
@@ -20,6 +20,26 @@ export function isFactoryAuthored(pr: { author: string; headRefName: string; isC
 /** The opener App's slug(s) of a factory PR (`app/<slug>` in `gh pr view`): its reviews arrive under the bare slug. */
 export function openerAppSlugs(author: string): string[] {
   return author.startsWith('app/') ? [author.slice(4).toLowerCase()] : [];
+}
+
+/**
+ * The round cap the repo's own revise caller passes (`max-rounds: 'N'`), else the built-in default; undefined when the
+ * workflow cannot be read. Revise stays the authority: this only spares a label (and a refusal notice) at a spent budget.
+ */
+export async function reviseMaxRounds(gh: GhRunner, repoSlug: string): Promise<number | undefined> {
+  let readAny = false;
+  for (const name of ['taskcell-revise.yml', 'vanguard-revise.yml', 'taskcell-revise.yaml', 'vanguard-revise.yaml']) {
+    let text: string;
+    try {
+      text = await gh(['api', `repos/${repoSlug}/contents/.github/workflows/${name}`, '-H', 'Accept: application/vnd.github.raw']);
+    } catch {
+      continue;
+    }
+    readAny = true;
+    const n = Number(/^\s*max-rounds:\s*['"]?(\d+)/m.exec(text)?.[1]);
+    return n > 0 ? n : DEFAULT_MAX_ROUNDS;
+  }
+  return readAny ? DEFAULT_MAX_ROUNDS : undefined;
 }
 
 /** Repo paths a finding names (backticks, parentheses, `:line` suffixes and trailing punctuation dropped). */
@@ -41,8 +61,8 @@ const routingOf = (labels: readonly string[]): string => labels.filter(isRouting
 
 /**
  * After a posted `Verdict: BLOCKING` on a factory PR (same-repo factory branch, bot author), adds `needs revision`.
- * Revise owns the round cap and budget (it hands an at-cap PR back with a notice); this only skips a PR revise already
- * refused at this head (a cap notice newer than the head commit, no budget reset since). Also not when the review was
+ * Revise owns the round cap and budget (it hands an at-cap PR back with a notice); this skips a PR revise already
+ * refused at this head (a cap notice newer than the head commit, no budget reset since) or whose budget is spent. Also not when the review was
  * not posted, every blocking finding is on CI config, or the head or routing labels changed since the review started.
  * The label is bound to the reviewed head by revise itself: it answers only the blocking review of the current head.
  * Records the PR in TASKCELL_HANDOFF_FILE when set, so a workflow step can re-fire the label with a workflow-triggering token.
@@ -60,8 +80,16 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
     const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
     const capAt = revisionCapNoticeAt(fb, opts);
-    if (capAt !== undefined && capAt > fb.headCommittedDate && revisionBudgetResetAt(fb, opts) === undefined) {
+    const resetAt = revisionBudgetResetAt(fb, opts);
+    if (capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
       log(`review-pr ${id}: revise already refused this head at its cap -> left for a human`);
+      return false;
+    }
+    // A spent budget (counted as revise counts it, with the caller's cap) gets no label: revise would only refuse it.
+    // Unreadable cap: label anyway, revise decides. A reset only revise's wider trust sees errs toward a human.
+    const cap = await reviseMaxRounds(gh, pr.repoSlug);
+    if (cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
+      log(`review-pr ${id}: revision budget spent -> left for a human`);
       return false;
     }
     // Create the label first: the freshness check below must be the last read before the PR edit.
@@ -73,7 +101,8 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     }
     await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
     const file = readEnv('TASKCELL_HANDOFF_FILE');
-    if (file) await appendFile(file, `${pr.number}\n`);
+    // The reviewed head goes with the number: the re-fire step skips a PR whose head moved since.
+    if (file) await appendFile(file, `${pr.number} ${pr.headRefOid}\n`);
     log(`review-pr ${id}: blocking review -> ${label}`);
     return true;
   } catch (error) {

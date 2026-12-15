@@ -40,12 +40,26 @@ function ghFor(opts: { rounds?: number; head?: string; labels?: string[]; headDa
 }
 
 describe('handOffBlockingReview', () => {
-  it('labels a blocking factory PR, whatever its round count: revise owns the cap', async () => {
-    for (const rounds of [1, 5]) {
-      const { gh, edits } = ghFor({ rounds });
-      expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
-      expect(edits[0]).toContain('needs revision');
-    }
+  it('labels a blocking factory PR below the cap', async () => {
+    const { gh, edits } = ghFor({ rounds: 1 });
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    expect(edits[0]).toContain('needs revision');
+  });
+  it('does not label a PR whose budget is spent (default cap 2)', async () => {
+    const { gh, edits } = ghFor({ rounds: 2 });
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+  it('uses the cap from the repo revise caller', async () => {
+    const edits: string[][] = [];
+    const base = ghFor({ rounds: 3 }).gh;
+    const gh: GhRunner = async (a, ...r) => {
+      if (a[0] === 'api' && a[1]?.includes('contents/.github/workflows/taskcell-revise.yml')) return "with:\n      max-rounds: '5'\n";
+      if (a[0] === 'pr' && a[1] === 'edit') edits.push(a);
+      return base(a, ...r);
+    };
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    expect(edits.length).toBe(1);
   });
   it('does not label a head revise already refused at its cap', async () => {
     const { gh, edits } = ghFor({ headDate: '2024-01-03T00:00:00Z', capAt: '2024-01-04T00:00:00Z' });
@@ -71,7 +85,7 @@ describe('handOffBlockingReview', () => {
     process.env.TASKCELL_HANDOFF_FILE = file;
     try {
       expect(await handOffBlockingReview(result(), ghFor().gh, () => undefined)).toBe(true);
-      expect(await readFile(file, 'utf8')).toBe('7\n');
+      expect(await readFile(file, 'utf8')).toBe(`7 ${HEAD}\n`);
     } finally {
       if (prev === undefined) delete process.env.TASKCELL_HANDOFF_FILE; else process.env.TASKCELL_HANDOFF_FILE = prev;
     }

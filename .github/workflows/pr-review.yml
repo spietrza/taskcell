@@ -61,10 +61,6 @@ on:
         required: false
       CODEX_AUTH_JSON:
         required: false
-      # Optional PAT of an allowed actor: re-fires `needs revision` on a factory PR left blocked by its review, so
-      # revise starts (a label written with github.token starts no workflow). Never reaches the review step.
-      VANGUARD_PUSH_TOKEN:
-        required: false
 
 # The job declares its permissions: a ceiling on what the caller grants. A caller must grant at least these
 # (GitHub refuses a called job that asks for more than its caller gave).
@@ -217,8 +213,6 @@ jobs:
           IN_CONCURRENCY: ${{ inputs.review-concurrency }}
           IN_PINNED_ONLY: ${{ inputs.pinned-only }}
           IN_ALLOWED_ACTORS: ${{ inputs.allowed-actors }}
-          # The review records each factory PR it handed to revise here (numbers only), for the next step.
-          TASKCELL_HANDOFF_FILE: ${{ runner.temp }}/taskcell-handoff
         run: |
           # Allowed actors also count as trusted PR authors (repo members always do).
           feedback_authors=$(jq -r 'join(",")' <<<"$IN_ALLOWED_ACTORS")
@@ -251,24 +245,3 @@ jobs:
           else
             run_review "$IN_PROVIDER" "$IN_REVIEW_MODEL"
           fi
-
-      # A deterministic step (no model, no PR code): the PAT is kept out of the review step above, which reads untrusted PR text.
-      - name: Hand blocked factory PRs to revise
-        if: ${{ always() }}
-        env:
-          PUSH_TOKEN: ${{ secrets.VANGUARD_PUSH_TOKEN }}
-          HANDOFF_FILE: ${{ runner.temp }}/taskcell-handoff
-        run: |
-          [ -s "$HANDOFF_FILE" ] || exit 0  # GH_TOKEN (github.token, job env) for reads and the removal
-          if [ -z "$PUSH_TOKEN" ]; then
-            echo "::notice::no VANGUARD_PUSH_TOKEN: needs revision was added with github.token, which starts no revise run"
-            exit 0
-          fi
-          sort -u "$HANDOFF_FILE" | while read -r pr; do
-            [[ "$pr" =~ ^[1-9][0-9]*$ ]] || continue
-            # Re-fire only while the label the review added is still there (revise or a human may have taken it since).
-            gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx 'needs revision' || continue
-            gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --remove-label 'needs revision'
-            GH_TOKEN="$PUSH_TOKEN" gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --add-label 'needs revision'
-            echo "#$pr: needs revision re-fired with the push token"
-          done
