@@ -33,9 +33,18 @@ import type { PipelineStage, StageOutcome } from './pipeline.js';
  *   call is also capped at what the run has left (`spentUsd`), and no repair starts once that is spent.
  */
 
-/** Every outcome's cost so far (repairs are merged into the implementer's). */
-export function spentUsd(outcomes: readonly StageOutcome[]): number {
-  return outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), 0);
+/** Every outcome's cost so far (repairs are merged into the implementer's), plus any reserved unreported idle cost. */
+export function spentUsd(outcomes: readonly StageOutcome[], reserved?: RepairReservation): number {
+  return outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), reserved?.usd ?? 0);
+}
+
+/**
+ * Idle repair calls that ended before the CLI reported a cost, counted at their whole cap. mergeAttempts
+ * drops a missing cost, so the caller owns this, passes the same one to every repairUntilGreen call and
+ * uses it in its own budget checks (`spentUsd(outcomes, reserved)`): the reservation outlives one call.
+ */
+export interface RepairReservation {
+  usd: number;
 }
 
 export interface GateResult {
@@ -60,6 +69,8 @@ export interface RepairGateOptions<G extends GateResult> {
   maxIterations: number;
   /** The run's budget in USD (app.json `budgetUsd` on hub runs); unset = DEFAULT_RUN_MAX_COST_USD for the per-call cap and no run-wide cap. */
   maxCostUsd?: number;
+  /** Unreported idle cost reserved so far; shared across calls when the caller passes one (a fresh one otherwise). */
+  reserved?: RepairReservation;
   /** Fleet-wide escalation model for the 2nd+ repair; ignored when `modelPinned`. */
   escalateModel?: string;
   /** A per-task label pinned the model: the human's own escalation call, never overridden. */
@@ -99,15 +110,15 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
     ? Math.max(stage.stageCostFraction * (opts.maxCostUsd ?? DEFAULT_RUN_MAX_COST_USD), stage.stageCostFloorUsd ?? 0)
     : undefined;
   // An idle exit can end before the CLI reports a cost: count it then as its whole cap, never as free.
-  // mergeAttempts drops a missing cost, so the reservation is kept here for every later budget check.
-  let reservedUsd = 0;
+  // mergeAttempts drops a missing cost, so the reservation is kept in the ledger for every later budget check.
+  const reserved = opts.reserved ?? { usd: 0 };
   const reserveIfUnreported = (r: RunResult, capUsd: number | undefined): void => {
-    if (r.exitReason === 'idle' && r.costUsd === undefined && capUsd !== undefined) reservedUsd = roundUsd(reservedUsd + capUsd);
+    if (r.exitReason === 'idle' && r.costUsd === undefined && capUsd !== undefined) reserved.usd = roundUsd(reserved.usd + capUsd);
   };
   // What the run has left.
   const remainingUsd = (): number | undefined => opts.maxCostUsd === undefined
     ? undefined
-    : roundUsd(opts.maxCostUsd - spentUsd(opts.outcomes) - reservedUsd);
+    : roundUsd(opts.maxCostUsd - spentUsd(opts.outcomes, reserved));
 
   let iterations = 0;
   for (;;) {

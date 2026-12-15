@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { repairUntilGreen } from './repair-gate.js';
+import { repairUntilGreen, spentUsd } from './repair-gate.js';
 import type { RepairGateOptions, GateResult } from './repair-gate.js';
 import { STAGE } from './pipeline.js';
 import { AgentError } from '../core/errors.js';
@@ -194,6 +194,20 @@ describe('repairUntilGreen idle retry', () => {
     expect(run.mock.calls[0]![1]['maxBudgetUsd']).toBe(1.8);
     expect(run.mock.calls[1]![1]['maxBudgetUsd']).toBe(0.2);
     // $3 − $1 implementer − $1.8 reserved idle cap − $0.1 retry.
+    expect(run.mock.calls[2]![1]['maxBudgetUsd']).toBe(0.1);
+  });
+
+  it('carries the reservation into a later call through the caller-owned ledger', async () => {
+    const answers = [(() => { const { costUsd: _cost, ...r } = result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' }); return r; })(), result({ costUsd: 0.1 }), result({ costUsd: 0.1 })];
+    const run = vi.fn<Run>(() => Promise.resolve(answers.shift()!));
+    const outcomes = outcomesWith();
+    const reserved = { usd: 0 };
+    const opts = { label: 't', agents: { agent }, outcomes, pipeline, maxIterations: 1, maxCostUsd: 3, reserved, run, log: (): void => {} };
+    await repairUntilGreen(ctx, { ...opts, gate: gateRedThenGreen(1) });
+    expect(reserved.usd).toBe(1.8);
+    expect(spentUsd(outcomes, reserved)).toBeCloseTo(2.9);
+    await repairUntilGreen(ctx, { ...opts, gate: gateRedThenGreen(1) });
+    // $3 − $1 implementer − $1.8 reserved in the first call − $0.1 retry.
     expect(run.mock.calls[2]![1]['maxBudgetUsd']).toBe(0.1);
   });
 
