@@ -3,6 +3,7 @@ import { repairUntilGreen } from './repair-gate.js';
 import type { RepairGateOptions, GateResult } from './repair-gate.js';
 import { STAGE } from './pipeline.js';
 import { AgentError } from '../core/errors.js';
+import { UsageCapError } from '../core/usage-cap.js';
 import type { PipelineStage, StageOutcome } from './pipeline.js';
 import type { RunContext } from '../core/taskcell.js';
 import type { RunResult } from '../core/types.js';
@@ -176,5 +177,26 @@ describe('repairUntilGreen idle retry', () => {
     const spent = stubRun(() => result({ exitReason: 'idle', completed: false, costUsd: 2 }));
     await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 3, run: spent, log: () => {} });
     expect(spent).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts an idle call with no reported cost as its whole cap and does not retry past the budget', async () => {
+    const run = stubRun(() => { const { costUsd: _cost, ...r } = result({ exitReason: 'idle', completed: false }); return r; });
+    await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(1), agents: { agent }, outcomes: outcomesWith(), pipeline, maxIterations: 2, maxCostUsd: 2, run, log: () => {} });
+    // $1 left, capped at $1 for the first call; with no cost reported nothing is assumed left.
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the idle attempt and evaluates the gate when the retry is refused', async () => {
+    let n = 0;
+    const run = vi.fn<Run>(() => {
+      n += 1;
+      return n === 1 ? Promise.resolve(result({ exitReason: 'idle', completed: false, sessionId: 'sess-2' })) : Promise.reject(new UsageCapError('claude-code', 95, 90, new Date(0)));
+    });
+    const outcomes = outcomesWith();
+    const gate = vi.fn(gateRedThenGreen(1));
+    const out = await repairUntilGreen(ctx, { label: 't', gate, agents: { agent }, outcomes, pipeline, maxIterations: 2, run, log: () => {} });
+    expect(out.passed).toBe(true);
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(outcomes[0]!.result.exitReasons).toEqual(['completed', 'idle']);
   });
 });
