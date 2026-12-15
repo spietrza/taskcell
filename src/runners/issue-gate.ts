@@ -21,7 +21,7 @@ import { runBudgetedStages, reviewFinalDiff, sandboxComplete, STAGE } from '../p
 import type { ForkOptions, PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import { hasBlockingFinding } from '../pipeline/review-publish.js';
 import { repairUntilGreen, scanRepairRescan, spentUsd } from '../pipeline/repair-gate.js';
-import type { GateResult, RepairGateOptions } from '../pipeline/repair-gate.js';
+import type { GateResult, RepairGateOptions, RepairReservation } from '../pipeline/repair-gate.js';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { checkTestWeakening, justifyingLines, renderTestWeakeningFeedback } from '../pipeline/test-weakening.js';
 import type { TestWeakeningFinding } from '../pipeline/test-weakening.js';
@@ -147,7 +147,9 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   let gateIterations = 0;
   let secretBlock: SecretBlock | undefined;
   const reviewerStage = pipeline.find((s) => s.name === STAGE.REVIEWER);
-  const runBudgetSpent = (): boolean => deps.maxCostUsd !== undefined && spentUsd(outcomes) >= deps.maxCostUsd;
+  // Unreported idle repair costs, shared by every repairUntilGreen call and the budget checks here.
+  const reserved: RepairReservation = { usd: 0 };
+  const runBudgetSpent = (): boolean => deps.maxCostUsd !== undefined && spentUsd(outcomes, reserved) >= deps.maxCostUsd;
 
   // The verify result with the outgoing diff it ran on: an identical diff reuses it instead of re-running.
   let verified: { tree: string; cmd: string; result: VerificationResult } | undefined;
@@ -249,6 +251,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       agents,
       outcomes,
       pipeline,
+      reserved,
       // One cap for the whole run: later gate runs get what the pre-review gate left over.
       // NOTE: with an explicit --max-repair-iterations N, an incomplete implementer can be resumed up
       // to ~2N times total — N in-stage (resumeUntilComplete inside runStages) plus N here.
@@ -318,7 +321,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
         secretBlock = scanned.secretBlock;
         if (scanned.secretBlock !== undefined) return { pass: false };
         reviewerSkipped = !scanned.pass;
-        return scanned;
+        // The reviewer's freeze check and cap count the unreported idle repair cost too.
+        return { ...scanned, reservedUsd: reserved.usd };
       },
     });
     setOutcomes(staged.outcomes);
@@ -399,7 +403,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     let rereviewed: RunResult;
     try {
       // The re-review gets only what is left of the run budget; none left = unavailable (draft), see the catch.
-      const remainingUsd = deps.maxCostUsd === undefined ? undefined : roundUsd(deps.maxCostUsd - spentUsd(outcomes));
+      const remainingUsd = deps.maxCostUsd === undefined ? undefined : roundUsd(deps.maxCostUsd - spentUsd(outcomes, reserved));
       if (remainingUsd !== undefined && remainingUsd <= 0) throw new Error(`run budget of $${deps.maxCostUsd} spent`);
       rereviewed = await reviewFinalDiff(ctx, reviewerStage, {
         agent: agents.agent,

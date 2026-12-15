@@ -248,6 +248,33 @@ describe('runBudgetedStages', () => {
     await disposeContext(ctx, { keep: true });
   });
 
+  it('counts the idle repair cost the gate reserved: the run freezes before the reviewer, else caps it', async () => {
+    const wm = new WorktreeManager(repo);
+    const ctx = await prepareContext({ taskId: 'bud-gate-reserved', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
+    const stages: PipelineStage[] = [
+      { name: 'implementer', promptTemplate: 'do' },
+      { name: 'reviewer', promptTemplate: 'review' },
+    ];
+    // No outcome reports the reserved cost: only the gate's reservedUsd carries it.
+    const frozen = await runBudgetedStages(ctx, stages, { agent: costingAgent(0.03), maxCostUsd: 0.05, gateBeforeReview: async () => ({ pass: true, reservedUsd: 0.04 }) });
+    expect(frozen.status).toBe('frozen');
+    if (frozen.status === 'frozen') {
+      expect(frozen.outcomes.map((o) => o.name)).toEqual(['implementer']);
+      expect(frozen.spentUsd).toBeCloseTo(0.07);
+    }
+    const inputs: AgentRunInput[] = [];
+    const agent: AgentProvider = {
+      name: 'cost',
+      async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        inputs.push(input);
+        return { finalText: 'x', turns: 1, costUsd: 0.01 };
+      },
+    };
+    await runBudgetedStages(ctx, stages, { agent, maxCostUsd: 0.05, gateBeforeReview: async () => ({ pass: true, reservedUsd: 0.02 }) });
+    expect(inputs[1]?.maxBudgetUsd).toBeCloseTo(0.02);
+    await disposeContext(ctx, { keep: true });
+  });
+
   it('completes when under budget', async () => {
     const wm = new WorktreeManager(repo);
     const ctx = await prepareContext({ taskId: 'bud2', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
