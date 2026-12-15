@@ -53,7 +53,7 @@ function blockingSectionText(body: string): string {
   let level = 0;
   for (const line of body.split('\n')) {
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (h !== null && h[1]!.length <= (level || 6)) level = /^blocking\b/i.test(h[2]!.trim()) ? h[1]!.length : 0;
+    if (h !== null && h[1]!.length <= (level || 6)) level = /^(?:\d+[.)]\s*)?blocking\b/i.test(h[2]!.trim()) ? h[1]!.length : 0;
     else if (level > 0) out.push(line);
   }
   return out.join('\n');
@@ -61,16 +61,15 @@ function blockingSectionText(body: string): string {
 
 /**
  * True when every blocking finding names CI-config paths only: a revision cannot change those, so it would only fail.
- * A finding whose title names no path (its path sits in a detail line below) is judged by the paths of the blocking section.
+ * When no finding title names a path (each path sits in a detail line below), the blocking section's paths decide; a
+ * pathless finding beside one that names its path has no evidence of its own and keeps the hand-off.
  */
 export function blockingOnlyOnCiConfig(commentBody: string): boolean {
   const findings = reviewBlockingFindings(commentBody);
-  const sectionPaths = pathsOf(blockingSectionText(commentBody));
-  return findings.length > 0 && findings.every((f) => {
-    const own = pathsOf(f);
-    const paths = own.length > 0 ? own : sectionPaths;
-    return paths.length > 0 && paths.every(isCiConfigPath);
-  });
+  if (findings.length === 0) return false;
+  const onlyCi = (paths: string[]): boolean => paths.length > 0 && paths.every(isCiConfigPath);
+  if (findings.every((f) => pathsOf(f).length === 0)) return onlyCi(pathsOf(blockingSectionText(commentBody)));
+  return findings.every((f) => onlyCi(pathsOf(f)));
 }
 
 const isRouting = (label: string): boolean => /^(?:taskcell|vanguard):/.test(label) || label === NEEDS_REVISION_LABEL || currentLabel(label) !== label || label === 'ready for taskcell review';

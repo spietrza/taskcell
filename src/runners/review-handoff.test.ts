@@ -181,6 +181,14 @@ describe('hand-off cap and CI evidence', () => {
     expect(await handOffBlockingReview(result(), gh, () => undefined, 2)).toBe(false);
     expect(edits).toEqual([]);
   });
+  it('a pathless finding does not borrow another finding\'s CI path', () => {
+    const body = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n- `.github/workflows/ci.yml` lacks permissions\n- The retry loop never stops', HEAD);
+    expect(blockingOnlyOnCiConfig(body)).toBe(false);
+  });
+  it('a numbered Blocking findings heading keeps its detail-line paths', () => {
+    const body = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## 1. Blocking findings\n\n**1. Missing permissions**\n\n- The job in `.github/workflows/ci.yml` lacks `contents: read`.', HEAD);
+    expect(blockingOnlyOnCiConfig(body)).toBe(true);
+  });
   it('a finding whose only path is in its detail line is still CI-only', () => {
     const body = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n**1. Missing permissions**\n\n- The job in `.github/workflows/ci.yml` lacks `contents: read`.', HEAD);
     expect(blockingOnlyOnCiConfig(body)).toBe(true);
