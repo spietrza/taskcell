@@ -154,6 +154,27 @@ describe('rendered review comment', () => {
     expect(render('Verdict: BLOCKING\n\n```ts\n<b>x</b>\n```')).toContain('```ts\n<b>x</b>\n```');
   });
 
+  it('a line indented four spaces does not close a top-level fence', () => {
+    const note = '_Linked issue checked: #1._\n_CI checks read for abcdef1._';
+    const out = render('Verdict: BLOCKING\nRisk: low — x.\n\nSee:\n```ts\nconst a = 1;\n    ```\n\nI did not run anything.');
+    expect(out.match(/^ {0,3}`{3,}/gm)).toBeNull();
+    expect(out).toContain('\\`\\`\\`ts');
+    expect(out.split('<summary>Review details</summary>')[1]).toContain(note);
+    // Three spaces still close it.
+    expect(render('Verdict: BLOCKING\n\n```ts\nx\n   ```')).toContain('```ts\nx\n   ```');
+  });
+
+  it('renders finding evidence after a hard break', () => {
+    expect(render(BLOCKING)).toContain('**Off by one** _(high · correctness)_\\\n  b.ts:9 loop bound');
+  });
+
+  it('main loop: prose-only blocking findings get the blocking alert and stay out of first-pass stats', () => {
+    const comment = buildMainLoopReviewComment('- [high] the loop never ends', { headRefOid: SHA, attribution: 'claude' });
+    expect(comment).toContain('> [!CAUTION]\n> **Blocking findings**');
+    expect(comment).toContain('- [high] the loop never ends');
+    expect(extractCommentVerdict(comment)).toBeUndefined();
+  });
+
   it('keeps fallback prose written on the verdict line', () => {
     const out = render('Verdict: BLOCKING — the migration deletes existing rows\nRisk: high — data loss.');
     expect(out).toContain('> **Verdict: BLOCKING**');

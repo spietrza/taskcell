@@ -20,7 +20,8 @@ const MARKER: Record<Finding['severity'], string> = { critical: '🔴', high: '�
 const isBlocking = (f: Finding): boolean => f.severity === 'critical' || f.severity === 'high';
 
 function findingLine(f: Finding): string {
-  return `- ${MARKER[f.severity]} **${inlineMd(f.title)}** _(${f.severity} · ${f.kind})_\n  ${inlineMd(f.evidence)}`;
+  // The trailing backslash is a Markdown hard break, so the evidence renders on its own line instead of joining the title's.
+  return `- ${MARKER[f.severity]} **${inlineMd(f.title)}** _(${f.severity} · ${f.kind})_\\\n  ${inlineMd(f.evidence)}`;
 }
 
 function findingsSection(heading: string, findings: Finding[]): string[] {
@@ -104,11 +105,13 @@ export function renderReviewBody(reply: string, opts: { completed?: boolean; not
   }
   const incomplete = opts.completed === false;
   const notes = (opts.notes ?? []).filter((n) => n !== '');
-  const recovered = stated !== undefined || findings !== undefined || CLEAN_SENTINEL_RE.test(body);
-  // Neither a stated verdict nor a findings block: not a review in the expected shape, so the prose stands as written.
+  // Prose-only blocking findings (`- [high] …`) request changes through publishReviewVerdict, so they get the summary too.
+  const proseBlocking = findings === undefined && hasBlockingFinding(body);
+  const recovered = stated !== undefined || findings !== undefined || proseBlocking || CLEAN_SENTINEL_RE.test(body);
+  // No stated verdict, findings block or blocking signal: not a review in the expected shape, so the prose stands as written.
   if (!recovered && !incomplete) return [...(body.trim() === '' ? [] : [containProse(body.trim())]), ...notes].join('\n\n');
   // The main loop's reply states no `Verdict:` line: read it from the findings, or its "No blocking issues." sentinel.
-  const derivedBlocking = (findings?.some(isBlocking) ?? false) || (findings === undefined && hasBlockingFinding(body));
+  const derivedBlocking = (findings?.some(isBlocking) ?? false) || proseBlocking;
   const verdict = stated ?? (derivedBlocking ? 'blocking' : 'clean');
   const alert = incomplete ? 'WARNING' : verdict === 'blocking' ? 'CAUTION' : 'TIP';
   const label = !recovered
@@ -143,8 +146,9 @@ export function renderReviewBody(reply: string, opts: { completed?: boolean; not
   ].filter((p) => p !== '').join('\n\n');
 }
 
-const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/;
+// CommonMark fences take at most three spaces of indentation; a line indented further (or by a tab) neither opens nor closes one.
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 // An inline code span (equal backtick runs, the opener unescaped, paired as CommonMark pairs them) is left alone; any other `<` that could open a tag or comment is escaped.
 const INLINE_RE = /(?<![`\\])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<(?=\/?[a-zA-Z!?])/g;
 

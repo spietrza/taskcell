@@ -207,12 +207,12 @@ The review comment is rendered by the host from the reply's verdict, risk and `<
 
 ### Blocking
 
-- 🔴 **Off by one** _(high · correctness)_
+- 🔴 **Off by one** _(high · correctness)_\
   src/a.ts:9 the loop stops one item early.
 
 ### Non-blocking
 
-- 🟠 **Slow** _(medium · perf)_
+- 🟠 **Slow** _(medium · perf)_\
   src/c.ts:3 quadratic scan.
 
 <details><summary>Review details</summary> … </details>
