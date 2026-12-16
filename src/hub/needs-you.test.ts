@@ -3,6 +3,7 @@ import { ensureLabel, listNeedsYou, mergeNeedsYou, replyNeedsYou, NEEDS_REVISION
 import { DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import type { GhRunner } from '../tasks/github.js';
 import { clarifyMessage } from '../runners/watch-shared.js';
+import { needsYouCaption } from '../needs-you-caption.js';
 
 interface StubComment {
   author: { login: string };
@@ -138,6 +139,8 @@ describe('listNeedsYou', () => {
     expect(calls.map((c) => c.slice(0, 2))).toEqual([
       ['issue', 'list'],
       ['issue', 'list'],
+      ['issue', 'list'],
+      ['pr', 'list'],
       ['pr', 'list'],
       ['pr', 'list'],
       ['pr', 'list'],
@@ -454,7 +457,7 @@ describe('listNeedsYou stop reasons', () => {
   };
   const runCalls = (calls: string[][]): string[] => calls.filter((c) => c[0] === 'run').map((c) => c[c.indexOf('--status') + 1] ?? '');
 
-  it('searches both spellings of the held labels; lists a secret hold and a stale claim (with its failure comment), never a fresh claim', async () => {
+  it('searches both spellings of the held labels, holds and old claims apart; lists a secret hold and a stale claim (with its failure comment), never a fresh claim', async () => {
     const calls: string[][] = [];
     const gh = stub({
       issues: [row(1, ['vanguard:secret-blocked'], ago(H)), row(2, ['taskcell:running'], ago(5 * H)), row(3, ['taskcell:running'], ago(H)), row(4, ['needs info', 'taskcell:running'], ago(H))],
@@ -462,18 +465,35 @@ describe('listNeedsYou stop reasons', () => {
     }, calls);
     const items = await listNeedsYou('o/r', gh, { now: NOW });
     expect(items.map((i) => [i.number, i.stop?.code, i.ask])).toEqual([[1, 'secret-blocked', undefined], [2, 'run-failed', undefined]]);
-    const search = calls.find((c) => c[0] === 'issue' && c.includes('--search'))?.at(-3) ?? '';
-    expect(search).toContain('"taskcell:secret-blocked","vanguard:secret-blocked"');
-    expect(search).toContain('"vanguard:running"');
+    const [secret, claims] = calls.filter((c) => c[0] === 'issue' && c.includes('--search')).map((c) => c.at(-3) ?? '');
+    expect(secret).toBe('label:"taskcell:secret-blocked","vanguard:secret-blocked"');
+    // Claims only once old enough to be stale, so fresh ones never fill the cap and hide older ones.
+    expect(claims).toContain('"vanguard:running"');
+    expect(claims).toContain('updated:<2026-12-16T08:00:00Z');
+    expect(claims).not.toContain('secret-blocked');
+    await listNeedsYou('o/r', gh, { now: NOW, inCi: true });
+    expect(calls.filter((c) => c[0] === 'pr' && c.includes('--search')).at(-1)?.at(-3)).toContain('updated:<2026-12-16T11:45:00Z');
     expect(calls.some((c) => c[0] === 'issue' && c.includes('--label') && c.includes('needs info'))).toBe(true);
   });
 
-  it('a fresh in-flight item is never listed, even with a question or a changes-requested review; a stale one keeps the long-standing caption', async () => {
+  it('a fresh in-flight item is never listed, even with a question or a changes-requested review; a stale one keeps the long-standing caption and gets its stop', async () => {
     const items = await listNeedsYou('o/r', stub({
       issues: [row(1, ['needs info', 'taskcell:running'], ago(H)), row(2, ['needs info', 'taskcell:running'], ago(5 * H))],
       prs: [row(3, ['taskcell:revising'], ago(H), 'CHANGES_REQUESTED'), row(4, ['taskcell:revising'], ago(5 * H), 'CHANGES_REQUESTED')],
     }), { now: NOW });
-    expect(items.map((i) => [i.number, i.reason, i.stop, i.ask])).toEqual([[2, 'needs info', undefined, 'question'], [4, 'changes requested', undefined, undefined]]);
+    expect(items.map((i) => [i.number, i.reason, i.stop?.code, i.ask, needsYouCaption(i)])).toEqual([[2, 'needs info', 'stale-run', 'question', 'Question'], [4, 'changes requested', 'stale-run', undefined, 'Changes requested']]);
+  });
+
+  it('a legacy reason never hides the stop: a failed revising PR with changes requested, a secret-held question', async () => {
+    const items = await listNeedsYou('o/r', stub({
+      issues: [row(1, ['needs info', 'taskcell:secret-blocked'], ago(H))],
+      prs: [row(2, ['taskcell:revising'], ago(5 * H), 'CHANGES_REQUESTED')],
+      comments: { 'pr#2': { comments: [{ author: { login: 'bot' }, body: 'Taskcell run failed: x', createdAt: 'a' }] } },
+    }), { now: NOW });
+    expect(items.map((i) => [i.number, i.reason, i.stop?.code, i.ask, needsYouCaption(i)])).toEqual([
+      [1, 'needs info', 'secret-blocked', 'question', 'Question'],
+      [2, 'changes requested', 'run-failed', undefined, 'Changes requested'],
+    ]);
   });
 
   it('lists a stale in-flight PR, with a stop reason', async () => {

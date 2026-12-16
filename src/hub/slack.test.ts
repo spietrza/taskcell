@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { notifyNewItems, type WaitingItem } from './push.js';
-import { slackText, takeSlackConfig } from './slack.js';
+import { findSlackThread, slackText, takeSlackConfig } from './slack.js';
 
 const q = (n: number, body: string, extra: Partial<WaitingItem> = {}): WaitingItem => ({
   id: `hub-${n}`, kind: 'card', number: n, repoSlug: 'o/r', title: `T${n}`, url: '', reason: 'asking', ask: 'question', repoPath: '/r', repoName: 'r', lastComment: { author: 'a', body }, ...extra,
@@ -77,6 +77,20 @@ describe('slack questions', () => {
     const legacy: NodeJS.ProcessEnv = { VANGUARD_SLACK_BOT_TOKEN: 't', TASKCELL_SLACK_CHANNEL: 'C' };
     expect(takeSlackConfig(legacy)).toBeUndefined();
     expect(legacy.VANGUARD_SLACK_BOT_TOKEN).toBeUndefined();
+  });
+
+  test('posts a stop once as a notice through notifyNewItems: not a question thread, never a human-review PR', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const s = fakeSlack();
+    const stalled = { ...q(3, 'Taskcell run failed: x', { kind: 'pr', id: 'o/r#3', reason: 'changes requested', stop: { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['revise', 'close'] } }), ask: undefined } as unknown as WaitingItem;
+    const ready = { ...q(4, 'r', { kind: 'pr', id: 'o/r#4', reason: 'taskcell:needs-human-review', stop: { code: 'human-review', caption: 'PR ready', sentence: 's', actions: ['close'] } }), ask: undefined } as unknown as WaitingItem;
+    const deps = { configDir, listWaiting: async () => [stalled, ready], callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } };
+    await notifyNewItems(deps);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0]!.body.text).toContain('Changes requested: The run failed and left the item marked as running.');
+    expect(JSON.parse(await readFile(join(configDir, 'slack-threads.json'), 'utf8'))['/r|o/r#3|changes requested']).toMatchObject({ ts: '1.2', notice: true });
+    expect(await findSlackThread(configDir, 'C1', '1.2')).toBeUndefined();
   });
 
   test('names the stop reason when the item has one', () => {

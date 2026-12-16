@@ -16,7 +16,8 @@ export interface NeedsYouCaptionInput {
 
 /** What the item is: PR first (changes requested, verify failed as the `:verify-failed` suffix of either label prefix), else the agent's question. */
 export function needsYouCaption(item: NeedsYouCaptionInput): string {
-  if (item.stop !== undefined) return item.stop.caption;
+  // The two long-standing reasons keep their caption whatever else stopped the item (its stop sentence still shows).
+  if (item.stop !== undefined && item.reason !== 'needs info' && item.reason !== 'changes requested') return item.stop.caption;
   if (item.kind === 'pr') {
     if (item.reason === 'changes requested') return 'Changes requested';
     return item.reason.endsWith(':verify-failed') ? 'Verify failed' : 'PR ready';

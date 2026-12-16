@@ -222,6 +222,8 @@ test('an opened row shows why it stopped, as plain text, above the factory comme
   const sentence = '<b>The run failed</b> and left the item marked as running.';
   const item: NeedsYouItem = {
     ...needsYouItems[0]!,
+    // Listed for its stale claim: a `needs info` issue keeps its "Question" caption.
+    reason: 'taskcell:running',
     lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' },
     stop: { code: 'run-failed', caption: 'Run failed', sentence, actions: ['requeue', 'close'] },
   };

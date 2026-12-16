@@ -27,6 +27,8 @@ export interface SlackThread {
   id: string;
   /** The item's kind, so a reply can be dispatched without re-listing. */
   kind: string;
+  /** A stop notice, not a question: a reply in its thread is not dispatched. */
+  notice?: true;
 }
 
 const MAX_THREADS = 5000;
@@ -72,7 +74,7 @@ export async function findSlackThread(configDir: string, channel: string, ts: st
   if (ts === '') return undefined;
   const threads = await loadThreads(configDir).catch(() => ({}) as Record<string, SlackThread>);
   return Object.values(threads).find(
-    (t) => t !== null && typeof t === 'object' && t.ts === ts && t.channel === channel && typeof t.repoPath === 'string' && typeof t.id === 'string' && typeof t.kind === 'string',
+    (t) => t !== null && typeof t === 'object' && t.notice !== true && t.ts === ts && t.channel === channel && typeof t.repoPath === 'string' && typeof t.id === 'string' && typeof t.kind === 'string',
   );
 }
 
@@ -93,8 +95,11 @@ export function slackText(item: WaitingItem, hubUrl?: string): string {
 
 let running = false;
 
+const isNotice = (i: WaitingItem): boolean => i.stop !== undefined && i.stop.code !== 'human-review';
+
 /**
- * Post each `ask: 'question'` item not posted before. The key is stored BEFORE the post (a crash never posts twice);
+ * Post each `ask: 'question'` item, and each item that stopped for a reason the list did not show before (any stop but
+ * `human-review`, the long-standing "PR ready"), not posted before. A stop is posted as a notice: its thread takes no replies. The key is stored BEFORE the post (a crash never posts twice);
  * a definite rejection (`ok: false`) drops the key so the next pass retries; a timeout or network error keeps it (the
  * message may have been posted). One warning is logged per pass (Slack's `error` code, never the token). Never throws.
  */
@@ -103,12 +108,12 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
   running = true;
   try {
     const threads = await loadThreads(configDir);
-    const fresh = items.filter((i) => i.ask === 'question' && !(itemKey(i) in threads));
+    const fresh = items.filter((i) => (i.ask === 'question' || isNotice(i)) && !(itemKey(i) in threads));
     let failed = 0;
     const reasons: string[] = [];
     for (const item of fresh) {
       const key = itemKey(item);
-      const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind };
+      const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(item.ask !== 'question' ? { notice: true as const } : {}) };
       threads[key] = { channel: cfg.channel, ts: '', ...ref };
       const entries = Object.entries(threads);
       for (const [k] of entries.slice(0, Math.max(0, entries.length - MAX_THREADS))) delete threads[k];

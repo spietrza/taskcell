@@ -187,7 +187,7 @@ export async function withLastComments(
     const { lastComment } = activity;
     const refined = refineStop(i, activity);
     if (lastComment === undefined) return refined;
-    return { ...refined, lastComment, ...(i.kind === 'issue' && refined.stop === undefined ? { ask: isTooVague(lastComment.body) ? ('too-vague' as const) : ('question' as const) } : {}) };
+    return { ...refined, lastComment, ...askOf(i.kind, i.reason, refined.stop, lastComment.body) };
   }));
 }
 
@@ -210,7 +210,7 @@ export async function needsYouComment(
   const stop = item === undefined ? undefined : refineStop(item, activity).stop;
   return {
     ...(lastComment !== undefined ? { lastComment } : {}),
-    ...(lastComment !== undefined && kind === 'issue' && item?.stop === undefined ? { ask: isTooVague(lastComment.body) ? ('too-vague' as const) : ('question' as const) } : {}),
+    ...(lastComment !== undefined ? askOf(kind, item?.reason ?? '', item?.stop, lastComment.body) : {}),
     ...(stop !== undefined && stop !== item?.stop ? { stop } : {}),
   };
 }
@@ -251,8 +251,8 @@ function toItem(
   idle: { stale: boolean; age?: string },
 ): NeedsYouItem {
   const lastComment = activity?.lastComment;
-  // The two long-standing reasons keep their caption: a stop reason is for what the list did not show before.
-  const stop = reason === DEFAULT_GITHUB_NEEDS_INFO_LABEL || reason === 'changes requested' ? undefined : classifyStop({
+  // Classified from all the facts: a `needs info` or `changes requested` item keeps its caption (needsYouCaption), not its stop.
+  const stop = classifyStop({
     kind,
     labels: raw.labels.map((l) => l.name),
     stale: idle.stale,
@@ -276,9 +276,13 @@ function toItem(
     ...(baseBranch !== undefined && baseBranch !== '' ? { baseBranch } : {}),
     ...(stop !== undefined ? { stop } : {}),
     ...(kind === 'pr' && reason === GITHUB_VERIFY_FAILED_LABEL ? { mergeBlocked: VERIFY_FAILED_MERGE_BLOCK } : {}),
-    ...(kind === 'issue' && stop === undefined ? { ask: isTooVague(lastComment?.body) ? ('too-vague' as const) : ('question' as const) } : {}),
+    ...askOf(kind, reason, stop, lastComment?.body),
   };
 }
+
+/** An issue asks something when it is at `needs info` (whatever else stopped it) or nothing else stopped it. */
+const askOf = (kind: string, reason: string, stop: NeedsYouStop | undefined, body: string | undefined): { ask?: 'question' | 'too-vague' } =>
+  kind === 'issue' && (reason === DEFAULT_GITHUB_NEEDS_INFO_LABEL || stop === undefined) ? { ask: isTooVague(body) ? 'too-vague' : 'question' } : {};
 
 /** True when the repository has no GitHub Actions run in progress or queued; false when there is one or the check failed. */
 async function actionsIdle(repoSlug: string, gh: GhRunner): Promise<boolean> {
@@ -314,22 +318,27 @@ export async function listNeedsYou(
   const scope = ['--repo', repoSlug, '--state', 'open', '-L', String(opts.limit ?? DEFAULT_LIST_LIMIT)];
   // Every list is filtered server-side, so `-L` caps waiting items only — never unrelated open PRs.
   const notRevising = `-label:"${NEEDS_REVISION_LABEL}"`;
-  const heldSearch = `label:${[...IN_FLIGHT_LABELS, GITHUB_SECRET_BLOCKED_LABEL].flatMap(labelForms).map((l) => `"${l}"`).join(',')}`;
-  const [needsInfoOut, heldIssuesOut, labelledPrsOut, changesPrsOut, heldPrsOut] = await Promise.all([
+  const now = opts.now ?? Date.now();
+  const anyOf = (labels: readonly string[]): string => `label:${labels.flatMap(labelForms).map((l) => `"${l}"`).join(',')}`;
+  // Secret holds and claims are searched apart, and claims only once old enough to be stale: fresh claims never fill the cap.
+  const secretSearch = anyOf([GITHUB_SECRET_BLOCKED_LABEL]);
+  const claimSearch = `${anyOf(IN_FLIGHT_LABELS)} updated:<${new Date(now - (opts.inCi === true ? STALE_IDLE_CI_MS : STALE_MS)).toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
+  const [needsInfoOut, secretIssuesOut, claimedIssuesOut, labelledPrsOut, changesPrsOut, secretPrsOut, claimedPrsOut] = await Promise.all([
     gh(['issue', 'list', ...scope, '--label', DEFAULT_GITHUB_NEEDS_INFO_LABEL, '--json', ISSUE_FIELDS]),
-    gh(['issue', 'list', ...scope, '--search', heldSearch, '--json', ISSUE_FIELDS]),
+    gh(['issue', 'list', ...scope, '--search', secretSearch, '--json', ISSUE_FIELDS]),
+    gh(['issue', 'list', ...scope, '--search', claimSearch, '--json', ISSUE_FIELDS]),
     gh(['pr', 'list', ...scope, '--search', `label:${[GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL].flatMap(labelForms).map((l) => `"${l}"`).join(',')} ${notRevising}`, '--json', PR_FIELDS]),
     gh(['pr', 'list', ...scope, '--search', `review:changes_requested ${notRevising}`, '--json', PR_FIELDS]),
-    gh(['pr', 'list', ...scope, '--search', heldSearch, '--json', PR_FIELDS]),
+    gh(['pr', 'list', ...scope, '--search', secretSearch, '--json', PR_FIELDS]),
+    gh(['pr', 'list', ...scope, '--search', claimSearch, '--json', PR_FIELDS]),
   ]);
-  const now = opts.now ?? Date.now();
   const ageOf = (raw: GhIssueLite): number | undefined => (raw.updatedAt === undefined || Number.isNaN(Date.parse(raw.updatedAt)) ? undefined : now - Date.parse(raw.updatedAt));
   // Questions come from their own list, so held and in-flight issues never crowd them out of its cap.
   const issues = [...(JSON.parse(needsInfoOut) as GhIssueLite[])];
-  for (const i of JSON.parse(heldIssuesOut) as GhIssueLite[]) if (!issues.some((o) => o.number === i.number)) issues.push(i);
+  for (const i of [...(JSON.parse(secretIssuesOut) as GhIssueLite[]), ...(JSON.parse(claimedIssuesOut) as GhIssueLite[])]) if (!issues.some((o) => o.number === i.number)) issues.push(i);
   // A PR can match several searches; keep it once.
   const prs = new Map<number, GhPrLite>();
-  for (const pr of [...(JSON.parse(labelledPrsOut) as GhPrLite[]), ...(JSON.parse(changesPrsOut) as GhPrLite[]), ...(JSON.parse(heldPrsOut) as GhPrLite[])]) {
+  for (const pr of [...(JSON.parse(labelledPrsOut) as GhPrLite[]), ...(JSON.parse(changesPrsOut) as GhPrLite[]), ...(JSON.parse(secretPrsOut) as GhPrLite[]), ...(JSON.parse(claimedPrsOut) as GhPrLite[])]) {
     if (!prs.has(pr.number)) prs.set(pr.number, pr);
   }
 

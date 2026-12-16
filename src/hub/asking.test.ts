@@ -181,3 +181,13 @@ test('withCards=false lists GitHub items only, not the run records asking', asyn
   expect((await cachedNeedsYou(cfg, repo, gh)).items.map((i) => i.id)).toEqual(['o/r#7', 'gh-27']);
   expect((await cachedNeedsYou(cfg, repo, gh, undefined, false)).items.map((i) => i.id)).toEqual(['o/r#7']);
 });
+
+test('an app.json holding JSON null still lists the GitHub items (read as the defaults)', async () => {
+  const { gh } = await githubRepo();
+  await mkdir(join(repo, '.taskcell'), { recursive: true });
+  await writeFile(join(repo, '.taskcell', 'app.json'), 'null');
+  forgetBoardWaiting(repo);
+  const read = await cachedNeedsYou(cfg, repo, gh, undefined, false);
+  expect(read.unchecked).toBeUndefined();
+  expect(read.items.map((i) => i.id)).toEqual(['o/r#7']);
+});

@@ -568,7 +568,11 @@ comments and reviews (`ownLogins` only); first match wins:
 | `review-loop` | PR at needs-human-review, 3 or more factory review comments | Reviewed {n} times without approval. |
 | `human-review` | PR at needs-human-review, none of the above | Review finished; it waits for your decision. |
 
-The caption of `human-review` stays **PR ready**; `needsYouCaption` returns `stop.caption` when present. Reviews and
+The caption of `human-review` stays **PR ready**; `needsYouCaption` returns `stop.caption` when present, except on a
+`needs info` issue or a `changes requested` PR, which keep **Question** / **Too vague** / **Changes requested** (and an
+issue at `needs info` keeps its `ask`) while the stop sentence still shows. Secret holds and claims are searched apart,
+and claims only when unchanged past the stale threshold, so fresh claims never fill the 100-item cap. On the Board a
+card's issue at `needs info` wins over its pull request; an issue listed only for a hold or stale claim yields to it. Reviews and
 comments come from the same per-item fetch as the last comment, so they stay within the 30-item budget; the Board's
 list (no fetch) shows `stale-run` / `human-review` until the quick view reads the item.
 Each item shows the factory's own last comment (its `gh` user, the CI identity, or a configured bot
@@ -1088,7 +1092,7 @@ Optional: set `TASKCELL_EXPO_PUSH_TOKEN` to an Expo access token (sent as a bear
 
 ## Slack: agent questions
 
-The hub can post each new agent question (a card whose agent stopped to ask, or a non-vague `needs info` issue) to one Slack channel, in addition to "Waiting for you" and push. A reply in the question's Slack thread can answer it (see "Answering from Slack" below).
+The hub can post each new agent question (a card whose agent stopped to ask, or a non-vague `needs info` issue) to one Slack channel, in addition to "Waiting for you" and push. A reply in the question's Slack thread can answer it (see "Answering from Slack" below). An item that stopped for any reason but `human-review` (see "Waiting for you") is posted once too, with its caption and stop sentence, as a notice: a reply in its thread is not dispatched.
 
 Setup:
 

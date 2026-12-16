@@ -54,15 +54,15 @@ describe('tasks', () => {
     };
     const { ctx } = await makeCtx(repo, { gh, depsOverrides: { listTasks: async () => ({ tasks: [], capped: false }) } });
     expect(await dispatchRpc(ctx, 'list_tasks', { repoPath: repo })).toEqual({ tasks: [], capped: false });
-    // The paused reads (two `pr list`) and the cards' waiting items (needs-you: two `issue list`, three `pr list`).
-    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'issue list', 'pr list', 'pr list', 'pr list', 'pr list', 'pr list']);
+    // The paused reads (two `pr list`) and the cards' waiting items (needs-you: three `issue list`, four `pr list`).
+    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'issue list', 'issue list', 'pr list', 'pr list', 'pr list', 'pr list', 'pr list', 'pr list']);
     // A project whose task source is not GitHub reads no paused pull requests, github.com origin or not.
     calls.length = 0;
     await writeAppConfig(repo, { source: 'linear' });
     // Its cards' waiting items still come from GitHub (its remote's PRs and issues), as list_needs_you reads them.
     forgetBoardWaiting(repo);
     await dispatchRpc(ctx, 'list_tasks', { repoPath: repo });
-    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'issue list', 'pr list', 'pr list', 'pr list']);
+    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'issue list', 'issue list', 'pr list', 'pr list', 'pr list', 'pr list']);
   });
 
   test('the cards\' waiting items are kept briefly, shared, and dropped by a reply or a merge', async () => {

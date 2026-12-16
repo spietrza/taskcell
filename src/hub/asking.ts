@@ -3,7 +3,7 @@
 import { BadRequestError } from '../sidecar/sidecar.js';
 import { githubSlug } from './command-kit.js';
 import { commentGithubIssue, defaultGhRunner, type GhRunner } from '../tasks/github.js';
-import { readAppConfig } from './app-config.js';
+import { readAppConfig, type AppConfig } from './app-config.js';
 import { readLocalWorker } from './local-worker.js';
 import { editHubTask, listHubTasks, MAX_BODY_LENGTH, type HubTaskOwner } from './hub-tasks.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
@@ -223,7 +223,8 @@ export async function cachedNeedsYou(
 
 /** The project runs in GitHub Actions: no `watch`/local run location, and the hub's local worker is off for it. */
 async function runsInCi(configDir: string, repoPath: string): Promise<boolean> {
-  const { runLocation } = await readAppConfig(repoPath);
+  // A parsed `null` is no config: read as the defaults, it must not fail the waiting list.
+  const runLocation = (await readAppConfig(repoPath) as AppConfig | null)?.runLocation;
   if (runLocation !== undefined && runLocation !== 'github-actions') return false;
   return !(await readLocalWorker(configDir, repoPath).then((r) => r.enabled, () => false));
 }
