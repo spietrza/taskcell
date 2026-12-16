@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.17.14](https://github.com/spietrza/taskcell/compare/v1.17.13...v1.17.14) (2026-12-16)
+
+
+### Features
+
+* comment-authors input lets outside contributors steer revise ([#1719](https://github.com/spietrza/taskcell/issues/1719)) ([9071f90](https://github.com/spietrza/taskcell/commit/9071f9056f99855e70e0968ce5a54a7c118c1cab))
+* Factory: a blocking PR review hands the PR to revise by itself (spietrza/taskcell[#1735](https://github.com/spietrza/taskcell/issues/1735)) ([#1740](https://github.com/spietrza/taskcell/issues/1740)) ([488c0ca](https://github.com/spietrza/taskcell/commit/488c0cafd5536e15f758948869f0befc4501a16d))
+* Implement: resume an in-run repair that ended idle instead of giving up (spietrza/taskcell[#1734](https://github.com/spietrza/taskcell/issues/1734)) ([#1736](https://github.com/spietrza/taskcell/issues/1736)) ([ed9a3da](https://github.com/spietrza/taskcell/commit/ed9a3da933228140c68c7d1c6783b3dd9c93fc49))
+* revise: copied comment-author text can carry live CI-watch markers (spietrza/taskcell[#1722](https://github.com/spietrza/taskcell/issues/1722)) ([#1730](https://github.com/spietrza/taskcell/issues/1730)) ([8beedd2](https://github.com/spietrza/taskcell/commit/8beedd2f1e1f0820893e1264dffb52f94ab8d0d8))
+
+
+### Miscellaneous
+
+* pin next release to 1.17.14 ([#1743](https://github.com/spietrza/taskcell/issues/1743)) ([0ae9a94](https://github.com/spietrza/taskcell/commit/0ae9a94eb4c6a8434b97d7829372b4979e65f7eb))
+
 ## [1.17.13](https://github.com/spietrza/taskcell/compare/v1.17.12...v1.17.13) (2026-12-13)
 
 
