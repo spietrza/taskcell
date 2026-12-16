@@ -590,12 +590,13 @@ export function buildMainLoopReviewComment(
   const sha7 = oid?.slice(0, 7);
   const atSha = sha7 !== undefined ? ` @ ${sha7}` : '';
   const header = `Reviewed by ${opts.attribution}${atSha}`;
-  const rendered = body === '' ? '' : renderReviewBody(body, opts.completed !== undefined ? { completed: opts.completed } : {});
   if (opts.completed === false) {
-    return `${PR_REVIEW_HEADING}\n\n${header}: ${REVIEW_INCOMPLETE}${rendered === '' ? '' : `\n\n${rendered}`}\n\n${PR_REVIEW_INCOMPLETE_MARKER}`;
+    // Rendered even when empty: an incomplete reply still gets its WARNING alert.
+    return `${PR_REVIEW_HEADING}\n\n${header}: ${REVIEW_INCOMPLETE}\n\n${renderReviewBody(body, { completed: false })}\n\n${PR_REVIEW_INCOMPLETE_MARKER}`;
   }
+  // The alert never says `Verdict:` for a reply that stated none (see renderReviewBody): the sentinel stays out of first-pass stats.
   const visible =
-    body === '' ? `${PR_REVIEW_HEADING}\n\n${header}: no blocking issues\n\n> [!TIP]\n> **Verdict: NO BLOCKING FINDINGS**` : `${PR_REVIEW_HEADING}\n\n${header}:\n\n${rendered}`;
+    body === '' ? `${PR_REVIEW_HEADING}\n\n${header}: no blocking issues\n\n> [!TIP]\n> **No blocking findings**` : `${PR_REVIEW_HEADING}\n\n${header}:\n\n${renderReviewBody(body)}`;
   return oid !== undefined ? `${visible}\n\n${pullRequestReviewMarker(oid)}` : visible;
 }
 

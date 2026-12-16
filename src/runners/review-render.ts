@@ -1,5 +1,6 @@
 import { stripReviewMarkers, extractReviewVerdict, hasBlockingFinding, VERDICT_RE, RISK_RE } from './review-prompt.js';
 import { extractFindings, type Finding } from '../structured/findings.js';
+import { redactForPublish } from '../core/secret-scan.js';
 
 /** Model- and PR-derived text made inert in the comment: no markup that closes a `<details>`, opens an alert or forges a marker. */
 export function escapeUntrusted(text: string): string {
@@ -65,17 +66,20 @@ function unmetCriteria(prose: string): number {
   return count;
 }
 
-/** Split the reply into its header verdict/risk lines and the remaining prose. */
+/** Split the reply into its header verdict/risk lines and the remaining prose; text after the verdict on its line stays in the prose. */
 function peelHeader(body: string): { risk: string | undefined; rest: string } {
   const lines = body.split('\n');
   let i = 0;
   while (i < lines.length && lines[i]!.trim() === '') i++;
-  if (i >= lines.length || !VERDICT_RE.test(lines[i]!)) return { risk: undefined, rest: body.trim() };
+  const m = i < lines.length ? VERDICT_RE.exec(lines[i]!) : null;
+  if (m === null) return { risk: undefined, rest: body.trim() };
+  const suffix = lines[i]!.slice(m[0].length).replace(/^[*_ \t]*(?:[—–:.-][ \t]*)?/, '').trim();
   i++;
   let j = i;
   while (j < lines.length && lines[j]!.trim() === '') j++;
   const riskLine = j < lines.length && RISK_RE.test(lines[j]!) ? lines[j]! : undefined;
-  return { risk: riskLine?.replace(/^[#*_ \t]*Risk:?[*_ \t]*/i, 'Risk: ').trim(), rest: lines.slice(riskLine !== undefined ? j + 1 : i).join('\n').trim() };
+  const rest = lines.slice(riskLine !== undefined ? j + 1 : i).join('\n').trim();
+  return { risk: riskLine?.replace(/^[#*_ \t]*Risk:?[*_ \t]*/i, 'Risk: ').trim(), rest: [suffix, rest].filter((p) => p !== '').join('\n\n') };
 }
 
 const details = (summary: string, content: string): string => `<details>\n<summary>${summary}</summary>\n\n${content}\n\n</details>`;
@@ -84,43 +88,52 @@ const details = (summary: string, content: string): string => `<details>\n<summa
  * The review body under the heading: a summary alert (verdict, risk, finding counts), the findings by severity, a collapsed
  * "Review details" block and the findings JSON, collapsed, for the machine readers. A reply with no parseable `<findings>`
  * block keeps its cleaned prose under the same summary. `body` is the reply without markers or the completion signal.
+ * The alert reads `Verdict: …` only when the reply stated one: a reply that did not (the main loop's) must stay a non-verdict
+ * to extractCommentVerdict, as it was before rendering, or it would count as a PR's first pass. Model text is redacted before
+ * it is escaped, since the publish-time redaction cannot match a credential that escaping has split with backslashes.
  */
-export function renderReviewBody(body: string, opts: { completed?: boolean; notes?: readonly string[] } = {}): string {
+export function renderReviewBody(reply: string, opts: { completed?: boolean; notes?: readonly string[] } = {}): string {
+  const body = redactForPublish(reply);
   const stated = extractReviewVerdict(body);
   const { risk, rest } = peelHeader(body);
   let findings: Finding[] | undefined;
   try {
-    findings = extractFindings(body).findings;
+    findings = extractFindings(reply).findings.map((f) => ({ ...f, title: redactForPublish(f.title), evidence: redactForPublish(f.evidence) }));
   } catch {
     findings = undefined;
   }
-  // Neither a stated verdict nor a findings block: not a review in the expected shape, so the prose stands as written.
-  if (stated === undefined && findings === undefined && !CLEAN_SENTINEL_RE.test(body)) return [body, ...(opts.notes ?? []).filter((n) => n !== '')].join('\n\n');
-  // The main loop's reply states no `Verdict:` line: read it from the findings, or its "No blocking issues." sentinel.
-  const blocking = stated === 'blocking' || (findings?.some(isBlocking) ?? false) || (findings === undefined && hasBlockingFinding(body));
-  const verdict = stated ?? (blocking ? 'blocking' : 'clean');
   const incomplete = opts.completed === false;
-  const alert = incomplete ? 'WARNING' : blocking ? 'CAUTION' : 'TIP';
+  const notes = (opts.notes ?? []).filter((n) => n !== '');
+  const recovered = stated !== undefined || findings !== undefined || CLEAN_SENTINEL_RE.test(body);
+  // Neither a stated verdict nor a findings block: not a review in the expected shape, so the prose stands as written.
+  if (!recovered && !incomplete) return [...(body.trim() === '' ? [] : [containProse(body.trim())]), ...notes].join('\n\n');
+  // The main loop's reply states no `Verdict:` line: read it from the findings, or its "No blocking issues." sentinel.
+  const derivedBlocking = (findings?.some(isBlocking) ?? false) || (findings === undefined && hasBlockingFinding(body));
+  const verdict = stated ?? (derivedBlocking ? 'blocking' : 'clean');
+  const alert = incomplete ? 'WARNING' : verdict === 'blocking' ? 'CAUTION' : 'TIP';
+  const label = !recovered
+    ? 'Review incomplete'
+    : stated !== undefined
+      ? `Verdict: ${stated === 'blocking' ? 'BLOCKING' : 'NO BLOCKING FINDINGS'}`
+      : verdict === 'blocking' ? 'Blocking findings' : 'No blocking findings';
   const prose = (findings !== undefined ? rest.replace(FINDINGS_BLOCK_RE, '') : rest).trim();
   const unmet = unmetCriteria(prose);
-  const verdictText = verdict === 'blocking' ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
   const unmetText = unmet > 0 ? `${unmet} acceptance criteri${unmet === 1 ? 'on' : 'a'} not met` : undefined;
   const countsLine = findings !== undefined ? [severityCounts(findings), ...(unmetText !== undefined ? [unmetText] : [])].join(' · ') : unmetText;
   const summary = [
     `> [!${alert}]`,
-    `> **${verdictText}**`,
-    ...(opts.completed === false ? ['> The review did not complete; findings may be missing.'] : []),
+    `> **${label}**`,
+    ...(incomplete ? ['> The review did not complete; findings may be missing.'] : []),
     ...(risk !== undefined ? [`> ${oneLine(risk)}`] : []),
     ...(countsLine !== undefined ? [`> ${countsLine}`] : []),
   ].join('\n');
-  const notes = (opts.notes ?? []).filter((n) => n !== '');
   if (findings === undefined) {
     const { main, secondary } = splitSecondary(prose);
-    const extra = [...secondary, ...notes];
-    return [summary, ...(main === '' ? [] : [escapeDetails(main)]), ...(extra.length > 0 ? [details('Review details', escapeDetails(extra.join('\n\n')))] : [])].join('\n\n');
+    const extra = [...secondary.map(containProse), ...notes];
+    return [summary, ...(main === '' ? [] : [containProse(main)]), ...(extra.length > 0 ? [details('Review details', extra.join('\n\n'))] : [])].join('\n\n');
   }
   const sorted = [...findings].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
-  const detailParts = [...(prose === '' ? [] : [escapeDetails(prose)]), ...notes];
+  const detailParts = [...(prose === '' ? [] : [containProse(prose)]), ...notes];
   const json = JSON.stringify({ findings }).replace(/</g, '\\u003c');
   return [
     summary,
@@ -130,7 +143,45 @@ export function renderReviewBody(body: string, opts: { completed?: boolean; note
   ].filter((p) => p !== '').join('\n\n');
 }
 
-/** Prose kept as written, minus anything that could close the enclosing `<details>` or forge an alert. */
-function escapeDetails(prose: string): string {
-  return prose.replace(/<(?=\/?(?:details|summary)\b)/gi, '&lt;').replace(/^(\s*)> \[!/gm, '$1\\> [!');
+const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/;
+// An inline code span (equal backtick runs, the opener unescaped, paired as CommonMark pairs them) is left alone; any other `<` that could open a tag or comment is escaped.
+const INLINE_RE = /(?<![`\\])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<(?=\/?[a-zA-Z!?])/g;
+
+/**
+ * Model prose kept as written but contained, so the host markup after it renders as written: an opening fence that never
+ * closes is escaped into plain text (as the checklist reader, stripFences, already reads it) instead of running into what
+ * follows, and outside code no tag or comment opens (nothing closes the enclosing `<details>` or swallows what follows)
+ * and no line forges an alert.
+ */
+function containProse(prose: string): string {
+  const lines = prose.split('\n');
+  const closers = lines.map((line) => FENCE_CLOSE_RE.exec(line)?.[1]);
+  // Longest closing fence of each kind from line i on, so an opener that never closes is known without scanning ahead.
+  const longestFrom = (ch: string): number[] => {
+    const out = new Array<number>(lines.length + 1).fill(0);
+    for (let i = lines.length - 1; i >= 0; i--) out[i] = Math.max(out[i + 1]!, closers[i]?.[0] === ch ? closers[i]!.length : 0);
+    return out;
+  };
+  const longest: Record<string, number[]> = { '`': longestFrom('`'), '~': longestFrom('~') };
+  let open: { ch: string; len: number } | undefined;
+  return lines
+    .map((line, i) => {
+      if (open !== undefined) {
+        const close = closers[i];
+        if (close !== undefined && close[0] === open.ch && close.length >= open.len) open = undefined;
+        return line;
+      }
+      const fence = FENCE_OPEN_RE.exec(line);
+      if (fence !== null && !(fence[1]![0] === '`' && fence[2]!.includes('`'))) {
+        const ch = fence[1]![0]!;
+        if (longest[ch]![i + 1]! >= fence[1]!.length) {
+          open = { ch, len: fence[1]!.length };
+          return line;
+        }
+        line = line.replace(/^(\s*)([`~]+)/, (_m, ws: string, run: string) => `${ws}${run.replace(/./g, '\\$&')}`);
+      }
+      return line.replace(INLINE_RE, (m) => (m.startsWith('`') ? m : '&lt;')).replace(/^(\s*)> \[!/, '$1\\> [!');
+    })
+    .join('\n');
 }

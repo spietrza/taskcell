@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { buildPullRequestReviewIncompleteComment, buildPullRequestReviewComment, buildMainLoopReviewComment, pullRequestReviewMarker, hasPullRequestReviewIncompleteMarker, pullRequestReviewMarkerShas } from './pr-review.js';
+import { buildPullRequestReviewIncompleteComment, buildPullRequestReviewComment, buildMainLoopReviewComment, postPullRequestReview, pullRequestReviewMarker, hasPullRequestReviewIncompleteMarker, pullRequestReviewMarkerShas } from './pr-review.js';
 import { extractCommentVerdict, extractReviewVerdict } from './review-prompt.js';
 import { reviewBlockingFindings } from './pr-feedback.js';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { parseFindings, collectFindings } from '../cli/review-patterns.js';
 import { collectReviewFacts } from '../approver/facts.js';
 import { hasReviewHeading } from '../core/labels.js';
+import { firstPassOf } from '../core/lessons-stats.js';
+import { forgetInjectedSecretValue, registerInjectedSecretValue } from '../core/secret-scan.js';
 
 const SHA = 'abcdef1234567';
 const findings = [
@@ -54,7 +56,7 @@ describe('rendered review comment', () => {
       { reviews: [{ author: 'github-actions', state: 'COMMENTED', submittedAt: '2026-01-01', body: out, commitSha: SHA }] } as never,
       { reviewAuthors: ['github-actions'] } as never,
     );
-    expect(facts.verdict).toBe('blocking');
+    expect(facts).toEqual({ verdict: 'blocking', sha: SHA, author: 'github-actions' });
     expect(extractReviewVerdict(BLOCKING)).toBe('blocking');
   });
 
@@ -91,7 +93,7 @@ describe('rendered review comment', () => {
 
   it('a malformed findings block stays in the prose, and the fallback collapses the checklist and disclaimer', () => {
     const out = render('Verdict: BLOCKING\n**Risk:** high — x_y*z.\n\nSomething broke.\n\n## Acceptance criteria\n- A: not met\n\n## Other\nI did not run anything.\n\n<findings>{oops}</findings>');
-    expect(out).toContain('<findings>{oops}</findings>');
+    expect(out).toContain('&lt;findings>{oops}&lt;/findings>');
     expect(out).toContain('> Risk: high — x_y*z.');
     expect(out).toContain('1 acceptance criterion not met');
     const [before, inside] = out.split('<summary>Review details</summary>');
@@ -114,5 +116,74 @@ describe('rendered review comment', () => {
     expect(collectFindings([{ number: 1, reviews: [{ author: { login: 'github-actions' }, body: out }] }], ['github-actions']).map((f) => f.finding)).toEqual(expected);
     expect(reviewBlockingFindings(out)).toHaveLength(1);
     expect(pullRequestReviewMarkerShas(out)).toEqual([SHA]);
+  });
+
+  it('redacts finding text before escaping it, in the body handed to gh', async () => {
+    const secret = 'q7Zk_Wp3_Rx9_Lm2_Vb8_Tn4';
+    registerInjectedSecretValue(secret);
+    try {
+      const out = render(`Verdict: BLOCKING\nRisk: low — x.\n\nprose ${secret}\n${block([{ severity: 'high', kind: 'security', title: `leak ${secret}`, evidence: `a.ts:1 ${secret}` }])}`);
+      const calls: string[][] = [];
+      await postPullRequestReview({ repoSlug: 'o/r', number: 1 }, out, 'comment', async (args) => {
+        calls.push(args);
+        return '';
+      });
+      const posted = calls[0]![calls[0]!.indexOf('--body') + 1]!;
+      expect(posted).not.toContain(secret);
+      expect(posted).not.toContain(secret.replace(/_/g, '\\_'));
+      expect(posted).not.toMatch(/q7Zk/);
+      expect(parseFindings(posted)).toHaveLength(1);
+    } finally {
+      forgetInjectedSecretValue(secret);
+    }
+  });
+
+  it('an unclosed fence in the prose cannot swallow the host sections', () => {
+    const note = '_Linked issue checked: #1._\n_CI checks read for abcdef1._';
+    const withFindings = render(`Verdict: BLOCKING\nRisk: low — x.\n\nSee:\n\`\`\`ts\nconst a = 1;\n</details>\n${block([findings[1]])}`);
+    const fallback = render('Verdict: BLOCKING\nRisk: low — x.\n\nSee:\n```ts\nconst a = 1;\n</details>\n\nI did not run anything.');
+    for (const out of [withFindings, fallback]) {
+      expect(out.match(/^`{3,}/gm)).toBeNull();
+      expect(out).toContain('\\`\\`\\`ts');
+      expect(out.match(/<\/details>/g)).toHaveLength(out.match(/<details>/g)!.length);
+      expect(out.split('<summary>Review details</summary>')[1]).toContain(note);
+      expect(pullRequestReviewMarkerShas(out)).toEqual([SHA]);
+    }
+    expect(parseFindings(withFindings)).toEqual([findings[1]]);
+    // A fence that closes stays a fence.
+    expect(render('Verdict: BLOCKING\n\n```ts\n<b>x</b>\n```')).toContain('```ts\n<b>x</b>\n```');
+  });
+
+  it('keeps fallback prose written on the verdict line', () => {
+    const out = render('Verdict: BLOCKING — the migration deletes existing rows\nRisk: high — data loss.');
+    expect(out).toContain('> **Verdict: BLOCKING**');
+    expect(out).toContain('\n\nthe migration deletes existing rows');
+  });
+
+  it('colours the alert by the verdict its label shows', () => {
+    const out = render(`Verdict: NO BLOCKING FINDINGS\nRisk: low — x.\n${block([findings[1]])}`);
+    expect(out).toContain('> [!TIP]\n> **Verdict: NO BLOCKING FINDINGS**');
+    expect(out).not.toContain('[!CAUTION]');
+  });
+
+  it('main loop: an incomplete reply gets the warning even when nothing was recovered', () => {
+    for (const text of ['', 'Partial.']) {
+      const out = buildMainLoopReviewComment(text, { headRefOid: SHA, attribution: 'claude', completed: false });
+      expect(out).toContain('> [!WARNING]\n> **Review incomplete**');
+      expect(hasPullRequestReviewIncompleteMarker(out)).toBe(true);
+    }
+    expect(buildMainLoopReviewComment('Partial.', { headRefOid: SHA, attribution: 'claude', completed: false })).toContain('Partial.');
+  });
+
+  it('main loop: a reply without a stated verdict stays out of first-pass stats', () => {
+    const at = (body: string, createdAt: string): { author: { login: string }; authorAssociation: string; body: string; createdAt: string } => ({ author: { login: 'github-actions' }, authorAssociation: 'NONE', body, createdAt });
+    for (const main of ['', 'No blocking issues.', block([findings[0]])]) {
+      const comment = buildMainLoopReviewComment(main, { headRefOid: SHA, attribution: 'claude' });
+      expect(extractCommentVerdict(comment)).toBeUndefined();
+      expect(firstPassOf({ comments: [at(comment, '2026-01-01T00:00:00Z'), at(render(BLOCKING), '2026-01-02T00:00:00Z')] })).toBe(false);
+    }
+    expect(firstPassOf({ comments: [at(render(CLEAN), '2026-01-01T00:00:00Z'), at(render(BLOCKING), '2026-01-02T00:00:00Z')] })).toBe(true);
+    // A main-loop reply that states its verdict was read before rendering, and still is.
+    expect(extractCommentVerdict(buildMainLoopReviewComment(BLOCKING, { headRefOid: SHA, attribution: 'claude' }))).toBe('blocking');
   });
 });

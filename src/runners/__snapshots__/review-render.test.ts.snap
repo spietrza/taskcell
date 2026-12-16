@@ -152,7 +152,7 @@ exports[`rendered review comment > main loop: clean sentinel, and a verdict read
 Reviewed by claude @ abcdef1:
 
 > [!CAUTION]
-> **Verdict: BLOCKING**
+> **Blocking findings**
 > 1 high · 0 medium · 0 low
 
 ### Blocking
