@@ -4,6 +4,7 @@ import { BadRequestError } from '../sidecar/sidecar.js';
 import { githubSlug } from './command-kit.js';
 import { commentGithubIssue, defaultGhRunner, type GhRunner } from '../tasks/github.js';
 import { readAppConfig } from './app-config.js';
+import { readLocalWorker } from './local-worker.js';
 import { editHubTask, listHubTasks, MAX_BODY_LENGTH, type HubTaskOwner } from './hub-tasks.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { newestRuns } from './card-view.js';
@@ -167,7 +168,7 @@ export async function cachedNeedsYou(
     : {
       at: Date.now(),
       ...(takeDropped(repoPath) ? { short: true as const } : {}),
-      items: repoSlug === undefined ? Promise.resolve([]) : listNeedsYou(repoSlug, gh, { commentBudget: { remaining: 0 } }),
+      items: repoSlug === undefined ? Promise.resolve([]) : runsInCi(configDir, repoPath).then((inCi) => listNeedsYou(repoSlug, gh, { commentBudget: { remaining: 0 }, inCi })),
       // The short read after a drop hands its comments on, so they are fetched once, not once more when it expires.
       comments: carried?.comments ?? new Map(),
       stamps: carried?.stamps ?? new Map(),
@@ -213,11 +214,18 @@ export async function cachedNeedsYou(
         const old = before.get(i.id);
         return i.lastComment !== undefined || old?.lastComment === undefined || i.updatedAt === undefined || old.updatedAt !== i.updatedAt
           ? i
-          : { ...i, lastComment: old.lastComment, ...(old.ask !== undefined ? { ask: old.ask } : {}) };
+          : { ...i, lastComment: old.lastComment, ...(old.ask !== undefined ? { ask: old.ask } : {}), ...(old.stop !== undefined ? { stop: old.stop } : {}) };
       }),
     });
   }
   return { items: [...waiting, ...(withCards ? await askingCards(configDir, repoPath, target) : [])], ...(unchecked ? { unchecked: true as const } : {}) };
+}
+
+/** The project runs in GitHub Actions: no `watch`/local run location, and the hub's local worker is off for it. */
+async function runsInCi(configDir: string, repoPath: string): Promise<boolean> {
+  const { runLocation } = await readAppConfig(repoPath);
+  if (runLocation !== undefined && runLocation !== 'github-actions') return false;
+  return !(await readLocalWorker(configDir, repoPath).then((r) => r.enabled, () => false));
 }
 
 /** Drop a repository's kept read of what waits: something was answered, merged or moved on. */

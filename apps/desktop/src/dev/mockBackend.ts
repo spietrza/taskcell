@@ -1,5 +1,5 @@
 import { DEMO_READ_ONLY_MESSAGE } from '../errors';
-import type { BoardTask, Commands, NeedsYouItem, RepoLesson, RunDetail, RunSummary } from '../wire';
+import type { BoardTask, Commands, NeedsYouItem, NeedsYouStop, RepoLesson, RunDetail, RunSummary } from '../wire';
 import { fixtureOutcome, withOutcome } from './fixtureOutcome';
 import { stationOf } from '../stations';
 import {
@@ -30,7 +30,26 @@ import {
 } from './fixtures';
 import { demoProject, demoRuns, demoRunDetails, demoActiveRuns, demoBoardTasks, demoFactoryState, demoLessonsFor, demoNeedsYou, demoRunBacklog, demoSession, demoSpec, DEMO_REPO_PATH, DEMO_RUN_ID, DEMO_REFUSED_WRITES, demoAccounts } from './demoData';
 
-let waitingNeedsYou = [...needsYouItems];
+/** One example of each stop reason (src/hub/stop-reason.ts), so the dev backend shows every caption and sentence. */
+const stopExamples: NeedsYouItem[] = ([
+  { code: 'secret-blocked', kind: 'issue', caption: 'Secret scan', sentence: 'The secret scan withheld this change; nothing was pushed.', actions: ['requeue', 'close'] },
+  { code: 'run-failed', kind: 'issue', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['requeue', 'close'] },
+  { code: 'stale-run', kind: 'pr', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['revise', 'rereview', 'close'] },
+  { code: 'verify-failed', kind: 'pr', caption: 'Verify failed', sentence: 'Verify failed on this pull request.', actions: ['revise', 'close'] },
+  { code: 'revise-cap', kind: 'pr', caption: 'Revise capped', sentence: 'Revise stopped at its round cap.', actions: ['revise', 'rereview', 'close'], noteRequired: true },
+  { code: 'review-loop', kind: 'pr', caption: 'Review loop', sentence: 'Reviewed 3 times without approval.', actions: ['revise', 'rereview', 'close'] },
+  { code: 'human-review', kind: 'pr', caption: 'PR ready', sentence: 'Review finished; it waits for your decision.', actions: ['revise', 'rereview', 'close'] },
+] as (NeedsYouStop & { kind: 'issue' | 'pr' })[]).map(({ kind, ...stop }, n): NeedsYouItem => ({
+  id: `acme/my-app#${100 + n}`,
+  kind,
+  number: 100 + n,
+  repoSlug: 'acme/my-app',
+  title: `Example: ${stop.code}`,
+  url: `https://github.com/acme/my-app/${kind === 'pr' ? 'pull' : 'issues'}/${100 + n}`,
+  reason: stop.code,
+  stop,
+}));
+let waitingNeedsYou = [...needsYouItems, ...stopExamples];
 let mockLessons: RepoLesson[] = [
   { id: 'l1', rule: 'Add a test for every new link.', why: 'Links shipped untested.', evidence: 'https://github.com/acme/app/pull/12', paths: ['apps/desktop/**'], stage: 'review', prNumber: 12, timestamp: minsAgo(60 * 24 * 3) },
 ];

@@ -59,10 +59,9 @@ function waitingItem(items: readonly NeedsYouItem[], task: BoardTask, prUrl: str
   const key = taskRefKey(task.id);
   const m = /(\d+)$/.exec(key);
   const number = m !== null && !/^gh-pr-\d+$/.test(key) ? Number(m[1]) : undefined;
-  return items.find((i) =>
-    i.kind === 'card' ? i.id === key
-    : i.kind === 'pr' ? prUrl !== undefined && i.url === prUrl
-    : task.source === 'github' && number !== undefined && i.number === number);
+  // The card's question or pull request first: an issue that only carries a hold or a stale claim must not hide them.
+  return items.find((i) => i.kind === 'card' ? i.id === key : i.kind === 'pr' && prUrl !== undefined && i.url === prUrl)
+    ?? items.find((i) => i.kind === 'issue' && task.source === 'github' && number !== undefined && i.number === number);
 }
 
 /** Each card's newest pull request address from any of its runs, CI-imported ones too (a run in GitHub Actions opens PRs). */

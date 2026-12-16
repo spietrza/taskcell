@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { redactForPublish } from '../core/secret-scan.js';
 import { readEnv } from '../core/env.js';
 import type { WaitingItem } from './push.js';
+import { needsYouCaption } from '../needs-you-caption.js';
 
 export interface SlackConfig {
   token: string;
@@ -86,7 +87,7 @@ export function slackText(item: WaitingItem, hubUrl?: string): string {
   const body = redactForPublish(item.lastComment?.body ?? '').trim();
   const question = body.length > MAX_TEXT ? `${body.slice(0, MAX_TEXT - 1)}…` : body;
   const project = redactForPublish(item.repoSlug || item.repoName || '');
-  const lines = [`${project}: ${redactForPublish(item.title)}`, question, hubUrl ? `${hubUrl.replace(/\/+$/, '')}/` : ''];
+  const lines = [`${project}: ${redactForPublish(item.title)}`, item.stop !== undefined ? `${needsYouCaption(item)}: ${item.stop.sentence}` : '', question, hubUrl ? `${hubUrl.replace(/\/+$/, '')}/` : ''];
   return slackEscape(lines.filter((l) => l !== '').join('\n'));
 }
 

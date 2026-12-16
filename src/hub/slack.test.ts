@@ -79,6 +79,11 @@ describe('slack questions', () => {
     expect(legacy.VANGUARD_SLACK_BOT_TOKEN).toBeUndefined();
   });
 
+  test('names the stop reason when the item has one', () => {
+    const text = slackText(q(1, 'x', { stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } }));
+    expect(text).toContain('Stalled: Marked as running');
+  });
+
   test('truncates the question to 3000 characters', () => {
     expect(slackText(q(1, 'a'.repeat(5000))).length).toBeLessThan(3100);
   });

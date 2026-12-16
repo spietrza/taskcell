@@ -102,6 +102,7 @@ async function githubRepo(): Promise<{ gh: (args: string[]) => Promise<string>; 
   const gh = async (args: string[]): Promise<string> => {
     if (args[0] === 'api') return 'bot\n';
     if (args[0] === 'issue' && args[1] === 'list') {
+      if (!args.includes('--label')) return '[]'; // the held-issues search
       state.lists += 1;
       const issue = { number: 7, title: 'Vague', url: 'https://github.com/o/r/issues/7', labels: [{ name: 'needs info' }], ...(state.updatedAt !== undefined ? { updatedAt: state.updatedAt } : {}) };
       return JSON.stringify([issue]);

@@ -217,3 +217,31 @@ test('a hub card title opens it on the Board; a tracker issue or PR title links 
   expect(screen.getByText(pr.title).closest('a')?.getAttribute('href')).toBe(pr.url);
   expect(screen.queryByText('Open in GitHub')).toBeNull();
 });
+
+test('an opened row shows why it stopped, as plain text, above the factory comment; the closed row only its caption', async () => {
+  const sentence = '<b>The run failed</b> and left the item marked as running.';
+  const item: NeedsYouItem = {
+    ...needsYouItems[0]!,
+    lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' },
+    stop: { code: 'run-failed', caption: 'Run failed', sentence, actions: ['requeue', 'close'] },
+  };
+  const calls = stubHub([item]);
+  const { container } = render(<Host />);
+  await screen.findByText('Run failed');
+  expect(screen.queryByText(sentence)).toBeNull();
+  open(item);
+  const shown = await screen.findByText(sentence);
+  expect(container.querySelector('b')).toBeNull();
+  expect(shown.compareDocumentPosition(screen.getByText('Taskcell run failed: boom')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(calls.some((c) => c.cmd === 'needs_you_comment')).toBe(false);
+});
+
+test('a row the list carried no comment for reads it on open, as the quick view does', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, lastComment: undefined, stop: { code: 'human-review', caption: 'PR ready', sentence: 'Review finished; it waits for your decision.', actions: ['revise', 'rereview', 'close'] } };
+  const calls = stubHub([item]);
+  render(<Host />);
+  await screen.findByText(item.title);
+  open(item);
+  expect(await screen.findByText('Review finished; it waits for your decision.')).toBeInTheDocument();
+  await vi.waitFor(() => expect(calls.some((c) => c.cmd === 'needs_you_comment')).toBe(true));
+});

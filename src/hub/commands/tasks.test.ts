@@ -54,15 +54,15 @@ describe('tasks', () => {
     };
     const { ctx } = await makeCtx(repo, { gh, depsOverrides: { listTasks: async () => ({ tasks: [], capped: false }) } });
     expect(await dispatchRpc(ctx, 'list_tasks', { repoPath: repo })).toEqual({ tasks: [], capped: false });
-    // The paused reads (two `pr list`) and the cards' waiting items (needs-you: one `issue list`, two `pr list`).
-    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'pr list', 'pr list', 'pr list', 'pr list']);
+    // The paused reads (two `pr list`) and the cards' waiting items (needs-you: two `issue list`, three `pr list`).
+    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'issue list', 'pr list', 'pr list', 'pr list', 'pr list', 'pr list']);
     // A project whose task source is not GitHub reads no paused pull requests, github.com origin or not.
     calls.length = 0;
     await writeAppConfig(repo, { source: 'linear' });
     // Its cards' waiting items still come from GitHub (its remote's PRs and issues), as list_needs_you reads them.
     forgetBoardWaiting(repo);
     await dispatchRpc(ctx, 'list_tasks', { repoPath: repo });
-    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'pr list', 'pr list']);
+    expect(calls.map((c) => c.slice(0, 2).join(' ')).sort()).toEqual(['issue list', 'issue list', 'pr list', 'pr list', 'pr list']);
   });
 
   test('the cards\' waiting items are kept briefly, shared, and dropped by a reply or a merge', async () => {
@@ -73,7 +73,7 @@ describe('tasks', () => {
       return '[]';
     };
     const { ctx } = await makeCtx(repo, { gh, depsOverrides: { listTasks: async () => ({ tasks: [], capped: false }) } });
-    const needsYouReads = (): number => calls.filter((c) => c[0] === 'issue' && c[1] === 'list').length;
+    const needsYouReads = (): number => calls.filter((c) => c[0] === 'issue' && c[1] === 'list' && c.includes('--label')).length;
     await dispatchRpc(ctx, 'list_tasks', { repoPath: repo });
     await dispatchRpc(ctx, 'list_tasks', { repoPath: repo });
     expect(needsYouReads()).toBe(1);
@@ -459,7 +459,7 @@ describe('needs-you cache', () => {
     const { calls, gh } = ghCounter();
     const { ctx } = await makeCtx(repo, { gh, depsOverrides: { listTasks: board.listTasks } });
     forgetBoardWaiting(repo);
-    const reads = (): number => calls.filter((c) => c[0] === 'issue' && c[1] === 'list').length;
+    const reads = (): number => calls.filter((c) => c[0] === 'issue' && c[1] === 'list' && c.includes('--label')).length;
     await dispatchRpc(ctx, 'list_needs_you', { repoPath: repo });
     await dispatchRpc(ctx, 'reply_needs_you', { repoPath: repo, id: 'allowed/repo#1', kind: 'issue', body: 'hi' }).catch(() => {});
     await dispatchRpc(ctx, 'list_needs_you', { repoPath: repo });
@@ -496,7 +496,7 @@ describe('needs-you cache', () => {
       expect(tasks[0]?.view.waiting?.number).toBe(4);
       expect(tasks[0]?.view.waitingUnchecked).toBe(true);
       // The failure is kept briefly: a second poll does not retry GitHub.
-      const listReads = (): number => calls.filter((c) => c[0] === 'issue' && c[1] === 'list').length;
+      const listReads = (): number => calls.filter((c) => c[0] === 'issue' && c[1] === 'list' && c.includes('--label')).length;
       const before = listReads();
       await dispatchRpc(ctx, 'list_tasks', { repoPath: repo });
       expect(listReads()).toBe(before);

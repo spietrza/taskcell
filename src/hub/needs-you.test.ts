@@ -27,7 +27,7 @@ function stubGh(responses: StubResponses, calls: string[][] = []): GhRunner {
     if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(responses.issueList ?? []);
     if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(responses.prList ?? []);
     if ((args[0] === 'issue' || args[0] === 'pr') && args[1] === 'view') {
-      if (args.at(-1) === 'comments') return JSON.stringify({ comments: responses.comments?.[`${args[0]}#${args[2]}`] ?? [] });
+      if (args.at(-1)?.startsWith('comments')) return JSON.stringify({ comments: responses.comments?.[`${args[0]}#${args[2]}`] ?? [] });
       return JSON.stringify((args[0] === 'issue' ? responses.issueView : responses.prView) ?? {});
     }
     return '';
@@ -128,7 +128,7 @@ describe('listNeedsYou', () => {
       calls,
     );
     await listNeedsYou('o/r', gh);
-    const commentFetches = calls.filter((c) => c[1] === 'view' && c.at(-1) === 'comments');
+    const commentFetches = calls.filter((c) => c[1] === 'view' && c.at(-1)?.startsWith('comments'));
     expect(commentFetches.map((c) => c[2])).toEqual(['3']);
   });
 
@@ -137,6 +137,8 @@ describe('listNeedsYou', () => {
     await listNeedsYou('o/r', stubGh({ issueList: [], prList: [] }, calls));
     expect(calls.map((c) => c.slice(0, 2))).toEqual([
       ['issue', 'list'],
+      ['issue', 'list'],
+      ['pr', 'list'],
       ['pr', 'list'],
       ['pr', 'list'],
     ]);
@@ -423,5 +425,96 @@ describe('ensureLabel', () => {
     const calls: string[][] = [];
     await ensureLabel('o/r', '--force', (async (a: string[]) => { calls.push(a); return ''; }) as GhRunner);
     expect(calls[0]).toEqual(['label', 'create', '--repo', 'o/r', '--', '--force']);
+  });
+});
+
+describe('listNeedsYou stop reasons', () => {
+  const NOW = Date.parse('2026-12-16T12:00:00Z');
+  const ago = (ms: number): string => new Date(NOW - ms).toISOString();
+  const H = 3_600_000;
+  type Row = { number: number; title: string; url: string; labels: { name: string }[]; updatedAt: string; reviewDecision?: string };
+  const row = (number: number, labels: string[], updatedAt: string, reviewDecision?: string): Row => ({ number, title: `t${number}`, url: `https://github.com/o/r/issues/${number}`, labels: labels.map((name) => ({ name })), updatedAt, ...(reviewDecision !== undefined ? { reviewDecision } : {}) });
+  /** Answers each list only with the rows its own query selects (labels in `--label`/`--search`, or a changes-requested search). */
+  const matching = (rows: Row[], args: string[]): Row[] => {
+    const q = args[args.indexOf('--label') + 1] === undefined || !args.includes('--label') ? (args[args.indexOf('--search') + 1] ?? '') : `"${args[args.indexOf('--label') + 1]}"`;
+    const names = [...q.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    return rows.filter((r) => r.labels.some((l) => names.includes(l.name)) || (q.includes('review:changes_requested') && r.reviewDecision === 'CHANGES_REQUESTED'));
+  };
+  const stub = (rows: { issues?: Row[]; prs?: Row[]; runs?: Record<string, string | Error>; comments?: Record<string, unknown> }, calls: string[][] = []): GhRunner => async (args) => {
+    calls.push(args);
+    if (args[0] === 'api') return 'bot\n';
+    if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(matching(rows.issues ?? [], args));
+    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(matching(rows.prs ?? [], args));
+    if (args[0] === 'run') {
+      const out = rows.runs?.[args[args.indexOf('--status') + 1] ?? ''] ?? '[]';
+      if (out instanceof Error) throw out;
+      return out;
+    }
+    return JSON.stringify(rows.comments?.[`${args[0]}#${args[2]}`] ?? {});
+  };
+  const runCalls = (calls: string[][]): string[] => calls.filter((c) => c[0] === 'run').map((c) => c[c.indexOf('--status') + 1] ?? '');
+
+  it('searches both spellings of the held labels; lists a secret hold and a stale claim (with its failure comment), never a fresh claim', async () => {
+    const calls: string[][] = [];
+    const gh = stub({
+      issues: [row(1, ['vanguard:secret-blocked'], ago(H)), row(2, ['taskcell:running'], ago(5 * H)), row(3, ['taskcell:running'], ago(H)), row(4, ['needs info', 'taskcell:running'], ago(H))],
+      comments: { 'issue#2': { comments: [{ author: { login: 'bot' }, body: 'Taskcell run failed: x', createdAt: 'a' }] } },
+    }, calls);
+    const items = await listNeedsYou('o/r', gh, { now: NOW });
+    expect(items.map((i) => [i.number, i.stop?.code, i.ask])).toEqual([[1, 'secret-blocked', undefined], [2, 'run-failed', undefined]]);
+    const search = calls.find((c) => c[0] === 'issue' && c.includes('--search'))?.at(-3) ?? '';
+    expect(search).toContain('"taskcell:secret-blocked","vanguard:secret-blocked"');
+    expect(search).toContain('"vanguard:running"');
+    expect(calls.some((c) => c[0] === 'issue' && c.includes('--label') && c.includes('needs info'))).toBe(true);
+  });
+
+  it('a fresh in-flight item is never listed, even with a question or a changes-requested review; a stale one keeps the long-standing caption', async () => {
+    const items = await listNeedsYou('o/r', stub({
+      issues: [row(1, ['needs info', 'taskcell:running'], ago(H)), row(2, ['needs info', 'taskcell:running'], ago(5 * H))],
+      prs: [row(3, ['taskcell:revising'], ago(H), 'CHANGES_REQUESTED'), row(4, ['taskcell:revising'], ago(5 * H), 'CHANGES_REQUESTED')],
+    }), { now: NOW });
+    expect(items.map((i) => [i.number, i.reason, i.stop, i.ask])).toEqual([[2, 'needs info', undefined, 'question'], [4, 'changes requested', undefined, undefined]]);
+  });
+
+  it('lists a stale in-flight PR, with a stop reason', async () => {
+    const items = await listNeedsYou('o/r', stub({ prs: [row(9, ['taskcell:reviewing'], ago(6 * H)), row(10, ['taskcell:reviewing'], ago(H))] }), { now: NOW });
+    expect(items.map((i) => [i.number, i.kind, i.stop?.code])).toEqual([[9, 'pr', 'stale-run']]);
+  });
+
+  it('stale rule: 15 min with no Actions run in CI only; asks in_progress and queued once each per read', async () => {
+    const issues = [row(1, ['taskcell:running'], ago(30 * 60_000)), row(2, ['taskcell:revising'], ago(H)), row(3, ['taskcell:running'], ago(10 * 60_000))];
+    const ci: string[][] = [];
+    expect((await listNeedsYou('o/r', stub({ issues }, ci), { now: NOW, inCi: true })).map((i) => i.number)).toEqual([1, 2]);
+    expect(runCalls(ci)).toEqual(['in_progress', 'queued']);
+    for (const busy of ['in_progress', 'queued']) {
+      expect(await listNeedsYou('o/r', stub({ issues, runs: { [busy]: '[{"databaseId":1}]' } }), { now: NOW, inCi: true })).toEqual([]);
+    }
+    const local: string[][] = [];
+    expect(await listNeedsYou('o/r', stub({ issues }, local), { now: NOW })).toEqual([]);
+    expect(runCalls(local)).toEqual([]);
+    const fresh: string[][] = [];
+    await listNeedsYou('o/r', stub({ issues: [row(1, ['taskcell:running'], ago(5 * 60_000))] }, fresh), { now: NOW, inCi: true });
+    expect(runCalls(fresh)).toEqual([]);
+  });
+
+  it('a failed run check falls back to the 4 h rule', async () => {
+    const issues = [row(1, ['taskcell:running'], ago(30 * 60_000)), row(2, ['taskcell:running'], ago(5 * H))];
+    const items = await listNeedsYou('o/r', stub({ issues, runs: { queued: new Error('no') } }), { now: NOW, inCi: true });
+    expect(items.map((i) => i.number)).toEqual([2]);
+  });
+
+  it('a PR at human review is revise-cap from a factory review carrying the marker, review-loop from three review comments', async () => {
+    const pr = (n: number): Row => row(n, ['taskcell:needs-human-review'], ago(H));
+    const heading = '## Taskcell Review';
+    const review = (body: string, at: string) => ({ author: { login: 'bot' }, body, submittedAt: at });
+    const items = await listNeedsYou('o/r', stub({
+      prs: [pr(5), pr(6), pr(7)],
+      comments: {
+        'pr#5': { comments: [], reviews: [review(`${heading}\nx`, '1'), review('Revision cap reached (3/3 rounds).\n\n<!-- taskcell-revision-cap -->', '2')] },
+        'pr#6': { comments: [{ author: { login: 'bot' }, body: `${heading}\n1`, createdAt: '1' }, { author: { login: 'bot' }, body: `${heading}\n2`, createdAt: '2' }], reviews: [review(`${heading}\n3`, '3'), { author: { login: 'eve' }, body: `${heading}\n4`, submittedAt: '4' }] },
+        'pr#7': { comments: [{ author: { login: 'eve' }, body: '<!-- taskcell-revision-cap -->', createdAt: '1' }], reviews: [] },
+      },
+    }), { now: NOW });
+    expect(items.map((i) => i.stop?.code)).toEqual(['revise-cap', 'review-loop', 'human-review']);
   });
 });

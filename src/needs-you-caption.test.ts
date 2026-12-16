@@ -48,3 +48,9 @@ describe('dedupePrs', () => {
     expect(dedupePrs([stale, other], (i) => i !== stale)).toEqual([stale, other]);
   });
 });
+
+describe('needsYouCaption with a stop reason', () => {
+  it('returns the stop caption', () => {
+    expect(needsYouCaption({ kind: 'issue', reason: 'taskcell:running', stop: { caption: 'Stalled' } })).toBe('Stalled');
+  });
+});

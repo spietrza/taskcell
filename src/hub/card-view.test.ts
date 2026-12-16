@@ -63,6 +63,12 @@ test.each(cases)('$name', ({ tasks, runs, needs, place, state, prUrl, waiting, r
   if (repairs !== undefined) expect(stationOf(tasks[0]!, { repairs })).toEqual(live);
 });
 
+test('an issue with a hold or stale claim does not hide the card\'s waiting PR', () => {
+  const issue = item({ kind: 'issue', number: 1, url: '', id: 'o/r#1' });
+  const [view] = withCardViews([card('gh-1', 'review', { source: 'github' })], [run('gh-1', T1, { prUrl: PR })], [issue, item({})]).map((t) => t.view);
+  expect(view?.waiting?.kind).toBe('pr');
+});
+
 test('newestRuns keys by board id, skips CI runs and keeps the newest', () => {
   const m = newestRuns([run('gh-owner-r-1', T1), run('gh-1', T2), run('gh-1', '2030-01-01T00:00:00.000Z', { source: 'ci' })]);
   expect([...m.keys()]).toEqual(['gh-1']);
