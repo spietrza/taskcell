@@ -451,6 +451,22 @@ taskcell run --github 123 --visual-proof "pnpm exec playwright test --project=ch
 TASKCELL_VISUAL_PROOF_CMD="pnpm exec playwright test --project=chromium" taskcell watch --label vanguard
 ```
 
+### Factory retro
+
+`taskcell retro [--repo <path>] [--branch <name>] [--since <Nd|Nh>] [--json]` looks for recurring factory failures in `metrics.jsonl` and `decisions.jsonl` on the metrics branch and prints them (default window `14d`). It writes nothing and calls no model. The detector is a pure function (`src/core/retro.ts`); the catalogue and thresholds are constants that no flag or config changes. Each count is of distinct tasks or PRs, so one retried task is not recurring. Lines whose task id, PR URL (same repo only) or exit reason fail validation are skipped, and no free text from a record is printed.
+
+| Key | Signal | Threshold |
+| --- | --- | --- |
+| `implement-turn-cap` | `implementer` line where `exitReason`, `firstExitReason` or any `exitReasons` entry is `maxTurns` | 3 tasks |
+| `implement-ended-incomplete` | `implementer` line whose final `exitReason` is not `completed` and with no `stoppedBy` | 3 tasks |
+| `review-no-verdict` | `reviewer` line with `verdict` `incomplete` or `exitReason` not `completed`, with no `stoppedBy` | 3 tasks |
+| `review-verdict-flip` | decisions with the same `prNumber` and `patchId` whose non-null `review.verdict` values include both `blocking` and `clean` | 2 PRs |
+| `pr-review-missing` | a `prNumber` + `headSha` whose every decision in the window has `review.sha` null | 3 PRs |
+
+Each finding has a priority (`P1`–`P3`, one level higher when the count is at least 3 times the threshold), count, threshold, first and last seen, and up to 10 evidence rows, newest first (timestamp, task id, issue number, PR URL where known).
+
+To run it on your own repo, set `persist-metrics: true` in your implement caller so the metrics branch is filled, then run `taskcell retro --repo .`.
+
 ### Repeated review findings
 
 `taskcell review-patterns [--github-repo <o/r>] [--days N] [--min-prs K] [--issue]` is read-only. It reads the `<findings>` blocks in the factory reviewer's reviews and comments on PRs merged or closed in the last N days (default 30) through `gh`, groups them by normalised title and kind, and has one cheap model pass (`--provider-model`, `haiku` by default, no tools) merge groups and say whether each pattern can be a deterministic check (lint, ast-grep or grep rule, with a draft) or belongs in CLAUDE.md/AGENTS.md review guidance. Only patterns seen on at least K different PRs (default 3) are reported, as Markdown on stdout. The repo defaults to the checkout's `origin`. Only reviews and comments by a `--review-author` login (repeatable; default `github-actions`, the identity the PR review posts as) are read, compared exactly as GitHub reports the login, so `name` does not match `name[bot]`; finding text is passed to the model as untrusted data and Markdown-escaped in the report. A warning goes to stderr when the model pass fails and every group is reported on its own. At most 1000 PRs per state are read; a warning is printed when that limit is hit. The model call does not persist a session. `--issue` opens one issue with the report (also when it is empty) and no labels; the command never edits files, opens PRs or adds `ready for agent`.
