@@ -215,6 +215,16 @@ describe('beginRun — writing', () => {
     expect(record.lessonIds).toEqual(['abc123def456']);
   });
 
+  it('writes noChanges, the PR-review verdict and the reviewed head on the metric line', async () => {
+    const metricOf = async (): Promise<Record<string, unknown>> => JSON.parse((await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').at(-1) as string);
+    await beginRun(repo, 'revise-pr-o-r-7', TS).writeStages([{ name: 'implementer', result: { ...result, taskId: 'revise-pr-o-r-7' } }], { noChanges: true });
+    expect(await metricOf()).toMatchObject({ taskId: 'revise-pr-o-r-7', stage: 'implementer', noChanges: true });
+    await beginRun(repo, 'pr-review-o-r-7', TS).writeStages([{ name: 'pr-review', result: { ...result, taskId: 'pr-review-o-r-7' } }], { reviewVerdict: 'blocking', headSha: 'abc1234def' });
+    expect(await metricOf()).toMatchObject({ taskId: 'pr-review-o-r-7', stage: 'pr-review', verdict: 'blocking', headSha: 'abc1234def' });
+    await beginRun(repo, 'TES-NC', TS).writeStages([{ name: 'implementer', result }]);
+    expect(await metricOf()).not.toHaveProperty('noChanges');
+  });
+
   it('writes skillsUsed and the review verdict on the metric line', async () => {
     const metricOf = async (): Promise<Record<string, unknown>> => JSON.parse((await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').at(-1) as string);
     const transcript = JSON.stringify({ type: 'assistant', message: { content: [

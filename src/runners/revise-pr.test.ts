@@ -326,6 +326,28 @@ describe('a repo that has only vanguard:* labels', () => {
 // Happy path
 // ---------------------------------------------------------------------------
 
+describe('runRevisePullRequest metrics', () => {
+  it('a round that pushes nothing writes a run_complete line flagged noChanges', async () => {
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'view' && args.includes('--json') && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
+      if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
+      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+      return '';
+    };
+    const pushCalls: string[][] = [];
+    const sandbox = { ...(makeSandbox() as unknown as Record<string, unknown>), copyFileOut: async (_s: string, host: string): Promise<void> => { await mkdir(host, { recursive: true }); } } as unknown as IsolatedSandboxProvider;
+    const result = await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: agentThatCompletes([]),
+      _worktrees: new WorktreeManager(repo), _pushRunner: async (_f, a) => { pushCalls.push(a); return ''; },
+      _baseBranch: 'feature-branch', provider: 'claude',
+    });
+    expect(result.pushed).toBe(false);
+    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', taskId: 'revise-pr-o-r-7', noChanges: true });
+  });
+});
+
 describe('runRevisePullRequest secret gate', () => {
   it('blocks the push when the revision diff carries a secret — no commit, masked comment, labels handed back, no undraft', async () => {
     const ghCalls: string[][] = [];

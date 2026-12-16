@@ -582,8 +582,12 @@ export interface WriteStagesOptions {
   baseBranch?: string;
   /** Gate-config files the delivered diff changed; recorded on every stage (any delivery kind). */
   configPaths?: readonly string[];
-  /** The run delivered nothing (an empty diff): its implementer's last words are what it waits on. */
+  /** The run delivered nothing (an empty diff): its implementer's last words are what it waits on. Also on each metric line. */
   noChanges?: true;
+  /** A PR review's outcome (`review-pr`), recorded as `verdict` on the stage's metric line. */
+  reviewVerdict?: 'blocking' | 'clean' | 'incomplete';
+  /** The PR head sha a review ran against, recorded as `headSha` on the metric line. */
+  headSha?: string;
   /** The run's gate-repair cap (`--max-repair-iterations`), recorded on every stage. */
   maxRepairIterations?: number;
   /** The sandbox image's content digest (IsolatedSandboxProvider.imageDigest), recorded on every
@@ -662,6 +666,8 @@ interface WriteRecordOptions {
   baseBranch?: string;
   configPaths?: readonly string[];
   noChanges?: true;
+  reviewVerdict?: 'blocking' | 'clean' | 'incomplete';
+  headSha?: string;
   maxRepairIterations?: number;
   credentialSource?: 'instance' | 'user';
   credentialName?: string;
@@ -821,7 +827,9 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(diffOmitted === undefined && (opts.skills !== undefined || opts.skillIds !== undefined)
       ? { skillsUsed: sanitizeSkillIds([...(priorSkillsUsed ?? []), ...parseSkillsUsed(transcript)], installedSkillIds).map((id) => redactForPublish(id, opts.secretValues)) }
       : {}),
-    ...(review !== undefined ? { verdict: review.verdict } : {}),
+    ...(review !== undefined ? { verdict: review.verdict } : opts.reviewVerdict !== undefined ? { verdict: opts.reviewVerdict } : {}),
+    ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
+    ...(opts.noChanges === true ? { noChanges: true } : {}),
     ...(opts.modelPick !== undefined ? { provider: opts.modelPick.provider, pick: opts.modelPick.pick } : {}),
     ...(opts.credentialName !== undefined ? { credential: redactForPublish(opts.credentialName, opts.secretValues) } : {}),
     ...(opts.reviewTier !== undefined ? { reviewTier: opts.reviewTier } : {}),
@@ -877,6 +885,8 @@ export function beginRun(
           ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
           ...(opts.configPaths !== undefined ? { configPaths: opts.configPaths } : {}),
           ...(opts.noChanges === true ? { noChanges: true } : {}),
+          ...(opts.reviewVerdict !== undefined ? { reviewVerdict: opts.reviewVerdict } : {}),
+          ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
           ...(opts.maxRepairIterations !== undefined ? { maxRepairIterations: opts.maxRepairIterations } : {}),
           ...(opts.credentialSource !== undefined ? { credentialSource: opts.credentialSource } : {}),
           ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
@@ -893,7 +903,7 @@ export function beginRun(
       }
       const first = outcomes[0];
       if (first === undefined || opts.withoutMetric === true) return;
-      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, reviewVerdict: _reviewVerdict, headSha: _headSha, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,

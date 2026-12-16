@@ -71,14 +71,14 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
 
   // One run record per review the default reviewer ran (an injected one records no outcomes), so the hub sees which
   // reviews the fallback posted: locally, and from CI through `taskcell metrics push`. Best-effort.
-  const recordReview = async (result: ReviewPullRequestResult): Promise<void> => {
+  const recordReview = async (result: Pick<ReviewPullRequestResult, 'pr' | 'verdict'>): Promise<void> => {
     if (outcomes.length === 0) return;
     const taskId = `pr-review-${result.pr.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${result.pr.number}`;
     const failed = failedPrimary !== undefined
       ? { primaryFailed: failedPrimary.provider, ...(failedPrimary.kind === 'auth' ? { primaryAuthRefused: failedPrimary.provider } : {}) }
       : {};
     try {
-      await beginRun(cmd.repoPath, taskId).writeStages(outcomes.map((o) => ({ ...o, providerName: provider, ...failed })), { prUrl: result.pr.url });
+      await beginRun(cmd.repoPath, taskId).writeStages(outcomes.map((o) => ({ ...o, providerName: provider, ...failed })), { prUrl: result.pr.url, reviewVerdict: result.verdict ?? 'incomplete', headSha: result.pr.headRefOid });
     } catch (error) {
       log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: run record not written: ${String(error)}`);
     }
@@ -134,6 +134,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       const pr = error instanceof PullRequestReviewIncompleteError ? error.pr : undefined;
       // Two unusable answers end the review without a reviewer exception: the fallback still needs to know.
       if (pr !== undefined) recordPrimaryFailure(pr.repoSlug, String(pr.number), provider, error);
+      if (pr !== undefined && cmd.out === undefined) await recordReview({ pr });
       await stepSummary(pr !== undefined ? `${pr.repoSlug}#${pr.number}` : cmd.prRef, 'error', { error: String(error) });
       // --out callers still get the incomplete notice on disk; the rethrow keeps the exit code truthful.
       if (cmd.out !== undefined && error instanceof PullRequestReviewIncompleteError) {

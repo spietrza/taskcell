@@ -40,6 +40,10 @@ export interface MetricRecord extends StageTiming {
   skillsUsed?: string[];
   /** Review verdict, on reviewer/conformance stages only. */
   verdict?: string;
+  /** Reviewed PR head sha, on `review-pr` lines. */
+  headSha?: string;
+  /** The run ended without a push or a delivered change (revise rounds, empty implement runs). */
+  noChanges?: true;
   /** `'watch'` when a long-running `taskcell watch` worker wrote the line (not a `--once` CI sweep). */
   trigger?: 'watch';
   /** Provider the stage actually ran on and why its model was picked (model pools); absent on older lines and plain runs. */
@@ -165,6 +169,8 @@ export function parseMetrics(text: string): MetricRecord[] {
       ...(Array.isArray(parsed.lessonIds) ? { lessonIds: parsed.lessonIds.filter((x): x is string => typeof x === 'string') } : {}),
       ...(Array.isArray(parsed.skillsUsed) ? { skillsUsed: sanitizeSkillIds(parsed.skillsUsed) } : {}),
       ...(typeof parsed.verdict === 'string' ? { verdict: parsed.verdict } : {}),
+      ...(typeof parsed.headSha === 'string' && /^[0-9a-f]{7,64}$/i.test(parsed.headSha) ? { headSha: parsed.headSha } : {}),
+      ...(parsed.noChanges === true ? { noChanges: true as const } : {}),
       ...(parsed.trigger === 'watch' ? { trigger: 'watch' as const } : {}),
       ...(typeof parsed.provider === 'string' ? { provider: parsed.provider } : {}),
       ...(typeof parsed.pick === 'string' ? { pick: parsed.pick } : {}),
