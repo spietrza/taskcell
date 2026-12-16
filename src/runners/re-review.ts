@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { MergeOnlyPayload } from '../core/comment-ledger.js';
 import { neutralizePromptTags } from '../context/escape.js';
-import { DIFF_GIT_HEADER_RE, extractReviewVerdict, RISK_RE, VERDICT_RE } from './review-prompt.js';
+import { DIFF_GIT_HEADER_RE, extractReviewVerdict, unwrapSummaryAlert, RISK_RE, VERDICT_RE } from './review-prompt.js';
 
 export interface ReReviewContext {
   /** The previous factory review's body and the head SHA it was made at. */
@@ -251,7 +251,7 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
   const openIds = [...previousBody.matchAll(OPEN_BLOCKING_ROW_RE)].map((m) => m[1]!);
   if (openIds.some((id) => !listed.includes(id))) return false;
   const labelled = previousBody.match(BLOCKING_LABEL_RE)?.length ?? 0;
-  const verdictBlocking = extractReviewVerdict(previousBody.replace(PREVIOUS_PREAMBLE_RE, '')) === 'blocking';
+  const verdictBlocking = extractReviewVerdict(unwrapSummaryAlert(previousBody.replace(PREVIOUS_PREAMBLE_RE, ''))) === 'blocking';
   return listed.length >= Math.max(labelled, verdictBlocking ? 1 : 0);
 }
 

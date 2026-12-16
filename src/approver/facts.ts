@@ -1,7 +1,7 @@
 import { isReviewHeading } from '../core/labels.js';
 import { defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
-import { extractReviewVerdict, VERDICT_WITHOUT_COMPLETION_NOTE } from '../runners/review-prompt.js';
+import { extractReviewVerdict, unwrapSummaryAlert, VERDICT_WITHOUT_COMPLETION_NOTE } from '../runners/review-prompt.js';
 import { soleReviewMarkerSha, soleReviewRunStampSha } from '../runners/pr-review.js';
 import type { ApproverPolicy, CheckFact, PrFacts, ReviewFacts } from './types.js';
 import { FACTORY_BRANCH_PREFIXES } from '../worktree/manager.js';
@@ -165,7 +165,7 @@ function peelReviewPrefix(body: string): string | undefined {
     i += 1;
     skipBlank();
   }
-  return lines.slice(i).join('\n');
+  return unwrapSummaryAlert(lines.slice(i).join('\n'));
 }
 
 /** The shared login of every workflow job holding `pull-requests: write`; never a reviewer identity in act mode. */

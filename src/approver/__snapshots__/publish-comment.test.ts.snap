@@ -1,0 +1,23 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`approver comment > renders an alert, reasons and collapsed signals 1`] = `
+"## Taskcell Approver (shadow mode)
+
+> [!WARNING]
+> **Decision: ESCALATE**
+
+- path:irreversible (irreversible change)
+
+<details>
+<summary>Signals</summary>
+
+\`\`\`
+files=1, lines=2, testFilesDeleted=0, testCasesDelta=0, existingTestsModified=unknown, exportsRemoved=0, newDependency=false, dependentsOfChanged=unknown, suppressionsAdded=unknown
+\`\`\`
+
+</details>
+
+_Shadow mode — nothing was merged, approved or labelled._
+
+<!-- taskcell-approver: abc:88b3e13a -->"
+`;

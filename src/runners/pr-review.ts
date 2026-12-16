@@ -1,4 +1,5 @@
 import { hasMarker, parseMarkers, soleTrailingMarker, writeMarker } from '../core/comment-ledger.js';
+import { renderReviewBody } from './review-render.js';
 import { REVIEW_HEADING, hasReviewHeading } from '../core/labels.js';
 import { hasLabel } from '../core/labels.js';
 import type { InstructionOverlay } from '../context/instruction-files.js';
@@ -499,7 +500,7 @@ export function buildPullRequestReviewIncompleteComment(
 ): string {
   const detailLine = detail !== undefined && detail !== '' ? `\n\n${detail}` : '';
   const headLine = headRefOid !== undefined && headRefOid !== '' ? `\n${pullRequestReviewIncompleteHeadMarker(headRefOid)}` : '';
-  return `${PR_REVIEW_HEADING}\n\n${INCOMPLETE_NOTICES[reason]}${detailLine}\n\n${PR_REVIEW_INCOMPLETE_MARKER}${headLine}`;
+  return `${PR_REVIEW_HEADING}\n\n> [!WARNING]\n> **Review incomplete**\n\n${INCOMPLETE_NOTICES[reason]}${detailLine}\n\n${PR_REVIEW_INCOMPLETE_MARKER}${headLine}`;
 }
 
 /** Both review attempts ended without a verdict. The incomplete notice (when publishing) was already posted. */
@@ -523,11 +524,11 @@ export function buildPullRequestReviewComment(
   opts: { completed?: boolean; linkedIssueNote?: string; fallbackNote?: string } = {},
 ): string {
   const body = reviewBody(agentText);
+  const rendered = renderReviewBody(body, { ...(opts.completed !== undefined ? { completed: opts.completed } : {}), notes: opts.linkedIssueNote !== undefined ? [opts.linkedIssueNote] : [] });
   // A stated verdict without the completion signal still carries the head marker: the verdict is the
   // review; the note tells the reader the findings may stop short.
   const note = `${opts.fallbackNote !== undefined ? `> ${opts.fallbackNote}\n\n` : ''}${opts.completed === false ? `${VERDICT_WITHOUT_COMPLETION_NOTE}\n\n` : ''}`;
-  const issueNote = opts.linkedIssueNote !== undefined ? `\n\n${opts.linkedIssueNote}` : '';
-  return appendMarker(`${PR_REVIEW_HEADING}\n\n${note}${body}${issueNote}`, headRefOid);
+  return appendMarker(`${PR_REVIEW_HEADING}\n\n${note}${rendered}`, headRefOid);
 }
 
 /** Host-stamped line naming the issue whose criteria the review read (never model text), and any body/branch disagreement. */
@@ -589,11 +590,12 @@ export function buildMainLoopReviewComment(
   const sha7 = oid?.slice(0, 7);
   const atSha = sha7 !== undefined ? ` @ ${sha7}` : '';
   const header = `Reviewed by ${opts.attribution}${atSha}`;
+  const rendered = body === '' ? '' : renderReviewBody(body, opts.completed !== undefined ? { completed: opts.completed } : {});
   if (opts.completed === false) {
-    return `${PR_REVIEW_HEADING}\n\n${header}: ${REVIEW_INCOMPLETE}${body === '' ? '' : `\n\n${body}`}\n\n${PR_REVIEW_INCOMPLETE_MARKER}`;
+    return `${PR_REVIEW_HEADING}\n\n${header}: ${REVIEW_INCOMPLETE}${rendered === '' ? '' : `\n\n${rendered}`}\n\n${PR_REVIEW_INCOMPLETE_MARKER}`;
   }
   const visible =
-    body === '' ? `${PR_REVIEW_HEADING}\n\n${header}: no blocking issues` : `${PR_REVIEW_HEADING}\n\n${header}:\n\n${body}`;
+    body === '' ? `${PR_REVIEW_HEADING}\n\n${header}: no blocking issues\n\n> [!TIP]\n> **Verdict: NO BLOCKING FINDINGS**` : `${PR_REVIEW_HEADING}\n\n${header}:\n\n${rendered}`;
   return oid !== undefined ? `${visible}\n\n${pullRequestReviewMarker(oid)}` : visible;
 }
 

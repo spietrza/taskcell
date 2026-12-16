@@ -891,7 +891,7 @@ describe('incremental re-review', () => {
     const { gh } = reGh('bbb222');
     const result = await run(gh, `Verdict: BLOCKING\nRisk: low — x\n\n${rereview({ previous: [prevRow('resolved')], new: [] })}\nNothing else.`);
     expect(result.verdict).toBe('clean');
-    expect(result.commentBody).toContain('Verdict: NO BLOCKING FINDINGS\nRisk: low — x\n\n| Previous finding | Status | Evidence |');
+    expect(result.commentBody).toContain('> **Verdict: NO BLOCKING FINDINGS**\n> Risk: low — x\n\n| Previous finding | Status | Evidence |');
     expect(result.commentBody).toContain('| 1: null deref (blocking) | resolved | see auth.ts |');
     expect(result.commentBody).not.toContain('<rereview>');
   });

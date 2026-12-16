@@ -1,0 +1,222 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`rendered review comment > BLOCKING 1`] = `
+"## Taskcell Review
+
+> [!CAUTION]
+> **Verdict: BLOCKING**
+> Risk: medium — can break the loop.
+> 1 high · 1 medium · 1 low · 1 acceptance criterion not met
+
+### Blocking
+
+- 🔴 **Off by one** _(high · correctness)_
+  b.ts:9 loop bound
+
+### Non-blocking
+
+- 🟠 **Slow** _(medium · perf)_
+  c.ts:3 n^2
+- ⚪ **Naming** _(low · style)_
+  a.ts:1 rename
+
+<details>
+<summary>Review details</summary>
+
+## Acceptance criteria
+- A: met
+- B: not met
+
+I read the diff; I did not run anything.
+
+_Linked issue checked: #1._
+_CI checks read for abcdef1._
+
+</details>
+
+<details>
+<summary>Machine-readable findings</summary>
+
+<findings>{"findings":[{"severity":"low","kind":"style","title":"Naming","evidence":"a.ts:1 rename"},{"severity":"high","kind":"correctness","title":"Off by one","evidence":"b.ts:9 loop bound"},{"severity":"medium","kind":"perf","title":"Slow","evidence":"c.ts:3 n^2"}]}</findings>
+
+</details>
+
+<!-- taskcell-pr-review: abcdef1234567 -->"
+`;
+
+exports[`rendered review comment > dedicated incomplete notice carries the warning alert 1`] = `
+"## Taskcell Review
+
+> [!WARNING]
+> **Review incomplete**
+
+Taskcell review did not complete; PR likely too large for a single pass. Please split or review manually.
+
+<!-- taskcell-pr-review-incomplete -->
+<!-- taskcell-pr-review-incomplete: abcdef1234567 -->"
+`;
+
+exports[`rendered review comment > incomplete 1`] = `
+"## Taskcell Review
+
+_The reviewer stated its verdict but ended before its completion signal; the findings below may be truncated._
+
+> [!WARNING]
+> **Verdict: BLOCKING**
+> The review did not complete; findings may be missing.
+> Risk: medium — can break the loop.
+> 1 high · 1 medium · 1 low · 1 acceptance criterion not met
+
+### Blocking
+
+- 🔴 **Off by one** _(high · correctness)_
+  b.ts:9 loop bound
+
+### Non-blocking
+
+- 🟠 **Slow** _(medium · perf)_
+  c.ts:3 n^2
+- ⚪ **Naming** _(low · style)_
+  a.ts:1 rename
+
+<details>
+<summary>Review details</summary>
+
+## Acceptance criteria
+- A: met
+- B: not met
+
+I read the diff; I did not run anything.
+
+_Linked issue checked: #1._
+_CI checks read for abcdef1._
+
+</details>
+
+<details>
+<summary>Machine-readable findings</summary>
+
+<findings>{"findings":[{"severity":"low","kind":"style","title":"Naming","evidence":"a.ts:1 rename"},{"severity":"high","kind":"correctness","title":"Off by one","evidence":"b.ts:9 loop bound"},{"severity":"medium","kind":"perf","title":"Slow","evidence":"c.ts:3 n^2"}]}</findings>
+
+</details>
+
+<!-- taskcell-pr-review: abcdef1234567 -->"
+`;
+
+exports[`rendered review comment > main loop comment 1`] = `
+"## Taskcell Review
+
+Reviewed by claude @ abcdef1:
+
+> [!CAUTION]
+> **Verdict: BLOCKING**
+> Risk: medium — can break the loop.
+> 1 high · 1 medium · 1 low · 1 acceptance criterion not met
+
+### Blocking
+
+- 🔴 **Off by one** _(high · correctness)_
+  b.ts:9 loop bound
+
+### Non-blocking
+
+- 🟠 **Slow** _(medium · perf)_
+  c.ts:3 n^2
+- ⚪ **Naming** _(low · style)_
+  a.ts:1 rename
+
+<details>
+<summary>Review details</summary>
+
+## Acceptance criteria
+- A: met
+- B: not met
+
+I read the diff; I did not run anything.
+
+</details>
+
+<details>
+<summary>Machine-readable findings</summary>
+
+<findings>{"findings":[{"severity":"low","kind":"style","title":"Naming","evidence":"a.ts:1 rename"},{"severity":"high","kind":"correctness","title":"Off by one","evidence":"b.ts:9 loop bound"},{"severity":"medium","kind":"perf","title":"Slow","evidence":"c.ts:3 n^2"}]}</findings>
+
+</details>
+
+<!-- taskcell-pr-review: abcdef1234567 -->"
+`;
+
+exports[`rendered review comment > main loop: clean sentinel, and a verdict read from structured findings 1`] = `
+"## Taskcell Review
+
+Reviewed by claude @ abcdef1:
+
+> [!CAUTION]
+> **Verdict: BLOCKING**
+> 1 high · 0 medium · 0 low
+
+### Blocking
+
+- 🔴 **Off by one** _(high · correctness)_
+  b.ts:9 loop bound
+
+<details>
+<summary>Machine-readable findings</summary>
+
+<findings>{"findings":[{"severity":"high","kind":"correctness","title":"Off by one","evidence":"b.ts:9 loop bound"}]}</findings>
+
+</details>
+
+<!-- taskcell-pr-review: abcdef1234567 -->"
+`;
+
+exports[`rendered review comment > no blocking findings 1`] = `
+"## Taskcell Review
+
+> [!TIP]
+> **Verdict: NO BLOCKING FINDINGS**
+> Risk: low — tiny.
+> 0 high · 0 medium · 1 low
+
+### Non-blocking
+
+- ⚪ **Naming** _(low · style)_
+  a.ts:1 rename
+
+<details>
+<summary>Review details</summary>
+
+_Linked issue checked: #1._
+_CI checks read for abcdef1._
+
+</details>
+
+<details>
+<summary>Machine-readable findings</summary>
+
+<findings>{"findings":[{"severity":"low","kind":"style","title":"Naming","evidence":"a.ts:1 rename"}]}</findings>
+
+</details>
+
+<!-- taskcell-pr-review: abcdef1234567 -->"
+`;
+
+exports[`rendered review comment > no findings block keeps the prose 1`] = `
+"## Taskcell Review
+
+> [!CAUTION]
+> **Verdict: BLOCKING**
+> Risk: high — x.
+
+[high] something broke
+
+<details>
+<summary>Review details</summary>
+
+_Linked issue checked: #1._
+_CI checks read for abcdef1._
+
+</details>
+
+<!-- taskcell-pr-review: abcdef1234567 -->"
+`;
