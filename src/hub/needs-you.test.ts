@@ -437,11 +437,15 @@ describe('listNeedsYou stop reasons', () => {
   const H = 3_600_000;
   type Row = { number: number; title: string; url: string; labels: { name: string }[]; updatedAt: string; reviewDecision?: string };
   const row = (number: number, labels: string[], updatedAt: string, reviewDecision?: string): Row => ({ number, title: `t${number}`, url: `https://github.com/o/r/issues/${number}`, labels: labels.map((name) => ({ name })), updatedAt, ...(reviewDecision !== undefined ? { reviewDecision } : {}) });
-  /** Answers each list only with the rows its own query selects (labels in `--label`/`--search`, or a changes-requested search). */
+  /** Answers each list only with the rows its own query selects (labels in `--label`/`--search`, or a changes-requested search, an `updated:<` filter), in order, capped at `-L`. */
   const matching = (rows: Row[], args: string[]): Row[] => {
     const q = args[args.indexOf('--label') + 1] === undefined || !args.includes('--label') ? (args[args.indexOf('--search') + 1] ?? '') : `"${args[args.indexOf('--label') + 1]}"`;
     const names = [...q.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    return rows.filter((r) => r.labels.some((l) => names.includes(l.name)) || (q.includes('review:changes_requested') && r.reviewDecision === 'CHANGES_REQUESTED'));
+    const before = /updated:<(\S+)/.exec(q)?.[1];
+    return rows
+      .filter((r) => r.labels.some((l) => names.includes(l.name)) || (q.includes('review:changes_requested') && r.reviewDecision === 'CHANGES_REQUESTED'))
+      .filter((r) => before === undefined || Date.parse(r.updatedAt) < Date.parse(before))
+      .slice(0, Number(args[args.indexOf('-L') + 1]));
   };
   const stub = (rows: { issues?: Row[]; prs?: Row[]; runs?: Record<string, string | Error>; comments?: Record<string, unknown> }, calls: string[][] = []): GhRunner => async (args) => {
     calls.push(args);
@@ -472,7 +476,9 @@ describe('listNeedsYou stop reasons', () => {
     expect(claims).toContain('updated:<2026-12-16T08:00:00Z');
     expect(claims).not.toContain('secret-blocked');
     await listNeedsYou('o/r', gh, { now: NOW, inCi: true });
-    expect(calls.filter((c) => c[0] === 'pr' && c.includes('--search')).at(-1)?.at(-3)).toContain('updated:<2026-12-16T11:45:00Z');
+    const ciClaims = calls.filter((c) => c[0] === 'pr' && c.includes('--search')).slice(-2).map((c) => c.at(-3));
+    expect(ciClaims[0]).toContain('updated:<2026-12-16T11:45:00Z');
+    expect(ciClaims[1]).toContain('updated:<2026-12-16T08:00:00Z');
     expect(calls.some((c) => c[0] === 'issue' && c.includes('--label') && c.includes('needs info'))).toBe(true);
   });
 
@@ -521,6 +527,13 @@ describe('listNeedsYou stop reasons', () => {
     const issues = [row(1, ['taskcell:running'], ago(30 * 60_000)), row(2, ['taskcell:running'], ago(5 * H))];
     const items = await listNeedsYou('o/r', stub({ issues, runs: { queued: new Error('no') } }), { now: NOW, inCi: true });
     expect(items.map((i) => i.number)).toEqual([2]);
+  });
+
+  it('a claim past 4 h is found by its own search when the 15-minute one is full and Actions is busy or unreachable', async () => {
+    const issues = [...Array.from({ length: 100 }, (_, i) => row(i + 1, ['taskcell:running'], ago(30 * 60_000))), row(200, ['taskcell:running'], ago(5 * H))];
+    for (const runs of [{ in_progress: '[{"databaseId":1}]' }, { queued: new Error('no') }]) {
+      expect((await listNeedsYou('o/r', stub({ issues, runs }), { now: NOW, inCi: true })).map((i) => i.number)).toEqual([200]);
+    }
   });
 
   it('a PR at human review is revise-cap from a factory review carrying the marker, review-loop from three review comments', async () => {

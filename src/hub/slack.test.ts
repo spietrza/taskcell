@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { notifyNewItems, type WaitingItem } from './push.js';
 import { findSlackThread, slackText, takeSlackConfig } from './slack.js';
+import type { NeedsYouStop } from '../wire.js';
 
 const q = (n: number, body: string, extra: Partial<WaitingItem> = {}): WaitingItem => ({
   id: `hub-${n}`, kind: 'card', number: n, repoSlug: 'o/r', title: `T${n}`, url: '', reason: 'asking', ask: 'question', repoPath: '/r', repoName: 'r', lastComment: { author: 'a', body }, ...extra,
@@ -89,8 +90,48 @@ describe('slack questions', () => {
     await notifyNewItems(deps);
     expect(s.calls).toHaveLength(1);
     expect(s.calls[0]!.body.text).toContain('Changes requested: The run failed and left the item marked as running.');
-    expect(JSON.parse(await readFile(join(configDir, 'slack-threads.json'), 'utf8'))['/r|o/r#3|changes requested']).toMatchObject({ ts: '1.2', notice: true });
+    expect(JSON.parse(await readFile(join(configDir, 'slack-threads.json'), 'utf8'))['/r|o/r#3|changes requested|stop:run-failed']).toMatchObject({ ts: '1.2', notice: true });
     expect(await findSlackThread(configDir, 'C1', '1.2')).toBeUndefined();
+  });
+
+  const secret: NeedsYouStop = { code: 'secret-blocked', caption: 'Secret scan', sentence: 'The secret scan withheld this change; nothing was pushed.', actions: ['requeue', 'close'] };
+  const numbered = () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (_u: string, init: RequestInit) => {
+      calls.push(String(JSON.parse(String(init.body)).text));
+      return new Response(JSON.stringify({ ok: true, ts: `${calls.length}.0`, channel: 'C1' }), { status: 200 });
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  };
+
+  test('a question already posted does not hold back a later stop notice, and the notice thread takes no replies', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const s = numbered();
+    const issue = q(5, 'which db?', { kind: 'issue', id: 'o/r#5', reason: 'needs info' });
+    let items = [issue];
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } };
+    await notifyNewItems(deps);
+    items = [{ ...issue, stop: secret }];
+    await notifyNewItems(deps);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(2);
+    expect(s.calls[1]).toContain('The secret scan withheld this change');
+    expect(await findSlackThread(configDir, 'C1', '1.0')).toMatchObject({ id: 'o/r#5' });
+    expect(await findSlackThread(configDir, 'C1', '2.0')).toBeUndefined();
+  });
+
+  test('a first delivery with both a question and a stop posts a replyable question without the stop, and a separate notice', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const s = numbered();
+    const items = [q(6, 'which db?', { kind: 'issue', id: 'o/r#6', reason: 'needs info', stop: secret })];
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } };
+    await notifyNewItems(deps);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(2);
+    expect(s.calls[0]).not.toContain('secret scan');
+    expect(s.calls[1]).toContain('The secret scan withheld this change');
+    expect(await findSlackThread(configDir, 'C1', '1.0')).toMatchObject({ id: 'o/r#6', kind: 'issue' });
+    expect(await findSlackThread(configDir, 'C1', '2.0')).toBeUndefined();
   });
 
   test('names the stop reason when the item has one', () => {

@@ -322,23 +322,28 @@ export async function listNeedsYou(
   const anyOf = (labels: readonly string[]): string => `label:${labels.flatMap(labelForms).map((l) => `"${l}"`).join(',')}`;
   // Secret holds and claims are searched apart, and claims only once old enough to be stale: fresh claims never fill the cap.
   const secretSearch = anyOf([GITHUB_SECRET_BLOCKED_LABEL]);
-  const claimSearch = `${anyOf(IN_FLIGHT_LABELS)} updated:<${new Date(now - (opts.inCi === true ? STALE_IDLE_CI_MS : STALE_MS)).toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
-  const [needsInfoOut, secretIssuesOut, claimedIssuesOut, labelledPrsOut, changesPrsOut, secretPrsOut, claimedPrsOut] = await Promise.all([
-    gh(['issue', 'list', ...scope, '--label', DEFAULT_GITHUB_NEEDS_INFO_LABEL, '--json', ISSUE_FIELDS]),
-    gh(['issue', 'list', ...scope, '--search', secretSearch, '--json', ISSUE_FIELDS]),
-    gh(['issue', 'list', ...scope, '--search', claimSearch, '--json', ISSUE_FIELDS]),
-    gh(['pr', 'list', ...scope, '--search', `label:${[GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL].flatMap(labelForms).map((l) => `"${l}"`).join(',')} ${notRevising}`, '--json', PR_FIELDS]),
-    gh(['pr', 'list', ...scope, '--search', `review:changes_requested ${notRevising}`, '--json', PR_FIELDS]),
-    gh(['pr', 'list', ...scope, '--search', secretSearch, '--json', PR_FIELDS]),
-    gh(['pr', 'list', ...scope, '--search', claimSearch, '--json', PR_FIELDS]),
+  const claimSearch = (ms: number): string => `${anyOf(IN_FLIGHT_LABELS)} updated:<${new Date(now - ms).toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
+  // In CI the 15-minute claims get their own capped search, and the 4 h ones another: a busy or failed Actions check
+  // falls back to the 4 h rule, which the 15-minute results alone could have cut off at the cap.
+  const claimSearches = opts.inCi === true ? [claimSearch(STALE_IDLE_CI_MS), claimSearch(STALE_MS)] : [claimSearch(STALE_MS)];
+  const issueList = async (args: string[]): Promise<GhIssueLite[]> => JSON.parse(await gh(['issue', 'list', ...scope, ...args, '--json', ISSUE_FIELDS])) as GhIssueLite[];
+  const prList = async (search: string): Promise<GhPrLite[]> => JSON.parse(await gh(['pr', 'list', ...scope, '--search', search, '--json', PR_FIELDS])) as GhPrLite[];
+  const [needsInfo, secretIssues, claimedIssues, labelledPrs, changesPrs, secretPrs, claimedPrs] = await Promise.all([
+    issueList(['--label', DEFAULT_GITHUB_NEEDS_INFO_LABEL]),
+    issueList(['--search', secretSearch]),
+    Promise.all(claimSearches.map((q) => issueList(['--search', q]))).then((r) => r.flat()),
+    prList(`${anyOf([GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL])} ${notRevising}`),
+    prList(`review:changes_requested ${notRevising}`),
+    prList(secretSearch),
+    Promise.all(claimSearches.map(prList)).then((r) => r.flat()),
   ]);
   const ageOf = (raw: GhIssueLite): number | undefined => (raw.updatedAt === undefined || Number.isNaN(Date.parse(raw.updatedAt)) ? undefined : now - Date.parse(raw.updatedAt));
   // Questions come from their own list, so held and in-flight issues never crowd them out of its cap.
-  const issues = [...(JSON.parse(needsInfoOut) as GhIssueLite[])];
-  for (const i of [...(JSON.parse(secretIssuesOut) as GhIssueLite[]), ...(JSON.parse(claimedIssuesOut) as GhIssueLite[])]) if (!issues.some((o) => o.number === i.number)) issues.push(i);
+  const issues = [...needsInfo];
+  for (const i of [...secretIssues, ...claimedIssues]) if (!issues.some((o) => o.number === i.number)) issues.push(i);
   // A PR can match several searches; keep it once.
   const prs = new Map<number, GhPrLite>();
-  for (const pr of [...(JSON.parse(labelledPrsOut) as GhPrLite[]), ...(JSON.parse(changesPrsOut) as GhPrLite[]), ...(JSON.parse(secretPrsOut) as GhPrLite[]), ...(JSON.parse(claimedPrsOut) as GhPrLite[])]) {
+  for (const pr of [...labelledPrs, ...changesPrs, ...secretPrs, ...claimedPrs]) {
     if (!prs.has(pr.number)) prs.set(pr.number, pr);
   }
 

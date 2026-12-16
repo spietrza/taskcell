@@ -58,6 +58,8 @@ export function takeSlackAppToken(env: NodeJS.ProcessEnv = process.env): string 
 export const slackEscape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const itemKey = (i: WaitingItem): string => `${i.repoPath ?? ''}|${i.id}|${i.reason}`;
+/** A stop notice's own key, apart from any question thread for the same item, so neither suppresses the other. */
+const noticeKey = (i: WaitingItem): string => `${itemKey(i)}|stop:${i.stop?.code ?? ''}`;
 
 async function loadThreads(configDir: string): Promise<Record<string, SlackThread>> {
   try {
@@ -85,11 +87,12 @@ async function saveThreads(configDir: string, threads: Record<string, SlackThrea
   await rename(tmp, threadsFile(configDir));
 }
 
-export function slackText(item: WaitingItem, hubUrl?: string): string {
+/** `withStop: false` leaves out the stop line: a question post, whose stop (if any) goes out as a separate notice. */
+export function slackText(item: WaitingItem, hubUrl?: string, withStop = true): string {
   const body = redactForPublish(item.lastComment?.body ?? '').trim();
   const question = body.length > MAX_TEXT ? `${body.slice(0, MAX_TEXT - 1)}…` : body;
   const project = redactForPublish(item.repoSlug || item.repoName || '');
-  const lines = [`${project}: ${redactForPublish(item.title)}`, item.stop !== undefined ? `${needsYouCaption(item)}: ${item.stop.sentence}` : '', question, hubUrl ? `${hubUrl.replace(/\/+$/, '')}/` : ''];
+  const lines = [`${project}: ${redactForPublish(item.title)}`, withStop && item.stop !== undefined ? `${needsYouCaption(item)}: ${item.stop.sentence}` : '', question, hubUrl ? `${hubUrl.replace(/\/+$/, '')}/` : ''];
   return slackEscape(lines.filter((l) => l !== '').join('\n'));
 }
 
@@ -99,7 +102,8 @@ const isNotice = (i: WaitingItem): boolean => i.stop !== undefined && i.stop.cod
 
 /**
  * Post each `ask: 'question'` item, and each item that stopped for a reason the list did not show before (any stop but
- * `human-review`, the long-standing "PR ready"), not posted before. A stop is posted as a notice: its thread takes no replies. The key is stored BEFORE the post (a crash never posts twice);
+ * `human-review`, the long-standing "PR ready"), not posted before. A stop is posted as a separate notice under its own
+ * key, whose thread takes no replies; a question post leaves the stop out. The key is stored BEFORE the post (a crash never posts twice);
  * a definite rejection (`ok: false`) drops the key so the next pass retries; a timeout or network error keeps it (the
  * message may have been posted). One warning is logged per pass (Slack's `error` code, never the token). Never throws.
  */
@@ -108,12 +112,15 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
   running = true;
   try {
     const threads = await loadThreads(configDir);
-    const fresh = items.filter((i) => (i.ask === 'question' || isNotice(i)) && !(itemKey(i) in threads));
+    const posts = items.flatMap((item) => [
+      ...(item.ask === 'question' ? [{ item, key: itemKey(item), notice: false }] : []),
+      ...(isNotice(item) ? [{ item, key: noticeKey(item), notice: true }] : []),
+    ]);
+    const fresh = posts.filter((p) => !(p.key in threads));
     let failed = 0;
     const reasons: string[] = [];
-    for (const item of fresh) {
-      const key = itemKey(item);
-      const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(item.ask !== 'question' ? { notice: true as const } : {}) };
+    for (const { item, key, notice } of fresh) {
+      const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(notice ? { notice: true as const } : {}) };
       threads[key] = { channel: cfg.channel, ts: '', ...ref };
       const entries = Object.entries(threads);
       for (const [k] of entries.slice(0, Math.max(0, entries.length - MAX_THREADS))) delete threads[k];
@@ -122,7 +129,7 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
         const res = await (cfg.fetchImpl ?? fetch)(`${cfg.apiUrl ?? 'https://slack.com/api'}/chat.postMessage`, {
           method: 'POST',
           headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${cfg.token}` },
-          body: JSON.stringify({ channel: cfg.channel, text: slackText(item, cfg.hubUrl), mrkdwn: false, link_names: false, unfurl_links: false, unfurl_media: false }),
+          body: JSON.stringify({ channel: cfg.channel, text: slackText(item, cfg.hubUrl, notice), mrkdwn: false, link_names: false, unfurl_links: false, unfurl_media: false }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         const out = (await res.json().catch(() => undefined)) as { ok?: boolean; ts?: string; channel?: string; error?: unknown } | undefined;
