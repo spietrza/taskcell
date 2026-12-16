@@ -536,13 +536,15 @@ describe('listNeedsYou stop reasons', () => {
     }
   });
 
-  it('a failed stale-claim search drops only its own rows, never the question or review the other lists found', async () => {
+  it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found', async () => {
     const base = stub({ issues: [row(1, ['needs info'], ago(H))], prs: [row(2, ['taskcell:needs-human-review'], ago(H))] });
-    const gh: GhRunner = async (args) => {
-      if (args.join(' ').includes('updated:<')) throw new Error('search failed');
-      return base(args);
-    };
-    expect((await listNeedsYou('o/r', gh, { now: NOW, inCi: true })).map((i) => i.number).sort()).toEqual([1, 2]);
+    for (const failing of ['updated:<', 'secret-blocked']) {
+      const gh: GhRunner = async (args) => {
+        if (args.join(' ').includes(failing)) throw new Error('search failed');
+        return base(args);
+      };
+      expect((await listNeedsYou('o/r', gh, { now: NOW, inCi: true })).map((i) => i.number).sort()).toEqual([1, 2]);
+    }
   });
 
   it('a PR at human review is revise-cap from a factory review carrying the marker, review-loop from three review comments', async () => {
