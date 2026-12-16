@@ -439,6 +439,7 @@ Models are set once, in the `with:` block of your implement caller — globally 
 | Implement + simplify | `provider` / `provider-model` | `claude` / `sonnet` |
 | Review | `review-provider` (+ `review-model`) | `codex` / `gpt-6.2-sol` |
 | Escalation | `escalate-model` | `claude-fable-5-1` (example; off unless set) |
+| Revise (fixes after review) | `provider` / `provider-model` in the **revise** caller | `claude` / `claude-opus-5-5` (empty = the account's Claude Code default) |
 
 To change which models run, edit the caller's `with:` block. A cross-provider reviewer (e.g. Codex) takes its own model names — never pass it an Anthropic model name. On a ChatGPT subscription only Codex-flavoured names work (e.g. `gpt-6.2-sol`); a bare `gpt-6` is rejected with a 400, and `gpt-6.2-sol` needs a Codex CLI that knows it (the sandbox pin is 0.169.0).
 
