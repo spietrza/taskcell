@@ -328,14 +328,16 @@ export async function listNeedsYou(
   const claimSearches = opts.inCi === true ? [claimSearch(STALE_IDLE_CI_MS), claimSearch(STALE_MS)] : [claimSearch(STALE_MS)];
   const issueList = async (args: string[]): Promise<GhIssueLite[]> => JSON.parse(await gh(['issue', 'list', ...scope, ...args, '--json', ISSUE_FIELDS])) as GhIssueLite[];
   const prList = async (search: string): Promise<GhPrLite[]> => JSON.parse(await gh(['pr', 'list', ...scope, '--search', search, '--json', PR_FIELDS])) as GhPrLite[];
+  // A failed stale-claim search drops only its own rows, never the questions and reviews the other lists found.
+  const softly = async <T>(rows: Promise<T[]>): Promise<T[]> => rows.catch(() => []);
   const [needsInfo, secretIssues, claimedIssues, labelledPrs, changesPrs, secretPrs, claimedPrs] = await Promise.all([
     issueList(['--label', DEFAULT_GITHUB_NEEDS_INFO_LABEL]),
     issueList(['--search', secretSearch]),
-    Promise.all(claimSearches.map((q) => issueList(['--search', q]))).then((r) => r.flat()),
+    Promise.all(claimSearches.map((q) => softly(issueList(['--search', q])))).then((r) => r.flat()),
     prList(`${anyOf([GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL])} ${notRevising}`),
     prList(`review:changes_requested ${notRevising}`),
     prList(secretSearch),
-    Promise.all(claimSearches.map(prList)).then((r) => r.flat()),
+    Promise.all(claimSearches.map((q) => softly(prList(q)))).then((r) => r.flat()),
   ]);
   const ageOf = (raw: GhIssueLite): number | undefined => (raw.updatedAt === undefined || Number.isNaN(Date.parse(raw.updatedAt)) ? undefined : now - Date.parse(raw.updatedAt));
   // Questions come from their own list, so held and in-flight issues never crowd them out of its cap.
