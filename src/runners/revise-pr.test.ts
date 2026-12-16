@@ -337,14 +337,15 @@ describe('runRevisePullRequest metrics', () => {
     const pushCalls: string[][] = [];
     const sandbox = { ...(makeSandbox() as unknown as Record<string, unknown>), copyFileOut: async (_s: string, host: string): Promise<void> => { await mkdir(host, { recursive: true }); } } as unknown as IsolatedSandboxProvider;
     const result = await runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: agentThatCompletes([]),
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: { ...agentThatCompletes([]), async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> { yield { text: 'applying fix' }; return { finalText: 'done <promise>COMPLETE</promise>', turns: 1, sessionId: 's', model: 'claude-test-1' }; } },
       _worktrees: new WorktreeManager(repo), _pushRunner: async (_f, a) => { pushCalls.push(a); return ''; },
       _baseBranch: 'feature-branch', provider: 'claude',
     });
     expect(result.pushed).toBe(false);
     const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(lines.length).toBeGreaterThan(0);
-    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', taskId: 'revise-pr-o-r-7', noChanges: true });
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', taskId: 'revise-o-r-7', runKind: 'revise', attempts: 1, model: 'claude-test-1', noChanges: true });
+    expect(lines.some((l) => l.stage === 'implementer')).toBe(true);
   });
 });
 

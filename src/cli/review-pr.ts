@@ -69,8 +69,9 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
     });
   };
 
-  // One run record per review the default reviewer ran (an injected one records no outcomes), so the hub sees which
-  // reviews the fallback posted: locally, and from CI through `taskcell metrics push`. Best-effort.
+  // One run record per review pass the default reviewer ran (an injected one records no outcomes) and one metric line
+  // for the run (a retried pass folds into it), so the hub sees which reviews the fallback posted: locally, and from
+  // CI through `taskcell metrics push`. Best-effort.
   const recordReview = async (result: Pick<ReviewPullRequestResult, 'pr' | 'verdict'>): Promise<void> => {
     if (outcomes.length === 0) return;
     const taskId = `pr-review-${result.pr.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${result.pr.number}`;
@@ -78,7 +79,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       ? { primaryFailed: failedPrimary.provider, ...(failedPrimary.kind === 'auth' ? { primaryAuthRefused: failedPrimary.provider } : {}) }
       : {};
     try {
-      await beginRun(cmd.repoPath, taskId).writeStages(outcomes.map((o) => ({ ...o, providerName: provider, ...failed })), { prUrl: result.pr.url, reviewVerdict: result.verdict ?? 'incomplete', headSha: result.pr.headRefOid });
+      await beginRun(cmd.repoPath, taskId).writeStages(outcomes.map((o) => ({ ...o, providerName: provider, ...failed })), { prUrl: result.pr.url, reviewVerdict: result.verdict ?? 'incomplete', headSha: result.pr.headRefOid, runKind: 'pr-review', oneMetricLine: true });
     } catch (error) {
       log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: run record not written: ${String(error)}`);
     }

@@ -14,6 +14,7 @@ import { fakeSessionOpener } from './fake-session.fixture.js';
 import { execa } from 'execa';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { isSafeTaskId } from '../core/state-path.js';
+import { runReviewPasses } from '../runners/review-passes.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -475,7 +476,7 @@ describe('reviewPrCommand revise hand-off', () => {
   });
 });
 
-it('writes one metric line per review stage with the verdict and reviewed head, incomplete included', async () => {
+it('writes one metric line per review run with the verdict and reviewed head, incomplete included', async () => {
   vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'sk-ant-oat-test');
   const repoPath = await mkdtemp(join(tmpdir(), 'vg-review-metric-'));
   const gh: GhRunner = async (args) => {
@@ -503,6 +504,24 @@ it('writes one metric line per review stage with the verdict and reviewed head, 
     expect((await metrics()).at(-1)).toMatchObject({ evt: 'run_complete', taskId: 'pr-review-o-r-12', stage: 'pr-review', verdict: 'blocking', headSha: 'abc123' });
     await run(undefined).catch(() => undefined);
     expect((await metrics()).at(-1)).toMatchObject({ verdict: 'incomplete', headSha: 'abc123' });
+    // The real retry path: pass 1 and its retry both end without a verdict -> two records, one metric line.
+    const before = (await metrics()).length;
+    await reviewPrCommand(cmd, {
+      openSession: fakeSessionOpener().open,
+      gh,
+      reviewPullRequest: async (_ref, deps) => {
+        const pr = fakeResult().pr;
+        const passes = await runReviewPasses(async (o) => { const out = await deps.reviewer(pr, o); return typeof out === 'string' ? { text: out, completed: true } : out; }, 'diff --git a/x b/x', () => undefined, 'o/r#12');
+        expect(passes.kind).toBe('incomplete');
+        throw new PullRequestReviewIncompleteError(pr, 'notice');
+      },
+      log: () => undefined,
+    }).catch(() => undefined);
+    const added = (await metrics()).slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({ taskId: 'pr-review-o-r-12', stage: 'pr-review', runKind: 'pr-review', attempts: 2, turns: 4, verdict: 'incomplete', headSha: 'abc123' });
+    const records = (await readdir(join(repoPath, '.taskcell', 'runs', 'pr-review-o-r-12'))).filter((n) => /-pr-review(-retry)?\.json$/.test(n));
+    expect(records.some((n) => n.endsWith('-pr-review-retry.json'))).toBe(true);
   } finally {
     vi.unstubAllEnvs();
     await rm(repoPath, { recursive: true, force: true });

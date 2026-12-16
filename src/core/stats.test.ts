@@ -41,13 +41,14 @@ describe('parseMetrics: revise and review lines', () => {
     const base = aggregateMetrics(parseMetrics(impl.join('\n')));
     const all = aggregateMetrics(parseMetrics([
       ...impl,
-      line({ taskId: 'revise-pr-o-r-7', stage: 'reviser', costUsd: 2, noChanges: true }),
-      line({ taskId: 'pr-review-o-r-7', stage: 'pr-review', costUsd: 3, verdict: 'clean', headSha: 'abc1234' }),
+      line({ taskId: 'revise-o-r-7', stage: 'implementer', runKind: 'revise', attempts: 1, costUsd: 2, noChanges: true }),
+      line({ taskId: 'revise-pr-o-r-6', stage: 'implementer', costUsd: 4 }),
+      line({ taskId: 'pr-review-o-r-7', stage: 'pr-review', runKind: 'pr-review', costUsd: 3, verdict: 'clean', headSha: 'abc1234' }),
     ].join('\n')));
     const stage = (r: typeof all, key: string) => r.byStage.find((s) => s.key === key);
     expect(stage(all, 'implementer')).toEqual(stage(base, 'implementer'));
     expect(stage(all, 'pr-review')?.entries).toBe(1);
-    expect(stage(all, 'reviser')?.entries).toBe(1);
+    expect(stage(all, 'revise:implementer')).toMatchObject({ entries: 2, costUsd: 6 });
   });
 });
 

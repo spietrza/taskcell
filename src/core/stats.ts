@@ -6,6 +6,9 @@ import { medianVerifySteps, sanitizeVerifySteps, type VerifyStepMs } from './ver
 import { parseTiming, type StageTiming } from './run-trace.js';
 
 /** One parsed `run_complete` line from .taskcell/runs/metrics.jsonl. */
+/** The non-implement run kinds a metric line can carry. */
+export type RunKind = 'revise' | 'pr-review';
+
 export interface MetricRecord extends StageTiming {
   taskId: string;
   /** ISO timestamp of the line; used to join probes to the run they preceded. */
@@ -44,6 +47,8 @@ export interface MetricRecord extends StageTiming {
   headSha?: string;
   /** The run ended without a push or a delivered change (revise rounds, empty implement runs). */
   noChanges?: true;
+  /** `revise` or `pr-review`: the run kind that wrote the line (absent on implement lines). */
+  runKind?: RunKind;
   /** `'watch'` when a long-running `taskcell watch` worker wrote the line (not a `--once` CI sweep). */
   trigger?: 'watch';
   /** Provider the stage actually ran on and why its model was picked (model pools); absent on older lines and plain runs. */
@@ -171,6 +176,7 @@ export function parseMetrics(text: string): MetricRecord[] {
       ...(typeof parsed.verdict === 'string' ? { verdict: parsed.verdict } : {}),
       ...(typeof parsed.headSha === 'string' && /^[0-9a-f]{7,64}$/i.test(parsed.headSha) ? { headSha: parsed.headSha } : {}),
       ...(parsed.noChanges === true ? { noChanges: true as const } : {}),
+      ...(parsed.runKind === 'revise' || parsed.runKind === 'pr-review' ? { runKind: parsed.runKind } : {}),
       ...(parsed.trigger === 'watch' ? { trigger: 'watch' as const } : {}),
       ...(typeof parsed.provider === 'string' ? { provider: parsed.provider } : {}),
       ...(typeof parsed.pick === 'string' ? { pick: parsed.pick } : {}),
@@ -278,6 +284,15 @@ export function modelKey(record: Pick<MetricRecord, 'model' | 'requestedModel'>)
   return `${record.model} (requested ${record.requestedModel})`;
 }
 
+/**
+ * Per-stage bucket key. A revise round runs the implement pipeline's stage names, so its lines read
+ * `revise:<stage>` and never add to the implement totals (lines before `runKind` by their `revise-pr-` task id).
+ */
+export function stageKey(record: Pick<MetricRecord, 'stage' | 'runKind' | 'taskId'>): string {
+  const stage = record.stage ?? '(none)';
+  return record.runKind === 'revise' || (record.runKind === undefined && record.taskId.startsWith('revise-pr-')) ? `revise:${stage}` : stage;
+}
+
 /** Aggregate records into per-task, per-stage, per-model, and grand-total buckets (+ probe join when given). */
 export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: ReadonlyArray<ProbeRecord> = []): StatsReport {
   const byTask = new Map<string, Bucket>();
@@ -294,7 +309,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     map.set(key, bucket);
   };
   for (const record of records) {
-    const stage = record.stage ?? '(none)';
+    const stage = stageKey(record);
     addTo(byTask, record.taskId, record);
     addTo(byStage, stage, record);
     addTo(byModel, modelKey(record), record);
@@ -437,7 +452,7 @@ export function modelPickReport(text: string): ModelPickRow[] {
   const rows = new Map<string, ModelPickRow>();
   for (const r of records) {
     if (r.pick === undefined || r.provider === undefined) continue;
-    const stage = r.stage ?? '(none)';
+    const stage = stageKey(r);
     const model = `${r.provider}/${r.requestedModel ?? r.model ?? 'default'}`;
     const key = `${stage}|${model}|${r.pick}`;
     const row = rows.get(key) ?? { stage, model, pick: r.pick, runs: 0, costUsd: 0, gateRuns: 0, gatePassed: 0, reviewed: 0, reviewPassed: 0, reviseRounds: 0 };

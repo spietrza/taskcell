@@ -4,7 +4,7 @@ import { readBranchMetrics, METRICS_BRANCH_DEFAULT } from '../core/metrics-branc
 import { httpsUrl } from '../core/links.js';
 import { parseTiming } from '../core/run-trace.js';
 import { isReviewStage } from '../core/primary-failure.js';
-import { aggregateMetrics, costReported, modelKey, parseJsonlLines, parseMetrics, type Bucket, type MetricRecord } from '../core/stats.js';
+import { aggregateMetrics, costReported, modelKey, parseJsonlLines, parseMetrics, stageKey, type Bucket, type MetricRecord } from '../core/stats.js';
 import type { CostBreakdown, CostPeriod, CostRow, RunSummary } from '../wire.js';
 
 /** A `git fetch` per Home/Runs refresh would be slow: the branch is re-read at most this often. */
@@ -196,6 +196,6 @@ export async function costBreakdown(repoPath: string, period: CostPeriod, now: n
     ...(report.total.estCostUsd > 0 ? { totalEstCostUsd: report.total.estCostUsd } : {}),
     ...(est(report.total, inPeriod.length - costed.length).estPartial === true ? { estPartial: true as const } : {}),
     byModel: rows(report.byModel, unknownBy(modelKey)),
-    byStage: rows(report.byStage, unknownBy((r) => r.stage ?? '(none)')),
+    byStage: rows(report.byStage, unknownBy(stageKey)),
   };
 }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { execa } from 'execa';
-import { pushMetrics, readBranchMetrics, appendBranchLines, readBranchFile, tipLockKey, METRICS_BRANCH_DEFAULT, METRICS_BRANCH_LEGACY } from './metrics-branch.js';
+import { pushMetrics, readBranchMetrics, appendBranchLines, readBranchFile, tipLockKey, METRICS_BRANCH_DEFAULT, PUSH_RETRIES, METRICS_BRANCH_LEGACY } from './metrics-branch.js';
 
 let root: string;
 let origin: string;
@@ -154,10 +154,12 @@ git update-ref refs/heads/${METRICS_BRANCH_DEFAULT} "$c"
     await pushMetrics(repo);
     const hook = join(origin, 'hooks', 'pre-receive');
     await mkdir(join(origin, 'hooks'), { recursive: true });
-    await writeFile(hook, '#!/bin/sh\necho "! [rejected] non-fast-forward" >&2\nexit 1\n', { mode: 0o755 });
+    await writeFile(hook, `#!/bin/sh\necho x >> "${root}/pushes"\necho "! [rejected] non-fast-forward" >&2\nexit 1\n`, { mode: 0o755 });
     await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z'), line('mine', '2026-10-08T10:06:00.000Z')]);
     await expect(pushMetrics(repo)).rejects.toThrow();
     await rm(hook);
+    // The first push plus PUSH_RETRIES retries, then it gives up.
+    expect((await readFile(join(root, 'pushes'), 'utf8')).trim().split('\n')).toHaveLength(1 + PUSH_RETRIES);
     expect(await readBranchMetrics(repo)).not.toContain('"taskId":"mine"');
   });
 

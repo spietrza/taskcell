@@ -655,11 +655,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   try {
     const { agents } = session;
 
-    const taskId = `revise-pr-${forge.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${forge.number}`;
+    const taskId = `revise-${forge.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${forge.number}`;
     // One RunWriter for the whole revision round, shared by the (mutually exclusive) writeStages
     // calls below, for consistency with runSourcedIssue's writer.
     const writer = beginRun(deps.repoPath, taskId, undefined, { secretEnvVars: session.credentials.keyEnvNames });
-    const revisionStageMeta: { flow: string; provider: string; lessonIds?: string[]; skillIds?: string[] } = { flow: 'revise', provider: agents.agent.name, lessonIds: [] };
+    const revisionStageMeta: { flow: string; provider: string; runKind: 'revise'; lessonIds?: string[]; skillIds?: string[] } = { flow: 'revise', provider: agents.agent.name, runKind: 'revise', lessonIds: [] };
     let outcomes: StageOutcome[] = [];
     // The stage that was running when the round failed: a limit on it names the pool entry and provider to cool or rotate.
     let activeStage: string = STAGE.IMPLEMENTER;

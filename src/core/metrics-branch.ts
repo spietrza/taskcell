@@ -276,7 +276,8 @@ export async function appendBranchLines(
       await git(repoPath, ['push', '--quiet', remote, `${commit}:refs/heads/${branch}`]);
       return { branch, pushed: fresh.length, total: existingLines.length + fresh.length };
     } catch (err) {
-      // Another run pushed in between (non-fast-forward): re-fetch and append on top of its tip, a bounded number of times. Never forced.
+      // Usually another run pushed in between (non-fast-forward); any push error is retried the same way: re-fetch and append on
+      // top of the tip, a bounded number of times. Never forced.
       if (attempt >= PUSH_RETRIES) throw err;
     }
   }
