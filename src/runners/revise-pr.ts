@@ -980,8 +980,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       if (block !== undefined) omitDiff = true;
       await writer.writeStages(outcomes, {
         ...revisionStageMeta,
-        // Nothing to push (no diff, no merge): the round ends at "no changes — skipping push" below.
-        ...(gateDiff.trim() === '' && mergedBase === undefined && !cleanMerged ? { noChanges: true as const } : {}),
+        // Nothing pushed: a secret block returns below without pushing, and no diff with no merge ends at
+        // "no changes — skipping push".
+        ...(block !== undefined || (gateDiff.trim() === '' && mergedBase === undefined && !cleanMerged) ? { noChanges: true as const } : {}),
         ...(roundSummaryText !== undefined ? { summary: roundSummaryText } : {}),
         ...(block !== undefined ? { omitDiff: true } : {}),
       });

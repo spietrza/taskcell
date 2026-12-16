@@ -394,6 +394,10 @@ describe('runRevisePullRequest secret gate', () => {
       const rec = JSON.parse(await readFile(join(repo, '.taskcell', 'runs', f), 'utf8')) as { diffOmitted?: string };
       if (rec.diffOmitted !== undefined) expect(rec.diffOmitted).toBe('secret-blocked');
     }
+    // Nothing reached the branch: the metric lines say so.
+    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
     // Ordering pin: no branch anywhere in the repo moved past the initial commit — the gate ran before commitStage.
     const mainSha = (await execa('git', ['rev-parse', 'main'], { cwd: repo })).stdout;
     const refs = (await execa('git', ['for-each-ref', '--format=%(objectname)', 'refs/heads'], { cwd: repo })).stdout.split('\n');

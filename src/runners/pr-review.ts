@@ -613,7 +613,15 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
     return { pr, commentBody: '', skipped: true };
   }
   deps.log?.(`review-pr ${id}: agent -> reviewing`);
-  const passes = await runReviewPasses(async (o) => normalizePullRequestReviewOutcome(await deps.reviewer(pr, o)), pr.diff, (l) => deps.log?.(l), `review-pr ${id}`);
+  let passes: Awaited<ReturnType<typeof runReviewPasses>>;
+  try {
+    passes = await runReviewPasses(async (o) => normalizePullRequestReviewOutcome(await deps.reviewer(pr, o)), pr.diff, (l) => deps.log?.(l), `review-pr ${id}`);
+  } catch (error) {
+    // A pass that throws (e.g. the retry after an unusable first pass) still leaves the passes already run recorded,
+    // as incomplete at this head; the original error is rethrown.
+    await deps.onReviewed?.({ pr }).catch(() => undefined);
+    throw error;
+  }
   if (passes.kind === 'incomplete') {
     const { reason, detail } = passes;
     const commentBody = buildPullRequestReviewIncompleteComment(reason, detail, pr.headRefOid);
