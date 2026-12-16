@@ -3447,6 +3447,10 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(summary(ghCalls)).toBe('');
     expect(reReview(ghCalls)).toBe(false);
+    // The early exit pushes nothing: its metric lines say so.
+    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
   });
 
   it('names the turn cap when the implementer stops on max turns', async () => {

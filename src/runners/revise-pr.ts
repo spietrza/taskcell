@@ -674,9 +674,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     // For paths where the secret scan never ran: keep the cost trace, keep the diff off disk.
     // What the records were written with, so the step summary withholds the same stages (diffOmittedReason).
     let omitDiff: OmitDiff | undefined;
-    const writeStagesWithoutDiff = (): Promise<void> => {
+    // `noPush`: the round returns without pushing (conflict hold, unanswered items), so its lines carry noChanges.
+    const writeStagesWithoutDiff = (noPush = false): Promise<void> => {
       omitDiff = 'not-scanned';
-      return writer.writeStages(outcomes, { ...revisionStageMeta, omitDiff });
+      return writer.writeStages(outcomes, { ...revisionStageMeta, omitDiff, ...(noPush ? { noChanges: true as const } : {}) });
     };
     // One block per revision in the Actions job's Summary tab (no GITHUB_STEP_SUMMARY ⇒ no-op).
     const stepSummary = (exit: StepSummaryExit, extra: Pick<StepSummary, 'error'> = {}): Promise<void> => {
@@ -886,7 +887,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const stillConflicted = await filesWithConflictMarkers(ctx.worktreePath, conflicted);
       if (baseMerge.status === 'conflicted') await recordBaseMerge(conflicted, stillConflicted.length > 0 ? 'human' : 'agent');
       if (stillConflicted.length > 0) {
-        await writeStagesWithoutDiff();
+        await writeStagesWithoutDiff(true);
         return await holdForConflict(stillConflicted);
       }
 
@@ -927,7 +928,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // A gate secret block skips the checklist: the round never reached the reviewer, so the push-time scan
       // below hits the same tree and takes the secret-block path (masked notice, marker), not an unanswered-items hand-off.
       if (unanswered.length > 0 && !gateSecretBlocked) {
-        await writeStagesWithoutDiff();
+        await writeStagesWithoutDiff(true);
         const list = unanswered.map((t) => `- ${t}`).join('\n');
         // Every blocking item of the latest review is taken each round, so the advice is a hand fix, not a split.
         const handFix = 'Every blocking item of the latest review is taken each round: fix some of them by hand first, then re-apply `needs revision`';

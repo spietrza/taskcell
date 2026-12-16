@@ -72,8 +72,12 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
   // One run record per review pass the default reviewer ran (an injected one records no outcomes) and one metric line
   // for the run (a retried pass folds into it), so the hub sees which reviews the fallback posted: locally, and from
   // CI through `taskcell metrics push`. Best-effort.
+  // Once per run: reviewPullRequest records as soon as the passes finish (a failed post keeps the record), and the
+  // delivery and error paths below cover a reviewPullRequest that does not call onReviewed.
+  let recorded = false;
   const recordReview = async (result: Pick<ReviewPullRequestResult, 'pr' | 'verdict'>): Promise<void> => {
-    if (outcomes.length === 0) return;
+    if (outcomes.length === 0 || recorded) return;
+    recorded = true;
     const taskId = `pr-review-${result.pr.repoSlug.replace(/[^a-zA-Z0-9]/g, '-')}-${result.pr.number}`;
     const failed = failedPrimary !== undefined
       ? { primaryFailed: failedPrimary.provider, ...(failedPrimary.kind === 'auth' ? { primaryAuthRefused: failedPrimary.provider } : {}) }
@@ -124,6 +128,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
           ...(deps.gh !== undefined ? { gh: deps.gh } : {}),
           log,
           publish: !toFile,
+          ...(!toFile ? { onReviewed: recordReview } : {}),
           ...(fallbackNote !== undefined ? { fallbackNote } : {}),
           ...(cmd.force === true ? { force: true } : {}),
           ...(cmd.feedbackAuthors !== undefined ? { allowedAuthors: cmd.feedbackAuthors } : {}),

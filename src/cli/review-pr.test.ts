@@ -522,6 +522,21 @@ it('writes one metric line per review run with the verdict and reviewed head, in
     expect(added[0]).toMatchObject({ taskId: 'pr-review-o-r-12', stage: 'pr-review', runKind: 'pr-review', attempts: 2, turns: 4, verdict: 'incomplete', headSha: 'abc123' });
     const records = (await readdir(join(repoPath, '.taskcell', 'runs', 'pr-review-o-r-12'))).filter((n) => /-pr-review(-retry)?\.json$/.test(n));
     expect(records.some((n) => n.endsWith('-pr-review-retry.json'))).toBe(true);
+    // A failed post after the passes finished: the metric line is still written, once, and the error stays the failure.
+    const beforePost = (await metrics()).length;
+    await expect(reviewPrCommand(cmd, {
+      openSession: fakeSessionOpener().open,
+      gh,
+      reviewPullRequest: async (_ref, deps) => {
+        await deps.reviewer(fakeResult().pr, { isRetry: false });
+        await deps.onReviewed?.({ pr: fakeResult().pr, verdict: 'clean' });
+        throw new Error('post failed');
+      },
+      log: () => undefined,
+    })).rejects.toThrow('post failed');
+    const posted = (await metrics()).slice(beforePost);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ taskId: 'pr-review-o-r-12', verdict: 'clean', headSha: 'abc123' });
   } finally {
     vi.unstubAllEnvs();
     await rm(repoPath, { recursive: true, force: true });
