@@ -959,7 +959,6 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       let gateDiff: string;
       // Merge-only is what the round did: the base was merged and the agent changed nothing outside the files that
       // conflicted (nothing at all after a clean merge). Anything else is an ordinary round: counted, re-reviewed in full.
-      // Decided before the metrics write so a round the cap refuses below is recorded as noChanges.
       let mergeOnlyDiff: boolean;
       try {
         revisionDiff = await ctx.wm.diff(ctx.worktreePath);
@@ -983,11 +982,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // the outcomes are persisted — the first delivery does this in runSourcedIssue. Persisted after
       // the scan so a blocked round leaves no `.diff` / `.bundle` on disk (the diff holds the secret).
       if (block !== undefined) omitDiff = true;
-      await writer.writeStages(outcomes, {
+      // Written once the round's push outcome is known: every path that ends without a push (secret block,
+      // --out dry-run, cap refusal, no changes, a failed or rejected push) flags its lines noChanges.
+      const writeRoundStages = (pushed: boolean): Promise<void> => writer.writeStages(outcomes, {
         ...revisionStageMeta,
-        // Nothing pushed: a secret block and a cap refusal (outside the --out dry-run) return below without
-        // pushing, and no diff with no merge ends at "no changes — skipping push".
-        ...(block !== undefined || (atCap && !mergeOnlyDiff && deps.out === undefined) || (gateDiff.trim() === '' && mergedBase === undefined && !cleanMerged) ? { noChanges: true as const } : {}),
+        ...(pushed ? {} : { noChanges: true as const }),
         ...(roundSummaryText !== undefined ? { summary: roundSummaryText } : {}),
         ...(block !== undefined ? { omitDiff: true } : {}),
       });
@@ -995,6 +994,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // push or body edit never leaves the card showing a summary the PR does not.
       const carrySummary = (): Promise<void> => replaceRunSummary(deps.repoPath, pr.url, roundSummaryText).catch((err: unknown) => log(`revise-pr ${id}: summary not carried to the card's run (${err instanceof Error ? err.message : String(err)})`));
       if (block !== undefined) {
+        await writeRoundStages(false);
         // --out is a dry-run that touches NEITHER the branch NOR the PR: report the block on stderr only,
         // write no preview (it would carry the raw secret), and leave the labels alone.
         if (deps.out === undefined) {
@@ -1029,6 +1029,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // --out: dry-run. Write the diff + the reply we would post to each addressed item to a local file.
       // The operator reviews it, then re-runs without --out to apply. No commit / push / comment here.
       if (deps.out !== undefined) {
+        await writeRoundStages(false);
         const status = verification === undefined ? 'unknown' : verification.passed ? 'pass' : 'fail';
         const preview = buildRevisionDryRun({
           repoSlug: forge.repoSlug,
@@ -1044,6 +1045,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       }
 
       if (atCap && !mergeOnlyDiff) {
+        await writeRoundStages(false);
         await stepSummary('no-changes');
         return await refuseAtCap();
       }
@@ -1059,61 +1061,69 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         return token;
       };
       const gateConfigExtraGlobs = ctx.gateConfig?.extraGlobs ?? [];
-      // deliverChange owns the order: secret scan on the revision diff → commit → push onto the PR branch.
-      const delivery = await deliverChange(ctx, {
-        taskId: id,
-        commitMessage: `fix: address review feedback${mergedBase !== undefined ? ` and ${mergedBase.rebased === true ? 'rebase onto' : 'merge'} ${baseName}` : ''} (${id})`,
-        ...(deps.commitAuthor !== undefined ? { commitAuthor: deps.commitAuthor } : {}),
-        secretEnvVars,
-        gateConfigExtraGlobs,
-        target: {
-          kind: 'existing-branch',
-          prHeadRef: pr.headRefName,
-          tokenProvider,
-          ...(forge.push.host !== undefined ? { host: forge.push.host } : {}),
-          ...(forge.push.remote !== undefined ? { remote: forge.push.remote } : {}),
-          ...(forceWithLease !== undefined ? { forceWithLease } : {}),
-          ...(deps._pushRunner !== undefined ? { runner: deps._pushRunner } : {}),
-        },
-      });
-      if (delivery.kind === 'secret-blocked') {
-        // The gate above scanned the same worktree before the --out branch and handled the block
-        // (comment, labels). Reaching here means the worktree changed in between — fail loudly rather
-        // than strand the PR silently.
-        throw new TaskcellError(`revise-pr ${id}: secret found at delivery after a clean pre-scan`);
-      }
-      if (delivery.kind === 'no-changes' && mergedBase === undefined && !cleanMerged) {
-        // A conflict finding that changed nothing, with no way to tell whether the branch still conflicts
-        // (the base check was skipped), is a failure, not a quiet success.
-        if (baseMerge.status === 'skipped' && actionable.some((item) => /\bconflict/i.test(item.body))) return await holdForConflict([]);
-        if (checklist.length > 0) {
-          return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
+      // Set once the branch is pushed: the finally records the stages with that outcome, also when delivery throws.
+      let pushed = false;
+      let delivery: Awaited<ReturnType<typeof deliverChange>>;
+      let sha: string;
+      try {
+        // deliverChange owns the order: secret scan on the revision diff → commit → push onto the PR branch.
+        delivery = await deliverChange(ctx, {
+          taskId: id,
+          commitMessage: `fix: address review feedback${mergedBase !== undefined ? ` and ${mergedBase.rebased === true ? 'rebase onto' : 'merge'} ${baseName}` : ''} (${id})`,
+          ...(deps.commitAuthor !== undefined ? { commitAuthor: deps.commitAuthor } : {}),
+          secretEnvVars,
+          gateConfigExtraGlobs,
+          target: {
+            kind: 'existing-branch',
+            prHeadRef: pr.headRefName,
+            tokenProvider,
+            ...(forge.push.host !== undefined ? { host: forge.push.host } : {}),
+            ...(forge.push.remote !== undefined ? { remote: forge.push.remote } : {}),
+            ...(forceWithLease !== undefined ? { forceWithLease } : {}),
+            ...(deps._pushRunner !== undefined ? { runner: deps._pushRunner } : {}),
+          },
+        });
+        if (delivery.kind === 'secret-blocked') {
+          // The gate above scanned the same worktree before the --out branch and handled the block
+          // (comment, labels). Reaching here means the worktree changed in between — fail loudly rather
+          // than strand the PR silently.
+          throw new TaskcellError(`revise-pr ${id}: secret found at delivery after a clean pre-scan`);
         }
-        // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
-        if (deps.out === undefined) {
-          const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
-          if (updated !== pr.body) await forge.setBody(updated);
-          await carrySummary();
+        if (delivery.kind === 'no-changes' && mergedBase === undefined && !cleanMerged) {
+          // A conflict finding that changed nothing, with no way to tell whether the branch still conflicts
+          // (the base check was skipped), is a failure, not a quiet success.
+          if (baseMerge.status === 'skipped' && actionable.some((item) => /\bconflict/i.test(item.body))) return await holdForConflict([]);
+          if (checklist.length > 0) {
+            return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
+          }
+          // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
+          if (deps.out === undefined) {
+            const updated = withPrSummary(roundNotes === undefined ? pr.body : withPrNotes(pr.body, roundNotes.block), roundSummary);
+            if (updated !== pr.body) await forge.setBody(updated);
+            await carrySummary();
+          }
+          log(`revise-pr ${id}: no changes — skipping push`);
+          await stepSummary('no-changes');
+          return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
         }
-        log(`revise-pr ${id}: no changes — skipping push`);
-        await stepSummary('no-changes');
-        return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
+        if (delivery.kind === 'delivered-push') {
+          sha = delivery.sha;
+        } else if (delivery.kind === 'no-changes') {
+          // The agent kept the branch's side of every conflict and changed nothing else: the local merge
+          // (or rebased) HEAD itself is what goes out.
+          await pushToExistingBranch(ctx, { prHeadRef: pr.headRefName, host: forge.push.host ?? 'github.com', ...(forge.push.remote !== undefined ? { remote: forge.push.remote } : {}), tokenProvider, ...(forceWithLease !== undefined ? { forceWithLease } : {}), ...(deps._pushRunner !== undefined ? { runner: deps._pushRunner } : {}) });
+          sha = (await execa('git', hostGitArgs(['rev-parse', 'HEAD']), { cwd: ctx.worktreePath })).stdout.trim();
+        } else {
+          throw new TaskcellError(`unexpected delivery outcome ${delivery.kind} for an existing-branch target`);
+        }
+        pushed = true;
+      } finally {
+        await writeRoundStages(pushed);
       }
       // After a clean merge the round is merge-only only if nothing but the merge commit goes out.
       const mergeOnly = mergeOnlyDiff && (!cleanMerged || delivery.kind === 'no-changes');
       // The delivered change's facts (deliverChange); a no-changes round has no outgoing diff, so none.
       const { configPaths, configBlock } = delivery.kind === 'delivered-push' ? delivery.facts : { configPaths: [], configBlock: '' };
-      let sha: string;
-      if (delivery.kind === 'delivered-push') {
-        sha = delivery.sha;
-      } else if (delivery.kind === 'no-changes') {
-        // The agent kept the branch's side of every conflict and changed nothing else: the local merge
-        // (or rebased) HEAD itself is what goes out.
-        await pushToExistingBranch(ctx, { prHeadRef: pr.headRefName, host: forge.push.host ?? 'github.com', ...(forge.push.remote !== undefined ? { remote: forge.push.remote } : {}), tokenProvider, ...(forceWithLease !== undefined ? { forceWithLease } : {}), ...(deps._pushRunner !== undefined ? { runner: deps._pushRunner } : {}) });
-        sha = (await execa('git', hostGitArgs(['rev-parse', 'HEAD']), { cwd: ctx.worktreePath })).stdout.trim();
-      } else {
-        throw new TaskcellError(`unexpected delivery outcome ${delivery.kind} for an existing-branch target`);
-      }
       log(`revise-pr ${id}: pushed -> ${pr.headRefName}${pushedWith}`);
 
       // Re-derive the PR body from the CURRENT diff on every cycle so a stale `Closes #N` can never

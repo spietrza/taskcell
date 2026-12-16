@@ -327,13 +327,20 @@ describe('a repo that has only vanguard:* labels', () => {
 // ---------------------------------------------------------------------------
 
 describe('runRevisePullRequest metrics', () => {
+  const readMetricLines = async (): Promise<Record<string, unknown>[]> =>
+    (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+  const gh: GhRunner = async (args) => {
+    if (args[0] === 'pr' && args[1] === 'view' && args.includes('--json') && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
+    if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
+    if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+    return '';
+  };
+  const baseDeps = (): Parameters<typeof runRevisePullRequest>[1] => ({
+    repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: agentThatCompletes([]),
+    _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+  });
+
   it('a round that pushes nothing writes a run_complete line flagged noChanges', async () => {
-    const gh: GhRunner = async (args) => {
-      if (args[0] === 'pr' && args[1] === 'view' && args.includes('--json') && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
-      if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
-      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
-      return '';
-    };
     const pushCalls: string[][] = [];
     const sandbox = { ...(makeSandbox() as unknown as Record<string, unknown>), copyFileOut: async (_s: string, host: string): Promise<void> => { await mkdir(host, { recursive: true }); } } as unknown as IsolatedSandboxProvider;
     const result = await runRevisePullRequest('7', {
@@ -342,10 +349,35 @@ describe('runRevisePullRequest metrics', () => {
       _baseBranch: 'feature-branch', provider: 'claude',
     });
     expect(result.pushed).toBe(false);
-    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    const lines = await readMetricLines();
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', taskId: 'revise-o-r-7', runKind: 'revise', attempts: 1, model: 'claude-test-1', noChanges: true });
     expect(lines.some((l) => l.stage === 'implementer')).toBe(true);
+  });
+
+  it('an --out preview of a nonempty diff pushes nothing, so its metric lines carry noChanges', async () => {
+    const out = join(repo, 'preview.md');
+    const result = await runRevisePullRequest('7', { ...baseDeps(), out });
+    expect(result.dryRunOut).toBe(out);
+    expect(await readFile(out, 'utf8')).toContain('fix.txt');
+    const lines = await readMetricLines();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+  });
+
+  it('a rejected push keeps the stage metrics and flags them noChanges; a pushed round does not', async () => {
+    await expect(runRevisePullRequest('7', {
+      ...baseDeps(),
+      _pushRunner: async (file, args) => { if (file === 'git' && args.includes('push')) throw new Error('push rejected'); return ''; },
+    })).rejects.toThrow(/push rejected/);
+    const lines = await readMetricLines();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+
+    await rm(join(repo, '.taskcell', 'runs'), { recursive: true, force: true });
+    const pushed = await runRevisePullRequest('7', baseDeps());
+    expect(pushed.pushed).toBe(true);
+    for (const l of await readMetricLines()) expect(l).not.toHaveProperty('noChanges');
   });
 });
 
