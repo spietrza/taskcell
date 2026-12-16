@@ -2899,6 +2899,19 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(await baseMerges()).toEqual([expect.objectContaining({ repo: 'o/r', pr: 7, base: 'main', outcome: 'conflicted', conflictedFiles: ['shared.txt'], resolvedBy: 'agent', round: 'merge-only' })]);
   });
 
+  it('a conflict ask past the cap whose agent edits beyond the conflict is refused and its metric lines carry noChanges', async () => {
+    await diverge('shared.txt');
+    const { result, ghCalls, pushed, agentCalls } = await run({ 'shared.txt': 'both lines\n', 'other.txt': 'extra\n' }, { body: CONFLICT_ITEM, capped: true, only: true });
+    expect(agentCalls).toBeGreaterThan(0);
+    expect(result.pushed).toBe(false);
+    expect(pushed).toEqual([]);
+    expect(comments(ghCalls)).toContain('Revision cap reached');
+    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.evt === 'run_complete');
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ runKind: 'revise', noChanges: true });
+  });
+
   it('a round with a real finding past the cap is still refused', async () => {
     await diverge('shared.txt');
     const { result, ghCalls } = await run({}, { body: 'Please rename this.', capped: true });

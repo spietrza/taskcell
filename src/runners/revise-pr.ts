@@ -957,9 +957,14 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       let revisionDiff: string;
       // The gate scans the attribute-proof rendering; revisionDiff stays the stored/previewed diff.
       let gateDiff: string;
+      // Merge-only is what the round did: the base was merged and the agent changed nothing outside the files that
+      // conflicted (nothing at all after a clean merge). Anything else is an ordinary round: counted, re-reviewed in full.
+      // Decided before the metrics write so a round the cap refuses below is recorded as noChanges.
+      let mergeOnlyDiff: boolean;
       try {
         revisionDiff = await ctx.wm.diff(ctx.worktreePath);
         gateDiff = await ctx.wm.outgoingDiff(ctx.worktreePath);
+        mergeOnlyDiff = mergeOnlyAsk && (cleanMerged || mergedBase !== undefined) && (await ctx.wm.changedPaths(ctx.worktreePath)).every((f) => conflicted.includes(f));
       } catch (err) {
         await writeStagesWithoutDiff();
         throw err;
@@ -980,9 +985,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       if (block !== undefined) omitDiff = true;
       await writer.writeStages(outcomes, {
         ...revisionStageMeta,
-        // Nothing pushed: a secret block returns below without pushing, and no diff with no merge ends at
-        // "no changes — skipping push".
-        ...(block !== undefined || (gateDiff.trim() === '' && mergedBase === undefined && !cleanMerged) ? { noChanges: true as const } : {}),
+        // Nothing pushed: a secret block and a cap refusal (outside the --out dry-run) return below without
+        // pushing, and no diff with no merge ends at "no changes — skipping push".
+        ...(block !== undefined || (atCap && !mergeOnlyDiff && deps.out === undefined) || (gateDiff.trim() === '' && mergedBase === undefined && !cleanMerged) ? { noChanges: true as const } : {}),
         ...(roundSummaryText !== undefined ? { summary: roundSummaryText } : {}),
         ...(block !== undefined ? { omitDiff: true } : {}),
       });
@@ -1038,9 +1043,6 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         return { pr, ignoredFeedback, addressed: actionable.length, committed: false, pushed: false, undrafted: false, dryRunOut };
       }
 
-      // Merge-only is what the round did: the base was merged and the agent changed nothing outside the files that
-      // conflicted (nothing at all after a clean merge). Anything else is an ordinary round: counted, re-reviewed in full.
-      const mergeOnlyDiff = mergeOnlyAsk && (cleanMerged || mergedBase !== undefined) && (await ctx.wm.changedPaths(ctx.worktreePath)).every((f) => conflicted.includes(f));
       if (atCap && !mergeOnlyDiff) {
         await stepSummary('no-changes');
         return await refuseAtCap();
