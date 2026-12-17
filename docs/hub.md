@@ -546,7 +546,36 @@ repositories, using `gh` and labels only — no model call (`src/hub/needs-you.t
 - Tasks (GitHub issues) at `needs info`.
 - PRs at `vanguard:needs-human-review` or `vanguard:verify-failed`, or with a review requesting
   changes — unless they already carry `needs revision` (then it is the factory's turn).
+- Issues at `taskcell:secret-blocked`, and issues or PRs whose run died with an in-flight label (`taskcell:running`,
+  `taskcell:speccing`, `taskcell:revising`, `taskcell:reviewing`) still on. Both label spellings match. An in-flight
+  item is **stale**, and only then listed, when it is unchanged for more than 4 h; for a project that runs in GitHub
+  Actions also when unchanged for more than 15 min while the repository has no in-progress or queued Actions run
+  (checked at most once per repository per read; if the check fails only the 4 h rule applies). Projects with a local
+  worker or `watch` use the 4 h rule only. "Runs in GitHub Actions" is the run location Settings shows: a ready
+  Enable-factory setup wins over the stored location, and a Hub-board project with no location set runs on the local hub.
 
+**Why it stopped.** Each such item carries `stop` (`src/hub/stop-reason.ts`): a caption (the row's label), one sentence
+shown above the factory's last comment in the opened row and in the Board card's quick view, and the actions that fit
+(an issue never revises or re-reviews, a PR is never requeued). Deterministic, from labels and the factory's own
+comments and reviews (`ownLogins` only); first match wins:
+
+| Code | Detected from | Sentence |
+|---|---|---|
+| `secret-blocked` | `taskcell:secret-blocked` on the issue or PR | The secret scan withheld this change; nothing was pushed. |
+| `run-failed` | in-flight label, stale, last factory comment starts "Taskcell run failed" | The run failed and left the item marked as running. |
+| `stale-run` | in-flight label, stale, no failure comment | Marked as running, but no run has been active for {age}. |
+| `verify-failed` | `taskcell:verify-failed` on a PR | Verify failed on this pull request. |
+| `revise-cap` | PR at needs-human-review, newest factory review or comment carries the revision-cap marker | Revise stopped at its round cap. (Revise needs a note.) |
+| `review-loop` | PR at needs-human-review, 3 or more factory review comments | Reviewed {n} times without approval. |
+| `human-review` | PR at needs-human-review, none of the above | Review finished; it waits for your decision. |
+
+The caption of `human-review` stays **PR ready**; `needsYouCaption` returns `stop.caption` when present, except on a
+`needs info` issue or a `changes requested` PR, which keep **Question** / **Too vague** / **Changes requested** (and an
+issue at `needs info` keeps its `ask`) while the stop sentence still shows. Secret holds and claims are searched apart,
+and claims only when unchanged past the stale threshold, so fresh claims never fill the 100-item cap; in Actions the 15 min and 4 h claims are searched separately, so a full 15 min list never hides a 4 h claim when the Actions check finds a run or fails. On the Board a
+card's issue at `needs info` wins over its pull request; an issue listed only for a hold or stale claim yields to it. Reviews and
+comments come from the same per-item fetch as the last comment, so they stay within the 30-item budget; the Board's
+list (no fetch) shows `stale-run` / `human-review` until the quick view reads the item.
 Each item shows the factory's own last comment (its `gh` user, the CI identity, or a configured bot
 login), redacted for secrets and rendered as plain text. Every list is filtered on GitHub's side and
 capped at 100. The read is kept for 60 s per repository and shared with the Board's cards (the Board itself fetches no
@@ -1064,7 +1093,7 @@ Optional: set `TASKCELL_EXPO_PUSH_TOKEN` to an Expo access token (sent as a bear
 
 ## Slack: agent questions
 
-The hub can post each new agent question (a card whose agent stopped to ask, or a non-vague `needs info` issue) to one Slack channel, in addition to "Waiting for you" and push. A reply in the question's Slack thread can answer it (see "Answering from Slack" below).
+The hub can post each new agent question (a card whose agent stopped to ask, or a non-vague `needs info` issue) to one Slack channel, in addition to "Waiting for you" and push. A reply in the question's Slack thread can answer it (see "Answering from Slack" below). An item that stopped for any reason but `human-review` (see "Waiting for you") is posted once too, with its caption and stop sentence, as a separate notice under its own key (`…|stop:<code>`): a reply in its thread is not dispatched. An item that is both a question and stopped gets two posts: the question (without the stop line), which takes replies, and the notice, which does not; a question already posted does not hold back a later stop notice.
 
 Setup:
 

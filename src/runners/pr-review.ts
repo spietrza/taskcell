@@ -101,6 +101,8 @@ export interface ReviewPullRequestDeps {
   fallbackNote?: string;
   /** Exact logins whose earlier verdicts count as factory reviews (dedupe per head, re-review baseline); default [FACTORY_REVIEW_AUTHOR]. The Local hub adds its own identity. */
   reviewAuthors?: readonly string[];
+  /** Called once the review passes finish, before anything is posted: a failed post still leaves the review recorded. */
+  onReviewed?: (result: Pick<ReviewPullRequestResult, 'pr' | 'verdict'>) => Promise<void>;
 }
 
 export interface ReviewPullRequestResult {
@@ -614,10 +616,19 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
     return { pr, commentBody: '', skipped: true };
   }
   deps.log?.(`review-pr ${id}: agent -> reviewing`);
-  const passes = await runReviewPasses(async (o) => normalizePullRequestReviewOutcome(await deps.reviewer(pr, o)), pr.diff, (l) => deps.log?.(l), `review-pr ${id}`);
+  let passes: Awaited<ReturnType<typeof runReviewPasses>>;
+  try {
+    passes = await runReviewPasses(async (o) => normalizePullRequestReviewOutcome(await deps.reviewer(pr, o)), pr.diff, (l) => deps.log?.(l), `review-pr ${id}`);
+  } catch (error) {
+    // A pass that throws (e.g. the retry after an unusable first pass) still leaves the passes already run recorded,
+    // as incomplete at this head; the original error is rethrown.
+    await deps.onReviewed?.({ pr }).catch(() => undefined);
+    throw error;
+  }
   if (passes.kind === 'incomplete') {
     const { reason, detail } = passes;
     const commentBody = buildPullRequestReviewIncompleteComment(reason, detail, pr.headRefOid);
+    await deps.onReviewed?.({ pr });
     if (deps.publish !== false) {
       await postPullRequestReview(target, commentBody, 'comment', gh, deps.runId);
       deps.log?.(`review-pr ${id}: posted -> incomplete notice (${reason})`);
@@ -632,6 +643,8 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
   const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff) }) : { text: outcome.text, downgraded: 0 };
   const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: [linkedIssueNote(pr), checksNote(pr)].filter((l) => l !== '').join('\n'), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
+  const verdict = extractReviewVerdict(reviewed.text);
+  await deps.onReviewed?.({ pr, ...(verdict !== undefined ? { verdict } : {}) });
   if (deps.publish !== false) {
     await postPullRequestReview(target, commentBody, 'comment', gh, deps.runId);
     deps.log?.(`review-pr ${id}: posted -> pr review`);
@@ -641,7 +654,6 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   if (reviewed.downgraded === 0 && verdictContradictsFindings(reviewed.text)) {
     deps.log?.(`review-pr ${id}: ${VERDICT_CONTRADICTION_LOG} — ${deps.publish !== false ? 'posted as written' : 'not posted (publish disabled)'}`);
   }
-  const verdict = extractReviewVerdict(reviewed.text);
   const risk = extractReviewRisk(reviewed.text);
   return { pr, commentBody, ...(verdict !== undefined ? { verdict } : {}), ...(risk !== undefined ? { risk } : {}) };
 }

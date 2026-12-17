@@ -210,12 +210,15 @@ async function sidelinedEntries(cwd: string, tip: string | undefined, file: stri
   return out.split('\n').filter((entry) => entry.trim() !== '' && !entry.endsWith(`\t${file}`));
 }
 
+/** Re-fetch-and-append rounds after a rejected push (the first attempt not counted). */
+export const PUSH_RETRIES = 5;
+
 /**
  * Append JSONL lines to `opts.file` on the branch, preserving every other tree entry (so, for example,
  * `decisions.jsonl` and `metrics.jsonl` can coexist on the same orphan branch). Dedupe: by
  * `opts.key(record)` when given (skipping any record a key maps to undefined for), else by exact line
  * (the original metrics semantics). A malformed input line is dropped. Idempotent per key/line; a
- * concurrent push from another run is retried once on a fresh tip.
+ * concurrent push from another run is retried on a fresh tip (at most PUSH_RETRIES times, never forced).
  */
 export async function appendBranchLines(
   repoPath: string,
@@ -273,15 +276,16 @@ export async function appendBranchLines(
       await git(repoPath, ['push', '--quiet', remote, `${commit}:refs/heads/${branch}`]);
       return { branch, pushed: fresh.length, total: existingLines.length + fresh.length };
     } catch (err) {
-      // Another run pushed in between: re-fetch and append on top of its tip, once.
-      if (attempt >= 1) throw err;
+      // Usually another run pushed in between (non-fast-forward); any push error is retried the same way: re-fetch and append on
+      // top of the tip, a bounded number of times. Never forced.
+      if (attempt >= PUSH_RETRIES) throw err;
     }
   }
 }
 
 /**
  * Append the local run's metric lines to the branch and push. Idempotent: lines already present are
- * skipped. A concurrent push from another run is retried once on a fresh tip. Never throws for "no
+ * skipped. A concurrent push from another run is retried on a fresh tip (bounded, never forced). Never throws for "no
  * local metrics" — a run that produced none has nothing to persist.
  */
 export async function pushMetrics(repoPath: string, opts: MetricsBranchOptions = {}): Promise<PushMetricsResult> {

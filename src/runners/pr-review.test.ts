@@ -346,6 +346,29 @@ describe('reviewPullRequest', () => {
     expect(logs).toContain('review-pr o/r#12: posted -> pr review');
   });
 
+  it('reports the finished review to onReviewed before posting, so a failed post still leaves it recorded', async () => {
+    const { gh: base } = makeGh();
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'review') throw new Error('post failed');
+      return base(args);
+    };
+    const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: BLOCKING\n1. a bug\n<promise>COMPLETE</promise>', completed: true });
+    const reviewed: unknown[] = [];
+    await expect(reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: () => {}, onReviewed: async (r) => { reviewed.push({ head: r.pr.headRefOid, verdict: r.verdict }); } })).rejects.toThrow('post failed');
+    expect(reviewed).toEqual([{ head: 'def456', verdict: 'blocking' }]);
+  });
+
+  it('reports the passes already run to onReviewed as incomplete when a retry throws, then rethrows', async () => {
+    const { gh } = makeGh();
+    const reviewer = vi.fn()
+      .mockResolvedValueOnce({ text: 'no verdict here', completed: false })
+      .mockRejectedValueOnce(new Error('retry crashed'));
+    const reviewed: unknown[] = [];
+    await expect(reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: () => {}, onReviewed: async (r) => { reviewed.push({ head: r.pr.headRefOid, verdict: r.verdict }); } })).rejects.toThrow('retry crashed');
+    expect(reviewer).toHaveBeenCalledTimes(2);
+    expect(reviewed).toEqual([{ head: 'def456', verdict: undefined }]);
+  });
+
   it('publish:false fetches + reviews but posts NOTHING to the PR, still returning commentBody', async () => {
     const { calls, gh } = makeGh();
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS\nLooks good.', completed: true });

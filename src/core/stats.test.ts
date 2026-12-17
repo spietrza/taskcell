@@ -23,6 +23,35 @@ describe('parseMetrics', () => {
   });
 });
 
+describe('parseMetrics: revise and review lines', () => {
+  it('keeps noChanges, verdict and headSha, and drops malformed ones', () => {
+    const recs = parseMetrics([
+      line({ taskId: 'revise-pr-o-r-7', stage: 'implementer', exitReason: 'completed', turns: 3, noChanges: true }),
+      line({ taskId: 'pr-review-o-r-7', stage: 'pr-review', verdict: 'incomplete', headSha: 'abc1234' }),
+      line({ taskId: 'pr-review-o-r-8', stage: 'pr-review', verdict: 'clean', headSha: 'not a sha', noChanges: 'yes' }),
+    ].join('\n'));
+    expect(recs[0]).toMatchObject({ noChanges: true, exitReason: 'completed' });
+    expect(recs[1]).toMatchObject({ verdict: 'incomplete', headSha: 'abc1234' });
+    expect(recs[2]).not.toHaveProperty('headSha');
+    expect(recs[2]).not.toHaveProperty('noChanges');
+  });
+
+  it('shows revise and review stages in the per-stage table without changing implement numbers', () => {
+    const impl = [line({ taskId: 'T-1', stage: 'implementer', costUsd: 1, durationMs: 1000 })];
+    const base = aggregateMetrics(parseMetrics(impl.join('\n')));
+    const all = aggregateMetrics(parseMetrics([
+      ...impl,
+      line({ taskId: 'revise-o-r-7', stage: 'implementer', runKind: 'revise', attempts: 1, costUsd: 2, noChanges: true }),
+      line({ taskId: 'revise-pr-o-r-6', stage: 'implementer', costUsd: 4 }),
+      line({ taskId: 'pr-review-o-r-7', stage: 'pr-review', runKind: 'pr-review', costUsd: 3, verdict: 'clean', headSha: 'abc1234' }),
+    ].join('\n')));
+    const stage = (r: typeof all, key: string) => r.byStage.find((s) => s.key === key);
+    expect(stage(all, 'implementer')).toEqual(stage(base, 'implementer'));
+    expect(stage(all, 'pr-review')?.entries).toBe(1);
+    expect(stage(all, 'revise:implementer')).toMatchObject({ entries: 2, costUsd: 6 });
+  });
+});
+
 describe('aggregateMetrics', () => {
   it('sums per task, per stage, and grand total', () => {
     const recs = parseMetrics(
