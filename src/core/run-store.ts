@@ -704,8 +704,8 @@ interface WriteRecordOptions {
  * `.taskcell` must not redirect these writes out of the checkout. Returns the written JSON path.
  */
 /**
- * Why a stage's diff is withheld (and with it the transcript, the closing text and the timing's labels; tool
- * names stay); undefined = published. The one rule the record, the metric line and the step summary share.
+ * Why a stage's diff is withheld (and with it the transcript, the closing text and the timing's tool names and
+ * labels); undefined = published. The one rule the record, the metric line and the step summary share.
  */
 export function diffOmittedReason(diff: string | undefined, omitDiff: OmitDiff | undefined, secretValues?: readonly string[]): RunRecord['diffOmitted'] {
   if (omitDiff === 'not-scanned') return 'not-scanned';

@@ -178,8 +178,8 @@ describe('redactTiming', () => {
     expect(t.slowest).toEqual([{ tool: 'Bash', label: 'pnpm test', ms: 5 }]);
   });
 
-  it('withheld run: blanks the label, keeps the masked tool name', () => {
-    const t = redactTiming({ ...big, slowest: [{ tool: 'Bash', label: 'echo s3cr3t', ms: 5 }, { tool: 'mcp__Xk9vQ2pLm7RtZw4', label: 'x', ms: 1 }] }, ['Xk9vQ2pLm7RtZw4'], true);
-    expect(t.slowest).toEqual([{ tool: 'Bash', label: '', ms: 5 }, { tool: expect.not.stringContaining('Xk9vQ2pLm7RtZw4'), label: '', ms: 1 }]);
+  it('publishes only the numbers when the run is withheld', () => {
+    const t = redactTiming({ ...big, slowest: [{ tool: 'Bash', label: 'echo s3cr3t', ms: 5 }] }, undefined, true);
+    expect(t).toEqual({ ...big, slowest: [{ tool: '', label: '', ms: 5 }] });
   });
 });

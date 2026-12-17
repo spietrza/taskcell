@@ -495,7 +495,8 @@ export async function runBudgetedStages(
       } catch (err) {
         // A cancelled run stays cancelled; only a failed follow-up of a stage that keeps its text falls back.
         if (stage.keepTextAcrossResumes !== true || opts.signal?.aborted === true) throw err;
-        ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, err: err instanceof Error ? err.message : String(err) }, 'resume failed — keeping the earlier attempt');
+        // Only the error's class: a provider message can carry credentials and this log is published before the secret gate.
+        ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, errName: err instanceof Error ? err.name : typeof err }, 'resume failed — keeping the earlier attempt');
         break;
       }
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
