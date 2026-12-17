@@ -39,10 +39,8 @@ jobs:
         run: gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=ready for taskcell review' --silent
 
   review:
-    # contents: write is the ceiling for the reusable workflow's persist-metrics job only; its review job still
-    # declares contents: read, so the model-running job never holds a write token.
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
       issues: write
     needs: label-factory-pr
@@ -83,3 +81,14 @@ jobs:
       CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
       # Spietrza's PAT: re-fires `needs revision` after a blocking review so revise starts (sender gate in taskcell-revise.yml).
       VANGUARD_PUSH_TOKEN: ${{ secrets.VANGUARD_PUSH_TOKEN }}
+
+  # Pushes the review's metrics (uploaded by the review job as an artifact) to the metrics branch. A job of its
+  # own with contents: write: the review job, which runs the model on untrusted PR text, keeps contents: read.
+  persist-metrics:
+    needs: review
+    if: ${{ always() && contains(fromJSON('["success","failure"]'), needs.review.result) }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/persist-metrics.yml
+    with:
+      allowed-actors: '["spietrza","pawelkrystkiewicz"]'
