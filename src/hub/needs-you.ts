@@ -163,6 +163,37 @@ function refineStop<T extends WireNeedsYouItem>(item: T, activity: OwnActivity):
 }
 
 /**
+ * Why an item stopped, read fresh from GitHub for an action that must not trust a stale list: the labels and age it
+ * carries now plus the factory's own comments. `inCi` is whether the project runs in Actions (a shorter staleness window).
+ */
+export async function classifyItemNow(
+  repoSlug: string,
+  kind: 'issue' | 'pr',
+  number: number,
+  labels: readonly string[],
+  updatedAt: string | undefined,
+  gh: GhRunner,
+  inCi: boolean,
+  now: number = Date.now(),
+): Promise<NeedsYouStop | undefined> {
+  const lower = labels.map((l) => l.toLowerCase());
+  const t = updatedAt === undefined ? NaN : Date.parse(updatedAt);
+  const age = Number.isNaN(t) ? undefined : now - t;
+  const inFlight = isInFlight(lower);
+  const stale = inFlight && age !== undefined && (age > STALE_MS || (inCi && age > STALE_IDLE_CI_MS && (await actionsIdle(repoSlug, gh))));
+  const activity = await lastOwnActivity(repoSlug, kind, number, await ownLogins(gh, []), gh);
+  return classifyStop({
+    kind,
+    labels: lower,
+    stale,
+    ...(age !== undefined && inFlight ? { age: ageWords(age) } : {}),
+    ...(activity.lastComment !== undefined ? { lastComment: activity.lastComment.body } : {}),
+    capNotice: activity.capNotice,
+    reviewCount: activity.reviewCount,
+  });
+}
+
+/**
  * `items` with the factory's last comment (and, for an issue, the `ask` it implies), for the lists that show it (Home,
  * push, Slack). Fetches only what `memo` lacks, at most MAX_COMMENT_FETCHES and what `budget` still allows, and keeps each
  * result in `memo` (a failed fetch as none), so a repeated read within the cache's life costs nothing.

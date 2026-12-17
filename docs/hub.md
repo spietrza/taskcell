@@ -595,11 +595,20 @@ commit, else rebase). It refuses a PR that is not in the list and one whose requ
 all green, with a message the UI shows; the item leaves the list once merged. The UI's Merge button
 names the PR's base branch (`baseRef`) and asks for a second click to confirm. The merge is pinned to the checked head commit (`--match-head-commit`). A PR with no required checks passes the check gate. The button sits in the opened Waiting for you row and in the Board card's quick view (a side panel; a bottom drawer on phones). "Ask for changes" stays `reply_needs_you`.
 
-`rereview_pr` ("Review again" in the opened Waiting for you row and the phone's item sheet, shown with `canStartTask`) puts an open
+`rereview_pr` ("Review again" on the phone's item sheet, and on a desktop row whose PR has no stop reason; otherwise the row uses `unstick_item`, shown with `canStartTask`) puts an open
 PR back through review: it removes `taskcell:reviewed` and the review trigger and re-adds the trigger, in the spelling the repo has. It
 refuses (no label change) a PR that is closed, from a fork, not on a factory branch, or carrying `taskcell:reviewing` or
 `taskcell:revising`. The label is added as the hub's `gh` identity, not the person's, and the review starts only if that user is an allowed actor of the
 repo's review workflow, which the hub cannot check. GitHub only; GitLab is out of scope. Audited as `pr-rereview`.
+
+`unstick_item` (`{ repoPath, id, kind, action, note? }`) is the one-click remedy for a stopped item. The opened Waiting for you row and the Board quick view show one button per action the item's stop reason allows, and one optional note field (at most 4000 characters), shown with `canStartTask`; after success the row reads "Requested" and the list reloads. The hub re-reads the item from GitHub, classifies it again and refuses (400, no comment, no label change) when it has no stop reason, the action is not among its `actions`, the item is closed, or a live run holds it. PR actions also refuse a fork PR and a branch that is not a factory branch. The repo comes from the allowlisted path, never from `id`.
+
+- **Queue again** (`requeue`, issue): removes `taskcell:secret-blocked`, `taskcell:rate-limited` and any in-flight label, then adds the project's trigger label (`label` in `.taskcell/app.json`, else `ready for agent`). Refused when an open pull request already exists for the issue, naming it. A leftover factory branch without a PR does not collide: implement mints a fresh run-id branch for every issue run.
+- **Send to revise** (`revise`, PR): removes stale in-flight labels and `taskcell:needs-human-review`, then adds `needs revision`. At the revise cap a note is required, because the round budget resets only on a new trusted comment.
+- **Review again** (`rereview`, PR): the label changes of `rereview_pr` (shared code), after also removing a stale `taskcell:reviewing` or `taskcell:revising` and `taskcell:needs-human-review`.
+- **Close** (`close`): closes the issue or PR and removes in-flight and hold labels. The button asks for a second click, like Merge.
+
+A note is posted first as a comment by the hub's `gh` identity, under the fixed first line "Requested from the hub by <login>: <action>."; factory comment markers are stripped and the text is redacted for secrets. If the comment fails, no label is changed; if a label change fails after the comment, the error names the failed step (for Close, that the item is already closed). Audited as `item-unstick` (the item and the action). The labels are changed as the hub's `gh` user, which must be an allowed actor of the repo's workflows (docs/onboarding-another-repo.md). `rereview_pr` stays as an alias with its own refusals; the opened row uses it for a PR with no stop reason (for example one listed only for requested changes), so "Review again" stays there.
 
 Replies and merges are a remote mutation, gated like `clone_project`: loopback only, unless
 `TASKCELL_HUB_ALLOW_ADD=1`.
@@ -939,7 +948,7 @@ taskcell hub rotate-token --token-file <path>
 A missing or unbuilt `--ui-dir` fails at startup, naming `pnpm --dir apps/desktop build`
 (run `pnpm build:ui`) rather than failing on the first request. Binding a non-loopback host
 requires sign-in (warning at startup if no provider or allowlist is configured) and disables `add_project`/`browse_dirs`/`clone_project`,
-`enable_factory_apply`/`enable_factory_verify`/`enable_factory_start`, `reply_needs_you`, `merge_needs_you`, `rereview_pr`, `set_task_skills`, `start_task` and `retry_paused_task` unless
+`enable_factory_apply`/`enable_factory_verify`/`enable_factory_start`, `reply_needs_you`, `merge_needs_you`, `rereview_pr`, `unstick_item`, `set_task_skills`, `start_task` and `retry_paused_task` unless
 `TASKCELL_HUB_ALLOW_ADD=1`. `SIGINT`/`SIGTERM` close the listener, every connected SSE client,
 and the project file watchers.
 

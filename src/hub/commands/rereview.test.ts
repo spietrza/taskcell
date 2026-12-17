@@ -37,8 +37,8 @@ test('removes reviewed and the trigger, then re-adds the trigger in the spelling
   const { repo, ctx, edits } = await setup({ labels: ['taskcell:reviewed', 'ready for vanguard review'], repoLabels: ['ready for vanguard review'] });
   await dispatchRpc(ctx, 'rereview_pr', { repoPath: repo, id: ID });
   expect(edits).toEqual([
-    ['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:reviewed', '--remove-label', 'ready for vanguard review'],
-    ['pr', 'edit', '7', '--repo', 'allowed/repo', '--add-label', 'ready for vanguard review'],
+    ['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'ready for vanguard review'],
+    ['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:reviewed', '--add-label', 'ready for vanguard review'],
   ]);
   expect(await ctx.audit!.read()).toEqual([expect.objectContaining({ action: 'pr-rereview', actor: { kind: 'token', name: 'token' }, login: 'token', target: expect.stringContaining(ID), outcome: 'ok' })]);
 });

@@ -360,6 +360,10 @@ assignees: ''
 
 Replace `YOUR_LOGIN` in the callers with your GitHub login, and set `allowed-actors` to the logins that may trigger runs. The `if:` gate restricts runs to your own issues, so a stranger labelling an issue cannot start a run; `allowed-actors` is the second lock behind it.
 
+### Hub unstick actions run as the hub's `gh` user
+
+The hub's one-click actions on a stopped item (Queue again, Send to revise, Review again, Close; see [hub.md](hub.md) § Waiting for you) change labels as the hub's `gh` identity, not as the person who clicked. A label event is only picked up if its sender passes the workflow's actor gate, so that login must be in `allowed-actors` of the implement, revise and review caller workflows (and, for implement, the issue author must be in it too); otherwise the label lands and nothing starts. The hub cannot check this. Any hub member with `canStartTask` acts as that identity, the same as Reply and Start task.
+
 ### Optional: `VANGUARD_PUSH_TOKEN` — CI on factory PRs and revision pushes
 
 **When you need it:** your default branch is protected **and** its required status checks gate merges. Only then does this token buy hands-free CI on factory PRs and revisions. No branch protection, or no required checks? Skip this section; PRs still merge, they just miss a CI run.
