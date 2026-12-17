@@ -8,7 +8,7 @@ import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { MergeOnlyPayload } from '../core/comment-ledger.js';
 import { neutralizePromptTags } from '../context/escape.js';
 import { extractFindings } from '../structured/findings.js';
-import { isBlocking, numberedFindings } from './review-render.js';
+import { isBlocking, numberedFindings, RENDERED_FINDING_ID_RE } from './review-render.js';
 import { DIFF_GIT_HEADER_RE, extractReviewVerdict, unwrapSummaryAlert, RISK_RE, VERDICT_RE } from './review-prompt.js';
 
 export interface ReReviewContext {
@@ -260,9 +260,10 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
   try {
     structuredIds = numberedFindings(extractFindings(previousBody).findings)
       .filter(({ finding }) => isBlocking(finding))
-      .map(({ id }) => id)
-      // Only IDs the comment displayed (`F1` in a marker bullet): a legacy re-review's JSON sits beside an `N1`-style table.
-      .filter((id) => previousBody.includes(`\`${id}\``));
+      .map(({ id }) => id);
+    // Only IDs the comment rendered as finding bullets: a legacy re-review's JSON sits beside an `N1`-style table.
+    const rendered = new Set([...previousBody.matchAll(RENDERED_FINDING_ID_RE)].map((m) => m[1]!));
+    structuredIds = structuredIds.filter((id) => rendered.has(id));
   } catch {
     // No parseable findings JSON: only the labels and the verdict count.
   }

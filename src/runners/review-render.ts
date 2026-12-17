@@ -34,6 +34,9 @@ export function numberedFindings(findings: readonly Finding[]): NumberedFinding[
     .map((finding, i) => ({ id: `F${i + 1}`, finding }));
 }
 
+/** The ID of a host-rendered finding bullet (findingLine's own line start), never an ID quoted in evidence or a table. */
+export const RENDERED_FINDING_ID_RE = /^- (?:🔴|🟠|⚪) `(F\d+)` \*\*/gmu;
+
 function findingLine({ id, finding: f }: NumberedFinding): string {
   // The trailing backslash is a Markdown hard break, so the evidence renders on its own line instead of joining the title's.
   return `- ${MARKER[f.severity]} \`${id}\` **${inlineMd(f.title)}** _(${f.severity} · ${f.kind})_\\\n  ${inlineMd(f.evidence)}`;
@@ -90,13 +93,24 @@ const FINDINGS_BLOCK_RE = /<findings>[\s\S]*?<\/findings>/gi;
 const HEADING_RE = /^\s*#{1,6}\s/;
 const AC_HEADING_RE = /^\s*#{1,6}\s.*acceptance criteri/i;
 
-const CRITERION_STATUS_RE = /\b(?:not met|partially met|met|cannot tell)\b/gi;
-// A status field: a status word directly after a separator (`:`, a dash or a table pipe), before any explanation.
-const CRITERION_FIELD_RE = /(?:[:|—–]|\s-)[ \t]*[*_`]*[ \t]*(not met|partially met|met|cannot tell)\b/gi;
+// The status phrase, alone in its position (a table cell, or the end of a row once parenthetical explanations are gone).
+const STATUS_PHRASE = String.raw`[*_\`]*(not met|partially met|met|cannot tell)(?: from the diff)?[*_\`.]*`;
+const STATUS_CELL_RE = new RegExp(String.raw`^\s*${STATUS_PHRASE}(?:\s|$)`, 'i');
+const STATUS_TAIL_RE = new RegExp(String.raw`(?:^|[\s:|—–])${STATUS_PHRASE}\s*$`, 'i');
 
-/** A criterion row's reported status: its first status field (an explanation follows it), else (no separator) the last status word on the line. */
+/**
+ * A criterion row's reported status, read from one structural position (the prompt asks for `- <criterion> — <status>`,
+ * any explanation in parentheses after it): a table row's first cell after the criterion that opens with a status, else
+ * the status ending the row once parenthetical explanations are removed. Status-like words elsewhere never decide it.
+ */
 function criterionStatus(line: string): string | undefined {
-  return ([...line.matchAll(CRITERION_FIELD_RE)][0]?.[1] ?? line.match(CRITERION_STATUS_RE)?.at(-1))?.toLowerCase();
+  if (/^\s*(?:[-*+]\s*)?\|/.test(line)) {
+    const cells = line.split('|').slice(2);
+    return cells.map((c) => STATUS_CELL_RE.exec(c)?.[1]).find((s) => s !== undefined)?.toLowerCase();
+  }
+  let row = line;
+  for (let prev = ''; prev !== row; ) [prev, row] = [row, row.replace(/\([^()]*\)/g, '')];
+  return STATUS_TAIL_RE.exec(row)?.[1]?.toLowerCase();
 }
 
 /**

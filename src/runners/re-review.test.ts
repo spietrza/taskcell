@@ -252,7 +252,7 @@ describe('applyReReviewRules previous-blocking coverage', () => {
 
   it('a legacy re-review with an N1 table row and a findings block needs no synthetic F id', () => {
     const findingsJson = JSON.stringify({ findings: [{ severity: 'high', kind: 'correctness', title: 'b', evidence: 'x.ts' }] });
-    const prevTable = `## Taskcell Review\n\nVerdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: b (blocking) | new | x.ts |\n\n<findings>${findingsJson}</findings>`;
+    const prevTable = `## Taskcell Review\n\nVerdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: b (blocking) | new | Renamed \`F1\` in x.ts |\n\n<findings>${findingsJson}</findings>`;
     const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('N1', true, 'resolved')], new: [] })}`, { previousBody: prevTable });
     expect(r.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
     expect(r.text).not.toContain(REREVIEW_MALFORMED_NOTE);
