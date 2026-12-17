@@ -5,6 +5,7 @@ import { newestRuns } from '../core/run-store.js';
 import { runStateWord } from '../run-labels.js';
 import { STATIONS, stationOf, stationOfStage } from '../stations.js';
 import { taskRefKey } from '../tasks/board.js';
+import { DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import type { BoardTask, CardPlace, CardView, NeedsYouItem, RunOutcome, RunSummary } from '../wire.js';
 
 export { newestRuns };
@@ -59,10 +60,10 @@ function waitingItem(items: readonly NeedsYouItem[], task: BoardTask, prUrl: str
   const key = taskRefKey(task.id);
   const m = /(\d+)$/.exec(key);
   const number = m !== null && !/^gh-pr-\d+$/.test(key) ? Number(m[1]) : undefined;
-  return items.find((i) =>
-    i.kind === 'card' ? i.id === key
-    : i.kind === 'pr' ? prUrl !== undefined && i.url === prUrl
-    : task.source === 'github' && number !== undefined && i.number === number);
+  const issue = items.find((i) => i.kind === 'issue' && task.source === 'github' && number !== undefined && i.number === number);
+  // An issue's `needs info` question comes first, as it always did; one listed only for a hold or a stale claim yields to the card's question or pull request.
+  if (issue?.reason === DEFAULT_GITHUB_NEEDS_INFO_LABEL) return issue;
+  return items.find((i) => i.kind === 'card' ? i.id === key : i.kind === 'pr' && prUrl !== undefined && i.url === prUrl) ?? issue;
 }
 
 /** Each card's newest pull request address from any of its runs, CI-imported ones too (a run in GitHub Actions opens PRs). */

@@ -200,7 +200,7 @@ export function QuickView({
   // The hub's answer: the card's Needs-you item, if one waits.
   const waiting = task.view?.waiting ?? null;
   // The lists carry no comments: the opened item's last one is read here (a card's question comes with the list).
-  const [fetched, setFetched] = useState<({ id: string; updatedAt?: string | undefined } & Pick<NeedsYouItem, 'lastComment' | 'ask'>) | null>(null);
+  const [fetched, setFetched] = useState<({ id: string; updatedAt?: string | undefined } & Pick<NeedsYouItem, 'lastComment' | 'ask' | 'stop'>) | null>(null);
   useEffect(() => {
     if (waiting === null || waiting.kind === 'card' || waiting.kind === 'credential' || waiting.lastComment !== undefined) return;
     let alive = true;
@@ -209,7 +209,8 @@ export function QuickView({
     // The item changing on the tracker (a new factory comment) refetches it, not only a new id.
   }, [repoPath, waiting?.id, waiting?.kind, waiting?.updatedAt]);
   // The last fetched comment stays up while the refetch for a new `updatedAt` is on its way (no blank in between).
-  const item = waiting !== null && waiting.lastComment === undefined && fetched?.id === waiting.id ? { ...waiting, ...fetched } : waiting;
+  // The stop, though, only from the read for this very version: an older one would explain a stop the item has moved past.
+  const item = waiting !== null && waiting.lastComment === undefined && fetched?.id === waiting.id ? { ...waiting, ...fetched, ...(fetched.updatedAt === waiting.updatedAt ? {} : { stop: waiting.stop }) } : waiting;
   const [cfg, , cfgStatus] = useAppConfig(repoPath);
 
   // The run list is cheap; the latest record (stages, diffs) is read for the receipt and the station notes.
@@ -356,6 +357,7 @@ export function QuickView({
             <span className="inline-block rounded bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary-text">
               Waiting for you · {waitingWhy(item)}
             </span>
+            {item.kind !== 'card' && item.kind !== 'credential' && item.stop && <p className="text-sm">{item.stop.sentence}</p>}
             {/* A card's question is our run's own agent text; a tracker comment is anyone's and stays plain text. */}
             {item.lastComment && (item.kind === 'card'
               ? <div className="break-words rounded bg-muted/40 px-3 py-2 text-sm"><AgentQuestion>{item.lastComment.body}</AgentQuestion></div>

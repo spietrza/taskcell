@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { notifyNewItems, type WaitingItem } from './push.js';
-import { slackText, takeSlackConfig } from './slack.js';
+import { findSlackThread, slackText, takeSlackConfig } from './slack.js';
+import type { NeedsYouStop } from '../wire.js';
 
 const q = (n: number, body: string, extra: Partial<WaitingItem> = {}): WaitingItem => ({
   id: `hub-${n}`, kind: 'card', number: n, repoSlug: 'o/r', title: `T${n}`, url: '', reason: 'asking', ask: 'question', repoPath: '/r', repoName: 'r', lastComment: { author: 'a', body }, ...extra,
@@ -77,6 +78,68 @@ describe('slack questions', () => {
     const legacy: NodeJS.ProcessEnv = { VANGUARD_SLACK_BOT_TOKEN: 't', TASKCELL_SLACK_CHANNEL: 'C' };
     expect(takeSlackConfig(legacy)).toBeUndefined();
     expect(legacy.VANGUARD_SLACK_BOT_TOKEN).toBeUndefined();
+  });
+
+  test('posts a stop once as a notice through notifyNewItems: not a question thread, never a human-review PR', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const s = fakeSlack();
+    const stalled = { ...q(3, 'Taskcell run failed: x', { kind: 'pr', id: 'o/r#3', reason: 'changes requested', stop: { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['revise', 'close'] } }), ask: undefined } as unknown as WaitingItem;
+    const ready = { ...q(4, 'r', { kind: 'pr', id: 'o/r#4', reason: 'taskcell:needs-human-review', stop: { code: 'human-review', caption: 'PR ready', sentence: 's', actions: ['close'] } }), ask: undefined } as unknown as WaitingItem;
+    const deps = { configDir, listWaiting: async () => [stalled, ready], callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } };
+    await notifyNewItems(deps);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0]!.body.text).toContain('Changes requested: The run failed and left the item marked as running.');
+    expect(s.calls[0]!.body.text).not.toContain('Taskcell run failed: x'); // a stop-only item's comment never reaches the channel
+    expect(JSON.parse(await readFile(join(configDir, 'slack-threads.json'), 'utf8'))['/r|o/r#3|changes requested|stop:run-failed']).toMatchObject({ ts: '1.2', notice: true });
+    expect(await findSlackThread(configDir, 'C1', '1.2')).toBeUndefined();
+  });
+
+  const secret: NeedsYouStop = { code: 'secret-blocked', caption: 'Secret scan', sentence: 'The secret scan withheld this change; nothing was pushed.', actions: ['requeue', 'close'] };
+  const numbered = () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (_u: string, init: RequestInit) => {
+      calls.push(String(JSON.parse(String(init.body)).text));
+      return new Response(JSON.stringify({ ok: true, ts: `${calls.length}.0`, channel: 'C1' }), { status: 200 });
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  };
+
+  test('a question already posted does not hold back a later stop notice, and the notice thread takes no replies', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const s = numbered();
+    const issue = q(5, 'which db?', { kind: 'issue', id: 'o/r#5', reason: 'needs info' });
+    let items = [issue];
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } };
+    await notifyNewItems(deps);
+    items = [{ ...issue, stop: secret }];
+    await notifyNewItems(deps);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(2);
+    expect(s.calls[1]).toContain('The secret scan withheld this change');
+    expect(await findSlackThread(configDir, 'C1', '1.0')).toMatchObject({ id: 'o/r#5' });
+    expect(await findSlackThread(configDir, 'C1', '2.0')).toBeUndefined();
+  });
+
+  test('a first delivery with both a question and a stop posts a replyable question without the stop, and a separate notice', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const s = numbered();
+    const items = [q(6, 'which db?', { kind: 'issue', id: 'o/r#6', reason: 'needs info', stop: secret })];
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } };
+    await notifyNewItems(deps);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(2);
+    expect(s.calls[0]).not.toContain('secret scan');
+    expect(s.calls[1]).toContain('The secret scan withheld this change');
+    expect(await findSlackThread(configDir, 'C1', '1.0')).toMatchObject({ id: 'o/r#6', kind: 'issue' });
+    expect(await findSlackThread(configDir, 'C1', '2.0')).toBeUndefined();
+  });
+
+  test('a notice names the stop reason and leaves the tracker comment out', () => {
+    const text = slackText(q(1, 'private discussion', { stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } }), 'https://hub.example', true);
+    expect(text).toContain('Stalled: Marked as running');
+    expect(text).toContain('https://hub.example/');
+    expect(text).not.toContain('private discussion');
   });
 
   test('truncates the question to 3000 characters', () => {

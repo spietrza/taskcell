@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ensureLabel, listNeedsYou, mergeNeedsYou, replyNeedsYou, NEEDS_REVISION_LABEL } from './needs-you.js';
 import { DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import type { GhRunner } from '../tasks/github.js';
 import { clarifyMessage } from '../runners/watch-shared.js';
+import { needsYouCaption } from '../needs-you-caption.js';
 
 interface StubComment {
   author: { login: string };
@@ -27,7 +28,7 @@ function stubGh(responses: StubResponses, calls: string[][] = []): GhRunner {
     if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(responses.issueList ?? []);
     if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(responses.prList ?? []);
     if ((args[0] === 'issue' || args[0] === 'pr') && args[1] === 'view') {
-      if (args.at(-1) === 'comments') return JSON.stringify({ comments: responses.comments?.[`${args[0]}#${args[2]}`] ?? [] });
+      if (args.at(-1)?.startsWith('comments')) return JSON.stringify({ comments: responses.comments?.[`${args[0]}#${args[2]}`] ?? [] });
       return JSON.stringify((args[0] === 'issue' ? responses.issueView : responses.prView) ?? {});
     }
     return '';
@@ -128,7 +129,7 @@ describe('listNeedsYou', () => {
       calls,
     );
     await listNeedsYou('o/r', gh);
-    const commentFetches = calls.filter((c) => c[1] === 'view' && c.at(-1) === 'comments');
+    const commentFetches = calls.filter((c) => c[1] === 'view' && c.at(-1)?.startsWith('comments'));
     expect(commentFetches.map((c) => c[2])).toEqual(['3']);
   });
 
@@ -137,6 +138,10 @@ describe('listNeedsYou', () => {
     await listNeedsYou('o/r', stubGh({ issueList: [], prList: [] }, calls));
     expect(calls.map((c) => c.slice(0, 2))).toEqual([
       ['issue', 'list'],
+      ['issue', 'list'],
+      ['issue', 'list'],
+      ['pr', 'list'],
+      ['pr', 'list'],
       ['pr', 'list'],
       ['pr', 'list'],
     ]);
@@ -380,6 +385,13 @@ describe('mergeNeedsYou', () => {
     expect(merged(calls)).toBe(false);
   });
 
+  it('refuses a mixed-case Taskcell:Verify-Failed PR that also carries a review label', async () => {
+    const calls: string[][] = [];
+    const pr = { ...waitingPr, labels: [{ name: 'Taskcell:Needs-Human-Review' }, { name: 'Taskcell:Verify-Failed' }] };
+    await expect(mergeNeedsYou('o/r', 'o/r#5', mergeGh({ pr }, calls))).rejects.toThrow('Verify failed');
+    expect(merged(calls)).toBe(false);
+  });
+
   it('uses the next allowed method, and refuses when none is allowed', async () => {
     const calls: string[][] = [];
     await mergeNeedsYou('o/r', 'o/r#5', mergeGh({ methods: { squashMergeAllowed: false, mergeCommitAllowed: false, rebaseMergeAllowed: true } }, calls));
@@ -423,5 +435,169 @@ describe('ensureLabel', () => {
     const calls: string[][] = [];
     await ensureLabel('o/r', '--force', (async (a: string[]) => { calls.push(a); return ''; }) as GhRunner);
     expect(calls[0]).toEqual(['label', 'create', '--repo', 'o/r', '--', '--force']);
+  });
+});
+
+describe('listNeedsYou stop reasons', () => {
+  const NOW = Date.parse('2026-12-16T12:00:00Z');
+  const ago = (ms: number): string => new Date(NOW - ms).toISOString();
+  const H = 3_600_000;
+  type Row = { number: number; title: string; url: string; labels: { name: string }[]; updatedAt: string; reviewDecision?: string };
+  const row = (number: number, labels: string[], updatedAt: string, reviewDecision?: string): Row => ({ number, title: `t${number}`, url: `https://github.com/o/r/issues/${number}`, labels: labels.map((name) => ({ name })), updatedAt, ...(reviewDecision !== undefined ? { reviewDecision } : {}) });
+  /** Answers each list only with the rows its own query selects (labels in `--label`/`--search`, or a changes-requested search, an `updated:<` filter), in order, capped at `-L`. */
+  const matching = (rows: Row[], args: string[]): Row[] => {
+    const q = args[args.indexOf('--label') + 1] === undefined || !args.includes('--label') ? (args[args.indexOf('--search') + 1] ?? '') : `"${args[args.indexOf('--label') + 1]}"`;
+    const names = [...q.matchAll(/"([^"]+)"/g)].map((m) => m[1]?.toLowerCase());
+    const before = /updated:<(\S+)/.exec(q)?.[1];
+    return rows
+      .filter((r) => r.labels.some((l) => names.includes(l.name.toLowerCase())) || (q.includes('review:changes_requested') && r.reviewDecision === 'CHANGES_REQUESTED'))
+      .filter((r) => before === undefined || Date.parse(r.updatedAt) < Date.parse(before))
+      .slice(0, Number(args[args.indexOf('-L') + 1]));
+  };
+  const stub = (rows: { issues?: Row[]; prs?: Row[]; runs?: Record<string, string | Error>; comments?: Record<string, unknown> }, calls: string[][] = []): GhRunner => async (args) => {
+    calls.push(args);
+    if (args[0] === 'api') return 'bot\n';
+    if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(matching(rows.issues ?? [], args));
+    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(matching(rows.prs ?? [], args));
+    if (args[0] === 'run') {
+      const out = rows.runs?.[args[args.indexOf('--status') + 1] ?? ''] ?? '[]';
+      if (out instanceof Error) throw out;
+      return out;
+    }
+    return JSON.stringify(rows.comments?.[`${args[0]}#${args[2]}`] ?? {});
+  };
+  const runCalls = (calls: string[][]): string[] => calls.filter((c) => c[0] === 'run').map((c) => c[c.indexOf('--status') + 1] ?? '');
+
+  it('searches both spellings of the held labels, holds and old claims apart; lists a secret hold and a stale claim (with its failure comment), never a fresh claim', async () => {
+    const calls: string[][] = [];
+    const gh = stub({
+      issues: [row(1, ['vanguard:secret-blocked'], ago(H)), row(2, ['taskcell:running'], ago(5 * H)), row(3, ['taskcell:running'], ago(H)), row(4, ['needs info', 'taskcell:running'], ago(H))],
+      comments: { 'issue#2': { comments: [{ author: { login: 'bot' }, body: 'Taskcell run failed: x', createdAt: 'a' }] } },
+    }, calls);
+    const items = await listNeedsYou('o/r', gh, { now: NOW });
+    expect(items.map((i) => [i.number, i.stop?.code, i.ask])).toEqual([[1, 'secret-blocked', undefined], [2, 'run-failed', undefined]]);
+    const [secret, claims] = calls.filter((c) => c[0] === 'issue' && c.includes('--search')).map((c) => c.at(-3) ?? '');
+    expect(secret).toBe('label:"taskcell:secret-blocked","vanguard:secret-blocked"');
+    // Claims only once old enough to be stale, so fresh ones never fill the cap and hide older ones.
+    expect(claims).toContain('"vanguard:running"');
+    expect(claims).toContain('updated:<2026-12-16T08:00:00Z');
+    expect(claims).not.toContain('secret-blocked');
+    await listNeedsYou('o/r', gh, { now: NOW, inCi: true });
+    const ciClaims = calls.filter((c) => c[0] === 'pr' && c.includes('--search')).slice(-2).map((c) => c.at(-3));
+    expect(ciClaims[0]).toContain('updated:<2026-12-16T11:45:00Z');
+    expect(ciClaims[1]).toContain('updated:<2026-12-16T08:00:00Z');
+    expect(calls.some((c) => c[0] === 'issue' && c.includes('--label') && c.includes('needs info'))).toBe(true);
+  });
+
+  it('a fresh in-flight item is never listed, even with a question or a changes-requested review; a stale one keeps the long-standing caption and gets its stop', async () => {
+    const items = await listNeedsYou('o/r', stub({
+      issues: [row(1, ['needs info', 'taskcell:running'], ago(H)), row(2, ['needs info', 'taskcell:running'], ago(5 * H))],
+      prs: [row(3, ['taskcell:revising'], ago(H), 'CHANGES_REQUESTED'), row(4, ['taskcell:revising'], ago(5 * H), 'CHANGES_REQUESTED')],
+    }), { now: NOW });
+    expect(items.map((i) => [i.number, i.reason, i.stop?.code, i.ask, needsYouCaption(i)])).toEqual([[2, 'needs info', 'stale-run', 'question', 'Question'], [4, 'changes requested', 'stale-run', undefined, 'Changes requested']]);
+  });
+
+  it('a legacy reason never hides the stop: a failed revising PR with changes requested, a secret-held question', async () => {
+    const items = await listNeedsYou('o/r', stub({
+      issues: [row(1, ['needs info', 'taskcell:secret-blocked'], ago(H))],
+      prs: [row(2, ['taskcell:revising'], ago(5 * H), 'CHANGES_REQUESTED')],
+      comments: { 'pr#2': { comments: [{ author: { login: 'bot' }, body: 'Taskcell run failed: x', createdAt: 'a' }] } },
+    }), { now: NOW });
+    expect(items.map((i) => [i.number, i.reason, i.stop?.code, i.ask, needsYouCaption(i)])).toEqual([
+      [1, 'needs info', 'secret-blocked', 'question', 'Question'],
+      [2, 'changes requested', 'run-failed', undefined, 'Changes requested'],
+    ]);
+  });
+
+  it('lists a stale in-flight PR, with a stop reason', async () => {
+    const items = await listNeedsYou('o/r', stub({ prs: [row(9, ['taskcell:reviewing'], ago(6 * H)), row(10, ['taskcell:reviewing'], ago(H))] }), { now: NOW });
+    expect(items.map((i) => [i.number, i.kind, i.stop?.code])).toEqual([[9, 'pr', 'stale-run']]);
+  });
+
+  it('stale rule: 15 min with no Actions run in CI only; asks in_progress and queued once each per read', async () => {
+    const issues = [row(1, ['taskcell:running'], ago(30 * 60_000)), row(2, ['taskcell:revising'], ago(H)), row(3, ['taskcell:running'], ago(10 * 60_000))];
+    const ci: string[][] = [];
+    expect((await listNeedsYou('o/r', stub({ issues }, ci), { now: NOW, inCi: true })).map((i) => i.number)).toEqual([1, 2]);
+    expect(runCalls(ci)).toEqual(['in_progress', 'queued']);
+    for (const busy of ['in_progress', 'queued']) {
+      expect(await listNeedsYou('o/r', stub({ issues, runs: { [busy]: '[{"databaseId":1}]' } }), { now: NOW, inCi: true })).toEqual([]);
+    }
+    const local: string[][] = [];
+    expect(await listNeedsYou('o/r', stub({ issues }, local), { now: NOW })).toEqual([]);
+    expect(runCalls(local)).toEqual([]);
+    const fresh: string[][] = [];
+    await listNeedsYou('o/r', stub({ issues: [row(1, ['taskcell:running'], ago(5 * 60_000))] }, fresh), { now: NOW, inCi: true });
+    expect(runCalls(fresh)).toEqual([]);
+  });
+
+  it('a failed run check falls back to the 4 h rule', async () => {
+    const issues = [row(1, ['taskcell:running'], ago(30 * 60_000)), row(2, ['taskcell:running'], ago(5 * H))];
+    const items = await listNeedsYou('o/r', stub({ issues, runs: { queued: new Error('no') } }), { now: NOW, inCi: true });
+    expect(items.map((i) => i.number)).toEqual([2]);
+  });
+
+  it('a claim past 4 h is found by its own search when the 15-minute one is full and Actions is busy or unreachable', async () => {
+    const issues = [...Array.from({ length: 100 }, (_, i) => row(i + 1, ['taskcell:running'], ago(30 * 60_000))), row(200, ['taskcell:running'], ago(5 * H))];
+    for (const runs of [{ in_progress: '[{"databaseId":1}]' }, { queued: new Error('no') }]) {
+      expect((await listNeedsYou('o/r', stub({ issues, runs }), { now: NOW, inCi: true })).map((i) => i.number)).toEqual([200]);
+    }
+  });
+
+  it('matches labels in any case, as GitHub does: a Needs Info question shows, a fresh Taskcell:Running claim stays hidden', async () => {
+    const gh = stub({ issues: [row(1, ['Needs Info'], ago(H)), row(3, ['Needs Info', 'Taskcell:Running'], ago(H))] });
+    expect((await listNeedsYou('o/r', gh, { now: NOW })).map((i) => i.number)).toEqual([1]);
+  });
+
+  it('classifies mixed-case labels as GitHub matches them: a Taskcell:Secret-Blocked hold and a stale Taskcell:Running claim carry their stop', async () => {
+    const items = await listNeedsYou('o/r', stub({ issues: [row(1, ['Taskcell:Secret-Blocked'], ago(H))], prs: [row(2, ['Taskcell:Running'], ago(5 * H))] }), { now: NOW });
+    expect(items.map((i) => [i.number, i.stop?.code])).toEqual([[1, 'secret-blocked'], [2, 'stale-run']]);
+  });
+
+  it('admits mixed-case Taskcell:Needs-Human-Review and Taskcell:Verify-Failed PRs, and skips a Needs Revision one', async () => {
+    const prs = [row(1, ['Taskcell:Needs-Human-Review'], ago(H)), row(2, ['Taskcell:Verify-Failed'], ago(H)), row(3, ['Taskcell:Needs-Human-Review', 'Needs Revision'], ago(H))];
+    const items = await listNeedsYou('o/r', stub({ prs }), { now: NOW });
+    expect(items.map((i) => [i.number, i.reason])).toEqual([[1, 'taskcell:needs-human-review'], [2, 'taskcell:verify-failed']]);
+  });
+
+  it('keeps a review-labelled PR merge-blocked when it is also at verify-failed, in any case', async () => {
+    const items = await listNeedsYou('o/r', stub({ prs: [row(1, ['Taskcell:Needs-Human-Review', 'Taskcell:Verify-Failed'], ago(H))] }), { now: NOW });
+    expect(items.map((i) => [i.reason, i.mergeBlocked !== undefined])).toEqual([['taskcell:needs-human-review', true]]);
+  });
+
+  it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found, and warns once', async () => {
+    const issues = [row(1, ['needs info'], ago(H)), row(3, ['taskcell:secret-blocked'], ago(H))];
+    const prs = [row(2, ['taskcell:needs-human-review'], ago(H)), row(4, ['taskcell:secret-blocked'], ago(H))];
+    const base = stub({ issues, prs });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // Each secret search fails alone (the other still lists its hold), then every claim search.
+      for (const [failing, expected] of [[['issue', 'secret-blocked'], [1, 2, 4]], [['pr', 'secret-blocked'], [1, 2, 3]], [['', 'updated:<'], [1, 2, 3, 4]]] as const) {
+        warn.mockClear();
+        const gh: GhRunner = async (args) => {
+          if (args[0]?.startsWith(failing[0]) && args.join(' ').includes(failing[1])) throw new Error('search failed');
+          return base(args);
+        };
+        expect((await listNeedsYou('o/r', gh, { now: NOW, inCi: true })).map((i) => i.number).sort()).toEqual(expected);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain('search failed');
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a PR at human review is revise-cap from a factory review carrying the marker, review-loop from three review comments', async () => {
+    const pr = (n: number): Row => row(n, ['taskcell:needs-human-review'], ago(H));
+    const heading = '## Taskcell Review';
+    const review = (body: string, at: string) => ({ author: { login: 'bot' }, body, submittedAt: at });
+    const items = await listNeedsYou('o/r', stub({
+      prs: [pr(5), pr(6), pr(7)],
+      comments: {
+        'pr#5': { comments: [], reviews: [review(`${heading}\nx`, '1'), review('Revision cap reached (3/3 rounds).\n\n<!-- taskcell-revision-cap -->', '2')] },
+        'pr#6': { comments: [{ author: { login: 'bot' }, body: `${heading}\n1`, createdAt: '1' }, { author: { login: 'bot' }, body: `${heading}\n2`, createdAt: '2' }], reviews: [review(`${heading}\n3`, '3'), { author: { login: 'eve' }, body: `${heading}\n4`, submittedAt: '4' }] },
+        'pr#7': { comments: [{ author: { login: 'eve' }, body: '<!-- taskcell-revision-cap -->', createdAt: '1' }], reviews: [] },
+      },
+    }), { now: NOW });
+    expect(items.map((i) => i.stop?.code)).toEqual(['revise-cap', 'review-loop', 'human-review']);
   });
 });
