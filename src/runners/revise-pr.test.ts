@@ -3427,7 +3427,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
 
   // laterStagesOnly: only the stages after the implementer (no checklist in their prompt) write `text`.
   // firstAttempt: the implementer's first call writes this text and stops this way; the resume then writes `text`.
-  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string }): AgentProvider {
+  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }): AgentProvider {
     let calls = 0;
     return {
       name: 'claude-code',
@@ -3436,6 +3436,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
         calls += 1;
         yield { text: 'applying fix' };
         if (firstAttempt !== undefined && calls === 1) return { finalText: firstAttempt.text, turns: 1, sessionId: 'sess-1', stopReason: firstAttempt.stop };
+        if (firstAttempt?.resumeThrows === true && calls === 2) throw new Error('resume failed');
         const answer = laterStagesOnly && input.prompt.includes('<blocking_checklist>') ? '' : text;
         // An idle cut carries the call that was still open, as the stream adapter records it.
         const trace = stop === 'idle_timeout' ? { trace: { events: [], totalMs: 600_000, truncated: false }, timing: { modelMs: 0, toolMs: 600_000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'pnpm verify', ms: 600_000 }] } } : undefined;
@@ -3445,7 +3446,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3577,11 +3578,11 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(await runRecords()).toEqual(expect.arrayContaining([expect.objectContaining({ diffOmitted: 'not-scanned' })]));
   });
 
-  it('names a stalled implementer and its longest tool call, and skips the gate and reviewer', async () => {
+  it('names a stalled implementer and skips the gate and reviewer', async () => {
     const { ghCalls, pushes, logs, result } = await run('', { stop: 'idle_timeout' });
     await expect(result).rejects.toThrow(/went silent/);
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
-    expect(JSON.stringify(ghCalls)).toContain('its longest tool call was Bash (10 min)');
+    expect(JSON.stringify(ghCalls)).toContain('went silent');
     expect(logs.some((l) => l.includes('gate and reviewer skipped'))).toBe(true);
     // The idle exit is recorded on the metric line, for `stats`.
     const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
@@ -3593,6 +3594,11 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     await expect(result).resolves.toMatchObject({ pushed: true });
     // The resume is the answers-only nudge, in the same session.
     expect(inputs[1]?.prompt).toContain('Run no more commands');
+  });
+
+  it('a failed answers-only resume keeps the first attempt, whose answers still reach the gate and the push', async () => {
+    const { result } = await run('', { firstAttempt: { text: '1. FIXED: src/a.ts — done\n2. NOT FIXED: needs a fixture', stop: 'error_max_turns', resumeThrows: true } });
+    await expect(result).resolves.toMatchObject({ pushed: true });
   });
 
   it('names the stage cap number in the turn-cap notice when the stage sets one', async () => {

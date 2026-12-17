@@ -966,11 +966,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const handFix = 'Every blocking item of the latest review is taken each round: fix some of them by hand first, then re-apply `needs revision`';
         // A stall is named first: it is what ended the last attempt (a cap may come before it, then a resume that stalled).
         if (implementerStalled !== undefined) {
-          const slowest = implementerResult?.slowest?.[0];
-          const call = slowest !== undefined && slowest.tool !== '' ? `; its longest tool call was ${slowest.tool} (${Math.round(slowest.ms / 60_000)} min)` : '';
           const why = implementerStalled === 'idle' ? 'went silent (no output while a command ran)' : 'ran out of time';
           const alsoCap = implementerStop === 'maxTurns' ? `, after hitting the turn cap${capLabel}` : '';
-          return await failOpenItems(`Revision failed: the implementer ${why}${alsoCap} before answering ${unanswered.length} blocking item(s)${call}; nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
+          return await failOpenItems(`Revision failed: the implementer ${why}${alsoCap} before answering ${unanswered.length} blocking item(s); nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
         }
         if (implementerStop !== undefined) {
           const cap = implementerStop === 'maxTurns' ? `the turn cap${capLabel}` : 'its budget cap';
