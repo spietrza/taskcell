@@ -8,7 +8,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import { hasLabel, hasReviewHeading, labelForms, sameLabel, NEEDS_REVISION_LABEL, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import { GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
 import { hasMarker } from '../core/comment-ledger.js';
-import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
+import { resetsRevisionBudget } from '../runners/pr-feedback.js';
 import { ageWords, classifyStop, isInFlight, IN_FLIGHT_LABELS, STALE_IDLE_CI_MS, STALE_MS } from './stop-reason.js';
 import { shownBaseFromLabels } from '../core/base-branch.js';
 import { TaskcellError } from '../core/errors.js';
@@ -146,10 +146,8 @@ async function lastOwnActivity(
   const newest = [...comments, ...reviews].sort((a, b) => at(a).localeCompare(at(b))).at(-1);
   // revisionBudgetResetAt's rule: a trusted human's comment after the cap notice starts a fresh round budget.
   const botLogins = [...own];
-  const resets = (c: GhCommentLite): boolean => {
-    const login = c.author?.login ?? '';
-    return at(c) > at(newest ?? {}) && !isBotLogin(login, botLogins) && classifyAuthor(login, c.authorAssociation ?? '', { botLogins }) === 'association';
-  };
+  const resets = (c: GhCommentLite): boolean =>
+    at(c) > at(newest ?? {}) && resetsRevisionBudget({ author: c.author?.login ?? '', authorAssociation: c.authorAssociation ?? '', body: c.body ?? '' }, { botLogins });
   return {
     ...(last !== undefined ? { lastComment: { author: last.author?.login ?? '', body: redactForPublish(last.body ?? '') } } : {}),
     capNotice: newest !== undefined && hasMarker('revision-cap', newest.body ?? '') && ![...(view.comments ?? []), ...(view.reviews ?? [])].some(resets),

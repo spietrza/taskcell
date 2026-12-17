@@ -19,8 +19,8 @@ interface Item {
   openPrs?: { number: number; headRefName: string; headRepo?: string }[];
   linkedPrs?: { number: number; headRefName: string; state: string }[];
   comments?: { author: { login: string }; body: string; createdAt: string; association?: string }[];
-  /** The item's issue events, oldest first (`at` defaults to OLD). */
-  events?: { event: string; label?: string; at?: string; actor?: string }[];
+  /** The item's issue events, oldest first (ids 1, 2, ...). */
+  events?: { event: string; label?: string; actor?: string }[];
   reviews?: { author: { login: string }; body: string; submittedAt: string }[];
   /** Labels and state every read after the first returns (something changed the item meanwhile). */
   later?: { state?: string; labels?: string[] };
@@ -51,7 +51,7 @@ function fakeGh(it: Item): { gh: GhRunner; writes: string[][] } {
     }
     if (args[0] === 'label' && args[1] === 'list') return JSON.stringify((it.repoLabels ?? ['ready for taskcell review', 'needs revision', 'ready for agent']).map((name) => ({ name })));
     if (args[0] === 'api' && a.includes('/pulls')) return (it.openPrs ?? []).map((p) => JSON.stringify([p.number, p.headRefName, p.headRepo ?? 'allowed/repo'])).join('\n');
-    if (args[0] === 'api' && a.includes('/events')) return (it.events ?? []).map((e) => JSON.stringify([e.event, e.label ?? '', e.at ?? OLD, e.actor ?? ''])).join('\n');
+    if (args[0] === 'api' && a.includes('/events')) return (it.events ?? []).map((e, i) => JSON.stringify([String(i + 1), e.event, e.label ?? ''])).join('\n');
     if (args[0] === 'api') return 'hub-user';
     if (args[1] === 'view' && a.includes('comments')) return JSON.stringify({ comments: (it.comments ?? []).map(({ association, ...c }) => ({ ...c, authorAssociation: association ?? 'NONE' })), reviews: it.reviews ?? [] });
     if (args[1] === 'view') {
@@ -62,7 +62,7 @@ function fakeGh(it: Item): { gh: GhRunner; writes: string[][] } {
     if (args[1] === 'comment' && it.failComment) throw new Error('comment boom');
     if (args[1] === 'edit' && it.failEdit && a.includes('--add-label')) { writes.push(args); throw new Error('edit boom'); }
     if (args[1] === 'edit' && it.failRemove) { writes.push(args); throw new Error('edit boom'); }
-    if (['comment', 'edit', 'close'].includes(args[1] ?? '') || (args[0] === 'label' && args[1] === 'create')) writes.push(args);
+    if (['comment', 'edit', 'close', 'reopen'].includes(args[1] ?? '') || (args[0] === 'label' && args[1] === 'create')) writes.push(args);
     return '';
   };
   return { gh, writes };
@@ -228,7 +228,7 @@ test('rereview: clears a stale reviewing claim and human-review, re-adds the tri
 function reclaimAfter(gh: GhRunner, after: (args: string[]) => boolean, label: string): GhRunner {
   let moved = false;
   return async (args, ...r) => {
-    if (moved && args.join(' ').includes('/events')) return JSON.stringify(['labeled', label, new Date().toISOString(), 'github-actions[bot]']);
+    if (moved && args.join(' ').includes('/events')) return JSON.stringify(['999', 'labeled', label]);
     const out = await gh(args, ...r);
     if (after(args)) moved = true;
     return out;
@@ -291,6 +291,21 @@ test('close leaves open a held, unclaimed item that a run claimed after the last
   ctx.gh = reclaimAfter(ctx.gh!, (a) => a[1] === 'view', 'taskcell:running');
   await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'issue', action: 'close' })).rejects.toThrow('its claim was left in place');
   expect(writes).toEqual([]);
+});
+
+test('close leaves open an item claimed at the same second as its last update (events are told apart by id, not time)', async () => {
+  const now = new Date().toISOString();
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:secret-blocked'], updatedAt: now, events: [{ event: 'labeled', label: 'taskcell:secret-blocked' }] });
+  ctx.gh = reclaimAfter(ctx.gh!, (a) => a[1] === 'view', 'taskcell:running');
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'issue', action: 'close' })).rejects.toThrow('its claim was left in place');
+  expect(writes).toEqual([]);
+});
+
+test('close reopens an item a run claimed between the last check and the close', async () => {
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:secret-blocked'] });
+  ctx.gh = reclaimAfter(ctx.gh!, (a) => a[1] === 'close', 'taskcell:running');
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'issue', action: 'close' })).rejects.toThrow('it was reopened and its claim was left in place');
+  expect(writes).toEqual([['issue', 'close', '7', '--repo', 'allowed/repo'], ['issue', 'reopen', '7', '--repo', 'allowed/repo']]);
 });
 
 test.each<[string, 'issue' | 'pr', NonNullable<Item['events']>]>([

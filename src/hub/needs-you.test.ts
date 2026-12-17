@@ -611,4 +611,14 @@ describe('listNeedsYou stop reasons', () => {
     }), { now: NOW });
     expect(items.map((i) => [i.stop?.code, i.stop?.noteRequired])).toEqual([['human-review', undefined], ['revise-cap', true]]);
   });
+
+  it('a trusted account\'s CI-failure notice after the cap notice does not reset the budget (revise\'s own rule)', async () => {
+    const cap = { author: { login: 'bot' }, body: '<!-- taskcell-revision-cap -->', submittedAt: '1' };
+    const notice = { author: { login: 'alice' }, authorAssociation: 'MEMBER', body: '<!-- taskcell-ci-failed: abc123 -->\nCI failed', createdAt: '2' };
+    const items = await listNeedsYou('o/r', stub({
+      prs: [row(5, ['taskcell:needs-human-review'], ago(H))],
+      comments: { 'pr#5': { comments: [notice], reviews: [cap] } },
+    }), { now: NOW });
+    expect(items.map((i) => [i.stop?.code, i.stop?.noteRequired])).toEqual([['revise-cap', true]]);
+  });
 });

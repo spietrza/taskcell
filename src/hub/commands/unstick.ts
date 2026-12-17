@@ -93,12 +93,12 @@ async function reviseCap(repoSlug: string, number: string, gh: GhRunner): Promis
   return { holds: revisionCapNoticeAt(fb, trust) !== undefined && revisionBudgetResetAt(fb, trust) === undefined, self };
 }
 
-/** An item's issue events (a PR's too), oldest first: event, label name, time, actor. */
-async function itemEvents(repoSlug: string, number: string, gh: GhRunner): Promise<{ event: string; label: string; at: string; actor: string }[]> {
-  const out = await gh(['api', '--paginate', `repos/${repoSlug}/issues/${number}/events?per_page=100`, '--jq', '.[] | [.event, (.label.name // ""), .created_at, (.actor.login // "")] | @json']);
+/** An item's issue events (a PR's too), oldest first: event id, event, label name. */
+async function itemEvents(repoSlug: string, number: string, gh: GhRunner): Promise<{ id: string; event: string; label: string }[]> {
+  const out = await gh(['api', '--paginate', `repos/${repoSlug}/issues/${number}/events?per_page=100`, '--jq', '.[] | [(.id | tostring), .event, (.label.name // "")] | @json']);
   return out.split('\n').filter((l) => l.trim() !== '').map((l) => {
-    const [event, label, at, actor] = JSON.parse(l) as [string, string, string, string];
-    return { event, label, at, actor };
+    const [id, event, label] = JSON.parse(l) as [string, string, string];
+    return { id, event, label };
   });
 }
 
@@ -121,6 +121,8 @@ export const commands = defineCommands<UnstickCommands>({
 
     const readView = async (): Promise<ItemView> =>
       JSON.parse(await gh([noun, 'view', number, '--repo', repoSlug, '--json', pr ? 'state,labels,updatedAt,headRefName,isCrossRepository' : 'state,labels,updatedAt'])) as ItemView;
+    // The item's events before its first read: a claim event not among them came after it, whatever its timestamp.
+    const seen = new Set((await itemEvents(repoSlug, number, gh)).map((e) => e.id));
     const view = await readView();
     const have = view.labels.map((l) => l.name);
     // A closed item is refused whoever closed it: nothing here can tell a failed Close's cleanup from a manual close.
@@ -177,14 +179,14 @@ export const commands = defineCommands<UnstickCommands>({
       await step('post the note', '; no label was changed', () => (pr ? commentPullRequest({ repoSlug, number: Number(number) }, body, gh) : commentGithubIssue(repoSlug, number, body, gh)));
       await recheck(done);
     }
-    // Any claim removed below was stale at the first read. Right before each label write and the close, an in-flight label added or
-    // removed after the item's last update then (its own label event) is a run that took the item meanwhile, a first claim on an
-    // unclaimed item too: nothing more is written.
-    const since = Date.parse(view.updatedAt ?? '');
+    // Any claim removed below was stale at the first read. Right before each label write and the close, an in-flight label event
+    // that was not there before the first read is a run that took the item meanwhile, a first claim on an unclaimed item too:
+    // nothing more is written.
+    const claimMoved = async (sofar: string): Promise<boolean> =>
+      (await step(`re-read the events of ${id}`, sofar, () => itemEvents(repoSlug, number, gh)))
+        .some((e) => (e.event === 'labeled' || e.event === 'unlabeled') && heldLabels([e.label], IN_FLIGHT_LABELS).length > 0 && !seen.has(e.id));
     const claimStillStale = async (sofar: string): Promise<void> => {
-      const events = await step(`re-read the events of ${id}`, sofar, () => itemEvents(repoSlug, number, gh));
-      const moved = events.some((e) => (e.event === 'labeled' || e.event === 'unlabeled') && heldLabels([e.label], IN_FLIGHT_LABELS).length > 0 && !(Date.parse(e.at) <= since));
-      if (moved) throw new BadRequestError(`${id} was claimed or released while this was being requested${sofar}; its claim was left in place.`);
+      if (await claimMoved(sofar)) throw new BadRequestError(`${id} was claimed or released while this was being requested${sofar}; its claim was left in place.`);
     };
     let sofar = done;
     const labelStep: LabelStep = async (what, fn) => {
@@ -202,6 +204,13 @@ export const commands = defineCommands<UnstickCommands>({
       // A claim taken since the first read (a first one, or one re-acquired with the same labels) keeps the item open.
       await claimStillStale(done);
       await step(`close ${id}`, done, () => gh([noun, 'close', number, '--repo', repoSlug]).then(() => undefined));
+      // GitHub has no conditional close, so a claim can still land between that check and the close: one that did gets the item
+      // reopened, so its run goes on against an open item.
+      const closed = `${done}; ${id} was closed`;
+      if (await claimMoved(closed)) {
+        await step(`reopen ${id}`, `${closed} while a run claimed it, so reopen it on GitHub`, () => gh([noun, 'reopen', number, '--repo', repoSlug]).then(() => undefined));
+        throw new BadRequestError(`${id} was claimed while it was being closed${done}; it was reopened and its claim was left in place.`);
+      }
       const drop = heldLabels(have, remove);
       const retry = `${done}; ${id} is already closed, so remove these labels on GitHub: ${drop.join(', ')}`;
       if (drop.length > 0) {
