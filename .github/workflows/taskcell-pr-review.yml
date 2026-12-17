@@ -39,8 +39,10 @@ jobs:
         run: gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=ready for taskcell review' --silent
 
   review:
+    # contents: write is the ceiling for the reusable workflow's persist-metrics job only; its review job still
+    # declares contents: read, so the model-running job never holds a write token.
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
       issues: write
     needs: label-factory-pr
@@ -75,6 +77,7 @@ jobs:
       # One run reviews every labelled PR; four at a time instead of two.
       review-concurrency: '4'
       pinned-only: true
+      persist-metrics: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}

@@ -48,6 +48,14 @@ on:
         description: 'Keep the model credential in a sidecar proxy, out of the sandbox (--llm-proxy). Not usable with a Codex subscription.'
         type: boolean
         default: false
+      persist-metrics:
+        description: 'Push the review run metrics to an orphan branch of the caller repo after the run, from a separate job with no model. Off by default (writes a branch into the repo; the caller must grant contents: write).'
+        type: boolean
+        default: false
+      metrics-branch:
+        description: 'Orphan branch for persisted metrics (--branch). Empty = CLI default (taskcell-metrics).'
+        type: string
+        default: ''
       skills:
         description: 'Skills directory (--skills), relative to the workspace.'
         type: string
@@ -202,6 +210,7 @@ jobs:
       # `watch-prs` has no provider fallback of its own (only the implement pipeline's review stage does),
       # so when a fallback is configured the review is retried here with the fallback provider and model.
       - name: Review labeled PRs
+        id: review
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
@@ -252,6 +261,20 @@ jobs:
             run_review "$IN_PROVIDER" "$IN_REVIEW_MODEL"
           fi
 
+      # The review job keeps contents: read; the metrics file goes to the persist-metrics job below, which runs no model.
+      - name: Upload review metrics
+        if: ${{ always() && inputs.persist-metrics && contains(fromJSON('["success","failure"]'), steps.review.conclusion) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: taskcell-review-metrics
+          # Same state-dir rule as the CLI's stateDir(): `.taskcell/` unless only a legacy `.vanguard/` exists.
+          path: |
+            .taskcell/runs/metrics.jsonl
+            .vanguard/runs/metrics.jsonl
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 1
+
       # A deterministic step (no model, no PR code): the PAT is kept out of the review step above, which reads untrusted PR text.
       - name: Hand blocked factory PRs to revise
         if: ${{ always() }}
@@ -280,3 +303,61 @@ jobs:
               echo "::warning::#$pr: re-fire failed; label restored with github.token (no revise run)"
             fi
           done
+
+  # Pushes the review's metrics with contents: write. Kept apart from the review job so the job that reads
+  # untrusted PR text and runs the model never holds a write token: this one checks out the default branch,
+  # builds the CLI and runs `metrics push`, nothing else.
+  persist-metrics:
+    needs: review
+    if: ${{ always() && inputs.persist-metrics && contains(fromJSON('["success","failure"]'), needs.review.result) }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      npm_config_manage_package_manager_versions: "false"
+    steps:
+      - name: Enforce allowed-actors
+        if: ${{ !startsWith(inputs.allowed-actors, '[') || !contains(fromJSON(inputs.allowed-actors), github.event.sender.login || github.actor) }}
+        run: echo "::error::actor is not in allowed-actors" && exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository || 'spietrza/taskcell' }}
+          ref: ${{ inputs.vanguard-ref || job.workflow_sha }}
+          path: .vanguard-src
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .vanguard-src/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .vanguard-src/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts
+        working-directory: .vanguard-src
+
+      - run: pnpm build
+        working-directory: .vanguard-src
+
+      # No file when the review wrote no metrics (nothing reviewed): then there is nothing to push.
+      - name: Download review metrics
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: taskcell-review-metrics
+
+      - name: Persist run metrics
+        if: ${{ steps.download.outcome == 'success' }}
+        env:
+          IN_METRICS_BRANCH: ${{ inputs.metrics-branch }}
+        run: |
+          args=(metrics push --repo "$GITHUB_WORKSPACE")
+          [ -n "$IN_METRICS_BRANCH" ] && args+=(--branch "$IN_METRICS_BRANCH")
+          node .vanguard-src/dist/cli/index.js "${args[@]}"

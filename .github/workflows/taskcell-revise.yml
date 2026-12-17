@@ -35,6 +35,7 @@ jobs:
       number: ${{ github.event.pull_request.number || inputs.pr }}
       llm-proxy: true
       upload-run-records: true
+      persist-metrics: true
       sandbox-memory-mb: '8192'
       # Trusted caller: 5 automatic rounds (the maximum) before a PR goes to a human.
       max-rounds: '5'
