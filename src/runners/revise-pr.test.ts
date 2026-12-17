@@ -1401,6 +1401,8 @@ describe('runRevisePullRequest — round cap', () => {
 
     const gh: GhRunner = async (args) => {
       ghCalls.push(args);
+      if (args[0] === 'pr' && args[1] === 'view' && args.at(-1) === 'state') return JSON.stringify({ state: 'OPEN' });
+      if (args[0] === 'api' && String(args[1]).endsWith('/reviews')) return '';
       if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
       if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJsonWithRevisions();
@@ -1446,6 +1448,9 @@ describe('runRevisePullRequest — round cap', () => {
     { name: 'first hand-off', reviews: '', state: 'OPEN', pings: 1 },
     { name: 'a trusted earlier notice carries the marker', reviews: '12\n', state: 'OPEN', pings: 0 },
     { name: 'the PR is closed', reviews: '', state: 'CLOSED', pings: 0 },
+    { name: 'the PR state is missing', reviews: '', state: undefined, pings: 0 },
+    { name: 'the PR state is unreadable', reviews: '', state: 'throw', pings: 0 },
+    { name: 'the review history is unreadable', reviews: 'throw', state: 'OPEN', pings: 0 },
   ])('cap hand-off pings once: $name', async ({ reviews, state, pings }) => {
     vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
     vi.stubEnv('TASKCELL_MAINTAINER', 'boss');
@@ -1454,7 +1459,10 @@ describe('runRevisePullRequest — round cap', () => {
     const ghCalls: string[][] = [];
     const gh: GhRunner = async (args) => {
       ghCalls.push(args);
-      if (args[0] === 'pr' && args[1] === 'view' && args.includes('state')) return JSON.stringify({ state });
+      if (args[0] === 'pr' && args[1] === 'view' && args.includes('state')) {
+        if (state === 'throw') throw new Error('HTTP 502');
+        return JSON.stringify({ state });
+      }
       if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
       if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJsonWithRevisions();
@@ -1462,6 +1470,7 @@ describe('runRevisePullRequest — round cap', () => {
       if (args[0] === 'api' && String(args[1]).endsWith('/reviews')) {
         expect(args).toContain('--paginate');
         expect(args.at(-1)).toContain('"OWNER", "MEMBER", "COLLABORATOR"');
+        if (reviews === 'throw') throw new Error('HTTP 502');
         return reviews;
       }
       return '';
@@ -3492,7 +3501,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       ghEnvs.push(env);
       ghCalls.push(args);
       if (opts.failLabelEdit === true && args[0] === 'pr' && args[1] === 'edit') throw new Error('gh: label edit refused');
-      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: (opts.prLabels ?? ['taskcell:reviewed']).map((name) => ({ name })) });
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: (opts.prLabels ?? ['taskcell:reviewed']).map((name) => ({ name })), state: 'OPEN' });
       if (args[0] === 'label' && args[1] === 'list' && opts.repoLabels !== undefined) return JSON.stringify(opts.repoLabels.map((name) => ({ name })));
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
       if (args[0] === 'api' && args[1] === 'graphql') {

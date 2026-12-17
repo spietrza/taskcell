@@ -220,7 +220,10 @@ export interface ReviseForge {
   fetch(log: (line: string) => void): Promise<{ pr: PullRequestForReview; fb: PullRequestFeedback; ownLogin?: string; ciApp?: string }>;
   /** A hand-back notice (a review comment on GitHub, a note on GitLab). */
   notice(body: string): Promise<void>;
-  /** Whether a hand-off carrying `marker` still needs its ping: the PR is open and no trusted notice has the marker yet. Undefined: no pings on this forge. */
+  /**
+   * Whether a hand-off carrying `marker` still needs its ping: the PR is confirmed open and no trusted notice has the marker yet.
+   * False when either can't be read (no ping beats a duplicate or one on a closed PR). Undefined: no pings on this forge.
+   */
   handoffPending?(marker: string): Promise<boolean>;
   comment(body: string): Promise<void>;
   editLabels(labels: { add?: string[]; remove?: string[]; ensure?: string[] }, log: (line: string) => void): Promise<void>;
@@ -274,12 +277,12 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
     handoffPending: async (marker) => {
       try {
         const { state } = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'state'])) as { state?: string };
-        if (state !== undefined && state !== 'OPEN') return false;
+        if (state !== 'OPEN') return false;
         // Every page, trusted authors only: an outsider's copy of the marker must not suppress the ping.
         const seen = await gh(['api', `repos/${repoSlug}/pulls/${number}/reviews`, '--paginate', '--jq', `.[] | select((.body // "" | contains(${JSON.stringify(marker)})) and ((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot")) | .id`]);
         return seen.trim() === '';
       } catch {
-        return true;
+        return false;
       }
     },
     comment: (body) => commentPullRequest(target, body, gh),
@@ -557,17 +560,17 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     `revise-pr ${id}: ignored feedback from ${describeIgnoredAuthor(author, association)}`);
   for (const note of notes) log(note);
 
+  /** The maintainer ping for a hand-off on this head, once (a marker in an earlier trusted notice means it was sent). `sent` fires Slack and is called only after the notice landed. */
+  const pingOnce = async (kind: string, reason: string): Promise<{ text: string; sent: () => Promise<void> }> => {
+    const none = { text: '', sent: async (): Promise<void> => undefined };
+    if (deps.out !== undefined || forge.handoffPending === undefined || !(await forge.handoffPending(handoffMarker(kind, pr.headRefOid)))) return none;
+    return { text: `\n\n${handoffPing(forge.repoSlug, kind, pr.headRefOid)}`, sent: async () => { if ((await notifyHandoffSlack(forge.repoSlug, forge.number, reason)) === 'failed') log(`revise-pr ${id}: Slack hand-off message not delivered`); } };
+  };
   /**
    * Explain on the PR why no revision was applied and hand the routing labels back to a human, so the
    * PR never sits in `taskcell:revising` with no trace. Notices stay unbranded: a white-label run must
    * not name the automation (or its flags) in a client repo.
    */
-  /** The maintainer ping for a hand-off on this head, once (a marker in an earlier trusted notice means it was sent). `sent` fires Slack and is called only after the notice landed. */
-  const pingOnce = async (kind: string, reason: string): Promise<{ text: string; sent: () => Promise<void> }> => {
-    const none = { text: '', sent: async (): Promise<void> => undefined };
-    if (deps.out !== undefined || forge.handoffPending === undefined || !(await forge.handoffPending(handoffMarker(kind, pr.headRefOid)))) return none;
-    return { text: `\n\n${handoffPing(forge.repoSlug, kind, pr.headRefOid)}`, sent: () => notifyHandoffSlack(forge.repoSlug, forge.number, reason) };
-  };
   const handBackWithNotice = async (reason: string, message: string, ping?: { text: string; sent: () => Promise<void> }): Promise<void> => {
     log(`revise-pr ${id}: ${reason}, posting notice`);
     await forge.notice(message + (ping?.text ?? ''));

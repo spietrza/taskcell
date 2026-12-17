@@ -6,7 +6,7 @@ import { partitionActionableFeedback, ciFailedMarker, revisionMarker } from './p
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { GhRunner } from '../tasks/github.js';
 
-interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string; labelHead?: string; labelEvents?: string }
+interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string; labelHead?: string; labelEvents?: string; state?: string }
 
 const FAIL = [{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }];
 
@@ -31,7 +31,7 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const withComments = args.includes('comments') || args.includes('headRefOid,comments');
     if (a === 'pr' && b === 'view' && !withComments) {
       const state = pr?.merge && pr.merge.length > 1 ? pr.merge.shift() : (pr?.merge?.[0] ?? 'CLEAN');
-      return JSON.stringify({ number: pr?.number, headRefOid: pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', baseRefName: pr?.base ?? 'main', mergeStateStatus: state });
+      return JSON.stringify({ number: pr?.number, headRefOid: pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', baseRefName: pr?.base ?? 'main', mergeStateStatus: state, state: pr?.state ?? 'OPEN' });
     }
     // `labelHead`: the head a concurrent revise round pushed by the time the label is written.
     if (a === 'pr' && b === 'view') return JSON.stringify({ headRefOid: pr?.labelHead ?? pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', comments: (pr?.comments ?? []).map((body) => ({ body, author: { login: 'alice' }, authorAssociation: 'OWNER' })).concat((pr?.outsider ?? []).map((body) => ({ body, author: { login: 'eve' }, authorAssociation: 'NONE' }))) });
@@ -187,6 +187,35 @@ describe('ci-watch cap escalation', () => {
     const next = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }]);
     expect(writes(next.calls)).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('a failed Slack delivery is retried without a second mention', async () => {
+    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
+    const fetchMock = vi.fn(async () => new Response('no', { status: 500 }));
+    fetchMock.mockImplementationOnce(async () => new Response('no', { status: 503 }));
+    fetchMock.mockImplementationOnce(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { calls } = await run([{ number: 5, comments: [...two, summary] }]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(writes(calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
+  });
+  it('a PR closed between the list and the hand-off gets no comment, label or Slack message', async () => {
+    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
+    const fetchMock = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { calls, report } = await run([{ number: 5, comments: [...two, summary], state: 'CLOSED' }]);
+    expect(writes(calls)).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(report.escalated).toEqual([]);
+  });
+  it('both caps reached and the base-cap hand-off cleared by a human: no CI-cap hand-off, no ping', async () => {
+    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
+    const fetchMock = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const both = [...two, '<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->', '<!-- taskcell-ci-watch-cap: base -->'];
+    const { calls, report } = await run([{ number: 5, merge: ['DIRTY'], comments: both }]);
+    expect(writes(calls)).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(report.escalated).toEqual([]);
   });
   it('a failed review-label write after the cap comment is retried on the next tick, without a second comment', async () => {
     const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);
