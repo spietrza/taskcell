@@ -134,14 +134,17 @@ function approverMarker(record: DecisionRecord): string {
 
 function commentBody(decision: Decision, record: DecisionRecord): string {
   const enforcing = record.mode === 'enforce';
+  const approve = decision.verdict === 'APPROVE';
+  const signals = `files=${record.signals.files}, lines=${record.signals.lines}, testFilesDeleted=${record.signals.testFilesDeleted}, testCasesDelta=${record.signals.testCasesDelta}, existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'}, exportsRemoved=${record.signals.exportsRemoved}, newDependency=${record.signals.newDependency}, dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'}, suppressionsAdded=${record.signals.suppressionsAdded ?? 'unknown'}`;
   return [
     `## Taskcell Approver (${enforcing ? 'enforce' : 'shadow'} mode)`,
     '',
-    `Verdict: **${decision.verdict}**`,
+    approve ? '> [!TIP]' : '> [!WARNING]',
+    `> **Decision: ${decision.verdict}**`,
     '',
     decision.rulesFired.length === 0 ? 'No rules fired.' : decision.rulesFired.map(ruleLine).join('\n'),
     '',
-    `Signals: files=${record.signals.files}, lines=${record.signals.lines}, testFilesDeleted=${record.signals.testFilesDeleted}, testCasesDelta=${record.signals.testCasesDelta}, existingTestsModified=${record.signals.existingTestsModified ?? 'unknown'}, exportsRemoved=${record.signals.exportsRemoved}, newDependency=${record.signals.newDependency}, dependentsOfChanged=${record.signals.dependentsOfChanged ?? 'unknown'}, suppressionsAdded=${record.signals.suppressionsAdded ?? 'unknown'}`,
+    `<details>\n<summary>Signals</summary>\n\n\`\`\`\n${signals}\n\`\`\`\n\n</details>`,
     '',
     enforcing ? '_Enforce mode — the `vanguard/approver` check carries this verdict; nothing was merged, approved or labelled._' : '_Shadow mode — nothing was merged, approved or labelled._',
     '',

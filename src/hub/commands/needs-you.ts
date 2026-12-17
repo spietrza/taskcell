@@ -5,7 +5,7 @@ import { itemNumber, mergeNeedsYou, MAX_COMMENT_FETCHES, needsYouComment, replyN
 import { readAppConfig } from '../app-config.js';
 import { answerCard, cachedNeedsYou, forgetBoardWaiting } from '../asking.js';
 import * as projects from '../projects.js';
-import type { MigrateLabelsReport, NeedsYouItem, RepoReadFailure, RepoStamp } from '../../wire.js';
+import type { MigrateLabelsReport, NeedsYouItem, NeedsYouStop, RepoReadFailure, RepoStamp } from '../../wire.js';
 import { migrateLabels } from '../../runners/migrate-labels.js';
 import { actorOf, defineCommands, requireString, githubSlug, repoItemTarget, repoTarget } from '../command-kit.js';
 
@@ -15,7 +15,7 @@ export interface NeedsYouCommands {
   /** HUB_ONLY: the hub "Needs you" read model (src/hub/needs-you.ts) — `gh` and labels only, no model call. */
   list_needs_you: { args: { repoPath: string }; result: { items: NeedsYouItem[]; unchecked?: true } };
   /** HUB_ONLY: the factory's last comment on one waiting issue or PR (the lists carry none), for the view of the item that is opened. */
-  needs_you_comment: { args: { repoPath: string; id: string; kind: 'issue' | 'pr' }; result: { lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague' } };
+  needs_you_comment: { args: { repoPath: string; id: string; kind: 'issue' | 'pr' }; result: { lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague'; stop?: NeedsYouStop } };
   /** HUB_ONLY: `list_needs_you` across every hub repository, each item stamped with its repository. */
   list_needs_you_all: { args: { teamId?: string } | undefined; result: { items: (NeedsYouItem & RepoStamp)[]; failures: RepoReadFailure[] } };
   /** HUB_ONLY: post a reply with the caller's own `gh` identity and move the item on. `card`: answer a card whose run stopped
@@ -47,8 +47,9 @@ export const commands = defineCommands<NeedsYouCommands>({
     const id = requireString(args, 'id');
     itemNumber(repoSlug, id);
     // Only an item that waits: the comment of any other issue or PR is not the hub's to hand out.
-    if (!(await cachedNeedsYou(ctx.configDir, real, ctx.gh, undefined, false)).items.some((i) => i.id === id && i.kind === kind)) throw new BadRequestError(`${id} is not waiting for you`);
-    return needsYouComment(repoSlug, id, kind, ctx.gh);
+    const item = (await cachedNeedsYou(ctx.configDir, real, ctx.gh, undefined, false)).items.find((i) => i.id === id && i.kind === kind);
+    if (item === undefined) throw new BadRequestError(`${id} is not waiting for you`);
+    return needsYouComment(repoSlug, id, kind, ctx.gh, item);
   },
   list_needs_you_all: async ({ ctx, allow, scope }) => {
     // Named as registered (the path the UI knows the project by), not as resolved.

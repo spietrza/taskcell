@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { cp, mkdtemp, rm, writeFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile, mkdir, readFile, readdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -326,6 +326,119 @@ describe('a repo that has only vanguard:* labels', () => {
 // Happy path
 // ---------------------------------------------------------------------------
 
+describe('runRevisePullRequest metrics', () => {
+  const readMetricLines = async (): Promise<Record<string, unknown>[]> =>
+    (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+  const gh: GhRunner = async (args) => {
+    if (args[0] === 'pr' && args[1] === 'view' && args.includes('--json') && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
+    if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
+    if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+    return '';
+  };
+  const baseDeps = (): Parameters<typeof runRevisePullRequest>[1] => ({
+    repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _agent: agentThatCompletes([]),
+    _worktrees: new WorktreeManager(repo), _pushRunner: async () => '', _baseBranch: 'feature-branch', provider: 'claude',
+  });
+
+  it('a round that pushes nothing writes a run_complete line flagged noChanges', async () => {
+    const pushCalls: string[][] = [];
+    const sandbox = { ...(makeSandbox() as unknown as Record<string, unknown>), copyFileOut: async (_s: string, host: string): Promise<void> => { await mkdir(host, { recursive: true }); } } as unknown as IsolatedSandboxProvider;
+    const result = await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: { ...agentThatCompletes([]), async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> { yield { text: 'applying fix' }; return { finalText: 'done <promise>COMPLETE</promise>', turns: 1, sessionId: 's', model: 'claude-test-1' }; } },
+      _worktrees: new WorktreeManager(repo), _pushRunner: async (_f, a) => { pushCalls.push(a); return ''; },
+      _baseBranch: 'feature-branch', provider: 'claude',
+    });
+    expect(result.pushed).toBe(false);
+    const lines = await readMetricLines();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', taskId: 'revise-o-r-7', runKind: 'revise', attempts: 1, model: 'claude-test-1', noChanges: true });
+    expect(lines.some((l) => l.stage === 'implementer')).toBe(true);
+  });
+
+  it('an --out preview of a nonempty diff pushes nothing, so its metric lines carry noChanges', async () => {
+    const out = join(repo, 'preview.md');
+    const result = await runRevisePullRequest('7', { ...baseDeps(), out });
+    expect(result.dryRunOut).toBe(out);
+    expect(await readFile(out, 'utf8')).toContain('fix.txt');
+    const lines = await readMetricLines();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+  });
+
+  it('a rejected push keeps the stage metrics and flags them noChanges; a pushed round does not', async () => {
+    await expect(runRevisePullRequest('7', {
+      ...baseDeps(),
+      _pushRunner: async (file, args) => { if (file === 'git' && args.includes('push')) throw new Error('push rejected'); return ''; },
+    })).rejects.toThrow(/push rejected/);
+    const lines = await readMetricLines();
+    expect(lines.length).toBeGreaterThan(0);
+    expect(new Set(lines.map((l) => l.stage)).size).toBe(lines.length);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+
+    await rm(join(repo, '.taskcell', 'runs'), { recursive: true, force: true });
+    const pushed = await runRevisePullRequest('7', baseDeps());
+    expect(pushed.pushed).toBe(true);
+    for (const l of await readMetricLines()) expect(l).not.toHaveProperty('noChanges');
+  });
+
+  it('a run-record write failure after a push still hands the PR back: the round reports pushed', async () => {
+    // A symlink at the metrics path: assertStatePath refuses it, so the post-push writeStages rejects.
+    await mkdir(join(repo, '.taskcell', 'runs'), { recursive: true });
+    await symlink(join(repo, 'elsewhere.jsonl'), join(repo, '.taskcell', 'runs', 'metrics.jsonl'));
+    const result = await runRevisePullRequest('7', baseDeps());
+    expect(result.pushed).toBe(true);
+    expect(existsSync(join(repo, 'elsewhere.jsonl'))).toBe(false);
+  });
+
+  it('a final base-relative read failure after the stages finish keeps its error and writes each stage metric once, flagged noChanges', async () => {
+    const wm = new WorktreeManager(repo);
+    const real = wm.outgoingDiff.bind(wm);
+    let stagesDone = false;
+    let failed = false;
+    // The reviewer is the last stage: once its prompt was sent, the next base-relative read is the final weakening check.
+    wm.outgoingDiff = async (path, base) => {
+      if (base !== undefined && stagesDone && !failed) { failed = true; throw new Error('weakening diff broke'); }
+      return real(path, base);
+    };
+    const agent = agentThatCompletes([]);
+    const run = agent.run.bind(agent);
+    let runs = 0;
+    agent.run = (...args: Parameters<typeof run>) => { if (++runs === 2) stagesDone = true; return run(...args); };
+    await expect(runRevisePullRequest('7', { ...baseDeps(), _agent: agent, _worktrees: wm })).rejects.toThrow(/weakening diff broke/);
+    expect(failed).toBe(true);
+    const lines = await readMetricLines();
+    const stages = lines.map((l) => l.stage);
+    expect(stages).toContain('implementer');
+    expect(new Set(stages).size).toBe(stages.length);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+  });
+
+  it('a pre-review diff-read failure after the implementer returns keeps its error and its stage metrics, flagged noChanges', async () => {
+    const wm = new WorktreeManager(repo);
+    // The first base-less read is the pre-review secret scan, after the implementer stage completed.
+    const real = wm.outgoingDiff.bind(wm);
+    let reads = 0;
+    wm.outgoingDiff = async (path, base) => { if (base === undefined && ++reads === 1) throw new Error('gate diff broke'); return real(path, base); };
+    await expect(runRevisePullRequest('7', { ...baseDeps(), _worktrees: wm })).rejects.toThrow(/gate diff broke/);
+    expect(reads).toBe(1);
+    const lines = await readMetricLines();
+    expect(lines.some((l) => l.stage === 'implementer')).toBe(true);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+  });
+
+  it('a diff-read failure keeps its own error and flags the stage metrics noChanges', async () => {
+    const wm = new WorktreeManager(repo);
+    // The pre-review secret scan reads first; the round's own read after the stages is the second one without a base.
+    const real = wm.outgoingDiff.bind(wm);
+    let reads = 0;
+    wm.outgoingDiff = async (path, base) => { if (base === undefined && ++reads === 2) throw new Error('diff broke'); return real(path, base); };
+    await expect(runRevisePullRequest('7', { ...baseDeps(), _worktrees: wm })).rejects.toThrow(/diff broke/);
+    const lines = await readMetricLines();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+  });
+});
+
 describe('runRevisePullRequest secret gate', () => {
   it('blocks the push when the revision diff carries a secret — no commit, masked comment, labels handed back, no undraft', async () => {
     const ghCalls: string[][] = [];
@@ -371,6 +484,10 @@ describe('runRevisePullRequest secret gate', () => {
       const rec = JSON.parse(await readFile(join(repo, '.taskcell', 'runs', f), 'utf8')) as { diffOmitted?: string };
       if (rec.diffOmitted !== undefined) expect(rec.diffOmitted).toBe('secret-blocked');
     }
+    // Nothing reached the branch: the metric lines say so.
+    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
     // Ordering pin: no branch anywhere in the repo moved past the initial commit — the gate ran before commitStage.
     const mainSha = (await execa('git', ['rev-parse', 'main'], { cwd: repo })).stdout;
     const refs = (await execa('git', ['for-each-ref', '--format=%(objectname)', 'refs/heads'], { cwd: repo })).stdout.split('\n');
@@ -2872,6 +2989,19 @@ describe('runRevisePullRequest base conflicts', () => {
     expect(await baseMerges()).toEqual([expect.objectContaining({ repo: 'o/r', pr: 7, base: 'main', outcome: 'conflicted', conflictedFiles: ['shared.txt'], resolvedBy: 'agent', round: 'merge-only' })]);
   });
 
+  it('a conflict ask past the cap whose agent edits beyond the conflict is refused and its metric lines carry noChanges', async () => {
+    await diverge('shared.txt');
+    const { result, ghCalls, pushed, agentCalls } = await run({ 'shared.txt': 'both lines\n', 'other.txt': 'extra\n' }, { body: CONFLICT_ITEM, capped: true, only: true });
+    expect(agentCalls).toBeGreaterThan(0);
+    expect(result.pushed).toBe(false);
+    expect(pushed).toEqual([]);
+    expect(comments(ghCalls)).toContain('Revision cap reached');
+    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.evt === 'run_complete');
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ runKind: 'revise', noChanges: true });
+  });
+
   it('a round with a real finding past the cap is still refused', async () => {
     await diverge('shared.txt');
     const { result, ghCalls } = await run({}, { body: 'Please rename this.', capped: true });
@@ -3424,6 +3554,10 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(summary(ghCalls)).toBe('');
     expect(reReview(ghCalls)).toBe(false);
+    // The early exit pushes nothing: its metric lines say so.
+    const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
   });
 
   it('names the turn cap when the implementer stops on max turns', async () => {

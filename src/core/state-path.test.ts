@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
-import { assertStatePath, ensureStateDir, resetStateDirCache, showStateFile, stateDir } from './state-path.js';
+import { assertStatePath, ensureStateDir, isSafeTaskId, resetStateDirCache, showStateFile, stateDir } from './state-path.js';
 import { StatePathError } from './errors.js';
 
 let repo: string;
@@ -164,4 +164,9 @@ describe('showStateFile', () => {
     resetStateDirCache();
     await expect(showStateFile(repo, 'HEAD', 'missing.json')).rejects.toThrow();
   });
+});
+
+describe('isSafeTaskId: revise and review ids', () => {
+  it.each(['revise-pr-o-r-7', 'pr-review-o-r-12'])('accepts %s', (id) => expect(isSafeTaskId(id)).toBe(true));
+  it.each(['revise-pr-../x', 'pr-review-o/r-1', 'pr-review-o\\r-1', '/abs', ''])('refuses %j', (id) => expect(isSafeTaskId(id)).toBe(false));
 });

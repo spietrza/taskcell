@@ -12,7 +12,9 @@ vi.mock('../core/taskcell.js', async (importOriginal) => ({
 import { runAgent } from '../core/taskcell.js';
 import { fakeSessionOpener } from './fake-session.fixture.js';
 import { execa } from 'execa';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { isSafeTaskId } from '../core/state-path.js';
+import { runReviewPasses } from '../runners/review-passes.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -472,4 +474,97 @@ describe('reviewPrCommand revise hand-off', () => {
     await reviewPrCommand(cmd as never, { gh, reviewPullRequest: async () => result('app/github-actions'), log: () => undefined });
     expect(edits.some((e) => e.includes('needs revision'))).toBe(true);
   });
+});
+
+it('writes one metric line per review run with the verdict and reviewed head, incomplete included', async () => {
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'sk-ant-oat-test');
+  const repoPath = await mkdtemp(join(tmpdir(), 'vg-review-metric-'));
+  const gh: GhRunner = async (args) => {
+    if (args[0] === 'repo') return JSON.stringify({ defaultBranchRef: { name: 'main' } });
+    return '';
+  };
+  const metrics = async (): Promise<Record<string, unknown>[]> => {
+    const file = join(repoPath, '.taskcell', 'runs', 'metrics.jsonl');
+    return existsSync(file) ? (await readFile(file, 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>) : [];
+  };
+  const cmd: Extract<Command, { kind: 'review-pr' }> = { kind: 'review-pr', prRef: '12', repoSlug: 'o/r', repoPath, egress: false };
+  try {
+    vi.mocked(runAgent).mockResolvedValue({ taskId: 'pr-review-o-r-12', completed: true, exitReason: 'completed', turns: 2, worktreePath: '/wt', worktreePreserved: false, finalText: 'x' } as never);
+    const run = (verdict: 'blocking' | 'clean' | undefined): Promise<void> => reviewPrCommand(cmd, {
+      openSession: fakeSessionOpener().open,
+      gh,
+      reviewPullRequest: async (_ref, deps) => {
+        await deps.reviewer(fakeResult().pr, { isRetry: false });
+        if (verdict === undefined) throw new PullRequestReviewIncompleteError(fakeResult().pr, 'notice');
+        return { ...fakeResult(), verdict };
+      },
+      log: () => undefined,
+    });
+    await run('blocking');
+    expect((await metrics()).at(-1)).toMatchObject({ evt: 'run_complete', taskId: 'pr-review-o-r-12', stage: 'pr-review', verdict: 'blocking', headSha: 'abc123' });
+    await run(undefined).catch(() => undefined);
+    expect((await metrics()).at(-1)).toMatchObject({ verdict: 'incomplete', headSha: 'abc123' });
+    // The real retry path: pass 1 and its retry both end without a verdict -> two records, one metric line.
+    const before = (await metrics()).length;
+    await reviewPrCommand(cmd, {
+      openSession: fakeSessionOpener().open,
+      gh,
+      reviewPullRequest: async (_ref, deps) => {
+        const pr = fakeResult().pr;
+        const passes = await runReviewPasses(async (o) => { const out = await deps.reviewer(pr, o); return typeof out === 'string' ? { text: out, completed: true } : out; }, 'diff --git a/x b/x', () => undefined, 'o/r#12');
+        expect(passes.kind).toBe('incomplete');
+        throw new PullRequestReviewIncompleteError(pr, 'notice');
+      },
+      log: () => undefined,
+    }).catch(() => undefined);
+    const added = (await metrics()).slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({ taskId: 'pr-review-o-r-12', stage: 'pr-review', runKind: 'pr-review', attempts: 2, turns: 4, verdict: 'incomplete', headSha: 'abc123' });
+    const records = (await readdir(join(repoPath, '.taskcell', 'runs', 'pr-review-o-r-12'))).filter((n) => /-pr-review(-retry)?\.json$/.test(n));
+    expect(records.some((n) => n.endsWith('-pr-review-retry.json'))).toBe(true);
+    // A failed post after the passes finished: the metric line is still written, once, and the error stays the failure.
+    const beforePost = (await metrics()).length;
+    await expect(reviewPrCommand(cmd, {
+      openSession: fakeSessionOpener().open,
+      gh,
+      reviewPullRequest: async (_ref, deps) => {
+        await deps.reviewer(fakeResult().pr, { isRetry: false });
+        await deps.onReviewed?.({ pr: fakeResult().pr, verdict: 'clean' });
+        throw new Error('post failed');
+      },
+      log: () => undefined,
+    })).rejects.toThrow('post failed');
+    const posted = (await metrics()).slice(beforePost);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ taskId: 'pr-review-o-r-12', verdict: 'clean', headSha: 'abc123' });
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(repoPath, { recursive: true, force: true });
+  }
+});
+
+it('task id of a review record is a safe single path segment even for a hostile repo slug', async () => {
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'sk-ant-oat-test');
+  const repoPath = await mkdtemp(join(tmpdir(), 'vg-review-id-'));
+  const hostile = { ...fakeResult().pr, repoSlug: '../../evil/r..x' };
+  try {
+    vi.mocked(runAgent).mockResolvedValue({ taskId: 'ignored', completed: true, exitReason: 'completed', turns: 1, worktreePath: '/wt', worktreePreserved: false, finalText: 'x' } as never);
+    await reviewPrCommand({ kind: 'review-pr', prRef: '12', repoSlug: 'o/r', repoPath, egress: false }, {
+      openSession: fakeSessionOpener().open,
+      gh: async () => JSON.stringify({ defaultBranchRef: { name: 'main' } }),
+      reviewPullRequest: async (_ref, deps) => {
+        await deps.reviewer(hostile, { isRetry: false });
+        return { ...fakeResult(), pr: hostile, verdict: 'clean' };
+      },
+      log: () => undefined,
+    });
+    const dirs = await readdir(join(repoPath, '.taskcell', 'runs'));
+    const id = dirs.find((d) => d.startsWith('pr-review-'));
+    expect(id).toBe('pr-review-------evil-r--x-12');
+    expect(isSafeTaskId(id ?? '')).toBe(true);
+    expect(isSafeTaskId('pr-review-../x')).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(repoPath, { recursive: true, force: true });
+  }
 });

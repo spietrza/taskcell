@@ -1,4 +1,5 @@
 import { hasMarker, parseMarkers, soleTrailingMarker, writeMarker } from '../core/comment-ledger.js';
+import { renderReviewBody } from './review-render.js';
 import { REVIEW_HEADING, hasReviewHeading } from '../core/labels.js';
 import { hasLabel } from '../core/labels.js';
 import type { InstructionOverlay } from '../context/instruction-files.js';
@@ -100,6 +101,8 @@ export interface ReviewPullRequestDeps {
   fallbackNote?: string;
   /** Exact logins whose earlier verdicts count as factory reviews (dedupe per head, re-review baseline); default [FACTORY_REVIEW_AUTHOR]. The Local hub adds its own identity. */
   reviewAuthors?: readonly string[];
+  /** Called once the review passes finish, before anything is posted: a failed post still leaves the review recorded. */
+  onReviewed?: (result: Pick<ReviewPullRequestResult, 'pr' | 'verdict'>) => Promise<void>;
 }
 
 export interface ReviewPullRequestResult {
@@ -354,7 +357,7 @@ export function buildPullRequestReviewPrompt(pr: PullRequestForReview, opts: { r
     ...(opts.instructions !== undefined ? [instructionSourceNote({ ...opts.instructions, baseRefName: pr.baseRefName })] : []),
     ...(hasLabel(pr.labels, GITHUB_GATE_CONFIG_LABEL) ? [GATE_CONFIG_REVIEW_INSTRUCTION] : []),
     pr.linkedIssue !== undefined
-      ? 'The <linked_issue> block is the issue this PR implements. If it has an "Acceptance criteria" section, add a section to the review listing one line per criterion: the criterion, then met / not met / cannot tell from the diff. A criterion that is not met is blocking. Otherwise judge whether the diff does what the issue asked.'
+      ? 'The <linked_issue> block is the issue this PR implements. If it has an "Acceptance criteria" section, add a section to the review listing one line per criterion as `- <criterion> — <status>`, where <status> is met, not met or cannot tell from the diff and ends the line; put any explanation in parentheses after it. A criterion that is not met is blocking. Otherwise judge whether the diff does what the issue asked.'
       : 'No linked issue could be resolved for this PR: state in the review that its acceptance criteria were not checked.',
     ...(pr.checks !== undefined ? ['Compare the claims in <pr_description> (for example "tests pass", "typecheck clean", "adds a test for X") with the diff and the <head_checks> block. A claim the diff or the checks contradict is a finding; on its own it is non-blocking, but judge what it hides (a failing check, an unmet acceptance criterion) as usual. A pending, queued or missing check is unknown, never passed.'] : []),
     'If there are no blocking findings, say exactly: No blocking findings.',
@@ -499,7 +502,7 @@ export function buildPullRequestReviewIncompleteComment(
 ): string {
   const detailLine = detail !== undefined && detail !== '' ? `\n\n${detail}` : '';
   const headLine = headRefOid !== undefined && headRefOid !== '' ? `\n${pullRequestReviewIncompleteHeadMarker(headRefOid)}` : '';
-  return `${PR_REVIEW_HEADING}\n\n${INCOMPLETE_NOTICES[reason]}${detailLine}\n\n${PR_REVIEW_INCOMPLETE_MARKER}${headLine}`;
+  return `${PR_REVIEW_HEADING}\n\n> [!WARNING]\n> **Review incomplete**\n\n${INCOMPLETE_NOTICES[reason]}${detailLine}\n\n${PR_REVIEW_INCOMPLETE_MARKER}${headLine}`;
 }
 
 /** Both review attempts ended without a verdict. The incomplete notice (when publishing) was already posted. */
@@ -523,11 +526,11 @@ export function buildPullRequestReviewComment(
   opts: { completed?: boolean; linkedIssueNote?: string; fallbackNote?: string } = {},
 ): string {
   const body = reviewBody(agentText);
+  const rendered = renderReviewBody(body, { ...(opts.completed !== undefined ? { completed: opts.completed } : {}), notes: opts.linkedIssueNote !== undefined ? [opts.linkedIssueNote] : [] });
   // A stated verdict without the completion signal still carries the head marker: the verdict is the
   // review; the note tells the reader the findings may stop short.
   const note = `${opts.fallbackNote !== undefined ? `> ${opts.fallbackNote}\n\n` : ''}${opts.completed === false ? `${VERDICT_WITHOUT_COMPLETION_NOTE}\n\n` : ''}`;
-  const issueNote = opts.linkedIssueNote !== undefined ? `\n\n${opts.linkedIssueNote}` : '';
-  return appendMarker(`${PR_REVIEW_HEADING}\n\n${note}${body}${issueNote}`, headRefOid);
+  return appendMarker(`${PR_REVIEW_HEADING}\n\n${note}${rendered}`, headRefOid);
 }
 
 /** Host-stamped line naming the issue whose criteria the review read (never model text), and any body/branch disagreement. */
@@ -590,10 +593,12 @@ export function buildMainLoopReviewComment(
   const atSha = sha7 !== undefined ? ` @ ${sha7}` : '';
   const header = `Reviewed by ${opts.attribution}${atSha}`;
   if (opts.completed === false) {
-    return `${PR_REVIEW_HEADING}\n\n${header}: ${REVIEW_INCOMPLETE}${body === '' ? '' : `\n\n${body}`}\n\n${PR_REVIEW_INCOMPLETE_MARKER}`;
+    // Rendered even when empty: an incomplete reply still gets its WARNING alert.
+    return `${PR_REVIEW_HEADING}\n\n${header}: ${REVIEW_INCOMPLETE}\n\n${renderReviewBody(body, { completed: false })}\n\n${PR_REVIEW_INCOMPLETE_MARKER}`;
   }
+  // The alert never says `Verdict:` for a reply that stated none (see renderReviewBody): the sentinel stays out of first-pass stats.
   const visible =
-    body === '' ? `${PR_REVIEW_HEADING}\n\n${header}: no blocking issues` : `${PR_REVIEW_HEADING}\n\n${header}:\n\n${body}`;
+    body === '' ? `${PR_REVIEW_HEADING}\n\n${header}: no blocking issues\n\n> [!TIP]\n> **No blocking findings**` : `${PR_REVIEW_HEADING}\n\n${header}:\n\n${renderReviewBody(body)}`;
   return oid !== undefined ? `${visible}\n\n${pullRequestReviewMarker(oid)}` : visible;
 }
 
@@ -611,10 +616,19 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
     return { pr, commentBody: '', skipped: true };
   }
   deps.log?.(`review-pr ${id}: agent -> reviewing`);
-  const passes = await runReviewPasses(async (o) => normalizePullRequestReviewOutcome(await deps.reviewer(pr, o)), pr.diff, (l) => deps.log?.(l), `review-pr ${id}`);
+  let passes: Awaited<ReturnType<typeof runReviewPasses>>;
+  try {
+    passes = await runReviewPasses(async (o) => normalizePullRequestReviewOutcome(await deps.reviewer(pr, o)), pr.diff, (l) => deps.log?.(l), `review-pr ${id}`);
+  } catch (error) {
+    // A pass that throws (e.g. the retry after an unusable first pass) still leaves the passes already run recorded,
+    // as incomplete at this head; the original error is rethrown.
+    await deps.onReviewed?.({ pr }).catch(() => undefined);
+    throw error;
+  }
   if (passes.kind === 'incomplete') {
     const { reason, detail } = passes;
     const commentBody = buildPullRequestReviewIncompleteComment(reason, detail, pr.headRefOid);
+    await deps.onReviewed?.({ pr });
     if (deps.publish !== false) {
       await postPullRequestReview(target, commentBody, 'comment', gh, deps.runId);
       deps.log?.(`review-pr ${id}: posted -> incomplete notice (${reason})`);
@@ -629,6 +643,8 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
   const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff) }) : { text: outcome.text, downgraded: 0 };
   const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: [linkedIssueNote(pr), checksNote(pr)].filter((l) => l !== '').join('\n'), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
+  const verdict = extractReviewVerdict(reviewed.text);
+  await deps.onReviewed?.({ pr, ...(verdict !== undefined ? { verdict } : {}) });
   if (deps.publish !== false) {
     await postPullRequestReview(target, commentBody, 'comment', gh, deps.runId);
     deps.log?.(`review-pr ${id}: posted -> pr review`);
@@ -638,7 +654,6 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   if (reviewed.downgraded === 0 && verdictContradictsFindings(reviewed.text)) {
     deps.log?.(`review-pr ${id}: ${VERDICT_CONTRADICTION_LOG} — ${deps.publish !== false ? 'posted as written' : 'not posted (publish disabled)'}`);
   }
-  const verdict = extractReviewVerdict(reviewed.text);
   const risk = extractReviewRisk(reviewed.text);
   return { pr, commentBody, ...(verdict !== undefined ? { verdict } : {}), ...(risk !== undefined ? { risk } : {}) };
 }

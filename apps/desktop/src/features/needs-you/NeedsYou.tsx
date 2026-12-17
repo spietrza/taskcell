@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Textarea } from '@/ui';
 import { errorClause } from '../../errors';
 import { RefreshCw } from 'lucide-react';
@@ -8,6 +8,36 @@ import { gateProps, useCallerCapabilities } from '../../hooks';
 import { RepoFailures } from '../../RepoViews';
 import { needsYouAlert, needsYouCaption } from '../../../../../packages/hub-client/src/needs-you-caption';
 import { hub, isDemoLink } from '../../transport';
+
+/** An opened row: why it stopped, the factory's last comment and the actions. A row the list carried no comment for reads it as the Board's quick view does, so both show the same sentence. */
+function OpenedRow({ item: listed, project, onReload, onStop }: { item: NeedsYouItem; project: string; onReload: () => void; onStop: (stop: NeedsYouItem['stop']) => void }) {
+  const [fetched, setFetched] = useState<{ id: string; updatedAt?: string | undefined } & Pick<NeedsYouItem, 'lastComment' | 'stop'> | null>(null);
+  const refine = listed.stop !== undefined && listed.lastComment === undefined && (listed.kind === 'issue' || listed.kind === 'pr');
+  useEffect(() => {
+    if (!refine) return;
+    let alive = true;
+    hub().call('needs_you_comment', { repoPath: project, id: listed.id, kind: listed.kind as 'issue' | 'pr' }).then((c) => { if (!alive) return; setFetched({ id: listed.id, updatedAt: listed.updatedAt, ...c }); onStop(c.stop); }, () => alive && setFetched(null));
+    return () => { alive = false; };
+  }, [refine, project, listed.id, listed.kind, listed.updatedAt]);
+  // A stop read for an older version of the item never overlays the current one (the comment may, until the next read lands).
+  const item = refine && fetched?.id === listed.id ? { ...listed, ...fetched, ...(fetched.updatedAt === listed.updatedAt ? {} : { stop: listed.stop }) } : listed;
+  return (
+    <div className="space-y-2">
+      {item.stop && <p className="text-sm">{item.stop.sentence}</p>}
+      {item.lastComment && (
+        // Untrusted GitHub text, rendered as a plain text node (React escapes it), never as HTML/Markdown.
+        <div className="rounded bg-muted/40 px-3 py-2 text-sm">
+          <div className="text-xs text-muted-foreground">{item.lastComment.author}</div>
+          {/* A card's question is our run's own agent text; a tracker comment is anyone's and stays plain text. */}
+          {item.kind === 'card' ? <div className="break-words"><AgentQuestion>{item.lastComment.body}</AgentQuestion></div> : <div className="whitespace-pre-wrap break-words">{item.lastComment.body}</div>}
+        </div>
+      )}
+      {item.kind === 'pr' && <MergeButton project={project} item={item} onMerged={onReload} />}
+      {item.kind === 'pr' && <ReReviewButton project={project} item={item} />}
+      {item.kind !== 'credential' && <ReplyBox project={project} item={item} onReplied={onReload} />}
+    </div>
+  );
+}
 
 /** The Board id of a question's card: a hub card is its own id, a tracker issue is `gh-N` / `gl-N` (see `mintBoardId`). */
 export function boardCardId(item: Pick<NeedsYouItem, 'kind' | 'id' | 'number' | 'url'>): string | undefined {
@@ -173,6 +203,8 @@ export function NeedsYou({
   context?: (item: NeedsYouItem & Partial<RepoStamp>) => ReactNode;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  // A stop read on opening (rows past the comment budget carry none) sets the row's caption, while the row is the version it was read for.
+  const [stops, setStops] = useState<Record<string, { updatedAt: string | undefined; stop: NeedsYouItem['stop'] }>>({});
 
   return (
     <section id="needs-you" aria-label="Waiting for you" className="w-full space-y-3">
@@ -216,10 +248,12 @@ export function NeedsYou({
             const broken = needsYouAlert(item);
             const action = item.kind === 'pr' ? 'Review' : item.kind === 'credential' ? 'Fix' : 'Answer';
             const expanded = open === key;
+            const read = stops[key];
+            const stop = (read?.updatedAt === item.updatedAt ? read?.stop : undefined) ?? item.stop;
             return (
               <li key={key} className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <span className={`caption w-36 shrink-0 max-md:w-full ${broken ? 'text-destructive-text' : 'text-warning-text'}`}>{needsYouCaption(item)}</span>
+                  <span className={`caption w-36 shrink-0 max-md:w-full ${broken ? 'text-destructive-text' : 'text-warning-text'}`}>{needsYouCaption({ ...item, stop })}</span>
                   {(() => {
                     const body = (
                       <>
@@ -270,19 +304,7 @@ export function NeedsYou({
                 </div>
                 {context?.(item)}
                 {expanded && (
-                  <div className="space-y-2">
-                    {item.lastComment && (
-                      // Untrusted GitHub text, rendered as a plain text node (React escapes it), never as HTML/Markdown.
-                      <div className="rounded bg-muted/40 px-3 py-2 text-sm">
-                        <div className="text-xs text-muted-foreground">{item.lastComment.author}</div>
-                        {/* A card's question is our run's own agent text; a tracker comment is anyone's and stays plain text. */}
-                        {item.kind === 'card' ? <div className="break-words"><AgentQuestion>{item.lastComment.body}</AgentQuestion></div> : <div className="whitespace-pre-wrap break-words">{item.lastComment.body}</div>}
-                      </div>
-                    )}
-                    {item.kind === 'pr' && <MergeButton project={item.repoPath ?? project} item={item} onMerged={onReload} />}
-                    {item.kind === 'pr' && <ReReviewButton project={item.repoPath ?? project} item={item} />}
-                    {item.kind !== 'credential' && <ReplyBox project={item.repoPath ?? project} item={item} onReplied={onReload} />}
-                  </div>
+                  <OpenedRow item={{ ...item, stop }} project={item.repoPath ?? project} onReload={onReload} onStop={(next) => setStops((s) => ({ ...s, [key]: { updatedAt: item.updatedAt, stop: next } }))} />
                 )}
               </li>
             );

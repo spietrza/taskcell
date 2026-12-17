@@ -7,7 +7,9 @@ import { z } from 'zod';
 import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { MergeOnlyPayload } from '../core/comment-ledger.js';
 import { neutralizePromptTags } from '../context/escape.js';
-import { DIFF_GIT_HEADER_RE, extractReviewVerdict, RISK_RE, VERDICT_RE } from './review-prompt.js';
+import { extractFindings } from '../structured/findings.js';
+import { isBlocking, numberedFindings, RENDERED_FINDING_ID_RE } from './review-render.js';
+import { DIFF_GIT_HEADER_RE, extractReviewVerdict, unwrapSummaryAlert, RISK_RE, VERDICT_RE } from './review-prompt.js';
 
 export interface ReReviewContext {
   /** The previous factory review's body and the head SHA it was made at. */
@@ -92,7 +94,7 @@ function namesAnyOf(file: string | undefined, paths: readonly string[]): boolean
 export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; untrusted: string[] } {
   const rules = [
     `This is a RE-REVIEW: the PR was already reviewed at head ${ctx.previousSha.slice(0, 7)}. Reviews must converge, so:`,
-    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"changed-since-last-review"|"missed-blocking-class"}]}. List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
+    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"changed-since-last-review"|"missed-blocking-class"}]}. List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
     '- A finding the previous review rated non-blocking keeps that rating on code that did not change since. Never re-rate unchanged code.',
     '- A NEW blocking finding is allowed only for code changed since the last reviewed head (basis `changed-since-last-review`, `file` must be a file in the diff since that head), or for a blocking-class problem per the repository review guidelines that the previous review missed (basis `missed-blocking-class`). Anything else is non-blocking. The host downgrades a new blocking finding that does not meet this.',
     '- The verdict is BLOCKING only if at least one blocking finding is not resolved; the host recomputes it from the <rereview> block.',
@@ -243,16 +245,31 @@ const BLOCKING_LABEL_RE = /^[ \t]*(?:[-*]|\d+[.)])?[ \t]*\[(?:high|critical)\]/g
 
 /**
  * Does the table account for every blocking finding the previous review left open? Its open blocking rows
- * (when it was itself a re-review) must reappear by id as blocking, and there must be at least as many
- * blocking rows as it had labelled blocking findings — at least one when its verdict was BLOCKING.
+ * (when it was itself a re-review) and the `F1`-style ids of the blockers in its `<findings>` JSON must reappear
+ * by id as blocking, and there must be at least as many blocking rows as it had labelled blocking findings — at
+ * least one when its verdict was BLOCKING.
  */
 function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: boolean }>, previousBody: string): boolean {
-  const listed = previous.filter((p) => p.blocking).map((p) => cell(p.id));
+  // Distinct IDs: a row repeated for one finding must not stand in for another it omits.
+  const listed = [...new Set(previous.filter((p) => p.blocking).map((p) => cell(p.id)))];
   const openIds = [...previousBody.matchAll(OPEN_BLOCKING_ROW_RE)].map((m) => m[1]!);
   if (openIds.some((id) => !listed.includes(id))) return false;
   const labelled = previousBody.match(BLOCKING_LABEL_RE)?.length ?? 0;
-  const verdictBlocking = extractReviewVerdict(previousBody.replace(PREVIOUS_PREAMBLE_RE, '')) === 'blocking';
-  return listed.length >= Math.max(labelled, verdictBlocking ? 1 : 0);
+  // A rendered review shows its findings as `F1`-numbered marker bullets, not `[high]` labels: each blocker in its findings JSON needs its row.
+  let structuredIds: string[] = [];
+  try {
+    structuredIds = numberedFindings(extractFindings(previousBody).findings)
+      .filter(({ finding }) => isBlocking(finding))
+      .map(({ id }) => id);
+    // Only IDs the comment rendered as finding bullets: a legacy re-review's JSON sits beside an `N1`-style table.
+    const rendered = new Set([...previousBody.matchAll(RENDERED_FINDING_ID_RE)].map((m) => m[1]!));
+    structuredIds = structuredIds.filter((id) => rendered.has(id));
+  } catch {
+    // No parseable findings JSON: only the labels and the verdict count.
+  }
+  if (structuredIds.some((id) => !listed.includes(id))) return false;
+  const verdictBlocking = extractReviewVerdict(unwrapSummaryAlert(previousBody.replace(PREVIOUS_PREAMBLE_RE, ''))) === 'blocking';
+  return listed.length >= Math.max(labelled, structuredIds.length, verdictBlocking ? 1 : 0);
 }
 
 /**

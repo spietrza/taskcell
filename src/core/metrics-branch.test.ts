@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { execa } from 'execa';
-import { pushMetrics, readBranchMetrics, appendBranchLines, readBranchFile, readBranchFilesReadOnly, tipLockKey, METRICS_BRANCH_DEFAULT, METRICS_BRANCH_LEGACY } from './metrics-branch.js';
+import { pushMetrics, readBranchMetrics, appendBranchLines, readBranchFile, readBranchFilesReadOnly, tipLockKey, METRICS_BRANCH_DEFAULT, PUSH_RETRIES, METRICS_BRANCH_LEGACY } from './metrics-branch.js';
 
 let root: string;
 let origin: string;
@@ -120,6 +120,49 @@ describe('tipLockKey', () => {
 });
 
 describe('appendBranchLines', () => {
+  it('retries a push that lost a race and keeps both runs\' lines (never forced)', async () => {
+    await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z')]);
+    await pushMetrics(repo);
+    // On the first push only, the remote's tip moves under it (another workflow's push lands first).
+    const rival = JSON.stringify({ evt: 'run_complete', ts: '2026-10-08T10:05:00.000Z', taskId: 'rival', stage: 'implementer', costUsd: 0 });
+    const hook = join(origin, 'hooks', 'pre-receive');
+    await mkdir(join(origin, 'hooks'), { recursive: true });
+    await writeFile(
+      hook,
+      `#!/bin/sh
+[ -e "${root}/raced" ] && exit 0
+touch "${root}/raced"
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH
+tip=$(git rev-parse refs/heads/${METRICS_BRANCH_DEFAULT})
+old=$(git show "$tip:metrics.jsonl")
+blob=$(printf '%s\\n%s\\n' "$old" '${rival}' | git hash-object -w --stdin)
+tree=$(printf '100644 blob %s\\tmetrics.jsonl\\n' "$blob" | git mktree)
+c=$(GIT_AUTHOR_NAME=r GIT_AUTHOR_EMAIL=r@r GIT_COMMITTER_NAME=r GIT_COMMITTER_EMAIL=r@r git commit-tree "$tree" -p "$tip" -m rival)
+git update-ref refs/heads/${METRICS_BRANCH_DEFAULT} "$c"
+`,
+      { mode: 0o755 },
+    );
+    await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z'), line('mine', '2026-10-08T10:06:00.000Z')]);
+    expect(await pushMetrics(repo)).toMatchObject({ pushed: 1 });
+    await rm(hook);
+    const text = await readBranchMetrics(repo);
+    for (const id of ['"taskId":"a"', '"taskId":"rival"', '"taskId":"mine"']) expect(text).toContain(id);
+  });
+
+  it('gives up after a bounded number of lost races instead of forcing', async () => {
+    await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z')]);
+    await pushMetrics(repo);
+    const hook = join(origin, 'hooks', 'pre-receive');
+    await mkdir(join(origin, 'hooks'), { recursive: true });
+    await writeFile(hook, `#!/bin/sh\necho x >> "${root}/pushes"\necho "! [rejected] non-fast-forward" >&2\nexit 1\n`, { mode: 0o755 });
+    await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z'), line('mine', '2026-10-08T10:06:00.000Z')]);
+    await expect(pushMetrics(repo)).rejects.toThrow();
+    await rm(hook);
+    // The first push plus PUSH_RETRIES retries, then it gives up.
+    expect((await readFile(join(root, 'pushes'), 'utf8')).trim().split('\n')).toHaveLength(1 + PUSH_RETRIES);
+    expect(await readBranchMetrics(repo)).not.toContain('"taskId":"mine"');
+  });
+
   it('preserves sibling tree entries when appending a different file', async () => {
     await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z')]);
     await pushMetrics(repo);
