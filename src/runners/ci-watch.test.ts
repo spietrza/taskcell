@@ -28,7 +28,7 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     if (a === 'api' && String(args[1]).endsWith('/comments')) {
       const trusted = (onPr?.comments ?? []).map((body, i) => ({ id: idOf(onPr!, i), body }));
       // The pending-Slack lookup: [id, body] per trusted comment that still owes a message.
-      if (args.at(-1)?.includes('handoff-slack')) return trusted.filter((c) => c.body.includes('<!-- taskcell:handoff-slack ')).map((c) => JSON.stringify([c.id, c.body])).join('\n');
+      if (args.at(-1)?.includes('contains("<!-- taskcell:handoff")')) return trusted.filter((c) => c.body.includes('<!-- taskcell:handoff-slack ')).map((c) => JSON.stringify([c.id, c.body])).join('\n');
       // When a trusted cap comment (either cap) landed.
       return trusted.some((c) => c.body.includes('<!-- taskcell-ci-watch-cap: ')) ? '2025-01-01T00:00:00Z\n' : '';
     }
@@ -279,6 +279,49 @@ describe('ci-watch cap escalation', () => {
     expect(up).toHaveBeenCalledTimes(1);
     expect(pr.comments?.at(-1)).not.toContain('<!-- taskcell:handoff-slack ');
     expect(writes(calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
+  });
+  it('two overlapping sweeps hand the PR off once: the second does not reach the cap lookup while the first holds the lock', async () => {
+    const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);
+    // PR reactions as on GitHub: one per user and kind (a second add returns the first with 200). Both sweeps run as `alice`.
+    const reactions: { id: number; content: string; at: string }[] = [];
+    let open!: () => void;
+    let gate: Promise<void> | undefined = new Promise((resolve) => { open = resolve; });
+    let lookups = 0;
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'api' && args[1] === '-i') {
+        const content = String(args.at(-1)).slice('content='.length);
+        const mine = reactions.find((r) => r.content === content);
+        const r = mine ?? { id: reactions.length + 1, content, at: new Date().toISOString() };
+        if (mine === undefined) reactions.push(r);
+        return `HTTP/2.0 ${mine === undefined ? '201 Created' : '200 OK'}\n\n${JSON.stringify({ id: r.id, user: { login: 'alice', type: 'User' }, created_at: r.at })}`;
+      }
+      if (args[0] === 'api' && String(args[1]).endsWith('/reactions')) {
+        const content = /\.content == "(\w+)"/.exec(String(args.at(-1)))?.[1];
+        return reactions.filter((r) => r.content === content).map((r) => JSON.stringify([r.id, 'alice', 'User', r.at])).join('\n');
+      }
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'DELETE') {
+        const i = reactions.findIndex((r) => String(args[3]).endsWith(`/reactions/${r.id}`));
+        if (i >= 0) reactions.splice(i, 1);
+        return '';
+      }
+      // The first sweep stalls on its cap lookup, before it writes anything.
+      if (args[0] === 'api' && String(args[1]).endsWith('/issues/5/comments') && String(args.at(-1)).includes('taskcell-ci-watch-cap')) {
+        lookups += 1;
+        const g = gate;
+        gate = undefined;
+        if (g !== undefined) await g;
+      }
+      return inner(args);
+    };
+    const sweep = (): Promise<unknown> => resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
+    const first = sweep();
+    await vi.waitFor(() => expect(lookups).toBe(1));
+    await sweep();
+    open();
+    await first;
+    expect(lookups).toBe(1);
+    expect(writes(calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
+    expect(reactions).toEqual([]);
   });
   it('a failed review-label write after the cap comment is retried on the next tick, without a second comment', async () => {
     const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);

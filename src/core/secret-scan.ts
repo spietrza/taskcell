@@ -268,6 +268,7 @@ export const INJECTED_SECRET_ENV_VARS = [
   'TASKCELL_PUSH_TOKEN',
   'VANGUARD_PUSH_TOKEN', // pre-rename name, still set by @v1 workflow callers
   'TASKCELL_APP_PRIVATE_KEY',
+  'TASKCELL_SLACK_WEBHOOK_URL', // the hand-off webhook URL is itself the credential
 ] as const;
 
 /**

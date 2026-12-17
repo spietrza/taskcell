@@ -77,44 +77,80 @@ interface PendingSlack { path: string; method: 'PATCH' | 'PUT'; body: string; at
 /** jq predicate: a comment or review by a repo member or a bot, not an outsider. */
 export const TRUSTED_AUTHOR_JQ = '((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot")';
 
-async function pendingSlack(gh: GhRunner, repoSlug: string, prNumber: number): Promise<PendingSlack[]> {
-  const jq = `.[] | select(((.body // "") | contains("<!-- taskcell:handoff-slack ")) and ${TRUSTED_AUTHOR_JQ}) | [.id, .body, (.created_at // .submitted_at)] | @json`;
-  const read = async (list: string, item: (id: number) => string, method: PendingSlack['method']): Promise<PendingSlack[]> =>
+/** The PR's trusted hand-off notices: those still owing a Slack message, and the logins that posted any (the factory's identities). */
+async function handoffNotices(gh: GhRunner, repoSlug: string, prNumber: number): Promise<{ pending: PendingSlack[]; authors: Set<string> }> {
+  const jq = `.[] | select(((.body // "") | contains("<!-- taskcell:handoff")) and ${TRUSTED_AUTHOR_JQ}) | [.id, .body, (.created_at // .submitted_at), .user.login] | @json`;
+  const read = async (list: string, item: (id: number) => string, method: PendingSlack['method']): Promise<(PendingSlack & { login?: string })[]> =>
     (await gh(['api', list, '--paginate', '--jq', jq])).split('\n').filter((l) => l.trim() !== '').map((l) => {
-      const [id, body, at] = JSON.parse(l) as [number, string, string?]; // gh prints a jq string result raw
-      return { path: item(id), method, body, at: Date.parse(at ?? '') };
+      const [id, body, at, login] = JSON.parse(l) as [number, string, string?, string?]; // gh prints a jq string result raw
+      return { path: item(id), method, body, at: Date.parse(at ?? ''), ...(login === undefined ? {} : { login }) };
     });
-  return [
+  const all = [
     ...(await read(`repos/${repoSlug}/issues/${prNumber}/comments`, (id) => `repos/${repoSlug}/issues/comments/${id}`, 'PATCH')),
     ...(await read(`repos/${repoSlug}/pulls/${prNumber}/reviews`, (id) => `repos/${repoSlug}/pulls/${prNumber}/reviews/${id}`, 'PUT')),
   ];
+  return {
+    pending: all.filter((n) => n.body.includes('<!-- taskcell:handoff-slack ')).map(({ path, method, body, at }) => ({ path, method, body, at })),
+    authors: new Set(all.flatMap((n) => (n.login === undefined ? [] : [n.login]))),
+  };
 }
 
-/** The reaction that claims a PR's Slack delivery; a claim older than `CLAIM_STALE_MS` is a dead run's and ignored. */
+/**
+ * PR reactions used as records. A claim older than `CLAIM_STALE_MS` is a dead run's and ignored; its holder stops sending once
+ * `CLAIM_LEASE_MS` passed, well before another run can take over. `POSTING_CONTENT` marks a send that went out (or may have).
+ */
 const CLAIM_CONTENT = 'rocket';
+const POSTING_CONTENT = 'hooray';
+/** The CI watch's per-PR lock around its cap lookup and hand-off comment. */
+export const ESCALATE_LOCK_CONTENT = 'eyes';
 const CLAIM_STALE_MS = 10 * 60_000;
+const CLAIM_LEASE_MS = 5 * 60_000;
+
+interface Reaction { id: number; login: string; bot: boolean; at: number }
+const stale = (r: Reaction): boolean => !(Date.now() - r.at < CLAIM_STALE_MS);
+const reactionsPath = (repoSlug: string, prNumber: number): string => `repos/${repoSlug}/issues/${prNumber}/reactions`;
+
+async function reactions(gh: GhRunner, path: string, content: string): Promise<Reaction[]> {
+  return (await gh(['api', path, '--paginate', '--jq', `.[] | select(.content == "${content}") | [.id, .user.login, .user.type, .created_at] | @json`]))
+    .split('\n').filter((l) => l.trim() !== '').map((l) => {
+      const [id, login, type, at] = JSON.parse(l) as [number, string?, string?, string?];
+      return { id, login: login ?? '', bot: type === 'Bot', at: Date.parse(at ?? '') };
+    });
+}
+
+/** Adds this identity's reaction; `created`: the add made it (201), else GitHub returned the one this identity already had (200). */
+async function react(gh: GhRunner, path: string, content: string): Promise<{ created: boolean; r: Reaction }> {
+  const res = await gh(['api', '-i', '-X', 'POST', path, '-f', `content=${content}`]);
+  const status = /^HTTP\/\S+ (\d{3})/.exec(res)?.[1];
+  const b = JSON.parse(res.slice(res.search(/\r?\n\r?\n/))) as { id?: number; user?: { login?: string; type?: string }; created_at?: string };
+  if (b.id === undefined) throw new Error(`reaction ${content}: no id (HTTP ${status ?? '?'})`);
+  return { created: status === '201', r: { id: b.id, login: b.user?.login ?? '', bot: b.user?.type === 'Bot', at: Date.parse(b.created_at ?? '') } };
+}
+
+/** A held claim: `self` is the holder's login; `expired` turns true once the lease passed (the holder must not send any more). */
+export interface PrClaim { self: string; release: () => Promise<void>; expired: () => boolean }
 
 /**
- * The atomic claim on a PR's Slack delivery, shared by every entry point: a reaction on the PR. GitHub keeps one reaction of a
- * kind per user (a second add returns the first with 200) and reaction ids grow, so only the run whose add created its reaction
- * (201) with the lowest id among the fresh ones holds the claim. Resolves the claim's release, or undefined when another run holds it.
+ * An atomic per-PR claim: a `content` reaction on the PR. GitHub keeps one reaction of a kind per user (a second add returns the
+ * first with 200) and reaction ids grow, so the run whose add created its reaction (201) with the lowest id among the fresh claims
+ * of the factory's identities holds it. Only those count (a Bot, this identity, or a login in `trusted`): an ordinary user's
+ * reaction neither blocks the claim nor is ever deleted. Resolves undefined when another run holds it.
  */
-async function claimDelivery(gh: GhRunner, repoSlug: string, prNumber: number): Promise<(() => Promise<void>) | undefined> {
-  const path = `repos/${repoSlug}/issues/${prNumber}/reactions`;
-  const claims = async (): Promise<{ id: number; fresh: boolean }[]> =>
-    (await gh(['api', path, '--paginate', '--jq', `.[] | select(.content == "${CLAIM_CONTENT}") | [.id, .created_at] | @json`])).split('\n').filter((l) => l.trim() !== '').map((l) => {
-      const [id, at] = JSON.parse(l) as [number, string];
-      return { id, fresh: !(Date.now() - Date.parse(at) >= CLAIM_STALE_MS) };
-    });
-  // A dead run's claim by this same user would come back from the add (200): drop stale claims first (another user's cannot be).
-  for (const c of (await claims()).filter((c) => !c.fresh)) await gh(['api', '-X', 'DELETE', `${path}/${c.id}`]).catch(() => undefined);
-  const res = await gh(['api', '-i', '-X', 'POST', path, '-f', `content=${CLAIM_CONTENT}`]);
-  const status = /^HTTP\/\S+ (\d{3})/.exec(res)?.[1];
-  const { id } = JSON.parse(res.slice(res.search(/\r?\n\r?\n/))) as { id?: number };
-  if (status !== '201' || id === undefined) return undefined;
+export async function claimPr(gh: GhRunner, repoSlug: string, prNumber: number, content: string, trusted: ReadonlySet<string> = new Set()): Promise<PrClaim | undefined> {
+  const path = reactionsPath(repoSlug, prNumber);
+  let add = await react(gh, path, content);
+  // This identity's reaction was already there: a live run's claim, or a dead run's once stale (then replaced).
+  if (!add.created && stale(add.r)) {
+    await gh(['api', '-X', 'DELETE', `${path}/${add.r.id}`]);
+    add = await react(gh, path, content);
+  }
+  if (!add.created) return undefined;
+  const start = Date.now();
+  const { id, login: self } = add.r;
   const release = async (): Promise<void> => { await gh(['api', '-X', 'DELETE', `${path}/${id}`]).catch(() => undefined); };
   try {
-    if (Math.min(id, ...(await claims()).filter((c) => c.fresh).map((c) => c.id)) === id) return release;
+    const rivals = (await reactions(gh, path, content)).filter((r) => !stale(r) && (r.bot || r.login === self || trusted.has(r.login)));
+    if (Math.min(id, ...rivals.map((r) => r.id)) === id) return { self, release, expired: () => !(Date.now() - start < CLAIM_LEASE_MS) };
   } catch (e) {
     await release();
     throw e;
@@ -123,12 +159,24 @@ async function claimDelivery(gh: GhRunner, repoSlug: string, prNumber: number): 
   return undefined;
 }
 
+/** When the review label was removed, from the PR's events. */
+async function labelRemovals(gh: GhRunner, repoSlug: string, prNumber: number): Promise<number[]> {
+  return (await gh(['api', `repos/${repoSlug}/issues/${prNumber}/events`, '--paginate', '--jq', '.[] | select(.event == "unlabeled") | "\\(.label.name) \\(.created_at)"']))
+    .split('\n').flatMap((line) => {
+      const cut = line.trim().lastIndexOf(' ');
+      return cut > 0 && sameLabel(line.trim().slice(0, cut), GITHUB_REVIEW_LABEL) ? [Date.parse(line.trim().slice(cut + 1))] : [];
+    });
+}
+
 /**
  * Sends the Slack message a hand-off still owes, at most one per PR per call, under the PR's delivery claim (so concurrent runs
- * cannot both send), and only while the PR is open and still carries the review label. The pending marker is the delivery record:
- * it stays until Slack posted, or may have, so a run that dies before the send leaves it for a later sweep (once its claim is stale).
- * A hand-off whose review label was removed after it was posted was dismissed: its marker is dropped unsent, so a later hand-off
- * on the same PR cannot revive it. Never throws.
+ * cannot both send), and only while the PR is open, still carries the review label and none of the owed hand-offs was dismissed:
+ * all re-read before every attempt. The pending marker stays until Slack posted, or may have, so a run that dies before the send
+ * leaves it for a later sweep once its claim is stale (its lease ran out first, so a paused run cannot send late).
+ * Before the first attempt a posting record (a PR reaction) is added; it goes once the markers are dropped, or when Slack surely
+ * did not post. A record left behind (a failed marker edit, a crash mid-send) means "may have posted": a later run drops the
+ * markers of the hand-offs it covered, unsent. A hand-off whose review label was removed at or after it was posted was dismissed:
+ * its marker is dropped unsent, so a later hand-off on the same PR cannot revive it. Never throws.
  */
 export async function deliverHandoffSlack(
   gh: GhRunner,
@@ -140,46 +188,67 @@ export async function deliverHandoffSlack(
 ): Promise<'off' | 'none' | 'sent' | 'failed' | 'unknown' | 'skipped'> {
   if (slackWebhook(env) === undefined) return 'off';
   const id = `${repoSlug}#${prNumber}`;
-  const live = async (): Promise<boolean> => {
-    const v = JSON.parse(await gh(['pr', 'view', String(prNumber), '--repo', repoSlug, '--json', 'state,labels'])) as { state?: string; labels?: { name?: string }[] };
-    return v.state === 'OPEN' && hasLabel((v.labels ?? []).map((l) => l.name ?? ''), GITHUB_REVIEW_LABEL);
-  };
+  const path = reactionsPath(repoSlug, prNumber);
   const unmark = (p: PendingSlack): Promise<string> => gh(['api', '-X', p.method, p.path, '-f', `body=${p.body.replace(SLACK_PENDING, '').trimEnd()}`]);
-  let release: (() => Promise<void>) | undefined;
+  const dismissed = (p: PendingSlack, removed: number[]): boolean => removed.some((t) => t >= p.at);
+  let claim: PrClaim | undefined;
   try {
-    if ((await pendingSlack(gh, repoSlug, prNumber)).length === 0) return 'none';
-    release = await claimDelivery(gh, repoSlug, prNumber);
-    if (release === undefined) {
+    const first = await handoffNotices(gh, repoSlug, prNumber);
+    if (first.pending.length === 0) return 'none';
+    claim = await claimPr(gh, repoSlug, prNumber, CLAIM_CONTENT, first.authors);
+    if (claim === undefined) {
       log(`handoff ${id}: Slack message left to the run holding the delivery claim`);
       return 'none';
     }
+    const held = claim;
     // Re-read under the claim: a run that delivered meanwhile dropped the markers before releasing its claim.
-    const owed = await pendingSlack(gh, repoSlug, prNumber);
-    const removed = (await gh(['api', `repos/${repoSlug}/issues/${prNumber}/events`, '--paginate', '--jq', '.[] | select(.event == "unlabeled") | "\\(.label.name) \\(.created_at)"']))
-      .split('\n').flatMap((line) => {
-        const cut = line.trim().lastIndexOf(' ');
-        return cut > 0 && sameLabel(line.trim().slice(0, cut), GITHUB_REVIEW_LABEL) ? [Date.parse(line.trim().slice(cut + 1))] : [];
-      });
-    const dismissed = (p: PendingSlack): boolean => removed.some((t) => t > p.at);
-    for (const p of owed.filter(dismissed)) await unmark(p);
-    const pending = owed.filter((p) => !dismissed(p));
-    if (pending.length < owed.length) log(`handoff ${id}: Slack message cancelled -> hand-off cleared by a human`);
+    const { pending: owed, authors } = await handoffNotices(gh, repoSlug, prNumber);
+    // A posting record an earlier run left: the hand-offs posted before it may have reached Slack, so they are not sent again.
+    const posted = (await reactions(gh, path, POSTING_CONTENT)).filter((r) => r.bot || r.login === held.self || authors.has(r.login));
+    const covered = owed.filter((p) => posted.some((r) => p.at <= r.at));
+    for (const p of covered) await unmark(p);
+    for (const r of posted.filter((r) => r.login === held.self)) await gh(['api', '-X', 'DELETE', `${path}/${r.id}`]);
+    if (covered.length > 0) log(`handoff ${id}: Slack message not resent -> an earlier run may have posted it`);
+    const rest = owed.filter((p) => !covered.includes(p));
+    const removed = await labelRemovals(gh, repoSlug, prNumber);
+    for (const p of rest.filter((p) => dismissed(p, removed))) await unmark(p);
+    const pending = rest.filter((p) => !dismissed(p, removed));
+    if (pending.length < rest.length) log(`handoff ${id}: Slack message cancelled -> hand-off cleared by a human`);
     if (pending.length === 0) return owed.length > 0 ? 'skipped' : 'none';
+    // Before every attempt: this run's lease, the PR and its label, and no removal of the label since these hand-offs were posted.
+    const live = async (): Promise<boolean> => {
+      if (held.expired()) return false;
+      const v = JSON.parse(await gh(['pr', 'view', String(prNumber), '--repo', repoSlug, '--json', 'state,labels'])) as { state?: string; labels?: { name?: string }[] };
+      if (v.state !== 'OPEN' || !hasLabel((v.labels ?? []).map((l) => l.name ?? ''), GITHUB_REVIEW_LABEL)) return false;
+      const now = await labelRemovals(gh, repoSlug, prNumber);
+      return !pending.some((p) => dismissed(p, now));
+    };
     if (!(await live())) {
-      log(`handoff ${id}: Slack message held -> PR closed or hand-off cleared`);
+      log(`handoff ${id}: Slack message held -> PR closed, hand-off cleared or claim expired`);
       return 'skipped';
     }
     const reasons = [...new Set(pending.flatMap((p) => [...p.body.matchAll(SLACK_PENDING)].map((m) => decodeURIComponent(m[1] ?? ''))))];
+    const record = (await react(gh, path, POSTING_CONTENT)).r;
     const result = await notifyHandoffSlack(repoSlug, prNumber, reasons.join('; '), live, env, sleep);
-    // Posted, or may have been: the record goes. Surely not posted: it stays for a later sweep (or a dismissal cancels it).
-    if (result === 'sent' || result === 'unknown') for (const p of pending) await unmark(p);
+    if (result === 'sent' || result === 'unknown') {
+      // Posted, or may have been: the markers go, then the record. A failed edit keeps the record, so no later run resends.
+      try {
+        for (const p of pending) await unmark(p);
+        await gh(['api', '-X', 'DELETE', `${path}/${record.id}`]);
+      } catch (e) {
+        log(`handoff ${id}: Slack marker not cleared, posting record kept -> ${e instanceof Error ? e.message : String(e)}`);
+      }
+    } else {
+      // Surely not posted: the markers stay for a later sweep (or a dismissal cancels them).
+      await gh(['api', '-X', 'DELETE', `${path}/${record.id}`]);
+    }
     log(`handoff ${id}: Slack message ${result === 'unknown' ? 'outcome unknown, not resent' : result}`);
     return result;
   } catch (e) {
     log(`handoff ${id}: Slack message not delivered -> ${e instanceof Error ? e.message : String(e)}`);
     return 'failed';
   } finally {
-    await release?.();
+    await claim?.release();
   }
 }
 

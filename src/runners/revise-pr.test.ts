@@ -34,7 +34,7 @@ function withHandoffReviews(gh: GhRunner): { gh: GhRunner; reviews: { id: number
   const wrapped: GhRunner = async (args, env) => {
     if (args[0] === 'pr' && args[1] === 'review') reviews.push({ id: reviews.length + 1, body: args[args.indexOf('--body') + 1] ?? '' });
     if (args[0] === 'pr' && args[1] === 'view' && args.at(-1) === 'state,labels') return JSON.stringify({ state: 'OPEN', labels: [{ name: 'taskcell:needs-human-review' }] });
-    if (args[0] === 'api' && String(args[1]).endsWith('/reviews') && (args.at(-1) ?? '').includes('handoff-slack')) {
+    if (args[0] === 'api' && String(args[1]).endsWith('/reviews') && (args.at(-1) ?? '').includes('contains("<!-- taskcell:handoff")')) {
       return reviews.filter((r) => r.body.includes('<!-- taskcell:handoff-slack ')).map((r) => JSON.stringify([r.id, r.body])).join('\n');
     }
     // The delivery claim (a reaction on the PR) is always won; no hand-off was dismissed.
