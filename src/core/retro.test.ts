@@ -65,6 +65,18 @@ describe('retro detector', () => {
     expect(run([...foreignPr, ...tasks(2, 'implementer', { exitReason: 'maxTurns', prUrl: 'https://github.com/o/r/pull/9' })])).toEqual([]);
   });
 
+  it('drops URL-less gh- task ids of another repo; keeps spec- ids', () => {
+    expect(run(['x-y-1', 'x-y-2', 'x-y-3'].map((t) => m(`gh-${t}`, 'implementer', { exitReason: 'maxTurns' })))).toEqual([]);
+    expect(run(['o-r-x-1', 'o-r-x-2', 'o-r-x-3'].map((t) => m(`gh-${t}`, 'implementer', { exitReason: 'maxTurns' })))).toEqual([]);
+    expect(run([1, 2, 3].map((n) => m(`spec-a-${n}`, 'implementer', { firstExitReason: 'maxTurns' })))).toMatchObject([{ count: 3 }]);
+  });
+
+  it('skips a line with a bad task id and a deeply nested field without failing the scan', () => {
+    const deep = `${'['.repeat(100_000)}${']'.repeat(100_000)}`;
+    const text = [`{"evt":"run_complete","taskId":"../x","stage":"implementer","ts":"${day(1)}","exitReason":"maxTurns","n":${deep}}`, jl(tasks(3, 'implementer', { firstExitReason: 'maxTurns' }))].join('\n');
+    expect(detectRetro({ metrics: text, decisions: '', now, repo: REPO })).toMatchObject([{ key: 'implement-turn-cap', count: 3 }]);
+  });
+
   it('skips lines whose raw exit-reason or PR URL fields have the wrong type', () => {
     const bad = [
       m('gh-o-r-1', 'implementer', { exitReason: 'maxTurns', exitReasons: ['maxTurns', 5] }),

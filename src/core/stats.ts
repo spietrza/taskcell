@@ -142,44 +142,46 @@ export function costReported(line: Record<string, unknown>): boolean {
 
 /** Parse metrics.jsonl text into records, tolerating blank and malformed lines. Keeps run_complete. */
 export function parseMetrics(text: string): MetricRecord[] {
-  const records: MetricRecord[] = [];
-  // Branch data is untrusted: a provider name is a short identifier, nothing else reaches the UI.
-  const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
-  for (const parsed of parseJsonlLines(text)) {
-    if (parsed.evt !== 'run_complete' || typeof parsed.taskId !== 'string') continue;
-    records.push({
-      taskId: parsed.taskId,
-      ...(typeof parsed.ts === 'string' ? { ts: parsed.ts } : {}),
-      ...(typeof parsed.stage === 'string' ? { stage: parsed.stage } : {}),
-      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
-      ...(typeof parsed.requestedModel === 'string' ? { requestedModel: parsed.requestedModel } : {}),
-      ...(typeof parsed.exitReason === 'string' ? { exitReason: parsed.exitReason } : {}),
-      ...(typeof parsed.attempts === 'number' ? { attempts: parsed.attempts } : {}),
-      ...(typeof parsed.firstExitReason === 'string' ? { firstExitReason: parsed.firstExitReason } : {}),
-      ...(Array.isArray(parsed.exitReasons) ? { exitReasons: parsed.exitReasons.filter((r: unknown): r is string => typeof r === 'string') } : {}),
-      ...(parsed.stoppedBy === 'provider-limit' ? { stoppedBy: parsed.stoppedBy } : {}),
-      ...(typeof parsed.primaryFailed === 'string' && PROVIDER_NAME_RE.test(parsed.primaryFailed) ? { primaryFailed: parsed.primaryFailed } : {}),
-      ...(typeof parsed.primaryAuthRefused === 'string' && PROVIDER_NAME_RE.test(parsed.primaryAuthRefused) ? { primaryAuthRefused: parsed.primaryAuthRefused } : {}),
-      ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
-      ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
-      ...(Array.isArray(parsed.lessonIds) ? { lessonIds: parsed.lessonIds.filter((x): x is string => typeof x === 'string') } : {}),
-      ...(Array.isArray(parsed.skillsUsed) ? { skillsUsed: sanitizeSkillIds(parsed.skillsUsed) } : {}),
-      ...(typeof parsed.verdict === 'string' ? { verdict: parsed.verdict } : {}),
-      ...(parsed.trigger === 'watch' ? { trigger: 'watch' as const } : {}),
-      ...(typeof parsed.provider === 'string' ? { provider: parsed.provider } : {}),
-      ...(typeof parsed.pick === 'string' ? { pick: parsed.pick } : {}),
-      ...(typeof parsed.credential === 'string' ? { credential: parsed.credential } : {}),
-      ...(typeof parsed.reviewTier === 'string' ? { reviewTier: parsed.reviewTier } : {}),
-      costUsd: num(parsed.costUsd),
-      ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
-      inputTokens: num(parsed.inputTokens),
-      outputTokens: num(parsed.outputTokens),
-      cacheReadInputTokens: num(parsed.cacheReadInputTokens),
-      durationMs: num(parsed.durationMs),
-      ...parseTiming(parsed),
-    });
-  }
-  return records;
+  return parseJsonlLines(text).map(normalizeMetric).filter((r): r is MetricRecord => r !== undefined);
+}
+
+// Branch data is untrusted: a provider name is a short identifier, nothing else reaches the UI.
+const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+
+/** One parsed metrics line as a MetricRecord; undefined unless it is a `run_complete` line with a task id. */
+export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord | undefined {
+  if (parsed.evt !== 'run_complete' || typeof parsed.taskId !== 'string') return undefined;
+  return {
+    taskId: parsed.taskId,
+    ...(typeof parsed.ts === 'string' ? { ts: parsed.ts } : {}),
+    ...(typeof parsed.stage === 'string' ? { stage: parsed.stage } : {}),
+    ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
+    ...(typeof parsed.requestedModel === 'string' ? { requestedModel: parsed.requestedModel } : {}),
+    ...(typeof parsed.exitReason === 'string' ? { exitReason: parsed.exitReason } : {}),
+    ...(typeof parsed.attempts === 'number' ? { attempts: parsed.attempts } : {}),
+    ...(typeof parsed.firstExitReason === 'string' ? { firstExitReason: parsed.firstExitReason } : {}),
+    ...(Array.isArray(parsed.exitReasons) ? { exitReasons: parsed.exitReasons.filter((r: unknown): r is string => typeof r === 'string') } : {}),
+    ...(parsed.stoppedBy === 'provider-limit' ? { stoppedBy: parsed.stoppedBy } : {}),
+    ...(typeof parsed.primaryFailed === 'string' && PROVIDER_NAME_RE.test(parsed.primaryFailed) ? { primaryFailed: parsed.primaryFailed } : {}),
+    ...(typeof parsed.primaryAuthRefused === 'string' && PROVIDER_NAME_RE.test(parsed.primaryAuthRefused) ? { primaryAuthRefused: parsed.primaryAuthRefused } : {}),
+    ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
+    ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
+    ...(Array.isArray(parsed.lessonIds) ? { lessonIds: parsed.lessonIds.filter((x): x is string => typeof x === 'string') } : {}),
+    ...(Array.isArray(parsed.skillsUsed) ? { skillsUsed: sanitizeSkillIds(parsed.skillsUsed) } : {}),
+    ...(typeof parsed.verdict === 'string' ? { verdict: parsed.verdict } : {}),
+    ...(parsed.trigger === 'watch' ? { trigger: 'watch' as const } : {}),
+    ...(typeof parsed.provider === 'string' ? { provider: parsed.provider } : {}),
+    ...(typeof parsed.pick === 'string' ? { pick: parsed.pick } : {}),
+    ...(typeof parsed.credential === 'string' ? { credential: parsed.credential } : {}),
+    ...(typeof parsed.reviewTier === 'string' ? { reviewTier: parsed.reviewTier } : {}),
+    costUsd: num(parsed.costUsd),
+    ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
+    inputTokens: num(parsed.inputTokens),
+    outputTokens: num(parsed.outputTokens),
+    cacheReadInputTokens: num(parsed.cacheReadInputTokens),
+    durationMs: num(parsed.durationMs),
+    ...parseTiming(parsed),
+  };
 }
 
 /** Parse `decision_probe` lines (see persistDecisionProbe); malformed lines are skipped. */

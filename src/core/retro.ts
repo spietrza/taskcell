@@ -1,4 +1,4 @@
-import { parseJsonlLines, parseMetrics } from './stats.js';
+import { normalizeMetric, parseJsonlLines } from './stats.js';
 import { parseSince } from './skill-stats.js';
 import { alignTable } from './table.js';
 import type { MetricRecord } from './stats.js';
@@ -86,16 +86,22 @@ const bump = (p: RetroPriority): RetroPriority => (p === 'P3' ? 'P2' : 'P1');
 
 const validExit = (v: unknown): boolean => v === undefined || (typeof v === 'string' && EXIT_REASONS.has(v));
 
-function metricItems(text: string, now: number, windowMs: number): MetricItem[] {
+/** True unless `taskId` is a GitHub task id of another repo (`gh-<owner>-<repo>-<n>`, as the GitHub runner builds it). */
+const taskOfRepo = (taskId: string, repo: string): boolean =>
+  !taskId.startsWith('gh-') || taskId.slice(0, taskId.lastIndexOf('-')) === `gh-${repo.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
+
+function metricItems(text: string, now: number, windowMs: number, repo: string): MetricItem[] {
   const out: MetricItem[] = [];
   for (const raw of parseJsonlLines(text)) {
+    // The task id first: nothing else of a line with a bad or foreign id is read.
+    if (typeof raw.taskId !== 'string' || !TASK_ID_RE.test(raw.taskId) || !taskOfRepo(raw.taskId, repo)) continue;
     // Validate the raw fields: parseMetrics drops a field of the wrong type, which would let a bad line through.
     if (!validExit(raw.exitReason) || !validExit(raw.firstExitReason)) continue;
     if (raw.exitReasons !== undefined && (!Array.isArray(raw.exitReasons) || !raw.exitReasons.every((r) => typeof r === 'string' && EXIT_REASONS.has(r)))) continue;
     const m = raw.prUrl === undefined ? undefined : typeof raw.prUrl === 'string' ? PR_URL_RE.exec(raw.prUrl) : null;
     if (m === null) continue;
-    const rec = parseMetrics(JSON.stringify(raw))[0];
-    if (rec === undefined || !TASK_ID_RE.test(rec.taskId) || rec.ts === undefined) continue;
+    const rec = normalizeMetric(raw);
+    if (rec === undefined || rec.ts === undefined) continue;
     const at = Date.parse(rec.ts);
     if (!Number.isFinite(at) || at < now - windowMs || at > now) continue;
     out.push({ ts: new Date(at).toISOString(), at, rec, ...(m ? { repo: m[1]!, prUrl: m[0] } : {}) });
@@ -147,7 +153,7 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
   const windowMs = parseSince(input.since ?? RETRO_WINDOW_DEFAULT);
   if (windowMs === undefined) throw new Error(`retro: bad window '${input.since}'.`);
   const repo = input.repo;
-  const metrics = metricItems(input.metrics, now, windowMs).filter((m) => m.repo === undefined || m.repo === repo);
+  const metrics = metricItems(input.metrics, now, windowMs, repo).filter((m) => m.repo === undefined || m.repo === repo);
   const decisions = decisionItems(input.decisions, now, windowMs).filter((d) => d.repo === repo);
 
   // One unit (task or PR) keeps its newest evidence row, so retries and several stage lines count once;
@@ -173,7 +179,10 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
     const g = new Map<string, DecisionItem[]>();
     for (const d of decisions) {
       const k = key(d);
-      if (k !== undefined) g.set(k, [...(g.get(k) ?? []), d]);
+      if (k === undefined) continue;
+      const list = g.get(k);
+      if (list === undefined) g.set(k, [d]);
+      else list.push(d);
     }
     return g;
   };

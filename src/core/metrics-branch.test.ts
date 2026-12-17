@@ -175,13 +175,18 @@ it('ignores non-object JSON input before invoking a record key', async () => {
 });
 
 describe('readBranchFilesReadOnly', () => {
-  it('reads several files from one commit and writes no ref, no FETCH_HEAD and nothing in the checkout', async () => {
+  it('reads several files from one commit and writes no ref, no FETCH_HEAD, no object and nothing in the checkout', async () => {
+    // Cloned before the push, so the branch's objects must be fetched.
+    const reader = await clone('reader');
     await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z')]);
     await pushMetrics(repo);
     await appendBranchLines(repo, ['{"prNumber":1}'], { file: 'decisions.jsonl' });
-    const reader = await clone('reader');
     const state = async (): Promise<string> =>
-      [(await execa('git', ['-C', reader, 'for-each-ref'])).stdout, (await execa('git', ['-C', reader, 'status', '--porcelain'])).stdout].join('\n');
+      [
+        (await execa('git', ['-C', reader, 'for-each-ref'])).stdout,
+        (await execa('git', ['-C', reader, 'status', '--porcelain'])).stdout,
+        (await execa('git', ['-C', reader, 'count-objects', '-v'])).stdout,
+      ].join('\n');
     const before = await state();
     const [metrics, decisions, missing] = await readBranchFilesReadOnly(reader, ['metrics.jsonl', 'decisions.jsonl', 'none.jsonl']);
     expect(metrics).toContain('"taskId":"a"');

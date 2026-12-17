@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execa } from 'execa';
@@ -206,16 +207,26 @@ async function remoteTip(cwd: string, remote: string, branch: string): Promise<s
 
 /**
  * Several files from one commit of the branch (each '' when absent), read-only: unlike readBranchFile it
- * writes no ref and no FETCH_HEAD, only the commit's objects. Same legacy fallback as readBranchFile.
+ * writes no ref, no FETCH_HEAD and no object into the repository (fetched objects go to a temporary
+ * object directory, removed afterwards). Same legacy fallback as readBranchFile.
  */
 export async function readBranchFilesReadOnly(repoPath: string, files: readonly string[], opts: { branch?: string; remote?: string } = {}): Promise<string[]> {
   const remote = opts.remote ?? 'origin';
   const tip = (await remoteTip(repoPath, remote, opts.branch ?? METRICS_BRANCH_DEFAULT))
     ?? (opts.branch === undefined ? await remoteTip(repoPath, remote, METRICS_BRANCH_LEGACY) : undefined);
   if (tip === undefined) return files.map(() => '');
-  const have = await git(repoPath, ['cat-file', '-e', `${tip}^{commit}`]).then(() => true, () => false);
-  if (!have) await git(repoPath, ['fetch', '--quiet', '--no-write-fetch-head', remote, tip]);
-  return Promise.all(files.map((f) => fileAtName(repoPath, tip, f)));
+  const objects = (await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'])).trim();
+  const tmp = await mkdtemp(join(tmpdir(), 'taskcell-objects-'));
+  // New objects land in tmp; the repository's own objects stay readable as an alternate.
+  const env = { GIT_OBJECT_DIRECTORY: tmp, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects, GIT_TERMINAL_PROMPT: '0' };
+  const run = (args: string[]): Promise<string> => execa('git', args, { cwd: repoPath, env }).then((r) => r.stdout);
+  try {
+    const have = await run(['cat-file', '-e', `${tip}^{commit}`]).then(() => true, () => false);
+    if (!have) await run(['fetch', '--quiet', '--no-write-fetch-head', '--no-auto-gc', remote, tip]);
+    return await Promise.all(files.map((f) => run(['show', `${tip}:${f}`]).catch(() => '')));
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 }
 
 /** The metrics file as currently on the branch ('' when the branch does not exist). */
