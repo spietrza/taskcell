@@ -109,23 +109,30 @@ async function editDigest(gh: GhRunner, repo: string, issue: DigestIssue, full: 
   return `edited #${issue.number}`;
 }
 
+/** Close every other open digest issue and edit the oldest, so a duplicate left by an interrupted run is closed by the next. */
+async function reconcile(gh: GhRunner, repo: string, issues: DigestIssue[], full: string): Promise<string | undefined> {
+  const [oldest, ...rest] = issues;
+  if (oldest === undefined) return undefined;
+  const dups = rest.filter((i) => i.state !== 'CLOSED').map((i) => i.number);
+  for (const n of dups) await gh(['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned', '--comment', `Duplicate of #${oldest.number} (concurrent digest run).`]);
+  const edited = await editDigest(gh, repo, oldest, full);
+  return dups.length > 0 ? `${edited} (closed duplicate ${dups.map((n) => `#${n}`).join(', ')})` : edited;
+}
+
 /**
- * Edit the digest issue in place (the oldest labelled one), or open, label and pin it. Two first runs racing can each
- * create one; both re-list after creating, and the run whose issue is not the oldest closes it and edits the oldest,
- * so one digest issue stays open.
+ * Edit the digest issue in place (the oldest labelled one), or open, label and pin it. Every run closes any other open
+ * digest issue, so two first runs racing (each creating one), or a run stopped before closing its duplicate, still
+ * converge on one open digest issue on the next run. The digest workflow's `concurrency` group serializes its runs.
  */
 export async function postDigestIssue(gh: GhRunner, repo: string, body: string): Promise<string> {
   const full = `${DIGEST_MARKER}\n${body}`;
-  const existing = (await digestIssues(gh, repo))[0];
-  if (existing !== undefined) return editDigest(gh, repo, existing, full);
+  const edited = await reconcile(gh, repo, await digestIssues(gh, repo), full);
+  if (edited !== undefined) return edited;
   await gh(['label', 'create', DIGEST_LABEL, '--repo', repo, '--force']).catch(() => undefined);
   const url = (await gh(['issue', 'create', '--repo', repo, '--title', DIGEST_TITLE, '--label', DIGEST_LABEL, '--body', full])).trim();
   const number = Number(url.split('/').pop());
-  const oldest = (await digestIssues(gh, repo))[0];
-  if (oldest !== undefined && oldest.number < number) {
-    await gh(['issue', 'close', String(number), '--repo', repo, '--reason', 'not planned', '--comment', `Duplicate of #${oldest.number} (concurrent digest run).`]);
-    return `${await editDigest(gh, repo, oldest, full)} (closed concurrent duplicate #${number})`;
-  }
+  const after = await digestIssues(gh, repo);
+  if (after[0] !== undefined && after[0].number < number) return (await reconcile(gh, repo, after, full)) ?? `created ${url}`;
   await pin(gh, repo, String(number));
   return `created ${url}`;
 }

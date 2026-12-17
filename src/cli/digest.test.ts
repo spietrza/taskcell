@@ -97,13 +97,20 @@ describe('postDigestIssue', () => {
     expect(calls).toContainEqual(['issue', 'pin', '77', '--repo', 'o/r']);
   });
 
+  it('closes a duplicate left open by an interrupted first run on the next run', async () => {
+    const { gh, calls } = repoGh([{ number: 77, title: DIGEST_TITLE, labels: [DIGEST_LABEL] }, { number: 78, title: DIGEST_TITLE, labels: [DIGEST_LABEL] }]);
+    expect(await postDigestIssue(gh, 'o/r', 'new')).toBe('edited #77 (closed duplicate #78)');
+    expect(calls.filter((c) => c[1] === 'close').map((c) => c[2])).toEqual(['78']);
+    expect(calls.filter((c) => c[1] === 'create')).toHaveLength(0);
+  });
+
   it('two overlapping first runs leave one open digest issue', async () => {
     const issues: Array<{ number: number; title: string; state?: string; labels: string[] }> = [];
     const { gh, calls } = repoGh(issues);
     const results = await Promise.all([postDigestIssue(gh, 'o/r', 'a'), postDigestIssue(gh, 'o/r', 'b')]);
     expect(calls.filter((c) => c[0] === 'issue' && c[1] === 'create')).toHaveLength(2);
     expect(calls.filter((c) => c[1] === 'close').map((c) => c[2])).toEqual(['78']);
-    expect(results).toEqual(['created https://github.com/o/r/issues/77', 'edited #77 (closed concurrent duplicate #78)']);
+    expect(results).toEqual(['created https://github.com/o/r/issues/77', 'edited #77 (closed duplicate #78)']);
     expect(calls.filter((c) => c[1] === 'pin').map((c) => c[2])).toEqual(['77', '77']);
   });
 });
