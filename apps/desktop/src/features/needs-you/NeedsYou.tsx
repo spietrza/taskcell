@@ -11,15 +11,16 @@ import { hub, isDemoLink } from '../../transport';
 
 /** An opened row: why it stopped, the factory's last comment and the actions. A row the list carried no comment for reads it as the Board's quick view does, so both show the same sentence. */
 function OpenedRow({ item: listed, project, onReload, onStop }: { item: NeedsYouItem; project: string; onReload: () => void; onStop: (stop: NeedsYouItem['stop']) => void }) {
-  const [fetched, setFetched] = useState<{ id: string } & Pick<NeedsYouItem, 'lastComment' | 'stop'> | null>(null);
+  const [fetched, setFetched] = useState<{ id: string; updatedAt?: string | undefined } & Pick<NeedsYouItem, 'lastComment' | 'stop'> | null>(null);
   const refine = listed.stop !== undefined && listed.lastComment === undefined && (listed.kind === 'issue' || listed.kind === 'pr');
   useEffect(() => {
     if (!refine) return;
     let alive = true;
-    hub().call('needs_you_comment', { repoPath: project, id: listed.id, kind: listed.kind as 'issue' | 'pr' }).then((c) => { if (!alive) return; setFetched({ id: listed.id, ...c }); onStop(c.stop); }, () => alive && setFetched(null));
+    hub().call('needs_you_comment', { repoPath: project, id: listed.id, kind: listed.kind as 'issue' | 'pr' }).then((c) => { if (!alive) return; setFetched({ id: listed.id, updatedAt: listed.updatedAt, ...c }); onStop(c.stop); }, () => alive && setFetched(null));
     return () => { alive = false; };
   }, [refine, project, listed.id, listed.kind, listed.updatedAt]);
-  const item = refine && fetched?.id === listed.id ? { ...listed, ...fetched } : listed;
+  // A stop read for an older version of the item never overlays the current one (the comment may, until the next read lands).
+  const item = refine && fetched?.id === listed.id ? { ...listed, ...fetched, ...(fetched.updatedAt === listed.updatedAt ? {} : { stop: listed.stop }) } : listed;
   return (
     <div className="space-y-2">
       {item.stop && <p className="text-sm">{item.stop.sentence}</p>}

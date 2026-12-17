@@ -209,7 +209,8 @@ export function QuickView({
     // The item changing on the tracker (a new factory comment) refetches it, not only a new id.
   }, [repoPath, waiting?.id, waiting?.kind, waiting?.updatedAt]);
   // The last fetched comment stays up while the refetch for a new `updatedAt` is on its way (no blank in between).
-  const item = waiting !== null && waiting.lastComment === undefined && fetched?.id === waiting.id ? { ...waiting, ...fetched } : waiting;
+  // The stop, though, only from the read for this very version: an older one would explain a stop the item has moved past.
+  const item = waiting !== null && waiting.lastComment === undefined && fetched?.id === waiting.id ? { ...waiting, ...fetched, ...(fetched.updatedAt === waiting.updatedAt ? {} : { stop: waiting.stop }) } : waiting;
   const [cfg, , cfgStatus] = useAppConfig(repoPath);
 
   // The run list is cheap; the latest record (stages, diffs) is read for the receipt and the station notes.

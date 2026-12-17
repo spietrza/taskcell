@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { test, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { needsYouItems } from '../../dev/fixtures';
@@ -279,4 +279,24 @@ test('a reopened row keeps its refined caption and sentence together, even when 
   expect(screen.getByText(failed.sentence)).toBeInTheDocument();
   expect(screen.queryByText(item.stop!.sentence)).toBeNull();
   expect(screen.queryByText('Stalled')).toBeNull();
+});
+
+test('a refresh to a new version of an open row shows its listed stop, not the one read for the old version, while the next read is pending', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, reason: 'taskcell:running', updatedAt: '1', lastComment: undefined, stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } };
+  const failed = { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['requeue', 'close'] };
+  stubHub([item], false, false, { lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' }, stop: failed });
+  const ui = (items: NeedsYouItem[]): ReactElement => <NeedsYou project="/repo" items={items} failures={[]} error={null} repoCount={1} onReload={() => {}} />;
+  const { rerender } = render(ui([item]));
+  open(item);
+  expect(await screen.findByText(failed.sentence)).toBeInTheDocument();
+  // The same PR moves on to Verify failed; the read for that version never settles.
+  const ok = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => (url.endsWith('/rpc/needs_you_comment') ? new Promise<Response>(() => {}) : ok(url, init))));
+  const next: NeedsYouItem = { ...item, reason: 'taskcell:verify-failed', updatedAt: '2', stop: { code: 'verify-failed', caption: 'Verify failed', sentence: 'The checks failed after the change was made.', actions: ['revise', 'close'] } };
+  rerender(ui([next]));
+  await vi.waitFor(() => expect(vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/rpc/needs_you_comment'))).toBe(true));
+  expect(screen.getByText('Verify failed')).toBeInTheDocument();
+  expect(screen.getByText(next.stop!.sentence)).toBeInTheDocument();
+  expect(screen.queryByText(failed.sentence)).toBeNull();
+  expect(screen.queryByText('Run failed')).toBeNull();
 });
