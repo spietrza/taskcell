@@ -148,12 +148,6 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
     report.escalated.push(`${line} (dry-run)`);
     return true;
   }
-  // The open state comes from the list at the start of the sweep: re-read it, so a PR closed meanwhile gets no mention and no Slack message.
-  const state = await gh(['pr', 'view', String(pr.number), '--repo', repoSlug, '--json', 'state']).then((out) => (JSON.parse(out) as { state?: string }).state, () => undefined);
-  if (state !== 'OPEN') {
-    log(`resume-rate-limited ${id}: ci-watch skip -> PR not confirmed open (${state ?? 'unreadable'}), no hand-off`);
-    return true;
-  }
   const [max, what, heading] = which === 'ci'
     ? [MAX_CI_COMMENTS, 'CI-failure comments', 'Failing required checks:']
     : [MAX_CONFLICT_COMMENTS, 'base-merge comments', 'Base:'];
@@ -187,9 +181,7 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
   }
   try {
     const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select(((.body // "") | contains(${JSON.stringify(ciWatchCapMarker('ci'))}) or contains(${JSON.stringify(ciWatchCapMarker('base'))})) and ${TRUSTED_AUTHOR_JQ}) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1);
-    if (capAt === undefined) {
-      await gh(['pr', 'comment', String(pr.number), '--repo', repoSlug, '--body', body]);
-    } else {
+    if (capAt !== undefined) {
       // Only a label applied since the cap comment belongs to this hand-off; an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
       const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
       const applied = events.split('\n').some((line) => {
@@ -198,6 +190,14 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
       });
       if (applied) return 'dismissed';
     }
+    // At the write boundary, after the lookups: the PR must still be open (the list is from the start of the sweep), then the
+    // lease, so a sweep that stalled past it (another may have taken over) or saw the PR close posts no mention and no Slack message.
+    const state = await gh(['pr', 'view', String(pr.number), '--repo', repoSlug, '--json', 'state']).then((out) => (JSON.parse(out) as { state?: string }).state, () => undefined);
+    if (state !== 'OPEN' || lock.expired()) {
+      log(`resume-rate-limited ${id}: ci-watch skip -> ${state === 'OPEN' ? 'hand-off lock expired' : `PR not confirmed open (${state ?? 'unreadable'})`}, no hand-off`);
+      return true;
+    }
+    if (capAt === undefined) await gh(['pr', 'comment', String(pr.number), '--repo', repoSlug, '--body', body]);
     const [label = GITHUB_REVIEW_LABEL] = await resolveAdds([GITHUB_REVIEW_LABEL], repoSlug, gh);
     await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
     log(`resume-rate-limited ${id}: ci-watch commented and added ${label} (cap reached)`);

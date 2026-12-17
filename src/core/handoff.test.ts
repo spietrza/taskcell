@@ -70,7 +70,8 @@ describe('deliverHandoffSlack', () => {
   /**
    * A PR whose trusted comments/reviews, label removals and reactions are stored, so edits are visible to the next call.
    * Each `gh` from `as(user, type)` adds reactions as that user (one per user and kind, as on GitHub). `hold`: a gate the next
-   * pending read waits on; `holdEvents`: one the next label-history read waits on. `failEdit`: marker edits fail.
+   * pending read waits on; `holdEvents`: one the next label-history read after a posting marker landed waits on. `failEdit`:
+   * marker edits fail. `readers`: logins without write access (every other login can write).
    */
   function forge(opts: { state?: string; labels?: string[]; failList?: boolean } = {}) {
     const items = [
@@ -84,16 +85,18 @@ describe('deliverHandoffSlack', () => {
       hold: undefined as Promise<void> | undefined,
       holdEvents: undefined as Promise<void> | undefined,
       failEdit: false,
+      readers: ['eve'],
     };
     let nextReaction = 1;
     const calls: string[][] = [];
     const json = (r: (typeof state.reactions)[number]): string => JSON.stringify({ id: r.id, user: { login: r.user, type: r.type }, created_at: r.at });
     const as = (user: string, type = 'Bot'): GhRunner => async (args) => {
       calls.push(args);
+      if (args[0] === 'api' && String(args.at(1)).endsWith('/permission')) return state.readers.some((r) => String(args[1]).includes(`/collaborators/${r}/`)) ? 'read' : 'write';
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ state: opts.state ?? 'OPEN', labels: state.labels.map((name) => ({ name })) });
       if (args[0] === 'api' && String(args.at(1)).endsWith('/events')) {
-        const gate = state.holdEvents;
-        state.holdEvents = undefined;
+        const gate = items.some((i) => i.body.includes('<!-- taskcell:handoff-slack-posting ')) ? state.holdEvents : undefined;
+        if (gate !== undefined) state.holdEvents = undefined;
         if (gate !== undefined) await gate;
         return state.unlabeled.map((at) => `taskcell:needs-human-review ${at}\n`).join('');
       }
@@ -194,12 +197,12 @@ describe('deliverHandoffSlack', () => {
   it('two runs that both read the owed marker before either claims send one message', async () => {
     const f = vi.fn(async () => new Response('ok'));
     vi.stubGlobal('fetch', f);
-    for (const users of [['bot', 'bot'], ['bot', 'maintainer-bot']]) {
+    for (const users of [[['bot', 'Bot'], ['bot', 'Bot']], [['bot', 'Bot'], ['maintainer-bot', 'Bot']], [['alice', 'User'], ['carol', 'User']]]) {
       f.mockClear();
       const { as, items, state } = forge();
       let open!: () => void;
       state.hold = new Promise((resolve) => { open = resolve; });
-      const both = Promise.all(users.map((u) => deliverHandoffSlack(as(u), 'o/r', 5, () => undefined, env, sleep)));
+      const both = Promise.all(users.map(([u, t]) => deliverHandoffSlack(as(u!, t), 'o/r', 5, () => undefined, env, sleep)));
       await new Promise((resolve) => setTimeout(resolve, 0));
       state.hold = undefined;
       open();
@@ -238,7 +241,7 @@ describe('deliverHandoffSlack', () => {
     const { text } = JSON.parse(String((f.mock.calls[0] as unknown as [string, { body: string }])[1].body)) as { text: string };
     expect(text).toBe('PR needs a human: https://github.com/o/r/pull/5 (revise cap reached (3/3 rounds))');
   });
-  it('a run paused past its lease after another run took over and sent does not send again', async () => {
+  it('a run paused past its lease at its last check before the send, after another run took over, does not send', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const f = vi.fn(async () => new Response('ok'));
@@ -246,15 +249,19 @@ describe('deliverHandoffSlack', () => {
       const { as, items, state } = forge();
       let resume!: () => void;
       state.holdEvents = new Promise((resolve) => { resume = resolve; });
-      // Run A claims, reads the owed marker, then stalls on its label-history read.
+      // Run A claims, marks the notice posting, then stalls on the label-history read of its last check before the POST.
       const a = deliverHandoffSlack(as('bot'), 'o/r', 5, () => undefined, env, sleep);
       await vi.waitFor(() => expect(state.holdEvents).toBeUndefined());
-      // Its claim goes stale; run B (another identity) takes over and sends.
+      expect(items[0]?.body).toContain('<!-- taskcell:handoff-slack-posting ');
+      // Its claim goes stale; run B (another identity) takes over: the posting marker may mean a send, so B sends nothing.
       vi.setSystemTime(Date.now() + 11 * 60_000);
-      await expect(deliverHandoffSlack(as('other-bot'), 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
-      expect(items[0]?.body).not.toContain('<!-- taskcell:handoff-slack ');
+      await expect(deliverHandoffSlack(as('other-bot'), 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('skipped');
+      // A's read returns past its lease: no POST, and its notice is owed again.
       resume();
       await expect(a).resolves.toBe('skipped');
+      expect(f).not.toHaveBeenCalled();
+      expect(items[0]?.body).toContain('<!-- taskcell:handoff-slack ');
+      await expect(deliverHandoffSlack(as('other-bot'), 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
       expect(f).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -281,30 +288,49 @@ describe('deliverHandoffSlack', () => {
     await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('skipped');
     expect(f).not.toHaveBeenCalled();
   });
-  it("an ordinary user's reactions neither block the claim nor cancel the message, and are left alone", async () => {
+  it("reactions, even the delivery account's own 🎉, neither block the claim nor cancel the message, and are left alone", async () => {
     const f = vi.fn(async () => new Response('ok'));
     vi.stubGlobal('fetch', f);
     const { as, state } = forge();
     const at = new Date().toISOString();
-    state.reactions.push({ id: 90, user: 'eve', type: 'User', content: 'rocket', at }, { id: 91, user: 'eve', type: 'User', content: 'hooray', at });
+    state.reactions.push({ id: 90, user: 'eve', type: 'User', content: 'rocket', at }, { id: 91, user: 'eve', type: 'User', content: 'hooray', at }, { id: 92, user: 'bot', type: 'Bot', content: 'hooray', at });
     // Lower ids than any claim the delivery makes.
     state.reactions.forEach((r, i) => { r.id = i - 10; });
     await expect(deliverHandoffSlack(as('bot'), 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
     expect(f).toHaveBeenCalledTimes(1);
-    expect(state.reactions.map((r) => r.user)).toEqual(['eve', 'eve']);
+    expect(state.reactions.map((r) => r.user)).toEqual(['eve', 'eve', 'bot']);
   });
   it('a sent message whose marker edit failed is not sent again by a later sweep', async () => {
-    const f = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', f);
     const { gh, items, state } = forge();
-    state.failEdit = true;
+    const f = vi.fn(async () => { state.failEdit = true; return new Response('ok'); });
+    vi.stubGlobal('fetch', f);
     await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
-    expect(items[0]?.body).toContain('<!-- taskcell:handoff-slack ');
+    expect(items[0]?.body).toContain('<!-- taskcell:handoff-slack-posting ');
     state.failEdit = false;
     await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('skipped');
-    expect(items[0]?.body).not.toContain('<!-- taskcell:handoff-slack ');
+    expect(items[0]?.body).toBe('cap\n\ncc @o: this PR was handed to a human.');
     expect(state.reactions).toEqual([]);
     await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('none');
     expect(f).toHaveBeenCalledTimes(1);
+  });
+  it('a hand-off posted after a send was prepared is not dropped with it when the marker edit fails', async () => {
+    const { gh, items, state } = forge();
+    // During the first send a second hand-off lands (not in that message), then the marker edit fails.
+    const f = vi.fn(async () => {
+      if (f.mock.calls.length === 1) {
+        items.push({ id: 13, kind: 'comment', at: '2025-01-03T00:00:00Z', body: `again\n${slackPendingMarker('revise cap reached (3/3 rounds)')}` });
+        state.failEdit = true;
+      }
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', f);
+    await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
+    state.failEdit = false;
+    // The next sweep drops the first notice's posting marker unsent and sends the second hand-off's own message.
+    await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
+    expect(f).toHaveBeenCalledTimes(2);
+    const { text } = JSON.parse(String((f.mock.calls[1] as unknown as [string, { body: string }])[1].body)) as { text: string };
+    expect(text).toBe('PR needs a human: https://github.com/o/r/pull/5 (revise cap reached (3/3 rounds))');
+    expect(items.map((i) => i.body).join('\n')).not.toContain('<!-- taskcell:handoff-slack');
   });
 });
