@@ -8,8 +8,10 @@ export const DIGEST_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** A PR waiting for a human longer than this is listed first, flagged stale. */
 export const STALE_PARKED_MS = 12 * 60 * 60 * 1000;
 export const DIGEST_TITLE = 'Taskcell factory digest';
-/** Marks the pinned issue's body, so a rerun finds and edits it instead of opening another. */
+/** Marks the pinned issue's body. */
 export const DIGEST_MARKER = '<!-- taskcell-digest -->';
+/** Labels the pinned issue so a rerun finds it; applying a label needs triage access, so an issue author cannot fake it. */
+export const DIGEST_LABEL = 'taskcell:digest';
 
 const REVISING_LABEL = 'taskcell:revising';
 const REVISE_REQUEST_LABEL = 'needs revision';
@@ -56,10 +58,12 @@ export function buildDigest(records: ReadonlyArray<MetricRecord>, merged: Readon
       const from = ms(p.parkedAt ?? p.createdAt);
       if (Number.isNaN(from)) return [];
       const waitingMs = Math.max(0, now - from);
-      return [{ number: p.number, title: p.title, url: p.url, waitingMs, stale: waitingMs > STALE_PARKED_MS, ...(p.parkedAt === undefined ? { approximate: true as const } : {}) }];
+      // Without the label time the wait is only an upper bound (since the PR opened), so it is never flagged stale.
+      const approximate = p.parkedAt === undefined;
+      return [{ number: p.number, title: p.title, url: p.url, waitingMs, stale: !approximate && waitingMs > STALE_PARKED_MS, ...(approximate ? { approximate: true as const } : {}) }];
     })
-    // Stale first, then the longest wait.
-    .sort((a, b) => Number(b.stale) - Number(a.stale) || b.waitingMs - a.waitingMs);
+    // Confirmed stale first, then other confirmed waits, then upper bounds; longest wait first within each.
+    .sort((a, b) => Number(b.stale) - Number(a.stale) || Number(a.approximate === true) - Number(b.approximate === true) || b.waitingMs - a.waitingMs);
   return {
     since: new Date(since).toISOString(),
     until: new Date(now).toISOString(),

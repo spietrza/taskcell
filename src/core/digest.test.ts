@@ -26,6 +26,8 @@ describe('buildDigest', () => {
     pr(13, ['taskcell:revising']),
     pr(14, ['needs revision']),
     pr(15, []),
+    // Opened 40h ago, label time unknown: the wait is only an upper bound, so it is not stale and goes after confirmed waits.
+    pr(16, ['taskcell:needs-human-review'], { createdAt: iso(40) }),
   ];
   const d = buildDigest(metrics, merged, open, NOW);
 
@@ -33,8 +35,9 @@ describe('buildDigest', () => {
     expect(d.merged.map((p) => p.number)).toEqual([3, 1]);
   });
 
-  it('lists PRs parked over 12h first, longest wait first, then the rest', () => {
-    expect(d.parked.map((p) => [p.number, p.stale])).toEqual([[11, true], [12, true], [10, false]]);
+  it('lists confirmed stale PRs first, longest wait first, then unknown label ages after confirmed ones', () => {
+    expect(d.parked.map((p) => [p.number, p.stale])).toEqual([[11, true], [12, true], [16, false], [10, false]]);
+    expect(d.parked.find((p) => p.number === 16)?.approximate).toBe(true);
     expect(d.parked[0]?.waitingMs).toBe(14 * H);
   });
 

@@ -1,6 +1,7 @@
 import { readBranchMetrics } from '../core/metrics-branch.js';
 import { parseMetrics } from '../core/stats.js';
-import { buildDigest, formatDigest, DIGEST_MARKER, DIGEST_TITLE, DIGEST_WINDOW_MS, type Digest, type DigestPr } from '../core/digest.js';
+import { mapLimit } from '../core/gc.js';
+import { buildDigest, formatDigest, DIGEST_LABEL, DIGEST_MARKER, DIGEST_TITLE, DIGEST_WINDOW_MS, type Digest, type DigestPr } from '../core/digest.js';
 import { readEnv } from '../core/env.js';
 import { labelForms } from '../core/labels.js';
 import { GITHUB_REVIEW_LABEL } from '../github-labels.js';
@@ -39,14 +40,23 @@ const toPr = (p: GhPr): DigestPr => ({
 /** When the review label was last applied to the PR, from its timeline; undefined when it cannot be told. */
 async function parkedAt(gh: GhRunner, repo: string, number: number): Promise<string | undefined> {
   try {
-    const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${repo}/issues/${number}/events`])) as Array<Array<{ event?: string; created_at?: string; label?: { name?: string } }>>;
-    const times = pages.flat().filter((e) => e.event === 'labeled' && hasLabel([e.label?.name ?? ''], GITHUB_REVIEW_LABEL)).flatMap((e) => (e.created_at !== undefined ? [e.created_at] : []));
-    return times.sort().pop();
+    // jq keeps only the label events, one "<time> <label>" line each, so the full history is never held.
+    const out = await gh(['api', '--paginate', `repos/${repo}/issues/${number}/events`, '--jq', '.[] | select(.event == "labeled") | "\\(.created_at) \\(.label.name)"']);
+    let latest: string | undefined;
+    for (const line of out.split('\n')) {
+      const sp = line.indexOf(' ');
+      const at = line.slice(0, sp);
+      if (sp > 0 && hasLabel([line.slice(sp + 1)], GITHUB_REVIEW_LABEL) && (latest === undefined || at > latest)) latest = at;
+    }
+    return latest;
   } catch (e) {
     console.error(`digest: could not read the label time of #${number}: ${e instanceof Error ? e.message : String(e)}`);
     return undefined;
   }
 }
+
+/** At most this many timeline lookups run at once, so a large parked backlog does not spawn one `gh` per PR. */
+const PARKED_LOOKUP_CONCURRENCY = 4;
 
 /** Fetch the digest's inputs (metrics branch + GitHub) and build it. */
 export async function collectDigest(cmd: DigestCommand, deps: DigestDeps = {}): Promise<Digest> {
@@ -60,13 +70,11 @@ export async function collectDigest(cmd: DigestCommand, deps: DigestDeps = {}): 
   const byLabel = await Promise.all([GITHUB_REVIEW_LABEL, 'taskcell:revising', 'needs revision'].flatMap(labelForms).map((l) => list(['--state', 'open', '--label', l], 'number,title,url,createdAt,labels')));
   const open = [...new Map(byLabel.flat().map((p) => [p.number, p])).values()];
   const merged = await list(['--state', 'merged', '--search', `merged:>=${day}`], 'number,title,url,mergedAt,labels');
-  const openPrs = await Promise.all(
-    open.map(toPr).map(async (p) => {
-      if (!hasLabel(p.labels, GITHUB_REVIEW_LABEL)) return p;
-      const at = await parkedAt(gh, cmd.githubRepo, p.number);
-      return at !== undefined ? { ...p, parkedAt: at } : p;
-    }),
-  );
+  const openPrs = await mapLimit(open.map(toPr), PARKED_LOOKUP_CONCURRENCY, async (p) => {
+    if (!hasLabel(p.labels, GITHUB_REVIEW_LABEL)) return p;
+    const at = await parkedAt(gh, cmd.githubRepo, p.number);
+    return at !== undefined ? { ...p, parkedAt: at } : p;
+  });
   return buildDigest(parseMetrics(text), merged.map(toPr), openPrs, now);
 }
 
@@ -79,20 +87,46 @@ async function pin(gh: GhRunner, repo: string, number: string): Promise<void> {
   }
 }
 
-/** Edit the digest issue in place (found by its marker), or open it and pin it; never a second one. */
+interface DigestIssue {
+  number: number;
+  title: string;
+  state?: string;
+}
+
+/**
+ * The digest issues, oldest first. Only issues carrying DIGEST_LABEL count (an issue author cannot apply a label, so
+ * cannot plant an impostor). Listed by label (the REST list, not search), so an issue created a moment ago shows.
+ */
+async function digestIssues(gh: GhRunner, repo: string): Promise<DigestIssue[]> {
+  const found = JSON.parse(await gh(['issue', 'list', '--repo', repo, '--state', 'all', '--label', DIGEST_LABEL, '--json', 'number,title,state', '--limit', '200'])) as DigestIssue[];
+  return found.filter((i) => i.title === DIGEST_TITLE).sort((a, b) => a.number - b.number);
+}
+
+async function editDigest(gh: GhRunner, repo: string, issue: DigestIssue, full: string): Promise<string> {
+  if (issue.state === 'CLOSED') await gh(['issue', 'reopen', String(issue.number), '--repo', repo]);
+  await gh(['issue', 'edit', String(issue.number), '--repo', repo, '--body', full]);
+  await pin(gh, repo, String(issue.number));
+  return `edited #${issue.number}`;
+}
+
+/**
+ * Edit the digest issue in place (the oldest labelled one), or open, label and pin it. Two first runs racing can each
+ * create one; both re-list after creating, and the run whose issue is not the oldest closes it and edits the oldest,
+ * so one digest issue stays open.
+ */
 export async function postDigestIssue(gh: GhRunner, repo: string, body: string): Promise<string> {
   const full = `${DIGEST_MARKER}\n${body}`;
-  const found = JSON.parse(await gh(['issue', 'list', '--repo', repo, '--state', 'all', '--search', `${DIGEST_TITLE} in:title`, '--json', 'number,title,body,state', '--limit', '200'])) as Array<{ number: number; title: string; body?: string; state?: string }>;
-  const existing = found.find((i) => i.title === DIGEST_TITLE && (i.body ?? '').includes(DIGEST_MARKER));
-  if (existing !== undefined) {
-    if (existing.state === 'CLOSED') await gh(['issue', 'reopen', String(existing.number), '--repo', repo]);
-    await gh(['issue', 'edit', String(existing.number), '--repo', repo, '--body', full]);
-    await pin(gh, repo, String(existing.number));
-    return `edited #${existing.number}`;
+  const existing = (await digestIssues(gh, repo))[0];
+  if (existing !== undefined) return editDigest(gh, repo, existing, full);
+  await gh(['label', 'create', DIGEST_LABEL, '--repo', repo, '--force']).catch(() => undefined);
+  const url = (await gh(['issue', 'create', '--repo', repo, '--title', DIGEST_TITLE, '--label', DIGEST_LABEL, '--body', full])).trim();
+  const number = Number(url.split('/').pop());
+  const oldest = (await digestIssues(gh, repo))[0];
+  if (oldest !== undefined && oldest.number < number) {
+    await gh(['issue', 'close', String(number), '--repo', repo, '--reason', 'not planned', '--comment', `Duplicate of #${oldest.number} (concurrent digest run).`]);
+    return `${await editDigest(gh, repo, oldest, full)} (closed concurrent duplicate #${number})`;
   }
-  const url = (await gh(['issue', 'create', '--repo', repo, '--title', DIGEST_TITLE, '--body', full])).trim();
-  const number = url.split('/').pop() ?? '';
-  await pin(gh, repo, number);
+  await pin(gh, repo, String(number));
   return `created ${url}`;
 }
 
