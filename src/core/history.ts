@@ -81,12 +81,12 @@ export function issueOfTaskId(taskId: string, repo: string): number | undefined 
 }
 
 /**
- * `pr-review-o-r-9` (src/cli/review-pr.ts) or `revise-pr-o-r-9` (src/runners/revise-pr.ts) -> the PR number
+ * `pr-review-o-r-9` (src/cli/review-pr.ts) or `revise-o-r-9` (src/runners/revise-pr.ts; `revise-pr-o-r-9` before) -> the PR number
  * when the slug is `repo`'s, sanitised the way those runners do.
  */
 export function prRunOf(taskId: string, repo: string): number | undefined {
   const slug = slugId(repo);
-  return numberAfter(taskId, `pr-review-${slug}-`) ?? numberAfter(taskId, `revise-pr-${slug}-`);
+  return numberAfter(taskId, `pr-review-${slug}-`) ?? numberAfter(taskId, `revise-${slug}-`) ?? numberAfter(taskId, `revise-pr-${slug}-`);
 }
 
 /** The PR number of a pull request URL of `repo`; undefined for any other address. */
@@ -208,7 +208,7 @@ export function buildIssueHistory(input: HistoryInput): IssueHistory {
     const actor: AuditActor =
       run.startedBy === 'token' ? { kind: 'token', name: 'token' } : run.startedBy !== undefined ? { kind: 'user', name: run.startedBy } : run.ciUrl !== undefined ? botActor : { kind: 'local' };
     const source = { stream: 'run-record', ref, ...(run.prUrl !== undefined ? { url: run.prUrl } : run.ciUrl !== undefined ? { url: run.ciUrl } : {}) };
-    const revision = /^revise-pr-/i.test(run.taskId) || (run.prUrl !== undefined && seenPrs.has(run.prUrl)) || run.stages.some((s) => /revis/i.test(s.name));
+    const revision = /^revise-/i.test(run.taskId) || (run.prUrl !== undefined && seenPrs.has(run.prUrl)) || run.stages.some((s) => /revis/i.test(s.name));
     if (run.prUrl !== undefined) seenPrs.add(run.prUrl);
     const spec = /^spec-/i.test(run.taskId);
     const label = revision ? 'revise round' : spec ? 'spec run' : /^pr-review-/.test(run.taskId) ? 'PR review run' : 'run';

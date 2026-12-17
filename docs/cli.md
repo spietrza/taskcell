@@ -479,3 +479,5 @@ Each command declares its own options and parses strictly against them: an optio
 | `doctor` | `--fix` | Install the repo-pinned agent CLIs in the sandbox image if it is stale, then re-check. |
 
 **Review patterns.** `taskcell review-patterns [--github-repo <o/r>] [--days N] [--min-prs K] [--issue] [--review-author <login>]...` prints a Markdown report of review findings that repeat on at least K PRs (default 3) in the last N days (default 30), each with a suggestion: a deterministic check or review guidance. Read-only; `--issue` opens one unlabelled issue. See [autonomous-loop.md](autonomous-loop.md#repeated-review-findings).
+
+**`metrics push` and concurrent pushes.** `taskcell metrics push` appends the local lines to `metrics.jsonl` on the metrics branch with plain git plumbing. If the push fails (typically another workflow pushed first) it fetches the new tip, appends again and retries, at most five times; every push error is retried this way, not only a non-fast-forward rejection; it never force-pushes and never drops a line, and a push still rejected after the retries fails the command.
