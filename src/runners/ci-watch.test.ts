@@ -17,6 +17,11 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const [a, b] = args;
     const pr = prs.find((p) => String(p.number) === args[2]);
     // Label history: by default the review label was applied once (a cap marker without it is a human's removal).
+    // The Slack delivery's dismissal check: no removal of the review label.
+    if (a === 'api' && String(args[1]).endsWith('/events') && (args.at(-1) ?? '').includes('"unlabeled"')) return '';
+    // The Slack delivery claim (a reaction on the PR): always won here.
+    if (a === 'api' && args[1] === '-i') return 'HTTP/2.0 201 Created\n\n{"id":1}';
+    if (a === 'api' && String(args[1]).endsWith('/reactions')) return '';
     if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review 2030-01-01T00:00:00Z\n';
     const onPr = prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`));
     const idOf = (p: Pr, i: number): number => p.number * 100 + i;
@@ -207,10 +212,10 @@ describe('ci-watch cap escalation', () => {
     expect(writes(next.calls)).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  it('a failed Slack delivery is retried without a second mention', async () => {
+  it('a rate-limited Slack delivery is retried without a second mention', async () => {
     vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
     const fetchMock = vi.fn(async () => new Response('no', { status: 500 }));
-    fetchMock.mockImplementationOnce(async () => new Response('no', { status: 503 }));
+    fetchMock.mockImplementationOnce(async () => new Response('rate_limited', { status: 429 }));
     fetchMock.mockImplementationOnce(async () => new Response('ok'));
     vi.stubGlobal('fetch', fetchMock);
     const { calls } = await run([{ number: 5, comments: [...two, summary] }]);

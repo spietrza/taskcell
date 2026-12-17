@@ -42,6 +42,7 @@ describe('handoff', () => {
     ['a timeout', async (): Promise<Response> => { throw new DOMException('timed out', 'TimeoutError'); }],
     ['a dropped connection', async (): Promise<Response> => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); }],
     ['a gateway timeout', async (): Promise<Response> => new Response('', { status: 504 })],
+    ['a proxy 503 (the upstream may have posted)', async (): Promise<Response> => new Response('', { status: 503 })],
   ])('%s may have posted: reported unknown and never resent', async (_n, impl) => {
     const f = vi.fn(impl);
     vi.stubGlobal('fetch', f);
@@ -66,16 +67,34 @@ describe('handoff', () => {
 });
 
 describe('deliverHandoffSlack', () => {
-  /** A PR whose trusted comments/reviews are stored, so the claim and restore edits are visible to the next call. */
+  /**
+   * A PR whose trusted comments/reviews, label removals and claim reactions are stored, so edits are visible to the next call.
+   * Each `gh` from `as(user)` adds reactions as that user (one per user, as on GitHub). `hold`: a gate the next pending read waits on.
+   */
   function forge(opts: { state?: string; labels?: string[]; failList?: boolean } = {}) {
     const items = [
-      { id: 11, kind: 'comment', body: `cap\n\ncc @o: this PR was handed to a human.\n${slackPendingMarker('CI watch cap reached (ci)')}` },
-      { id: 12, kind: 'review', body: 'unrelated' },
+      { id: 11, kind: 'comment', at: '2030-01-01T00:00:00Z', body: `cap\n\ncc @o: this PR was handed to a human.\n${slackPendingMarker('CI watch cap reached (ci)')}` },
+      { id: 12, kind: 'review', at: '2030-01-01T00:00:00Z', body: 'unrelated' },
     ];
+    const state = { labels: opts.labels ?? ['taskcell:needs-human-review'], unlabeled: [] as string[], reactions: [] as { id: number; user: string; at: string }[], hold: undefined as Promise<void> | undefined };
+    let nextReaction = 1;
     const calls: string[][] = [];
-    const gh: GhRunner = async (args) => {
+    const as = (user: string): GhRunner => async (args) => {
       calls.push(args);
-      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ state: opts.state ?? 'OPEN', labels: (opts.labels ?? ['taskcell:needs-human-review']).map((name) => ({ name })) });
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ state: opts.state ?? 'OPEN', labels: state.labels.map((name) => ({ name })) });
+      if (args[0] === 'api' && String(args.at(1)).endsWith('/events')) return state.unlabeled.map((at) => `taskcell:needs-human-review ${at}\n`).join('');
+      if (args[0] === 'api' && args[1] === '-i') {
+        const mine = state.reactions.find((r) => r.user === user);
+        if (mine !== undefined) return `HTTP/2.0 200 OK\nContent-Type: application/json\n\n{"id":${mine.id}}`;
+        const r = { id: nextReaction++, user, at: new Date().toISOString() };
+        state.reactions.push(r);
+        return `HTTP/2.0 201 Created\nContent-Type: application/json\n\n{"id":${r.id}}`;
+      }
+      if (args[0] === 'api' && String(args.at(1)).endsWith('/reactions')) return state.reactions.map((r) => JSON.stringify([r.id, r.at])).join('\n');
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'DELETE') {
+        state.reactions = state.reactions.filter((r) => !String(args[3]).endsWith(`/reactions/${r.id}`));
+        return '';
+      }
       if (args[0] === 'api' && args[1] === '-X') {
         const item = items.find((i) => String(args[3]).endsWith(`/${i.id}`));
         if (item === undefined) throw new Error('404');
@@ -86,13 +105,15 @@ describe('deliverHandoffSlack', () => {
         if (opts.failList === true) throw new Error('HTTP 502');
         expect(args.at(-1)).toContain('"OWNER", "MEMBER", "COLLABORATOR"');
         const kind = String(args[1]).endsWith('/reviews') ? 'review' : 'comment';
-        return items.filter((i) => i.kind === kind && i.body.includes('<!-- taskcell:handoff-slack ')).map((i) => JSON.stringify([i.id, i.body])).join('\n');
+        const out = items.filter((i) => i.kind === kind && i.body.includes('<!-- taskcell:handoff-slack ')).map((i) => JSON.stringify([i.id, i.body, i.at])).join('\n');
+        if (kind === 'comment' && state.hold !== undefined) await state.hold;
+        return out;
       }
       throw new Error(`unexpected gh ${args.join(' ')}`);
     };
-    return { gh, items, calls };
+    return { gh: as('bot'), as, items, calls, state };
   }
-  const edits = (calls: string[][]): string[][] => calls.filter((c) => c[0] === 'api' && c[1] === '-X');
+  const edits = (calls: string[][]): string[][] => calls.filter((c) => c[0] === 'api' && c[1] === '-X' && c[2] !== 'DELETE');
 
   it('sends one message with the PR link and the reason, then never again', async () => {
     const f = vi.fn(async () => new Response('ok'));
@@ -148,5 +169,52 @@ describe('deliverHandoffSlack', () => {
     await expect(deliverHandoffSlack(off.gh, 'o/r', 5, () => undefined, {}, sleep)).resolves.toBe('off');
     expect(off.calls).toEqual([]);
     expect(f).not.toHaveBeenCalled();
+  });
+  it('two runs that both read the owed marker before either claims send one message', async () => {
+    const f = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', f);
+    for (const users of [['bot', 'bot'], ['bot', 'maintainer-bot']]) {
+      f.mockClear();
+      const { as, items, state } = forge();
+      let open!: () => void;
+      state.hold = new Promise((resolve) => { open = resolve; });
+      const both = Promise.all(users.map((u) => deliverHandoffSlack(as(u), 'o/r', 5, () => undefined, env, sleep)));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      state.hold = undefined;
+      open();
+      expect((await both).filter((r) => r === 'sent')).toHaveLength(1);
+      expect(f).toHaveBeenCalledTimes(1);
+      expect(items[0]?.body).not.toContain('<!-- taskcell:handoff-slack ');
+      expect(state.reactions).toEqual([]);
+    }
+  });
+  it('a run that died between the claim and the send leaves the message owed; a sweep after the claim went stale sends it once', async () => {
+    const f = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', f);
+    const { gh, items, state } = forge();
+    // The dead run: its claim (same user) is still there and the marker was never touched.
+    state.reactions.push({ id: 1, user: 'bot', at: new Date().toISOString() });
+    await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('none');
+    expect(f).not.toHaveBeenCalled();
+    expect(items[0]?.body).toContain('<!-- taskcell:handoff-slack ');
+    state.reactions[0]!.at = new Date(Date.now() - 11 * 60_000).toISOString();
+    await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
+    await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('none');
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+  it('a hand-off a human dismissed is cancelled: re-applying the label does not revive its message', async () => {
+    const f = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', f);
+    const { gh, items, state } = forge();
+    // An outage left the message owed; a human then removed the label and later applied it again.
+    state.unlabeled.push('2030-01-02T00:00:00Z');
+    await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('skipped');
+    expect(f).not.toHaveBeenCalled();
+    expect(items[0]?.body).toBe('cap\n\ncc @o: this PR was handed to a human.');
+    // A new hand-off after the removal owes only its own message.
+    items.push({ id: 13, kind: 'comment', at: '2030-01-03T00:00:00Z', body: `again\n${slackPendingMarker('revise cap reached (3/3 rounds)')}` });
+    await expect(deliverHandoffSlack(gh, 'o/r', 5, () => undefined, env, sleep)).resolves.toBe('sent');
+    const { text } = JSON.parse(String((f.mock.calls[0] as unknown as [string, { body: string }])[1].body)) as { text: string };
+    expect(text).toBe('PR needs a human: https://github.com/o/r/pull/5 (revise cap reached (3/3 rounds))');
   });
 });
