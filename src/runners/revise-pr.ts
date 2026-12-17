@@ -965,7 +965,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         gateDiff = await ctx.wm.outgoingDiff(ctx.worktreePath);
         mergeOnlyDiff = mergeOnlyAsk && (cleanMerged || mergedBase !== undefined) && (await ctx.wm.changedPaths(ctx.worktreePath)).every((f) => conflicted.includes(f));
       } catch (err) {
-        await writeStagesWithoutDiff();
+        await writeStagesWithoutDiff(true);
         throw err;
       }
       const whiteLabel = deps.commitAuthor !== undefined;
@@ -1118,7 +1118,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         }
         pushed = true;
       } finally {
-        await writeRoundStages(pushed);
+        // A metrics write failure must neither strand a pushed branch before its handoff nor replace a delivery error.
+        await writeRoundStages(pushed).catch((err: unknown) => log(`revise-pr ${id}: run records not written (${err instanceof Error ? err.message : String(err)})`));
       }
       // After a clean merge the round is merge-only only if nothing but the merge commit goes out.
       const mergeOnly = mergeOnlyDiff && (!cleanMerged || delivery.kind === 'no-changes');

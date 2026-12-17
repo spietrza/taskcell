@@ -379,6 +379,25 @@ describe('runRevisePullRequest metrics', () => {
     expect(pushed.pushed).toBe(true);
     for (const l of await readMetricLines()) expect(l).not.toHaveProperty('noChanges');
   });
+
+  it('a run-record write failure after a push still hands the PR back: the round reports pushed', async () => {
+    // A directory where the metrics file goes makes every append fail.
+    await mkdir(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), { recursive: true });
+    const result = await runRevisePullRequest('7', baseDeps());
+    expect(result.pushed).toBe(true);
+  });
+
+  it('a diff-read failure keeps its own error and flags the stage metrics noChanges', async () => {
+    const wm = new WorktreeManager(repo);
+    // The pre-review secret scan reads first; the round's own read after the stages is the second one without a base.
+    const real = wm.outgoingDiff.bind(wm);
+    let reads = 0;
+    wm.outgoingDiff = async (path, base) => { if (base === undefined && ++reads === 2) throw new Error('diff broke'); return real(path, base); };
+    await expect(runRevisePullRequest('7', { ...baseDeps(), _worktrees: wm })).rejects.toThrow(/diff broke/);
+    const lines = await readMetricLines();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
+  });
 });
 
 describe('runRevisePullRequest secret gate', () => {
