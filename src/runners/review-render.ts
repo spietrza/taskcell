@@ -37,16 +37,28 @@ function severityCounts(findings: Finding[]): string {
 const CLEAN_SENTINEL_RE = /^[*_]*No blocking issues\.[*_ \t]*\r?$/m;
 const DISCLAIMER_RE = /\b(?:did not|didn't|have not|haven't) run\b|\bnot (?:run|executed)\b|\bstatic review\b/i;
 
-/** Prose without its acceptance-criteria section and its static-review disclaimer lines, which go under "Review details". */
+// A finding's own line (a list item or an indented continuation), and a heading over findings.
+const LIST_OR_INDENTED_RE = /^(?:\s+\S|\s*(?:[-*+]|\d+[.)])\s)/;
+const FINDINGS_HEADING_RE = /^#{1,6}\s.*(?:blocking|finding|issue)/i;
+
+/**
+ * Prose without its acceptance-criteria section and its static-review disclaimer lines, which go under "Review details".
+ * Only a standalone disclaimer line moves: a list item, an indented line or any line under a findings or blocking
+ * heading stays where it is, so a finding that says "did not run" keeps its section for proseBlockingFindings.
+ */
 function splitSecondary(prose: string): { main: string; secondary: string[] } {
   const main: string[] = [];
   const ac: string[] = [];
   const other: string[] = [];
   let inAc = false;
+  let inFindings = false;
   for (const line of prose.split('\n')) {
-    if (HEADING_RE.test(line)) inAc = AC_HEADING_RE.test(line);
+    if (HEADING_RE.test(line)) {
+      inAc = AC_HEADING_RE.test(line);
+      inFindings = FINDINGS_HEADING_RE.test(line);
+    }
     if (inAc) ac.push(line);
-    else if (DISCLAIMER_RE.test(line) && !HEADING_RE.test(line)) other.push(line);
+    else if (!inFindings && DISCLAIMER_RE.test(line) && !HEADING_RE.test(line) && !LIST_OR_INDENTED_RE.test(line)) other.push(line);
     else main.push(line);
   }
   return { main: main.join('\n').trim(), secondary: [ac.join('\n').trim(), other.join('\n').trim()].filter((p) => p !== '') };
@@ -56,13 +68,19 @@ const FINDINGS_BLOCK_RE = /<findings>[\s\S]*?<\/findings>/gi;
 const HEADING_RE = /^#{1,6}\s/;
 const AC_HEADING_RE = /^#{1,6}\s.*acceptance criteri/i;
 
-/** Acceptance criteria the prose marks `not met` (or leaves as an unticked box), counted inside its "Acceptance criteria" section. */
+const CRITERION_STATUS_RE = /\b(?:not met|partially met|met|cannot tell)\b/gi;
+
+/**
+ * Acceptance criteria whose reported status is `not met` (or left as an unticked box), counted inside the "Acceptance
+ * criteria" section. A row gives the criterion, then its status, so the last status on the line is the one reported:
+ * criterion wording that itself says "not met" does not count.
+ */
 function unmetCriteria(prose: string): number {
   let inSection = false;
   let count = 0;
   for (const line of prose.split('\n')) {
     if (HEADING_RE.test(line)) inSection = AC_HEADING_RE.test(line);
-    else if (inSection && (/\bnot met\b/i.test(line) || /^\s*[-*]\s*\[ \]/.test(line))) count++;
+    else if (inSection && (line.match(CRITERION_STATUS_RE)?.at(-1)?.toLowerCase() === 'not met' || /^\s*[-*]\s*\[ \]/.test(line))) count++;
   }
   return count;
 }

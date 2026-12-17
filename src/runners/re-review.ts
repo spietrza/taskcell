@@ -248,7 +248,8 @@ const BLOCKING_LABEL_RE = /^[ \t]*(?:[-*]|\d+[.)])?[ \t]*\[(?:high|critical)\]/g
  * blocking rows as it had labelled (or `<findings>` JSON) blocking findings — at least one when its verdict was BLOCKING.
  */
 function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: boolean }>, previousBody: string): boolean {
-  const listed = previous.filter((p) => p.blocking).map((p) => cell(p.id));
+  // Distinct IDs: a row repeated for one finding must not stand in for another it omits.
+  const listed = [...new Set(previous.filter((p) => p.blocking).map((p) => cell(p.id)))];
   const openIds = [...previousBody.matchAll(OPEN_BLOCKING_ROW_RE)].map((m) => m[1]!);
   if (openIds.some((id) => !listed.includes(id))) return false;
   const labelled = previousBody.match(BLOCKING_LABEL_RE)?.length ?? 0;

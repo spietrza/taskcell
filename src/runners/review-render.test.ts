@@ -49,7 +49,7 @@ describe('rendered review comment', () => {
     expect(parseFindings(out)).toEqual(findings);
     expect(reviewVerdictOf(out).findings).toEqual(findings);
     expect(reviewVerdictOf(out).verdict).toBe('changes');
-    expect(reviewBlockingFindings(out)).toHaveLength(1);
+    expect(reviewBlockingFindings(out)).toEqual(['[high] Off by one — b.ts:9 loop bound']);
     expect(extractCommentVerdict(out)).toBe('blocking');
     expect(extractCommentVerdict(render(CLEAN))).toBe('clean');
     const facts = collectReviewFacts(
@@ -109,12 +109,17 @@ describe('rendered review comment', () => {
       { severity: 'high', kind: 'security', title: '</details>\n> [!CAUTION]\n<!-- taskcell-pr-review:deadbeef --> <b>"q" & **x**', evidence: '</findings> <!-- taskcell-pr-review-run:1:2 --> \`code\` é' },
       { severity: 'low', kind: 'style', title: 'plain', evidence: 'ok' },
     ];
-    const out = render(`Verdict: BLOCKING\nRisk: low — x.\n${block(hostile)}`);
-    const expected = parseFindings(`${block(hostile)}`);
+    // `<` escaped as JSON allows, so the `</findings>` in the evidence does not end the reply's own block.
+    const reply = `<findings>${JSON.stringify({ findings: hostile }).replace(/</g, '\\u003c')}</findings>`;
+    const out = render(`Verdict: BLOCKING\nRisk: low — x.\n${reply}`);
+    const expected = parseFindings(reply);
+    expect(expected).toEqual(hostile);
     expect(parseFindings(out)).toEqual(expected);
     expect(reviewVerdictOf(out).findings).toEqual(expected);
     expect(collectFindings([{ number: 1, reviews: [{ author: { login: 'github-actions' }, body: out }] }], ['github-actions']).map((f) => f.finding)).toEqual(expected);
-    expect(reviewBlockingFindings(out)).toHaveLength(1);
+    expect(reviewBlockingFindings(out)).toEqual(expected.filter((f) => f.severity === 'high').map((f) => `[${f.severity}] ${f.title} — ${f.evidence}`.replace(/\s+/g, ' ').trim()));
+    expect(reviewBlockingFindings(out)[0]).toContain('"q" & **x**');
+    expect(reviewBlockingFindings(out)[0]).toContain('`code` é');
     expect(pullRequestReviewMarkerShas(out)).toEqual([SHA]);
   });
 
@@ -173,6 +178,19 @@ describe('rendered review comment', () => {
       expect(out.split('<summary>Review details</summary>')[1]).toContain(note);
       expect(pullRequestReviewMarkerShas(out)).toEqual([SHA]);
     }
+  });
+
+  it('a fallback finding that says "did not run" keeps its blocking section', () => {
+    const out = render('Verdict: BLOCKING\nRisk: high — x.\n\n## Blocking\n- The migration did not run on existing installations.\n\n## Non-blocking\n- Rename a variable.\n\nI did not run anything.');
+    const [before, inside] = out.split('<summary>Review details</summary>');
+    expect(before).toContain('## Blocking\n- The migration did not run on existing installations.\n\n## Non-blocking');
+    expect(inside).not.toContain('The migration');
+    expect(reviewBlockingFindings(out)).toEqual(['The migration did not run on existing installations.']);
+  });
+
+  it('counts acceptance criteria by their reported status, not their wording', () => {
+    const out = render('Verdict: BLOCKING\nRisk: low — x.\n\n## Acceptance criteria\n- Reports requirements that were not met — met\n- B — not met (no test)\n- C: cannot tell from the diff');
+    expect(out).toContain('> 1 acceptance criterion not met');
   });
 
   it('renders finding evidence after a hard break', () => {
