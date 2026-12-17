@@ -10,14 +10,14 @@ exports[`rendered review comment > BLOCKING 1`] = `
 
 ### Blocking
 
-- 🔴 **Off by one** _(high · correctness)_\\
+- 🔴 \`F1\` **Off by one** _(high · correctness)_\\
   b.ts:9 loop bound
 
 ### Non-blocking
 
-- 🟠 **Slow** _(medium · perf)_\\
+- 🟠 \`F2\` **Slow** _(medium · perf)_\\
   c.ts:3 n^2
-- ⚪ **Naming** _(low · style)_\\
+- ⚪ \`F3\` **Naming** _(low · style)_\\
   a.ts:1 rename
 
 <details>
@@ -69,14 +69,14 @@ _The reviewer stated its verdict but ended before its completion signal; the fin
 
 ### Blocking
 
-- 🔴 **Off by one** _(high · correctness)_\\
+- 🔴 \`F1\` **Off by one** _(high · correctness)_\\
   b.ts:9 loop bound
 
 ### Non-blocking
 
-- 🟠 **Slow** _(medium · perf)_\\
+- 🟠 \`F2\` **Slow** _(medium · perf)_\\
   c.ts:3 n^2
-- ⚪ **Naming** _(low · style)_\\
+- ⚪ \`F3\` **Naming** _(low · style)_\\
   a.ts:1 rename
 
 <details>
@@ -115,14 +115,14 @@ Reviewed by claude @ abcdef1:
 
 ### Blocking
 
-- 🔴 **Off by one** _(high · correctness)_\\
+- 🔴 \`F1\` **Off by one** _(high · correctness)_\\
   b.ts:9 loop bound
 
 ### Non-blocking
 
-- 🟠 **Slow** _(medium · perf)_\\
+- 🟠 \`F2\` **Slow** _(medium · perf)_\\
   c.ts:3 n^2
-- ⚪ **Naming** _(low · style)_\\
+- ⚪ \`F3\` **Naming** _(low · style)_\\
   a.ts:1 rename
 
 <details>
@@ -157,7 +157,7 @@ Reviewed by claude @ abcdef1:
 
 ### Blocking
 
-- 🔴 **Off by one** _(high · correctness)_\\
+- 🔴 \`F1\` **Off by one** _(high · correctness)_\\
   b.ts:9 loop bound
 
 <details>
@@ -180,7 +180,7 @@ exports[`rendered review comment > no blocking findings 1`] = `
 
 ### Non-blocking
 
-- ⚪ **Naming** _(low · style)_\\
+- ⚪ \`F1\` **Naming** _(low · style)_\\
   a.ts:1 rename
 
 <details>
@@ -207,6 +207,7 @@ exports[`rendered review comment > no findings block keeps the prose 1`] = `
 > [!CAUTION]
 > **Verdict: BLOCKING**
 > Risk: high — x.
+> 1 high · 0 medium · 0 low
 
 [high] something broke
 

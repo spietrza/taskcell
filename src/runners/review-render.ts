@@ -17,20 +17,40 @@ const inlineMd = (text: string): string => oneLine(text).replace(/\\\[!/g, '[!')
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
 const MARKER: Record<Finding['severity'], string> = { critical: '🔴', high: '🔴', medium: '🟠', low: '⚪' };
-const isBlocking = (f: Finding): boolean => f.severity === 'critical' || f.severity === 'high';
+export const isBlocking = (f: Finding): boolean => f.severity === 'critical' || f.severity === 'high';
 
-function findingLine(f: Finding): string {
-  // The trailing backslash is a Markdown hard break, so the evidence renders on its own line instead of joining the title's.
-  return `- ${MARKER[f.severity]} **${inlineMd(f.title)}** _(${f.severity} · ${f.kind})_\\\n  ${inlineMd(f.evidence)}`;
+export interface NumberedFinding {
+  id: string;
+  finding: Finding;
 }
 
-function findingsSection(heading: string, findings: Finding[]): string[] {
+/**
+ * Findings in display order (by severity, stable), each with its stable ID `F1`, `F2`, …: the ID shown in the comment, which a
+ * re-review's table reuses, so coversPreviousBlocking can require a row for each blocking one.
+ */
+export function numberedFindings(findings: readonly Finding[]): NumberedFinding[] {
+  return [...findings]
+    .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity))
+    .map((finding, i) => ({ id: `F${i + 1}`, finding }));
+}
+
+function findingLine({ id, finding: f }: NumberedFinding): string {
+  // The trailing backslash is a Markdown hard break, so the evidence renders on its own line instead of joining the title's.
+  return `- ${MARKER[f.severity]} \`${id}\` **${inlineMd(f.title)}** _(${f.severity} · ${f.kind})_\\\n  ${inlineMd(f.evidence)}`;
+}
+
+function findingsSection(heading: string, findings: NumberedFinding[]): string[] {
   return findings.length === 0 ? [] : [`### ${heading}`, '', findings.map(findingLine).join('\n'), ''];
 }
 
+// A `[high]`-style severity label opening a line or list item of prose-only findings.
+const PROSE_SEVERITY_RE = /^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*\[(critical|high|medium|low)\]/gim;
+const proseSeverities = (prose: string): Array<Finding['severity']> =>
+  [...prose.matchAll(PROSE_SEVERITY_RE)].map((m) => m[1]!.toLowerCase() as Finding['severity']);
+
 /** `3 high · 1 medium · 0 low`; a critical count shows only when there is one. */
-function severityCounts(findings: Finding[]): string {
-  const n = (s: Finding['severity']): number => findings.filter((f) => f.severity === s).length;
+function severityCounts(severities: ReadonlyArray<Finding['severity']>): string {
+  const n = (s: Finding['severity']): number => severities.filter((x) => x === s).length;
   return [...(n('critical') > 0 ? [`${n('critical')} critical`] : []), `${n('high')} high`, `${n('medium')} medium`, `${n('low')} low`].join(' · ');
 }
 
@@ -39,7 +59,7 @@ const DISCLAIMER_RE = /\b(?:did not|didn't|have not|haven't) run\b|\bnot (?:run|
 
 // A finding's own line (a list item or an indented continuation), and a heading over findings.
 const LIST_OR_INDENTED_RE = /^(?:\s+\S|\s*(?:[-*+]|\d+[.)])\s)/;
-const FINDINGS_HEADING_RE = /^#{1,6}\s.*(?:blocking|finding|issue)/i;
+const FINDINGS_HEADING_RE = /^\s*#{1,6}\s.*(?:blocking|finding|issue)/i;
 
 /**
  * Prose without its acceptance-criteria section and its static-review disclaimer lines, which go under "Review details".
@@ -65,22 +85,30 @@ function splitSecondary(prose: string): { main: string; secondary: string[] } {
 }
 
 const FINDINGS_BLOCK_RE = /<findings>[\s\S]*?<\/findings>/gi;
-const HEADING_RE = /^#{1,6}\s/;
-const AC_HEADING_RE = /^#{1,6}\s.*acceptance criteri/i;
+// Headings as pr-feedback.ts reads them: indentation before the `#` run is allowed.
+const HEADING_RE = /^\s*#{1,6}\s/;
+const AC_HEADING_RE = /^\s*#{1,6}\s.*acceptance criteri/i;
 
 const CRITERION_STATUS_RE = /\b(?:not met|partially met|met|cannot tell)\b/gi;
+// A status field: a status word directly after a separator (`:`, a dash or a table pipe), before any explanation.
+const CRITERION_FIELD_RE = /(?:[:|—–]|\s-)[ \t]*[*_`]*[ \t]*(not met|partially met|met|cannot tell)\b/gi;
+
+/** A criterion row's reported status: its last status field, else (no separator) the last status word on the line. */
+function criterionStatus(line: string): string | undefined {
+  return ([...line.matchAll(CRITERION_FIELD_RE)].at(-1)?.[1] ?? line.match(CRITERION_STATUS_RE)?.at(-1))?.toLowerCase();
+}
 
 /**
  * Acceptance criteria whose reported status is `not met` (or left as an unticked box), counted inside the "Acceptance
- * criteria" section. A row gives the criterion, then its status, so the last status on the line is the one reported:
- * criterion wording that itself says "not met" does not count.
+ * criteria" section. A row gives the criterion, then its status field, then an optional explanation, so neither criterion
+ * wording that says "not met" nor an explanation that says "met" decides it.
  */
 function unmetCriteria(prose: string): number {
   let inSection = false;
   let count = 0;
   for (const line of prose.split('\n')) {
     if (HEADING_RE.test(line)) inSection = AC_HEADING_RE.test(line);
-    else if (inSection && (line.match(CRITERION_STATUS_RE)?.at(-1)?.toLowerCase() === 'not met' || /^\s*[-*]\s*\[ \]/.test(line))) count++;
+    else if (inSection && (criterionStatus(line) === 'not met' || /^\s*[-*]\s*\[ \]/.test(line))) count++;
   }
   return count;
 }
@@ -140,7 +168,10 @@ export function renderReviewBody(reply: string, opts: { completed?: boolean; not
   const prose = (findings !== undefined ? rest.replace(FINDINGS_BLOCK_RE, '') : rest).trim();
   const unmet = unmetCriteria(prose);
   const unmetText = unmet > 0 ? `${unmet} acceptance criteri${unmet === 1 ? 'on' : 'a'} not met` : undefined;
-  const countsLine = findings !== undefined ? [severityCounts(findings), ...(unmetText !== undefined ? [unmetText] : [])].join(' · ') : unmetText;
+  // Prose-only findings are counted by their `[high]`-style labels, when they carry any.
+  const severities = findings?.map((f) => f.severity) ?? proseSeverities(prose);
+  const countParts = [findings !== undefined || severities.length > 0 ? severityCounts(severities) : undefined, unmetText].filter((p) => p !== undefined);
+  const countsLine = countParts.length > 0 ? countParts.join(' · ') : undefined;
   const summary = [
     `> [!${alert}]`,
     `> **${label}**`,
@@ -153,12 +184,12 @@ export function renderReviewBody(reply: string, opts: { completed?: boolean; not
     const extra = [...secondary.map(containProse), ...notes];
     return [summary, ...(main === '' ? [] : [containProse(main)]), ...(extra.length > 0 ? [details('Review details', extra.join('\n\n'))] : [])].join('\n\n');
   }
-  const sorted = [...findings].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
+  const sorted = numberedFindings(findings);
   const detailParts = [...(prose === '' ? [] : [containProse(prose)]), ...notes];
   const json = JSON.stringify({ findings }).replace(/</g, '\\u003c');
   return [
     summary,
-    [...findingsSection('Blocking', sorted.filter(isBlocking)), ...findingsSection('Non-blocking', sorted.filter((f) => !isBlocking(f)))].join('\n').trim(),
+    [...findingsSection('Blocking', sorted.filter((n) => isBlocking(n.finding))), ...findingsSection('Non-blocking', sorted.filter((n) => !isBlocking(n.finding)))].join('\n').trim(),
     ...(detailParts.length > 0 ? [details('Review details', detailParts.join('\n\n'))] : []),
     details('Machine-readable findings', `<findings>${json}</findings>`),
   ].filter((p) => p !== '').join('\n\n');

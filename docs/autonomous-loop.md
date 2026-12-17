@@ -195,7 +195,7 @@ Run `taskcell gc --remote <owner/repo>` on a timer (cron or systemd) to reap sta
 
 ### Review comment layout
 
-The review comment is rendered by the host from the reply's verdict, risk and `<findings>` block, not printed as the model wrote it. Under the unchanged `## Taskcell Review` heading it opens with a summary alert (`[!CAUTION]` for BLOCKING, `[!TIP]` for no blocking findings, `[!WARNING]` for an incomplete review, including the dedicated "Review incomplete" notice; the approver's ESCALATE is also a `[!WARNING]`), the risk sentence and the finding counts (plus "N acceptance criteria not met"). Findings follow sorted by severity under **Blocking** and **Non-blocking** (🔴 critical/high, 🟠 medium, ⚪ low). The acceptance-criteria checklist, the "Linked issue checked" and "CI checks read" notes and the static-review disclaimer sit in a collapsed **Review details** block. The alert colour and label follow one verdict: the stated one, or, for a reply that states none (the main loop's), one read from its findings, labelled **Blocking findings** / **No blocking findings** rather than `Verdict: …` so first-pass stats still skip it. Model text is redacted before it is escaped. Finding text is escaped, so it cannot close a block, open an alert or forge a marker; model prose cannot open a tag, and a fence it never closes is escaped to plain text, so it cannot swallow the host's notes or the findings JSON. A reply with no parseable `<findings>` block keeps its prose, including any text after the verdict on its line, under the same summary.
+The review comment is rendered by the host from the reply's verdict, risk and `<findings>` block, not printed as the model wrote it. Under the unchanged `## Taskcell Review` heading it opens with a summary alert (`[!CAUTION]` for BLOCKING, `[!TIP]` for no blocking findings, `[!WARNING]` for an incomplete review, including the dedicated "Review incomplete" notice; the approver's ESCALATE is also a `[!WARNING]`), the risk sentence and the finding counts (plus "N acceptance criteria not met"). Findings follow sorted by severity under **Blocking** and **Non-blocking** (🔴 critical/high, 🟠 medium, ⚪ low), each with a stable `F1`, `F2`, … id that a re-review table reuses; the host requires a row for each blocking one. The acceptance-criteria checklist, the "Linked issue checked" and "CI checks read" notes and the static-review disclaimer sit in a collapsed **Review details** block. The alert colour and label follow one verdict: the stated one, or, for a reply that states none (the main loop's), one read from its findings, labelled **Blocking findings** / **No blocking findings** rather than `Verdict: …` so first-pass stats still skip it. Model text is redacted before it is escaped. Finding text is escaped, so it cannot close a block, open an alert or forge a marker; model prose cannot open a tag, and a fence it never closes is escaped to plain text, so it cannot swallow the host's notes or the findings JSON. A reply with no parseable `<findings>` block keeps its prose, including any text after the verdict on its line, under the same summary, with counts read from its `[high]`-style labels.
 
 ```markdown
 ## Taskcell Review
@@ -207,12 +207,12 @@ The review comment is rendered by the host from the reply's verdict, risk and `<
 
 ### Blocking
 
-- 🔴 **Off by one** _(high · correctness)_\
+- 🔴 `F1` **Off by one** _(high · correctness)_\
   src/a.ts:9 the loop stops one item early.
 
 ### Non-blocking
 
-- 🟠 **Slow** _(medium · perf)_\
+- 🟠 `F2` **Slow** _(medium · perf)_\
   src/c.ts:3 quadratic scan.
 
 <details><summary>Review details</summary> … </details>

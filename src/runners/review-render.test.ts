@@ -88,7 +88,7 @@ describe('rendered review comment', () => {
 
   it('keeps a bold title bold whatever delimiters the model puts in it', () => {
     const out = render(`Verdict: BLOCKING\nRisk: low — x.\n${block([{ severity: 'high', kind: 'correctness', title: 'a** [x](http://e) \`b_c_\`', evidence: 'e' }])}`);
-    expect(out).toContain('- 🔴 **a\\*\\* \\[x\\](http://e) \\`b\\_c\\_\\`** _(high · correctness)_');
+    expect(out).toContain('- 🔴 `F1` **a\\*\\* \\[x\\](http://e) \\`b\\_c\\_\\`** _(high · correctness)_');
   });
 
   it('a malformed findings block stays in the prose, and the fallback collapses the checklist and disclaimer', () => {
@@ -188,9 +188,28 @@ describe('rendered review comment', () => {
     expect(reviewBlockingFindings(out)).toEqual(['The migration did not run on existing installations.']);
   });
 
+  it('a fallback finding under an indented blocking heading keeps its section', () => {
+    const out = render('Verdict: BLOCKING\nRisk: high — x.\n\nThe change mostly works.\n\n  ## Blocking\n\n**1. Migration did not run on existing installations**\n\nI did not run anything.');
+    const [before, inside] = out.split('<summary>Review details</summary>');
+    expect(before).toContain('  ## Blocking\n\n**1. Migration did not run on existing installations**');
+    expect(inside).not.toContain('Migration');
+    expect(reviewBlockingFindings(out)).toEqual(['**1. Migration did not run on existing installations**']);
+  });
+
   it('counts acceptance criteria by their reported status, not their wording', () => {
     const out = render('Verdict: BLOCKING\nRisk: low — x.\n\n## Acceptance criteria\n- Reports requirements that were not met — met\n- B — not met (no test)\n- C: cannot tell from the diff');
     expect(out).toContain('> 1 acceptance criterion not met');
+  });
+
+  it('reads a criterion status before its explanation', () => {
+    const out = render('Verdict: BLOCKING\nRisk: low — x.\n\n## Acceptance criteria\n- A — not met (the prerequisite was met)\n- B: met (the old check was not met)\n- | C | not met — D is met |');
+    expect(out).toContain('> 2 acceptance criteria not met');
+  });
+
+  it('prose-only findings: the summary counts their severity labels', () => {
+    const out = render('Verdict: BLOCKING\nRisk: high — x.\n\n- [high] Off by one in a.ts\n- [medium] Slow loop\n- [high] Missing test');
+    expect(out).toContain('> 2 high · 1 medium · 0 low');
+    expect(render('Verdict: BLOCKING\nRisk: high — x.\n\nSomething broke.')).not.toMatch(/\d+ high ·/);
   });
 
   it('renders finding evidence after a hard break', () => {

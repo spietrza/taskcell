@@ -233,7 +233,11 @@ describe('applyReReviewRules previous-blocking coverage', () => {
     const repeated = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved'), row('1', true, 'resolved')], new: [] })}`, { previousBody });
     expect(repeated.text.startsWith('Verdict: BLOCKING')).toBe(true);
     expect(repeated.text).toContain(REREVIEW_MALFORMED_NOTE);
-    const both = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved'), row('2', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(previousBody).toContain("`F1` **a**");
+    const unrelated = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('F1', true, 'resolved'), row('F3', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(unrelated.text.startsWith('Verdict: BLOCKING')).toBe(true);
+    expect(unrelated.text).toContain(REREVIEW_MALFORMED_NOTE);
+    const both = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('F1', true, 'resolved'), row('F2', true, 'resolved')], new: [] })}`, { previousBody });
     expect(both.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
   });
 
