@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { test, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { needsYouItems } from '../../dev/fixtures';
@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 /** A hub stub: a reply hands the item back to the factory, so it leaves the next list (issue or PR). */
-function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false): { cmd: string; body: unknown }[] {
+function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false, comment: unknown = {}): { cmd: string; body: unknown }[] {
   let items = initial;
   const calls: { cmd: string; body: unknown }[] = [];
   window.__TASKCELL_HUB__ = true;
@@ -41,7 +41,7 @@ function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false):
         return new Response(JSON.stringify({ error: { kind: 'internal', message: 'has failing or pending required checks' } }), { status: 500 });
       }
       if (cmd === 'reply_needs_you' || cmd === 'merge_needs_you') items = items.filter((i) => i.id !== body?.id);
-      const result = cmd === 'list_needs_you_all' ? { items, failures: [] } : null;
+      const result = cmd === 'list_needs_you_all' ? { items, failures: [] } : cmd === 'needs_you_comment' ? comment : null;
       return new Response(JSON.stringify({ result }), { status: 200, headers: { 'content-type': 'application/json' } });
     }),
   );
@@ -216,4 +216,87 @@ test('a hub card title opens it on the Board; a tracker issue or PR title links 
   expect(screen.getByText(issue.title).closest('a')?.getAttribute('href')).toBe(issue.url);
   expect(screen.getByText(pr.title).closest('a')?.getAttribute('href')).toBe(pr.url);
   expect(screen.queryByText('Open in GitHub')).toBeNull();
+});
+
+test('an opened row shows why it stopped, as plain text, above the factory comment; the closed row only its caption', async () => {
+  const sentence = '<b>The run failed</b> and left the item marked as running.';
+  const item: NeedsYouItem = {
+    ...needsYouItems[0]!,
+    // Listed for its stale claim: a `needs info` issue keeps its "Question" caption.
+    reason: 'taskcell:running',
+    lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' },
+    stop: { code: 'run-failed', caption: 'Run failed', sentence, actions: ['requeue', 'close'] },
+  };
+  const calls = stubHub([item]);
+  const { container } = render(<Host />);
+  await screen.findByText('Run failed');
+  expect(screen.queryByText(sentence)).toBeNull();
+  open(item);
+  const shown = await screen.findByText(sentence);
+  expect(container.querySelector('b')).toBeNull();
+  expect(shown.compareDocumentPosition(screen.getByText('Taskcell run failed: boom')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(calls.some((c) => c.cmd === 'needs_you_comment')).toBe(false);
+});
+
+test('a row the list carried no comment for reads it on open, as the quick view does', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, lastComment: undefined, stop: { code: 'human-review', caption: 'PR ready', sentence: 'Review finished; it waits for your decision.', actions: ['revise', 'rereview', 'close'] } };
+  const calls = stubHub([item]);
+  render(<Host />);
+  await screen.findByText(item.title);
+  open(item);
+  expect(await screen.findByText('Review finished; it waits for your decision.')).toBeInTheDocument();
+  await vi.waitFor(() => expect(calls.some((c) => c.cmd === 'needs_you_comment')).toBe(true));
+});
+
+test('a stop read on open replaces the listed caption: a stalled row refined to a failed run reads Run failed', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, reason: 'taskcell:running', lastComment: undefined, stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } };
+  const failed = { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['requeue', 'close'] };
+  stubHub([item], false, false, { lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' }, stop: failed });
+  render(<Host />);
+  await screen.findByText('Stalled');
+  open(item);
+  expect(await screen.findByText(failed.sentence)).toBeInTheDocument();
+  expect(screen.getByText('Run failed')).toBeInTheDocument();
+  expect(screen.queryByText('Stalled')).toBeNull();
+});
+
+test('a reopened row keeps its refined caption and sentence together, even when the second read fails', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, reason: 'taskcell:running', lastComment: undefined, stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } };
+  const failed = { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['requeue', 'close'] };
+  stubHub([item], false, false, { lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' }, stop: failed });
+  render(<Host />);
+  await screen.findByText('Stalled');
+  open(item);
+  expect(await screen.findByText(failed.sentence)).toBeInTheDocument();
+  open(item); // close
+  // The next comment read fails: the reopened row still reads the stop its caption shows.
+  const ok = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => (url.endsWith('/rpc/needs_you_comment') ? new Response(JSON.stringify({ error: { kind: 'internal', message: 'boom' } }), { status: 500 }) : ok(url, init))));
+  open(item);
+  expect(screen.getByText(failed.sentence)).toBeInTheDocument();
+  expect(screen.getByText('Run failed')).toBeInTheDocument();
+  await vi.waitFor(() => expect(vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/rpc/needs_you_comment'))).toBe(true));
+  expect(screen.getByText(failed.sentence)).toBeInTheDocument();
+  expect(screen.queryByText(item.stop!.sentence)).toBeNull();
+  expect(screen.queryByText('Stalled')).toBeNull();
+});
+
+test('a refresh to a new version of an open row shows its listed stop, not the one read for the old version, while the next read is pending', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, reason: 'taskcell:running', updatedAt: '1', lastComment: undefined, stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } };
+  const failed = { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['requeue', 'close'] };
+  stubHub([item], false, false, { lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' }, stop: failed });
+  const ui = (items: NeedsYouItem[]): ReactElement => <NeedsYou project="/repo" items={items} failures={[]} error={null} repoCount={1} onReload={() => {}} />;
+  const { rerender } = render(ui([item]));
+  open(item);
+  expect(await screen.findByText(failed.sentence)).toBeInTheDocument();
+  // The same PR moves on to Verify failed; the read for that version never settles.
+  const ok = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => (url.endsWith('/rpc/needs_you_comment') ? new Promise<Response>(() => {}) : ok(url, init))));
+  const next: NeedsYouItem = { ...item, reason: 'taskcell:verify-failed', updatedAt: '2', stop: { code: 'verify-failed', caption: 'Verify failed', sentence: 'The checks failed after the change was made.', actions: ['revise', 'close'] } };
+  rerender(ui([next]));
+  await vi.waitFor(() => expect(vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/rpc/needs_you_comment'))).toBe(true));
+  expect(screen.getByText('Verify failed')).toBeInTheDocument();
+  expect(screen.getByText(next.stop!.sentence)).toBeInTheDocument();
+  expect(screen.queryByText(failed.sentence)).toBeNull();
+  expect(screen.queryByText('Run failed')).toBeNull();
 });

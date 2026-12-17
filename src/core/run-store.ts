@@ -8,7 +8,7 @@ import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
 import { BadRequestError } from '../sidecar/sidecar.js';
 import type { RunResult } from './types.js';
-import { estimatedCostUsd, stageMetric } from './run-metric.js';
+import { estimatedCostUsd, mergeAttempts, stageMetric } from './run-metric.js';
 import { clipLabel, redactTiming } from './run-trace.js';
 import { exportRunTrace } from './otlp-sink.js';
 import { appendAudit, defaultActor, localAdapter, STREAMS } from './audit.js';
@@ -20,7 +20,7 @@ import type { VisualProofResult } from '../pipeline/visual-proof.js';
 import { ciRunUrl, diffUrlFor, httpsUrl } from './links.js';
 import { reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { parseSkillsUsed, sanitizeSkillIds } from './skills-used.js';
-import { parseMetrics } from './stats.js';
+import { parseMetrics, type RunKind } from './stats.js';
 import { taskRefKey } from '../tasks/board.js';
 import { workflowPaths } from './taskcell.js';
 import type { DecisionProbeResult } from './decision-probe.js';
@@ -582,8 +582,19 @@ export interface WriteStagesOptions {
   baseBranch?: string;
   /** Gate-config files the delivered diff changed; recorded on every stage (any delivery kind). */
   configPaths?: readonly string[];
-  /** The run delivered nothing (an empty diff): its implementer's last words are what it waits on. */
+  /** The run delivered nothing (an empty diff): its implementer's last words are what it waits on. Also on each metric line. */
   noChanges?: true;
+  /** A PR review's outcome (`review-pr`), recorded as `verdict` on the stage's metric line. */
+  reviewVerdict?: 'blocking' | 'clean' | 'incomplete';
+  /** The PR head sha a review ran against, recorded as `headSha` on the metric line. */
+  headSha?: string;
+  /**
+   * A revise round or a PR review: written as `runKind` on each metric line, with `attempts` (1 included) and the
+   * requested model when the provider reported none, so `stats` keeps these apart from implement stages.
+   */
+  runKind?: RunKind;
+  /** One metric line for all the outcomes (a retried review): each keeps its record, their usage is summed on the line. */
+  oneMetricLine?: true;
   /** The run's gate-repair cap (`--max-repair-iterations`), recorded on every stage. */
   maxRepairIterations?: number;
   /** The sandbox image's content digest (IsolatedSandboxProvider.imageDigest), recorded on every
@@ -662,6 +673,12 @@ interface WriteRecordOptions {
   baseBranch?: string;
   configPaths?: readonly string[];
   noChanges?: true;
+  reviewVerdict?: 'blocking' | 'clean' | 'incomplete';
+  headSha?: string;
+  runKind?: RunKind;
+  /** Build the metric line from this result (folded attempts) under `metricLabel`, instead of the record's own. */
+  metricResult?: RunResult;
+  metricLabel?: string;
   maxRepairIterations?: number;
   credentialSource?: 'instance' | 'user';
   credentialName?: string;
@@ -806,13 +823,21 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     }
   }
 
+  const metricResult = opts.metricResult ?? result;
   const metric = {
     evt: 'run_complete',
     ts: timestamp,
-    ...redactTiming(stageMetric(result, opts.label, requested), opts.secretValues, diffOmitted !== undefined),
+    ...redactTiming(stageMetric(metricResult, opts.metricLabel ?? opts.label, requested), opts.secretValues, diffOmitted !== undefined),
+    ...(opts.runKind !== undefined
+      ? {
+          runKind: opts.runKind,
+          attempts: metricResult.attempts ?? 1,
+          ...(metricResult.model === undefined && opts.requestedModel !== undefined ? { model: opts.requestedModel } : {}),
+        }
+      : {}),
     // `costUsd` reads 0 when the agent reported no cost: say so, so a reader shows "unknown", not $0.
     // A reported cost is the agent CLI's own figure at list prices, never a provider's invoice.
-    ...(result.costUsd === undefined ? { costUnknown: true } : { costKind: 'estimated' }),
+    ...(metricResult.costUsd === undefined ? { costUnknown: true } : { costKind: 'estimated' }),
     ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
     ...(runTrigger !== undefined ? { trigger: runTrigger } : {}),
     // Parsed on the host from every folded attempt. A withheld transcript is unknown, so omit the
@@ -821,7 +846,9 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(diffOmitted === undefined && (opts.skills !== undefined || opts.skillIds !== undefined)
       ? { skillsUsed: sanitizeSkillIds([...(priorSkillsUsed ?? []), ...parseSkillsUsed(transcript)], installedSkillIds).map((id) => redactForPublish(id, opts.secretValues)) }
       : {}),
-    ...(review !== undefined ? { verdict: review.verdict } : {}),
+    ...(review !== undefined ? { verdict: review.verdict } : opts.reviewVerdict !== undefined ? { verdict: opts.reviewVerdict } : {}),
+    ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
+    ...(opts.noChanges === true ? { noChanges: true } : {}),
     ...(opts.modelPick !== undefined ? { provider: opts.modelPick.provider, pick: opts.modelPick.pick } : {}),
     ...(opts.credentialName !== undefined ? { credential: redactForPublish(opts.credentialName, opts.secretValues) } : {}),
     ...(opts.reviewTier !== undefined ? { reviewTier: opts.reviewTier } : {}),
@@ -861,7 +888,13 @@ export function beginRun(
 
   return {
     async writeStages(outcomes, opts = {}): Promise<void> {
-      for (const outcome of outcomes) {
+      // oneMetricLine: the attempts fold onto the last record's line, under the first stage's name.
+      const first = outcomes[0];
+      const folded = opts.oneMetricLine === true && first !== undefined && outcomes.length > 1
+        ? { result: outcomes.slice(1).reduce((acc, o) => mergeAttempts(acc, o.result), first.result), label: first.name }
+        : undefined;
+      for (const [i, outcome] of outcomes.entries()) {
+        const foldedHere = folded !== undefined && i === outcomes.length - 1;
         await writeRecord(repoPath, taskId, timestamp, outcome.result, {
           secretValues: secretValues(),
           label: outcome.name,
@@ -869,7 +902,9 @@ export function beginRun(
           ...(opts.summary !== undefined ? { summary: opts.summary } : {}),
           ...(opts.egressRefused !== undefined ? { egressRefused: opts.egressRefused } : {}),
           ...(opts.egressRefusedIncomplete === true ? { egressRefusedIncomplete: true } : {}),
-          ...(opts.withoutMetric === true ? { withoutMetric: true } : {}),
+          ...(opts.withoutMetric === true || (folded !== undefined && !foldedHere) ? { withoutMetric: true } : {}),
+          ...(foldedHere ? { metricResult: folded.result, metricLabel: folded.label } : {}),
+          ...(opts.runKind !== undefined ? { runKind: opts.runKind } : {}),
           ...(outcome.model !== undefined ? { requestedModel: outcome.model } : {}),
           ...(opts.omitDiff ? { omitDiff: opts.omitDiff } : {}),
           ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
@@ -877,6 +912,8 @@ export function beginRun(
           ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
           ...(opts.configPaths !== undefined ? { configPaths: opts.configPaths } : {}),
           ...(opts.noChanges === true ? { noChanges: true } : {}),
+          ...(opts.reviewVerdict !== undefined ? { reviewVerdict: opts.reviewVerdict } : {}),
+          ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
           ...(opts.maxRepairIterations !== undefined ? { maxRepairIterations: opts.maxRepairIterations } : {}),
           ...(opts.credentialSource !== undefined ? { credentialSource: opts.credentialSource } : {}),
           ...(opts.credentialName !== undefined ? { credentialName: opts.credentialName } : {}),
@@ -891,9 +928,8 @@ export function beginRun(
           ...(outcome.primaryFailed !== undefined ? { primaryFailed: outcome.primaryFailed } : {}),
         });
       }
-      const first = outcomes[0];
       if (first === undefined || opts.withoutMetric === true) return;
-      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, reviewVerdict: _reviewVerdict, headSha: _headSha, runKind: _runKind, oneMetricLine: _oneMetricLine, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,
@@ -953,14 +989,14 @@ export function beginRun(
 
 /**
  * A revision round's summary replaces the one on the records of the run that opened `prUrl` (the card's run: a revision's
- * own records are keyed `revise-pr-…`, which no card joins). `undefined` drops it, as the PR body then holds a placeholder.
+ * own records are keyed `revise-…` (`revise-pr-…` before), which no card joins). `undefined` drops it, as the PR body then holds a placeholder.
  */
 export async function replaceRunSummary(repoPath: string, prUrl: string, summary: string | undefined, secretValues: readonly string[] = []): Promise<void> {
   const root = runsRoot(repoPath);
   const masked = summary === undefined ? undefined : redactForPublish(summary, withRegisteredSecretValues(secretValues));
   const taskEntries = await readdir(root, { withFileTypes: true }).catch(() => []);
   for (const taskEntry of taskEntries) {
-    if (!taskEntry.isDirectory() || taskEntry.name.startsWith('revise-pr-')) continue;
+    if (!taskEntry.isDirectory() || taskEntry.name.startsWith('revise-')) continue;
     const dir = join(root, taskEntry.name);
     for (const file of await readdir(dir).catch(() => [] as string[])) {
       if (!isRunRecordFile(file)) continue;

@@ -6,6 +6,9 @@ import { medianVerifySteps, sanitizeVerifySteps, type VerifyStepMs } from './ver
 import { parseTiming, type StageTiming } from './run-trace.js';
 
 /** One parsed `run_complete` line from .taskcell/runs/metrics.jsonl. */
+/** The non-implement run kinds a metric line can carry. */
+export type RunKind = 'revise' | 'pr-review';
+
 export interface MetricRecord extends StageTiming {
   taskId: string;
   /** ISO timestamp of the line; used to join probes to the run they preceded. */
@@ -40,6 +43,12 @@ export interface MetricRecord extends StageTiming {
   skillsUsed?: string[];
   /** Review verdict, on reviewer/conformance stages only. */
   verdict?: string;
+  /** Reviewed PR head sha, on `review-pr` lines. */
+  headSha?: string;
+  /** The run ended without a push or a delivered change (revise rounds, empty implement runs). */
+  noChanges?: true;
+  /** `revise` or `pr-review`: the run kind that wrote the line (absent on implement lines). */
+  runKind?: RunKind;
   /** `'watch'` when a long-running `taskcell watch` worker wrote the line (not a `--once` CI sweep). */
   trigger?: 'watch';
   /** Provider the stage actually ran on and why its model was picked (model pools); absent on older lines and plain runs. */
@@ -142,44 +151,49 @@ export function costReported(line: Record<string, unknown>): boolean {
 
 /** Parse metrics.jsonl text into records, tolerating blank and malformed lines. Keeps run_complete. */
 export function parseMetrics(text: string): MetricRecord[] {
-  const records: MetricRecord[] = [];
-  // Branch data is untrusted: a provider name is a short identifier, nothing else reaches the UI.
-  const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
-  for (const parsed of parseJsonlLines(text)) {
-    if (parsed.evt !== 'run_complete' || typeof parsed.taskId !== 'string') continue;
-    records.push({
-      taskId: parsed.taskId,
-      ...(typeof parsed.ts === 'string' ? { ts: parsed.ts } : {}),
-      ...(typeof parsed.stage === 'string' ? { stage: parsed.stage } : {}),
-      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
-      ...(typeof parsed.requestedModel === 'string' ? { requestedModel: parsed.requestedModel } : {}),
-      ...(typeof parsed.exitReason === 'string' ? { exitReason: parsed.exitReason } : {}),
-      ...(typeof parsed.attempts === 'number' ? { attempts: parsed.attempts } : {}),
-      ...(typeof parsed.firstExitReason === 'string' ? { firstExitReason: parsed.firstExitReason } : {}),
-      ...(Array.isArray(parsed.exitReasons) ? { exitReasons: parsed.exitReasons.filter((r: unknown): r is string => typeof r === 'string') } : {}),
-      ...(parsed.stoppedBy === 'provider-limit' ? { stoppedBy: parsed.stoppedBy } : {}),
-      ...(typeof parsed.primaryFailed === 'string' && PROVIDER_NAME_RE.test(parsed.primaryFailed) ? { primaryFailed: parsed.primaryFailed } : {}),
-      ...(typeof parsed.primaryAuthRefused === 'string' && PROVIDER_NAME_RE.test(parsed.primaryAuthRefused) ? { primaryAuthRefused: parsed.primaryAuthRefused } : {}),
-      ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
-      ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
-      ...(Array.isArray(parsed.lessonIds) ? { lessonIds: parsed.lessonIds.filter((x): x is string => typeof x === 'string') } : {}),
-      ...(Array.isArray(parsed.skillsUsed) ? { skillsUsed: sanitizeSkillIds(parsed.skillsUsed) } : {}),
-      ...(typeof parsed.verdict === 'string' ? { verdict: parsed.verdict } : {}),
-      ...(parsed.trigger === 'watch' ? { trigger: 'watch' as const } : {}),
-      ...(typeof parsed.provider === 'string' ? { provider: parsed.provider } : {}),
-      ...(typeof parsed.pick === 'string' ? { pick: parsed.pick } : {}),
-      ...(typeof parsed.credential === 'string' ? { credential: parsed.credential } : {}),
-      ...(typeof parsed.reviewTier === 'string' ? { reviewTier: parsed.reviewTier } : {}),
-      costUsd: num(parsed.costUsd),
-      ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
-      inputTokens: num(parsed.inputTokens),
-      outputTokens: num(parsed.outputTokens),
-      cacheReadInputTokens: num(parsed.cacheReadInputTokens),
-      durationMs: num(parsed.durationMs),
-      ...parseTiming(parsed),
-    });
-  }
-  return records;
+  return parseJsonlLines(text).map(normalizeMetric).filter((r): r is MetricRecord => r !== undefined);
+}
+
+// Branch data is untrusted: a provider name is a short identifier, nothing else reaches the UI.
+const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+
+/** One parsed metrics line as a MetricRecord; undefined unless it is a `run_complete` line with a task id. */
+export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord | undefined {
+  if (parsed.evt !== 'run_complete' || typeof parsed.taskId !== 'string') return undefined;
+  return {
+    taskId: parsed.taskId,
+    ...(typeof parsed.ts === 'string' ? { ts: parsed.ts } : {}),
+    ...(typeof parsed.stage === 'string' ? { stage: parsed.stage } : {}),
+    ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
+    ...(typeof parsed.requestedModel === 'string' ? { requestedModel: parsed.requestedModel } : {}),
+    ...(typeof parsed.exitReason === 'string' ? { exitReason: parsed.exitReason } : {}),
+    ...(typeof parsed.attempts === 'number' ? { attempts: parsed.attempts } : {}),
+    ...(typeof parsed.firstExitReason === 'string' ? { firstExitReason: parsed.firstExitReason } : {}),
+    ...(Array.isArray(parsed.exitReasons) ? { exitReasons: parsed.exitReasons.filter((r: unknown): r is string => typeof r === 'string') } : {}),
+    ...(parsed.stoppedBy === 'provider-limit' ? { stoppedBy: parsed.stoppedBy } : {}),
+    ...(typeof parsed.primaryFailed === 'string' && PROVIDER_NAME_RE.test(parsed.primaryFailed) ? { primaryFailed: parsed.primaryFailed } : {}),
+    ...(typeof parsed.primaryAuthRefused === 'string' && PROVIDER_NAME_RE.test(parsed.primaryAuthRefused) ? { primaryAuthRefused: parsed.primaryAuthRefused } : {}),
+    ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
+    ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
+    ...(Array.isArray(parsed.lessonIds) ? { lessonIds: parsed.lessonIds.filter((x): x is string => typeof x === 'string') } : {}),
+    ...(Array.isArray(parsed.skillsUsed) ? { skillsUsed: sanitizeSkillIds(parsed.skillsUsed) } : {}),
+    ...(typeof parsed.verdict === 'string' ? { verdict: parsed.verdict } : {}),
+    ...(typeof parsed.headSha === 'string' && /^[0-9a-f]{7,64}$/i.test(parsed.headSha) ? { headSha: parsed.headSha } : {}),
+    ...(parsed.noChanges === true ? { noChanges: true as const } : {}),
+    ...(parsed.runKind === 'revise' || parsed.runKind === 'pr-review' ? { runKind: parsed.runKind } : {}),
+    ...(parsed.trigger === 'watch' ? { trigger: 'watch' as const } : {}),
+    ...(typeof parsed.provider === 'string' ? { provider: parsed.provider } : {}),
+    ...(typeof parsed.pick === 'string' ? { pick: parsed.pick } : {}),
+    ...(typeof parsed.credential === 'string' ? { credential: parsed.credential } : {}),
+    ...(typeof parsed.reviewTier === 'string' ? { reviewTier: parsed.reviewTier } : {}),
+    costUsd: num(parsed.costUsd),
+    ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
+    inputTokens: num(parsed.inputTokens),
+    outputTokens: num(parsed.outputTokens),
+    cacheReadInputTokens: num(parsed.cacheReadInputTokens),
+    durationMs: num(parsed.durationMs),
+    ...parseTiming(parsed),
+  };
 }
 
 /** Parse `decision_probe` lines (see persistDecisionProbe); malformed lines are skipped. */
@@ -272,6 +286,15 @@ export function modelKey(record: Pick<MetricRecord, 'model' | 'requestedModel'>)
   return `${record.model} (requested ${record.requestedModel})`;
 }
 
+/**
+ * Per-stage bucket key. A revise round runs the implement pipeline's stage names, so its lines read
+ * `revise:<stage>` and never add to the implement totals (lines before `runKind` by their `revise-pr-` task id).
+ */
+export function stageKey(record: Pick<MetricRecord, 'stage' | 'runKind' | 'taskId'>): string {
+  const stage = record.stage ?? '(none)';
+  return record.runKind === 'revise' || (record.runKind === undefined && record.taskId.startsWith('revise-pr-')) ? `revise:${stage}` : stage;
+}
+
 /** Aggregate records into per-task, per-stage, per-model, and grand-total buckets (+ probe join when given). */
 export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: ReadonlyArray<ProbeRecord> = []): StatsReport {
   const byTask = new Map<string, Bucket>();
@@ -288,7 +311,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     map.set(key, bucket);
   };
   for (const record of records) {
-    const stage = record.stage ?? '(none)';
+    const stage = stageKey(record);
     addTo(byTask, record.taskId, record);
     addTo(byStage, stage, record);
     addTo(byModel, modelKey(record), record);
@@ -431,7 +454,7 @@ export function modelPickReport(text: string): ModelPickRow[] {
   const rows = new Map<string, ModelPickRow>();
   for (const r of records) {
     if (r.pick === undefined || r.provider === undefined) continue;
-    const stage = r.stage ?? '(none)';
+    const stage = stageKey(r);
     const model = `${r.provider}/${r.requestedModel ?? r.model ?? 'default'}`;
     const key = `${stage}|${model}|${r.pick}`;
     const row = rows.get(key) ?? { stage, model, pick: r.pick, runs: 0, costUsd: 0, gateRuns: 0, gatePassed: 0, reviewed: 0, reviewPassed: 0, reviseRounds: 0 };

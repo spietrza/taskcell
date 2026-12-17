@@ -37,5 +37,18 @@ jobs:
       pinned-only: true # one run per labelled PR (the per-PR concurrency group above)
       author: YOUR_LOGIN
       llm-proxy: true
+      # Opt-in: upload the review metrics for the persist-metrics job below (writes a branch into your repo).
+      # persist-metrics: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Opt-in, with `persist-metrics: true` above: pushes the review metrics to the taskcell-metrics branch from a
+  # job of its own, so the review job (model + untrusted PR text) keeps contents: read.
+  # persist-metrics:
+  #   needs: review
+  #   if: ${{ always() && contains(fromJSON('["success","failure"]'), needs.review.result) }}
+  #   permissions:
+  #     contents: write
+  #   uses: spietrza/taskcell/.github/workflows/persist-metrics.yml@v1
+  #   with:
+  #     allowed-actors: '["YOUR_LOGIN"]'

@@ -1307,6 +1307,21 @@ export interface NeedsYouItem {
   ask?: 'question' | 'too-vague';
   /** When the issue/PR last changed (ISO 8601, from the tracker); the phone shows it as an age. Absent for a card or when unknown. */
   updatedAt?: string;
+  /** Why the item stopped, derived from labels and the factory's own comments (src/hub/stop-reason.ts). Absent for a card, a credential or a plain question. */
+  stop?: NeedsYouStop;
+}
+
+export type NeedsYouStopCode = 'secret-blocked' | 'run-failed' | 'stale-run' | 'verify-failed' | 'revise-cap' | 'review-loop' | 'human-review';
+export type NeedsYouStopAction = 'requeue' | 'revise' | 'rereview' | 'close';
+
+/** The cause of a stop: a short `caption` (the row's label), one plain `sentence`, and the `actions` that make sense (an issue never revises, a PR never requeues). */
+export interface NeedsYouStop {
+  code: NeedsYouStopCode;
+  caption: string;
+  sentence: string;
+  actions: NeedsYouStopAction[];
+  /** `revise-cap`: a revise needs a note from the person, or the cap holds again. */
+  noteRequired?: true;
 }
 
 /** A Fleet-screen spawned process (Fleet is enabled only on the desktop app's local hub). */

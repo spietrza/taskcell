@@ -337,6 +337,19 @@ describe('QuickView last-good and refetch', () => {
     expect(await screen.findByText('Fresh?')).toBeInTheDocument();
     expect(screen.queryByText('First?')).toBeNull();
   });
+
+  test('a stop read for the previous update time is not shown while the refetch for the new one is on its way', async () => {
+    const ranFailed = { code: 'run-failed' as const, caption: 'Run failed', sentence: 'The run failed.', actions: ['requeue' as const] };
+    const verify = { code: 'verify-failed' as const, caption: 'Verify failed', sentence: 'The checks failed.', actions: ['revise' as const] };
+    vi.mocked(needsYouComment).mockResolvedValueOnce({ lastComment: { author: 'bot', body: 'First?' }, stop: ranFailed }).mockReturnValueOnce(new Promise(() => {}));
+    const view = (updatedAt: string, stop: NeedsYouItem['stop']): QuickTask => ({ ...task, view: { place: { at: 5, failed: false }, waiting: item({ updatedAt, stop }) } });
+    const { rerender } = open(view('1', verify));
+    expect(await screen.findByText(ranFailed.sentence)).toBeInTheDocument();
+    rerender(<QuickView task={view('2', verify)} project="/repo" onClose={() => {}} onFullPage={() => {}} />);
+    expect(screen.getByText('First?')).toBeInTheDocument();
+    expect(screen.getByText(verify.sentence)).toBeInTheDocument();
+    expect(screen.queryByText(ranFailed.sentence)).toBeNull();
+  });
 });
 
 describe('QuickView comment refetch', () => {

@@ -5,11 +5,13 @@ import { defaultGhRunner, commentGithubIssue, requiredChecks } from '../tasks/gi
 import type { GhRunner } from '../tasks/github.js';
 import { commentPullRequest } from '../runners/pr-review.js';
 import { redactForPublish } from '../core/secret-scan.js';
-import { hasLabel, labelForms, NEEDS_REVISION_LABEL, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
-import { GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
+import { hasLabel, hasReviewHeading, labelForms, sameLabel, NEEDS_REVISION_LABEL, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
+import { GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
+import { hasMarker } from '../core/comment-ledger.js';
+import { ageWords, classifyStop, isInFlight, IN_FLIGHT_LABELS, STALE_IDLE_CI_MS, STALE_MS } from './stop-reason.js';
 import { shownBaseFromLabels } from '../core/base-branch.js';
 import { TaskcellError } from '../core/errors.js';
-import type { NeedsYouItem as WireNeedsYouItem } from '../wire.js';
+import type { NeedsYouItem as WireNeedsYouItem, NeedsYouStop } from '../wire.js';
 import { fanOut } from '../pipeline/fan-out.js';
 import { httpsUrl } from '../core/links.js';
 import { clarifyMessage } from '../runners/watch-shared.js';
@@ -39,6 +41,8 @@ export interface NeedsYouItem {
   updatedAt?: string;
   /** An issue only: `'too-vague'` when the factory's last comment is triage's too-vague notice, otherwise `'question'`. */
   ask?: 'question' | 'too-vague';
+  /** Why it stopped (src/hub/stop-reason.ts). */
+  stop?: NeedsYouStop;
 }
 
 /** The one merge rule that depends on the item, not the caller: a PR whose verify failed is fixed, not merged. */
@@ -51,6 +55,10 @@ export interface NeedsYouOptions {
   limit?: number;
   /** A comment-fetch budget shared across calls (the all-repositories list): each call takes what it fetches from `remaining`. */
   commentBudget?: { remaining: number };
+  /** The project runs in GitHub Actions: an in-flight item is also stale after STALE_IDLE_CI_MS with no Actions run in progress or queued. */
+  inCi?: boolean;
+  /** The clock, for tests. */
+  now?: number;
 }
 
 interface GhLabelLite {
@@ -60,6 +68,8 @@ interface GhLabelLite {
 interface GhCommentLite {
   author?: { login?: string } | null;
   body?: string;
+  createdAt?: string;
+  submittedAt?: string;
 }
 
 interface GhIssueLite {
@@ -99,27 +109,58 @@ async function ownLogins(gh: GhRunner, botLogins: readonly string[]): Promise<Se
   return new Set([...CI_LOGINS, ...botLogins, self].filter((login) => login !== '').map((login) => login.toLowerCase()));
 }
 
+/** What the factory said on one item: its last comment, and the two facts the stop reason reads from its comments and reviews. */
+export interface OwnActivity {
+  lastComment?: { author: string; body: string };
+  /** The factory's newest comment or review carries the revision-cap marker (posted as a PR review, so reviews are read too). */
+  capNotice: boolean;
+  /** Factory comments and reviews that carry the review heading. */
+  reviewCount: number;
+}
+
 /**
- * The factory's own last comment on one waiting item, redacted. Not escaped: it is untrusted text
- * the hub UI renders as a plain text node (NeedsYou.tsx), never as HTML. Fetched per waiting item: asking
- * the list calls for `comments` would download every comment of every open issue and PR.
+ * The factory's own last comment on one waiting item, redacted, and what its comments and reviews say about the stop.
+ * Not escaped: the comment is untrusted text the hub UI renders as a plain text node (NeedsYou.tsx), never as HTML.
+ * Fetched per waiting item: asking the list calls for `comments` would download every comment of every open issue and PR.
  */
-async function lastOwnComment(
+async function lastOwnActivity(
   repoSlug: string,
   kind: 'issue' | 'pr',
   number: number,
   own: Set<string>,
   gh: GhRunner,
-): Promise<{ author: string; body: string } | undefined> {
-  const out = await gh([kind, 'view', String(number), '--repo', repoSlug, '--json', 'comments']);
-  const comments = (JSON.parse(out) as { comments?: GhCommentLite[] }).comments ?? [];
-  const last = comments.filter((c) => own.has((c.author?.login ?? '').toLowerCase())).at(-1);
-  if (last === undefined) return undefined;
-  return { author: last.author?.login ?? '', body: redactForPublish(last.body ?? '') };
+): Promise<OwnActivity> {
+  const out = await gh([kind, 'view', String(number), '--repo', repoSlug, '--json', kind === 'pr' ? 'comments,reviews' : 'comments']);
+  const view = JSON.parse(out) as { comments?: GhCommentLite[]; reviews?: GhCommentLite[] };
+  const mine = (c: GhCommentLite): boolean => own.has((c.author?.login ?? '').toLowerCase());
+  const comments = (view.comments ?? []).filter(mine);
+  const reviews = (view.reviews ?? []).filter(mine);
+  const last = comments.at(-1);
+  const newest = [...comments, ...reviews].sort((a, b) => (a.createdAt ?? a.submittedAt ?? '').localeCompare(b.createdAt ?? b.submittedAt ?? '')).at(-1);
+  return {
+    ...(last !== undefined ? { lastComment: { author: last.author?.login ?? '', body: redactForPublish(last.body ?? '') } } : {}),
+    capNotice: newest !== undefined && hasMarker('revision-cap', newest.body ?? ''),
+    reviewCount: [...comments, ...reviews].filter((c) => hasReviewHeading(c.body ?? '')).length,
+  };
 }
 
-/** One item's fetched comment (or none), kept per item by `withLastComments`. */
-export type CommentMemo = Map<string, Promise<{ author: string; body: string } | undefined>>;
+/** One item's fetched activity (or none, when the fetch failed), kept per item by `withLastComments`. */
+export type CommentMemo = Map<string, Promise<OwnActivity | undefined>>;
+
+/** `item` with its stop reason sharpened by what the factory said: a stalled run whose last comment is a failure, a PR at review that hit the revision cap or went round in a loop. */
+function refineStop<T extends WireNeedsYouItem>(item: T, activity: OwnActivity): T {
+  const code = item.stop?.code;
+  if (item.kind === 'card' || item.kind === 'credential' || (code !== 'stale-run' && code !== 'human-review')) return item;
+  const stop = classifyStop({
+    kind: item.kind,
+    labels: [code === 'stale-run' ? GITHUB_CLAIMED_LABEL : GITHUB_REVIEW_LABEL],
+    stale: true,
+    ...(activity.lastComment !== undefined ? { lastComment: activity.lastComment.body } : {}),
+    capNotice: activity.capNotice,
+    reviewCount: activity.reviewCount,
+  });
+  return stop === undefined || (code === 'stale-run' && stop.code === 'stale-run') ? item : { ...item, stop };
+}
 
 /**
  * `items` with the factory's last comment (and, for an issue, the `ask` it implies), for the lists that show it (Home,
@@ -137,31 +178,41 @@ export async function withLastComments(
   budget.remaining -= todo.length;
   if (todo.length > 0) {
     const own = ownLogins(gh, []);
-    const batch = fanOut(todo, (i) => own.then((logins) => lastOwnComment(repoSlug, i.kind as 'issue' | 'pr', i.number, logins, gh)), { concurrency: COMMENT_FETCH_CONCURRENCY });
+    const batch = fanOut(todo, (i) => own.then((logins) => lastOwnActivity(repoSlug, i.kind as 'issue' | 'pr', i.number, logins, gh)), { concurrency: COMMENT_FETCH_CONCURRENCY });
     todo.forEach((i, n) => memo.set(i.id, batch.then((o) => (o[n]?.status === 'fulfilled' ? o[n].value : undefined), () => undefined)));
   }
   return Promise.all(items.map(async (i) => {
-    const lastComment = i.kind === 'card' ? undefined : await memo.get(i.id);
-    if (lastComment === undefined) return i;
-    return { ...i, lastComment, ...(i.kind === 'issue' ? { ask: isTooVague(lastComment.body) ? ('too-vague' as const) : ('question' as const) } : {}) };
+    const activity = i.kind === 'card' ? undefined : await memo.get(i.id);
+    if (activity === undefined) return i;
+    const { lastComment } = activity;
+    const refined = refineStop(i, activity);
+    if (lastComment === undefined) return refined;
+    return { ...refined, lastComment, ...askOf(i.kind, i.reason, refined.stop, lastComment.body) };
   }));
 }
 
 /**
- * The factory's last comment on one waiting item (and the `ask` it implies for an issue), for the view of the item the
- * person opened: the lists carry no comments. `id` must name an item of `repoSlug`.
+ * The factory's last comment on one waiting item (and the `ask` it implies for an issue, and its `stop` reason sharpened by what
+ * the factory said when `item` is given), for the view of the item the person opened: the lists carry no comments.
+ * `id` must name an item of `repoSlug`.
  */
 export async function needsYouComment(
   repoSlug: string,
   id: string,
   kind: 'issue' | 'pr',
   gh: GhRunner = defaultGhRunner,
-): Promise<{ lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague' }> {
+  item?: WireNeedsYouItem,
+): Promise<{ lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague'; stop?: NeedsYouStop }> {
   assertRepoSlug(repoSlug);
   const number = Number(itemNumber(repoSlug, id));
-  const lastComment = await lastOwnComment(repoSlug, kind, number, await ownLogins(gh, []), gh);
-  if (lastComment === undefined) return {};
-  return { lastComment, ...(kind === 'issue' ? { ask: isTooVague(lastComment.body) ? ('too-vague' as const) : ('question' as const) } : {}) };
+  const activity = await lastOwnActivity(repoSlug, kind, number, await ownLogins(gh, []), gh);
+  const { lastComment } = activity;
+  const stop = item === undefined ? undefined : refineStop(item, activity).stop;
+  return {
+    ...(lastComment !== undefined ? { lastComment } : {}),
+    ...(lastComment !== undefined ? askOf(kind, item?.reason ?? '', item?.stop, lastComment.body) : {}),
+    ...(stop !== undefined && stop !== item?.stop ? { stop } : {}),
+  };
 }
 
 /**
@@ -169,7 +220,7 @@ export async function needsYouComment(
  * A PR at `needs revision` is the factory's turn — a human (or a hub reply) already asked for one.
  */
 function prReason(pr: { labels: GhLabelLite[]; reviewDecision?: string | null }): string | undefined {
-  const labels = pr.labels.map((l) => l.name);
+  const labels = lowerNames(pr); // GitHub's search matches labels in any case, so the admission must too
   if (labels.includes(NEEDS_REVISION_LABEL)) return undefined;
   if (hasLabel(labels, GITHUB_REVIEW_LABEL)) return GITHUB_REVIEW_LABEL;
   if (hasLabel(labels, GITHUB_VERIFY_FAILED_LABEL)) return GITHUB_VERIFY_FAILED_LABEL;
@@ -196,8 +247,19 @@ function toItem(
   kind: 'issue' | 'pr',
   raw: GhIssueLite & { baseRefName?: string },
   reason: string,
-  lastComment: { author: string; body: string } | undefined,
+  activity: OwnActivity | undefined,
+  idle: { stale: boolean; age?: string },
 ): NeedsYouItem {
+  const lastComment = activity?.lastComment;
+  // Classified from all the facts: a `needs info` or `changes requested` item keeps its caption (needsYouCaption), not its stop.
+  const stop = classifyStop({
+    kind,
+    labels: lowerNames(raw),
+    stale: idle.stale,
+    ...(idle.age !== undefined ? { age: idle.age } : {}),
+    ...(lastComment !== undefined ? { lastComment: lastComment.body } : {}),
+    ...(activity !== undefined ? { capNotice: activity.capNotice, reviewCount: activity.reviewCount } : {}),
+  });
   const baseBranch = raw.baseRefName ?? shownBaseFromLabels(raw.labels.map((l) => l.name));
   return {
     id: `${repoSlug}#${raw.number}`,
@@ -212,14 +274,42 @@ function toItem(
     ...(raw.baseRefName !== undefined ? { baseRef: raw.baseRefName } : {}),
     ...(lastComment !== undefined ? { lastComment } : {}),
     ...(baseBranch !== undefined && baseBranch !== '' ? { baseBranch } : {}),
-    ...(kind === 'pr' && reason === GITHUB_VERIFY_FAILED_LABEL ? { mergeBlocked: VERIFY_FAILED_MERGE_BLOCK } : {}),
-    ...(kind === 'issue' ? { ask: isTooVague(lastComment?.body) ? ('too-vague' as const) : ('question' as const) } : {}),
+    ...(stop !== undefined ? { stop } : {}),
+    ...(kind === 'pr' && verifyFailed(raw) ? { mergeBlocked: VERIFY_FAILED_MERGE_BLOCK } : {}),
+    ...askOf(kind, reason, stop, lastComment?.body),
   };
 }
 
+/** An issue asks something when it is at `needs info` (whatever else stopped it) or nothing else stopped it. */
+const askOf = (kind: string, reason: string, stop: NeedsYouStop | undefined, body: string | undefined): { ask?: 'question' | 'too-vague' } =>
+  kind === 'issue' && (reason === DEFAULT_GITHUB_NEEDS_INFO_LABEL || stop === undefined) ? { ask: isTooVague(body) ? 'too-vague' : 'question' } : {};
+
+/** True when the repository has no GitHub Actions run in progress or queued; false when there is one or the check failed. */
+async function actionsIdle(repoSlug: string, gh: GhRunner): Promise<boolean> {
+  try {
+    const counts = await Promise.all(['in_progress', 'queued'].map(async (status) =>
+      (JSON.parse(await gh(['run', 'list', '--repo', repoSlug, '--status', status, '-L', '1', '--json', 'databaseId'])) as unknown[]).length));
+    return counts.every((n) => n === 0);
+  } catch {
+    return false;
+  }
+}
+
+// GitHub label names are case-insensitive, and its label search matches any case.
+const lowerNames = (raw: { labels: GhLabelLite[] }): string[] => raw.labels.map((l) => l.name.toLowerCase());
+/** Verify failed blocks a merge whatever reason the row shows: a review label beside it must not lift the gate. */
+const verifyFailed = (raw: { labels: GhLabelLite[] }): boolean => hasLabel(lowerNames(raw), GITHUB_VERIFY_FAILED_LABEL);
+
+/** The label of `labels` that holds the item on this list, as spelled on it: the secret-scan hold, or (when `stale`) an in-flight claim. */
+function heldBy(labels: readonly string[], stale: boolean): string | undefined {
+  return labels.find((l) => sameLabel(l.toLowerCase(), GITHUB_SECRET_BLOCKED_LABEL)) ?? (stale ? labels.find((l) => IN_FLIGHT_LABELS.some((f) => sameLabel(l.toLowerCase(), f))) : undefined);
+}
+
 /**
- * List the items of `repoSlug` waiting for a human: issues at `needs info`, and PRs at
- * `taskcell:needs-human-review`/`taskcell:verify-failed` or with a review requesting changes.
+ * List the items of `repoSlug` waiting for a human: issues at `needs info` or held by the secret scan, and PRs at
+ * `taskcell:needs-human-review`/`taskcell:verify-failed`, held by the secret scan, or with a review requesting changes;
+ * plus issues and PRs whose run died with an in-flight label still on (stale: unchanged for STALE_MS, or, with
+ * `inCi`, STALE_IDLE_CI_MS while no Actions run is in progress or queued). Each carries `stop`, why it stopped.
  * Uses the default `needs info` label: the hub has no config for `--needs-info-label`, so a repo
  * running the factory with a custom one shows no issues here. A failed comment fetch drops only that
  * item's `lastComment`, never the list.
@@ -233,25 +323,66 @@ export async function listNeedsYou(
   const scope = ['--repo', repoSlug, '--state', 'open', '-L', String(opts.limit ?? DEFAULT_LIST_LIMIT)];
   // Every list is filtered server-side, so `-L` caps waiting items only — never unrelated open PRs.
   const notRevising = `-label:"${NEEDS_REVISION_LABEL}"`;
-  const [issuesOut, labelledPrsOut, changesPrsOut] = await Promise.all([
-    gh(['issue', 'list', ...scope, '--label', DEFAULT_GITHUB_NEEDS_INFO_LABEL, '--json', ISSUE_FIELDS]),
-    gh(['pr', 'list', ...scope, '--search', `label:${[GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL].flatMap(labelForms).map((l) => `"${l}"`).join(',')} ${notRevising}`, '--json', PR_FIELDS]),
-    gh(['pr', 'list', ...scope, '--search', `review:changes_requested ${notRevising}`, '--json', PR_FIELDS]),
+  const now = opts.now ?? Date.now();
+  const anyOf = (labels: readonly string[]): string => `label:${labels.flatMap(labelForms).map((l) => `"${l}"`).join(',')}`;
+  // Secret holds and claims are searched apart, and claims only once old enough to be stale: fresh claims never fill the cap.
+  const secretSearch = anyOf([GITHUB_SECRET_BLOCKED_LABEL]);
+  const claimSearch = (ms: number): string => `${anyOf(IN_FLIGHT_LABELS)} updated:<${new Date(now - ms).toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
+  // In CI the 15-minute claims get their own capped search, and the 4 h ones another: a busy or failed Actions check
+  // falls back to the 4 h rule, which the 15-minute results alone could have cut off at the cap.
+  const claimSearches = opts.inCi === true ? [claimSearch(STALE_IDLE_CI_MS), claimSearch(STALE_MS)] : [claimSearch(STALE_MS)];
+  const issueList = async (args: string[]): Promise<GhIssueLite[]> => JSON.parse(await gh(['issue', 'list', ...scope, ...args, '--json', ISSUE_FIELDS])) as GhIssueLite[];
+  const prList = async (search: string): Promise<GhPrLite[]> => JSON.parse(await gh(['pr', 'list', ...scope, '--search', search, '--json', PR_FIELDS])) as GhPrLite[];
+  // A failed secret-hold or stale-claim search drops only its own rows, never the questions and reviews the other lists found.
+  // Each read logs one warning naming the searches that failed, so a list missing their rows is never silent.
+  const failed: string[] = [];
+  const softly = async <T>(what: string, rows: Promise<T[]>): Promise<T[]> => rows.catch((e: unknown) => {
+    failed.push(`${what} (${(e instanceof Error ? e.message : String(e)).split('\n')[0] ?? ''})`);
+    return [];
+  });
+  const [needsInfo, secretIssues, claimedIssues, labelledPrs, changesPrs, secretPrs, claimedPrs] = await Promise.all([
+    issueList(['--label', DEFAULT_GITHUB_NEEDS_INFO_LABEL]),
+    softly('issue secret-hold', issueList(['--search', secretSearch])),
+    Promise.all(claimSearches.map((q) => softly('issue stale-claim', issueList(['--search', q])))).then((r) => r.flat()),
+    prList(`${anyOf([GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL])} ${notRevising}`),
+    prList(`review:changes_requested ${notRevising}`),
+    softly('PR secret-hold', prList(secretSearch)),
+    Promise.all(claimSearches.map((q) => softly('PR stale-claim', prList(q)))).then((r) => r.flat()),
   ]);
-  // A PR can match both searches; keep it once.
+  if (failed.length > 0) console.warn(`vanguard-hub: waiting items of ${repoSlug} may be incomplete; failed searches: ${failed.join(', ')}.`);
+  const ageOf = (raw: GhIssueLite): number | undefined => (raw.updatedAt === undefined || Number.isNaN(Date.parse(raw.updatedAt)) ? undefined : now - Date.parse(raw.updatedAt));
+  // Questions come from their own list, so held and in-flight issues never crowd them out of its cap.
+  const issues = [...needsInfo];
+  for (const i of [...secretIssues, ...claimedIssues]) if (!issues.some((o) => o.number === i.number)) issues.push(i);
+  // A PR can match several searches; keep it once.
   const prs = new Map<number, GhPrLite>();
-  for (const pr of [...(JSON.parse(labelledPrsOut) as GhPrLite[]), ...(JSON.parse(changesPrsOut) as GhPrLite[])]) {
+  for (const pr of [...labelledPrs, ...changesPrs, ...secretPrs, ...claimedPrs]) {
     if (!prs.has(pr.number)) prs.set(pr.number, pr);
   }
 
-  const issueItems = (JSON.parse(issuesOut) as GhIssueLite[]).map((raw) => ({
-    kind: 'issue' as const,
-    raw,
-    reason: DEFAULT_GITHUB_NEEDS_INFO_LABEL,
-  }));
+  // The Actions check is made once, and only when an in-flight item is old enough for it to matter.
+  const inFlight = [...issues, ...prs.values()].filter((raw) => isInFlight(lowerNames(raw)));
+  const undecided = inFlight.some((raw) => { const age = ageOf(raw); return age !== undefined && age > STALE_IDLE_CI_MS && age <= STALE_MS; });
+  const idle = opts.inCi === true && undecided ? await actionsIdle(repoSlug, gh) : false;
+  const staleOf = (raw: GhIssueLite): { stale: boolean; age?: string } => {
+    const age = ageOf(raw);
+    if (age === undefined || !isInFlight(lowerNames(raw))) return { stale: false };
+    return { stale: age > STALE_MS || (idle && age > STALE_IDLE_CI_MS), age: ageWords(age) };
+  };
+
+  const issueItems = issues.flatMap((raw) => {
+    const names = raw.labels.map((l) => l.name);
+    const idle = staleOf(raw);
+    if (isInFlight(lowerNames(raw)) && !idle.stale) return []; // a live run is not waiting for anyone
+    const reason = lowerNames(raw).includes(DEFAULT_GITHUB_NEEDS_INFO_LABEL) ? DEFAULT_GITHUB_NEEDS_INFO_LABEL : heldBy(names, idle.stale);
+    return reason === undefined ? [] : [{ kind: 'issue' as const, raw, reason, idle }];
+  });
   const prItems = [...prs.values()].flatMap((raw) => {
-    const reason = prReason(raw);
-    return reason === undefined ? [] : [{ kind: 'pr' as const, raw, reason }];
+    const idle = staleOf(raw);
+    const names = raw.labels.map((l) => l.name);
+    if (isInFlight(lowerNames(raw)) && !idle.stale) return [];
+    const reason = prReason(raw) ?? heldBy(names, idle.stale);
+    return reason === undefined ? [] : [{ kind: 'pr' as const, raw, reason, idle }];
   });
 
   const waiting = [...issueItems, ...prItems];
@@ -263,12 +394,12 @@ export async function listNeedsYou(
   if (budget !== undefined) budget.remaining -= fetches;
   const outcomes = await fanOut(
     waiting.slice(0, fetches),
-    ({ kind, raw }) => lastOwnComment(repoSlug, kind, raw.number, own, gh),
+    ({ kind, raw }) => lastOwnActivity(repoSlug, kind, raw.number, own, gh),
     { concurrency: COMMENT_FETCH_CONCURRENCY },
   );
-  return waiting.map(({ kind, raw, reason }, i) => {
+  return waiting.map(({ kind, raw, reason, idle }, i) => {
     const outcome = outcomes[i];
-    return toItem(repoSlug, kind, raw, reason, outcome?.status === 'fulfilled' ? outcome.value : undefined);
+    return toItem(repoSlug, kind, raw, reason, outcome?.status === 'fulfilled' ? outcome.value : undefined, idle);
   });
 }
 
@@ -297,7 +428,7 @@ async function issueIsWaiting(repoSlug: string, number: string, gh: GhRunner): P
 }
 
 /** The PR's head commit when it is open and waiting for a human, else undefined. */
-async function waitingPrHead(repoSlug: string, number: string, gh: GhRunner): Promise<{ headRefOid?: string; reason: string } | undefined> {
+async function waitingPrHead(repoSlug: string, number: string, gh: GhRunner): Promise<{ headRefOid?: string; labels: GhLabelLite[]; reason: string } | undefined> {
   const out = await gh(['pr', 'view', number, '--repo', repoSlug, '--json', 'state,labels,reviewDecision,headRefOid']);
   const pr = JSON.parse(out) as { state: string; labels: GhLabelLite[]; reviewDecision?: string | null; headRefOid?: string };
   const reason = prReason(pr);
@@ -363,7 +494,7 @@ export async function mergeNeedsYou(repoSlug: string, id: string, gh: GhRunner =
   if (head === undefined) {
     throw new TaskcellError(`${id} is not waiting for you, so the hub will not merge it.`);
   }
-  if (head.reason === GITHUB_VERIFY_FAILED_LABEL) throw new TaskcellError(`${id}: ${VERIFY_FAILED_MERGE_BLOCK}`);
+  if (verifyFailed(head)) throw new TaskcellError(`${id}: ${VERIFY_FAILED_MERGE_BLOCK}`);
   // `--required` limits to the required checks. With `--json` the buckets carry the verdict; `gh` only
   // errors when it has nothing to report (no checks at all, or none required) — nothing to wait for.
   // Any other error (auth, network, old gh) is not a verdict on the checks and surfaces as itself.
