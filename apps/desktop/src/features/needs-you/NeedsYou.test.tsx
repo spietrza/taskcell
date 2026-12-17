@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 /** A hub stub: a reply hands the item back to the factory, so it leaves the next list (issue or PR). */
-function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false): { cmd: string; body: unknown }[] {
+function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false, comment: unknown = {}): { cmd: string; body: unknown }[] {
   let items = initial;
   const calls: { cmd: string; body: unknown }[] = [];
   window.__TASKCELL_HUB__ = true;
@@ -41,7 +41,7 @@ function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false):
         return new Response(JSON.stringify({ error: { kind: 'internal', message: 'has failing or pending required checks' } }), { status: 500 });
       }
       if (cmd === 'reply_needs_you' || cmd === 'merge_needs_you') items = items.filter((i) => i.id !== body?.id);
-      const result = cmd === 'list_needs_you_all' ? { items, failures: [] } : null;
+      const result = cmd === 'list_needs_you_all' ? { items, failures: [] } : cmd === 'needs_you_comment' ? comment : null;
       return new Response(JSON.stringify({ result }), { status: 200, headers: { 'content-type': 'application/json' } });
     }),
   );
@@ -246,4 +246,16 @@ test('a row the list carried no comment for reads it on open, as the quick view 
   open(item);
   expect(await screen.findByText('Review finished; it waits for your decision.')).toBeInTheDocument();
   await vi.waitFor(() => expect(calls.some((c) => c.cmd === 'needs_you_comment')).toBe(true));
+});
+
+test('a stop read on open replaces the listed caption: a stalled row refined to a failed run reads Run failed', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, reason: 'taskcell:running', lastComment: undefined, stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } };
+  const failed = { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['requeue', 'close'] };
+  stubHub([item], false, false, { lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' }, stop: failed });
+  render(<Host />);
+  await screen.findByText('Stalled');
+  open(item);
+  expect(await screen.findByText(failed.sentence)).toBeInTheDocument();
+  expect(screen.getByText('Run failed')).toBeInTheDocument();
+  expect(screen.queryByText('Stalled')).toBeNull();
 });

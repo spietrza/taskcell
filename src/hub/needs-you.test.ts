@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ensureLabel, listNeedsYou, mergeNeedsYou, replyNeedsYou, NEEDS_REVISION_LABEL } from './needs-you.js';
 import { DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -541,14 +541,30 @@ describe('listNeedsYou stop reasons', () => {
     expect((await listNeedsYou('o/r', gh, { now: NOW })).map((i) => i.number)).toEqual([1]);
   });
 
-  it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found', async () => {
-    const base = stub({ issues: [row(1, ['needs info'], ago(H))], prs: [row(2, ['taskcell:needs-human-review'], ago(H))] });
-    for (const failing of ['updated:<', 'secret-blocked']) {
-      const gh: GhRunner = async (args) => {
-        if (args.join(' ').includes(failing)) throw new Error('search failed');
-        return base(args);
-      };
-      expect((await listNeedsYou('o/r', gh, { now: NOW, inCi: true })).map((i) => i.number).sort()).toEqual([1, 2]);
+  it('classifies mixed-case labels as GitHub matches them: a Taskcell:Secret-Blocked hold and a stale Taskcell:Running claim carry their stop', async () => {
+    const items = await listNeedsYou('o/r', stub({ issues: [row(1, ['Taskcell:Secret-Blocked'], ago(H))], prs: [row(2, ['Taskcell:Running'], ago(5 * H))] }), { now: NOW });
+    expect(items.map((i) => [i.number, i.stop?.code])).toEqual([[1, 'secret-blocked'], [2, 'stale-run']]);
+  });
+
+  it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found, and warns once', async () => {
+    const issues = [row(1, ['needs info'], ago(H)), row(3, ['taskcell:secret-blocked'], ago(H))];
+    const prs = [row(2, ['taskcell:needs-human-review'], ago(H)), row(4, ['taskcell:secret-blocked'], ago(H))];
+    const base = stub({ issues, prs });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // Each secret search fails alone (the other still lists its hold), then every claim search.
+      for (const [failing, expected] of [[['issue', 'secret-blocked'], [1, 2, 4]], [['pr', 'secret-blocked'], [1, 2, 3]], [['', 'updated:<'], [1, 2, 3, 4]]] as const) {
+        warn.mockClear();
+        const gh: GhRunner = async (args) => {
+          if (args[0]?.startsWith(failing[0]) && args.join(' ').includes(failing[1])) throw new Error('search failed');
+          return base(args);
+        };
+        expect((await listNeedsYou('o/r', gh, { now: NOW, inCi: true })).map((i) => i.number).sort()).toEqual(expected);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain('search failed');
+      }
+    } finally {
+      warn.mockRestore();
     }
   });
 

@@ -254,7 +254,7 @@ function toItem(
   // Classified from all the facts: a `needs info` or `changes requested` item keeps its caption (needsYouCaption), not its stop.
   const stop = classifyStop({
     kind,
-    labels: raw.labels.map((l) => l.name),
+    labels: lowerNames(raw),
     stale: idle.stale,
     ...(idle.age !== undefined ? { age: idle.age } : {}),
     ...(lastComment !== undefined ? { lastComment: lastComment.body } : {}),
@@ -332,16 +332,22 @@ export async function listNeedsYou(
   const issueList = async (args: string[]): Promise<GhIssueLite[]> => JSON.parse(await gh(['issue', 'list', ...scope, ...args, '--json', ISSUE_FIELDS])) as GhIssueLite[];
   const prList = async (search: string): Promise<GhPrLite[]> => JSON.parse(await gh(['pr', 'list', ...scope, '--search', search, '--json', PR_FIELDS])) as GhPrLite[];
   // A failed secret-hold or stale-claim search drops only its own rows, never the questions and reviews the other lists found.
-  const softly = async <T>(rows: Promise<T[]>): Promise<T[]> => rows.catch(() => []);
+  // Each read logs one warning naming the searches that failed, so a list missing their rows is never silent.
+  const failed: string[] = [];
+  const softly = async <T>(what: string, rows: Promise<T[]>): Promise<T[]> => rows.catch((e: unknown) => {
+    failed.push(`${what} (${(e instanceof Error ? e.message : String(e)).split('\n')[0] ?? ''})`);
+    return [];
+  });
   const [needsInfo, secretIssues, claimedIssues, labelledPrs, changesPrs, secretPrs, claimedPrs] = await Promise.all([
     issueList(['--label', DEFAULT_GITHUB_NEEDS_INFO_LABEL]),
-    softly(issueList(['--search', secretSearch])),
-    Promise.all(claimSearches.map((q) => softly(issueList(['--search', q])))).then((r) => r.flat()),
+    softly('issue secret-hold', issueList(['--search', secretSearch])),
+    Promise.all(claimSearches.map((q) => softly('issue stale-claim', issueList(['--search', q])))).then((r) => r.flat()),
     prList(`${anyOf([GITHUB_REVIEW_LABEL, GITHUB_VERIFY_FAILED_LABEL])} ${notRevising}`),
     prList(`review:changes_requested ${notRevising}`),
-    softly(prList(secretSearch)),
-    Promise.all(claimSearches.map((q) => softly(prList(q)))).then((r) => r.flat()),
+    softly('PR secret-hold', prList(secretSearch)),
+    Promise.all(claimSearches.map((q) => softly('PR stale-claim', prList(q)))).then((r) => r.flat()),
   ]);
+  if (failed.length > 0) console.warn(`vanguard-hub: waiting items of ${repoSlug} may be incomplete; failed searches: ${failed.join(', ')}.`);
   const ageOf = (raw: GhIssueLite): number | undefined => (raw.updatedAt === undefined || Number.isNaN(Date.parse(raw.updatedAt)) ? undefined : now - Date.parse(raw.updatedAt));
   // Questions come from their own list, so held and in-flight issues never crowd them out of its cap.
   const issues = [...needsInfo];

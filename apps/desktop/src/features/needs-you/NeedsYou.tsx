@@ -202,8 +202,8 @@ export function NeedsYou({
   context?: (item: NeedsYouItem & Partial<RepoStamp>) => ReactNode;
 }) {
   const [open, setOpen] = useState<string | null>(null);
-  // A stop read on opening (rows past the comment budget carry none) also sets the row's caption.
-  const [stops, setStops] = useState<Record<string, NeedsYouItem['stop']>>({});
+  // A stop read on opening (rows past the comment budget carry none) sets the row's caption, while the row is the version it was read for.
+  const [stops, setStops] = useState<Record<string, { updatedAt: string | undefined; stop: NeedsYouItem['stop'] }>>({});
 
   return (
     <section id="needs-you" aria-label="Waiting for you" className="w-full space-y-3">
@@ -247,10 +247,12 @@ export function NeedsYou({
             const broken = needsYouAlert(item);
             const action = item.kind === 'pr' ? 'Review' : item.kind === 'credential' ? 'Fix' : 'Answer';
             const expanded = open === key;
+            const read = stops[key];
+            const stop = (read?.updatedAt === item.updatedAt ? read?.stop : undefined) ?? item.stop;
             return (
               <li key={key} className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <span className={`caption w-36 shrink-0 max-md:w-full ${broken ? 'text-destructive-text' : 'text-warning-text'}`}>{needsYouCaption({ ...item, stop: item.stop ?? stops[key] })}</span>
+                  <span className={`caption w-36 shrink-0 max-md:w-full ${broken ? 'text-destructive-text' : 'text-warning-text'}`}>{needsYouCaption({ ...item, stop })}</span>
                   {(() => {
                     const body = (
                       <>
@@ -301,7 +303,7 @@ export function NeedsYou({
                 </div>
                 {context?.(item)}
                 {expanded && (
-                  <OpenedRow item={item} project={item.repoPath ?? project} onReload={onReload} onStop={(stop) => setStops((s) => ({ ...s, [key]: stop }))} />
+                  <OpenedRow item={item} project={item.repoPath ?? project} onReload={onReload} onStop={(next) => setStops((s) => ({ ...s, [key]: { updatedAt: item.updatedAt, stop: next } }))} />
                 )}
               </li>
             );
