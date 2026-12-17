@@ -200,6 +200,19 @@ describe('re-review convergence', () => {
     const clean = buildPullRequestReviewComment(applyReReviewRules(reply([follow]), ctx).text, 'abcdef1234567');
     expect(clean).not.toContain('### Blocking');
     expect(reviewBlockingFindings(clean)).toEqual([]);
+    // Different display titles across the blocks: the shared `finding` position still ties them.
+    const short = { title: 'Short', file: 'src/auth.ts', blocking: true, basis: 'missed-blocking-class', finding: 2 };
+    const retitled = buildPullRequestReviewComment(applyReReviewRules(reply([short, { title: 'Reg', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 1 }]), ctx).text, 'abcdef1234567');
+    expect(retitled.slice(retitled.indexOf('### Blocking'), retitled.indexOf('### Non-blocking'))).not.toContain('Follow');
+    expect(reviewBlockingFindings(retitled)).toEqual(['[high] Reg — broke base']);
+  });
+  it('a blocker whose evidence holds a closing findings tag survives re-serialization and checklist extraction', () => {
+    const findings = [{ severity: 'high', kind: 'correctness', title: 'Reg', evidence: 'emits </findings> early' }];
+    const json = JSON.stringify({ findings }).replace(/</g, '\\u003c');
+    const fresh = [{ title: 'Reg', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 1 }];
+    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: fresh })}\n\n<findings>${json}</findings>`, ctx);
+    const comment = buildPullRequestReviewComment(r.text, 'abcdef1234567');
+    expect(reviewBlockingFindings(comment)).toEqual(['[high] Reg — emits </findings> early']);
   });
   it('an unresolved previous blocker stays BLOCKING', () => {
     const r = applyReReviewRules(`Verdict: NO BLOCKING FINDINGS\n${block({ previous: [prev('not resolved')], new: [] })}`, ctx);
