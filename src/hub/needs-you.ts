@@ -295,9 +295,12 @@ async function actionsIdle(repoSlug: string, gh: GhRunner): Promise<boolean> {
   }
 }
 
+// GitHub label names are case-insensitive, and its label search matches any case.
+const lowerNames = (raw: { labels: GhLabelLite[] }): string[] => raw.labels.map((l) => l.name.toLowerCase());
+
 /** The label of `labels` that holds the item on this list, as spelled on it: the secret-scan hold, or (when `stale`) an in-flight claim. */
 function heldBy(labels: readonly string[], stale: boolean): string | undefined {
-  return labels.find((l) => sameLabel(l, GITHUB_SECRET_BLOCKED_LABEL)) ?? (stale ? labels.find((l) => IN_FLIGHT_LABELS.some((f) => sameLabel(l, f))) : undefined);
+  return labels.find((l) => sameLabel(l.toLowerCase(), GITHUB_SECRET_BLOCKED_LABEL)) ?? (stale ? labels.find((l) => IN_FLIGHT_LABELS.some((f) => sameLabel(l.toLowerCase(), f))) : undefined);
 }
 
 /**
@@ -350,26 +353,26 @@ export async function listNeedsYou(
   }
 
   // The Actions check is made once, and only when an in-flight item is old enough for it to matter.
-  const inFlight = [...issues, ...prs.values()].filter((raw) => isInFlight(raw.labels.map((l) => l.name)));
+  const inFlight = [...issues, ...prs.values()].filter((raw) => isInFlight(lowerNames(raw)));
   const undecided = inFlight.some((raw) => { const age = ageOf(raw); return age !== undefined && age > STALE_IDLE_CI_MS && age <= STALE_MS; });
   const idle = opts.inCi === true && undecided ? await actionsIdle(repoSlug, gh) : false;
   const staleOf = (raw: GhIssueLite): { stale: boolean; age?: string } => {
     const age = ageOf(raw);
-    if (age === undefined || !isInFlight(raw.labels.map((l) => l.name))) return { stale: false };
+    if (age === undefined || !isInFlight(lowerNames(raw))) return { stale: false };
     return { stale: age > STALE_MS || (idle && age > STALE_IDLE_CI_MS), age: ageWords(age) };
   };
 
   const issueItems = issues.flatMap((raw) => {
     const names = raw.labels.map((l) => l.name);
     const idle = staleOf(raw);
-    if (isInFlight(names) && !idle.stale) return []; // a live run is not waiting for anyone
-    const reason = names.includes(DEFAULT_GITHUB_NEEDS_INFO_LABEL) ? DEFAULT_GITHUB_NEEDS_INFO_LABEL : heldBy(names, idle.stale);
+    if (isInFlight(lowerNames(raw)) && !idle.stale) return []; // a live run is not waiting for anyone
+    const reason = lowerNames(raw).includes(DEFAULT_GITHUB_NEEDS_INFO_LABEL) ? DEFAULT_GITHUB_NEEDS_INFO_LABEL : heldBy(names, idle.stale);
     return reason === undefined ? [] : [{ kind: 'issue' as const, raw, reason, idle }];
   });
   const prItems = [...prs.values()].flatMap((raw) => {
     const idle = staleOf(raw);
     const names = raw.labels.map((l) => l.name);
-    if (isInFlight(names) && !idle.stale) return [];
+    if (isInFlight(lowerNames(raw)) && !idle.stale) return [];
     const reason = prReason(raw) ?? heldBy(names, idle.stale);
     return reason === undefined ? [] : [{ kind: 'pr' as const, raw, reason, idle }];
   });

@@ -440,10 +440,10 @@ describe('listNeedsYou stop reasons', () => {
   /** Answers each list only with the rows its own query selects (labels in `--label`/`--search`, or a changes-requested search, an `updated:<` filter), in order, capped at `-L`. */
   const matching = (rows: Row[], args: string[]): Row[] => {
     const q = args[args.indexOf('--label') + 1] === undefined || !args.includes('--label') ? (args[args.indexOf('--search') + 1] ?? '') : `"${args[args.indexOf('--label') + 1]}"`;
-    const names = [...q.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    const names = [...q.matchAll(/"([^"]+)"/g)].map((m) => m[1]?.toLowerCase());
     const before = /updated:<(\S+)/.exec(q)?.[1];
     return rows
-      .filter((r) => r.labels.some((l) => names.includes(l.name)) || (q.includes('review:changes_requested') && r.reviewDecision === 'CHANGES_REQUESTED'))
+      .filter((r) => r.labels.some((l) => names.includes(l.name.toLowerCase())) || (q.includes('review:changes_requested') && r.reviewDecision === 'CHANGES_REQUESTED'))
       .filter((r) => before === undefined || Date.parse(r.updatedAt) < Date.parse(before))
       .slice(0, Number(args[args.indexOf('-L') + 1]));
   };
@@ -534,6 +534,11 @@ describe('listNeedsYou stop reasons', () => {
     for (const runs of [{ in_progress: '[{"databaseId":1}]' }, { queued: new Error('no') }]) {
       expect((await listNeedsYou('o/r', stub({ issues, runs }), { now: NOW, inCi: true })).map((i) => i.number)).toEqual([200]);
     }
+  });
+
+  it('matches labels in any case, as GitHub does: a Needs Info question shows, a fresh Taskcell:Running claim stays hidden', async () => {
+    const gh = stub({ issues: [row(1, ['Needs Info'], ago(H)), row(3, ['Needs Info', 'Taskcell:Running'], ago(H))] });
+    expect((await listNeedsYou('o/r', gh, { now: NOW })).map((i) => i.number)).toEqual([1]);
   });
 
   it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found', async () => {

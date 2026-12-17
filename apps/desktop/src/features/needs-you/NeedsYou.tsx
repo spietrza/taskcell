@@ -10,13 +10,13 @@ import { needsYouAlert, needsYouCaption } from '../../../../../packages/hub-clie
 import { hub, isDemoLink } from '../../transport';
 
 /** An opened row: why it stopped, the factory's last comment and the actions. A row the list carried no comment for reads it as the Board's quick view does, so both show the same sentence. */
-function OpenedRow({ item: listed, project, onReload }: { item: NeedsYouItem; project: string; onReload: () => void }) {
+function OpenedRow({ item: listed, project, onReload, onStop }: { item: NeedsYouItem; project: string; onReload: () => void; onStop: (stop: NeedsYouItem['stop']) => void }) {
   const [fetched, setFetched] = useState<{ id: string } & Pick<NeedsYouItem, 'lastComment' | 'stop'> | null>(null);
   const refine = listed.stop !== undefined && listed.lastComment === undefined && (listed.kind === 'issue' || listed.kind === 'pr');
   useEffect(() => {
     if (!refine) return;
     let alive = true;
-    hub().call('needs_you_comment', { repoPath: project, id: listed.id, kind: listed.kind as 'issue' | 'pr' }).then((c) => alive && setFetched({ id: listed.id, ...c }), () => alive && setFetched(null));
+    hub().call('needs_you_comment', { repoPath: project, id: listed.id, kind: listed.kind as 'issue' | 'pr' }).then((c) => { if (!alive) return; setFetched({ id: listed.id, ...c }); onStop(c.stop); }, () => alive && setFetched(null));
     return () => { alive = false; };
   }, [refine, project, listed.id, listed.kind, listed.updatedAt]);
   const item = refine && fetched?.id === listed.id ? { ...listed, ...fetched } : listed;
@@ -202,6 +202,8 @@ export function NeedsYou({
   context?: (item: NeedsYouItem & Partial<RepoStamp>) => ReactNode;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  // A stop read on opening (rows past the comment budget carry none) also sets the row's caption.
+  const [stops, setStops] = useState<Record<string, NeedsYouItem['stop']>>({});
 
   return (
     <section id="needs-you" aria-label="Waiting for you" className="w-full space-y-3">
@@ -248,7 +250,7 @@ export function NeedsYou({
             return (
               <li key={key} className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <span className={`caption w-36 shrink-0 max-md:w-full ${broken ? 'text-destructive-text' : 'text-warning-text'}`}>{needsYouCaption(item)}</span>
+                  <span className={`caption w-36 shrink-0 max-md:w-full ${broken ? 'text-destructive-text' : 'text-warning-text'}`}>{needsYouCaption({ ...item, stop: item.stop ?? stops[key] })}</span>
                   {(() => {
                     const body = (
                       <>
@@ -299,7 +301,7 @@ export function NeedsYou({
                 </div>
                 {context?.(item)}
                 {expanded && (
-                  <OpenedRow item={item} project={item.repoPath ?? project} onReload={onReload} />
+                  <OpenedRow item={item} project={item.repoPath ?? project} onReload={onReload} onStop={(stop) => setStops((s) => ({ ...s, [key]: stop }))} />
                 )}
               </li>
             );
