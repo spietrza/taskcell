@@ -13,7 +13,7 @@ import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
 import { mergeOnlyMarker } from './re-review.js';
-import { verifyInstruction } from '../pipeline/verify-prompt.js';
+import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
 export interface FeedbackItem {
@@ -304,7 +304,9 @@ export function buildRevisionPrompt(
     '<task_instructions>',
     'Address the human review feedback in <review_feedback> on the pull request described in <pr_metadata>.',
     'Apply the requested fixes in the repo. Keep changes minimal and scoped to the feedback.',
-    ...(verifyCmd !== undefined ? [verifyInstruction(verifyCmd)] : []),
+    // Replaces the simplifier stage revise no longer runs: the fix is kept small as it is written, not cleaned up after.
+    'If a ponytail skill is available, follow it: the smallest complete change, no new abstraction, option or helper the feedback did not ask for.',
+    ...(verifyCmd !== undefined ? [reviseVerifyInstruction(verifyCmd)] : []),
     ...(merge !== undefined
       ? [
           neutralizePromptTags(`The branch is mid-${merge.rebased === true ? 'rebase onto' : 'merge with'} its base \`${merge.base}\` and these files carry git conflict markers: ${formatConflictFiles(merge.files)}.`),
