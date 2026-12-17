@@ -193,6 +193,36 @@ watch-prs owner/repo#123: reviewed -> marked
 
 Run `taskcell gc --remote <owner/repo>` on a timer (cron or systemd) to reap stale sandboxes, worktrees, and merged branches — see [Garbage collection](deploy.md#garbage-collection-and-self-maintenance) for cron and systemd-timer examples.
 
+### Review comment layout
+
+The review comment is rendered by the host from the reply's verdict, risk and `<findings>` block, not printed as the model wrote it. Under the unchanged `## Taskcell Review` heading it opens with a summary alert (`[!CAUTION]` for BLOCKING, `[!TIP]` for no blocking findings, `[!WARNING]` for an incomplete review, including the dedicated "Review incomplete" notice; the approver's ESCALATE is also a `[!WARNING]`), the risk sentence and the finding counts (plus "N acceptance criteria not met"). Findings follow sorted by severity under **Blocking** and **Non-blocking** (🔴 critical/high, 🟠 medium, ⚪ low), each with a stable `F1`, `F2`, … id that a re-review table reuses; the host requires a row for each blocking one. The acceptance-criteria checklist, the "Linked issue checked" and "CI checks read" notes and the static-review disclaimer sit in a collapsed **Review details** block. The alert colour and label follow one verdict: the stated one, or, for a reply that states none (the main loop's), one read from its findings, labelled **Blocking findings** / **No blocking findings** rather than `Verdict: …` so first-pass stats still skip it. Model text is redacted before it is escaped. Finding text is escaped, so it cannot close a block, open an alert or forge a marker; model prose cannot open a tag, and a fence it never closes is escaped to plain text, so it cannot swallow the host's notes or the findings JSON. A reply with no parseable `<findings>` block keeps its prose, including any text after the verdict on its line, under the same summary, with counts read from its `[high]`-style labels.
+
+```markdown
+## Taskcell Review
+
+> [!CAUTION]
+> **Verdict: BLOCKING**
+> Risk: medium — a wrong loop bound drops the last item.
+> 1 high · 1 medium · 0 low · 1 acceptance criterion not met
+
+### Blocking
+
+- 🔴 `F1` **Off by one** _(high · correctness)_\
+  src/a.ts:9 the loop stops one item early.
+
+### Non-blocking
+
+- 🟠 `F2` **Slow** _(medium · perf)_\
+  src/c.ts:3 quadratic scan.
+
+<details><summary>Review details</summary> … </details>
+<details><summary>Machine-readable findings</summary> <findings>{…}</findings> </details>
+
+<!-- taskcell-pr-review: <head sha> -->
+```
+
+The machine-readable findings live in the last `<details>` block as the same `<findings>` JSON the reviewer emitted; revise, the merge gate, `review-patterns`, stats and the approver read it from there. The hidden markers stay on their own lines at the end.
+
 ## Metrics and tracing
 
 Each run appends a `run_complete` metric line per stage to `.taskcell/runs/metrics.jsonl` (cost, tokens, cache efficiency, duration, exit reason). `taskcell stats` aggregates that into a rollup — per task, per stage, per model (served, annotated with the requested one when a gateway substituted it), and a grand total — for fleet cost/time visibility (`--json` for machine output). **On an ephemeral host (GitHub Actions) that file dies with the job**, so a run there ends with `taskcell metrics push`: it appends the run's metric lines to a single `metrics.jsonl` on an orphan `taskcell-metrics` branch of the repo (git plumbing only — no checkout, no merge; idempotent, so a re-run never duplicates; needs push rights, which the implement workflow's `contents: write` already grants). Revise and review runs write lines too: `revise-pr` one per stage under the task id `revise-<owner>-<repo>-<pr>` (`revise-pr-…` before), with `runKind: revise`, `exitReason`, `turns`, `attempts`, the model and `noChanges: true` when the round ended without a push ("no changes — skipping push"), counted in `stats` as `revise:<stage>` so implement totals stay apart; `review-pr` one per review run (a retried pass folds in, `attempts: 2`) under `pr-review-<owner>-<repo>-<pr>`, with `runKind: pr-review`, `verdict` (`blocking`, `clean`, or `incomplete` when no verdict came back) and the reviewed `headSha`. Their callers push them with `persist-metrics` (below) to the same branch. Two workflows pushing at once is safe: `metrics push` fetches, appends and retries a failed push on the new tip, at most five times (any push error is retried, not only a non-fast-forward rejection, so a lasting auth or network failure costs five more attempts before the command fails), never forcing and never dropping a line. `taskcell stats --branch taskcell-metrics` then reads that durable copy from any clone — it is where the `BY MODEL` and `PROBE` tables for the factory come from. When the reviser has checked PR branches against their base, a `BASE MERGES` table shows conflicts per week (UTC Monday): merges, conflicts, auto-resolved by the agent, left for a human, plus the top conflicted files (`--json` adds it as `conflicts`; the hub Runs page shows the same totals). They come from the `base_merge` lines `revise-pr` appends, one per base check. Add `--github-repo owner/repo` for a `LEAD TIME` block: for every PR recorded in the metrics it asks `gh` for the time from the trigger label to the PR, from the PR to its merge, the revise rounds and the first-try merge rate (medians; at most six lookups at a time; failed lookups are counted and reported, so a partial sample is visible). `--json` adds it as `leadTime`.
@@ -271,6 +301,23 @@ One CI caveat: the stored `CODEX_AUTH_JSON` is a snapshot. Codex refreshes the s
 ## Approver (shadow mode)
 
 `taskcell approve` is the stage after review: it decides whether a factory PR is boring enough to merge without a human, deterministically and with no LLM in the loop. v1 runs in **shadow mode** — it computes and publishes the decision, and never merges, approves, or edits a label. The point is to collect a record of what it *would* have done next to what humans actually did.
+
+**Its comment.** One alert line with the decision (`[!TIP]` APPROVE, `[!WARNING]` ESCALATE), the fired rules as a short list, and the raw `Signals` in a collapsed `<details>`; the hidden `taskcell-approver` marker is last.
+
+```markdown
+## Taskcell Approver (shadow mode)
+
+> [!WARNING]
+> **Decision: ESCALATE**
+
+- path:irreversible (irreversible change)
+
+<details><summary>Signals</summary> files=1, lines=2, … </details>
+
+_Shadow mode — nothing was merged, approved or labelled._
+
+<!-- taskcell-approver: <head sha>:<policy hash> -->
+```
 
 **What it decides.** One of two verdicts. `ESCALATE` if any rule fires, `APPROVE` only when the rule list comes back empty. The rules cover: not a same-repo `chore/taskcell-*` (or `chore/vanguard-*`) head, a closed or merged PR, draft, a required check that is not `success` from the expected app, a missing / stale / blocking / verdict-less review, a merge conflict, a head that moved under the run, git facts that could not be computed, a changed path on a sensitive surface (CI config, dependencies, deploy/migrations, security surface, the review pipeline itself, gate config, agent instructions, release config), a diff over the size ceiling, a deleted test file or a net loss of test cases, a new dependency, a removed export — plus a deterministic audit sample (10%) that escalates a share of otherwise-clean PRs so humans keep seeing normal cases, and a trailing-week per-module line ledger that escalates a drip of individually-small changes.
 

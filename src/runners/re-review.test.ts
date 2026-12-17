@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { applyReReviewRules, changedFilesOf, mergeOnlyMarker, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
 import { extractReviewRisk, extractReviewVerdict } from './review-prompt.js';
+import { buildPullRequestReviewComment } from './pr-review.js';
 
 const block = (o: unknown): string => `<rereview>${JSON.stringify(o)}</rereview>`;
 const prev = (status: string, blocking = true): object => ({ id: '1', title: 't', blocking, status, evidence: 'e' });
@@ -219,6 +220,27 @@ describe('applyReReviewRules previous-blocking coverage', () => {
     expect(r.text).toContain(REREVIEW_MALFORMED_NOTE);
   });
 
+  it('a rendered first pass with two blocking findings needs both in the table', () => {
+    const two = [
+      { severity: 'high', kind: 'correctness', title: 'a', evidence: 'x.ts' },
+      { severity: 'high', kind: 'correctness', title: 'b', evidence: 'y.ts' },
+    ];
+    const previousBody = buildPullRequestReviewComment(`Verdict: BLOCKING\nRisk: high — x\n\nTwo issues.\n\n<findings>${JSON.stringify({ findings: two })}</findings>`, 'abcdef1234567');
+    expect(previousBody).not.toMatch(/\[high\]/);
+    const omitted = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(omitted.text.startsWith('Verdict: BLOCKING')).toBe(true);
+    expect(omitted.text).toContain(REREVIEW_MALFORMED_NOTE);
+    const repeated = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved'), row('1', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(repeated.text.startsWith('Verdict: BLOCKING')).toBe(true);
+    expect(repeated.text).toContain(REREVIEW_MALFORMED_NOTE);
+    expect(previousBody).toContain("`F1` **a**");
+    const unrelated = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('F1', true, 'resolved'), row('F3', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(unrelated.text.startsWith('Verdict: BLOCKING')).toBe(true);
+    expect(unrelated.text).toContain(REREVIEW_MALFORMED_NOTE);
+    const both = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('F1', true, 'resolved'), row('F2', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(both.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
+  });
+
   it('re-rating an open blocking row of a previous re-review keeps the stated verdict', () => {
     const prevTable = '## Taskcell Review\n\nVerdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| 1: a (blocking) | resolved | e |\n| N1: b (blocking) | new | x.ts |';
     const rerated = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved'), row('N1', false, 'not resolved')], new: [] })}`, { previousBody: prevTable });
@@ -226,6 +248,14 @@ describe('applyReReviewRules previous-blocking coverage', () => {
     expect(rerated.text).toContain(REREVIEW_MALFORMED_NOTE);
     const tracked = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved'), row('N1', true, 'resolved')], new: [] })}`, { previousBody: prevTable });
     expect(tracked.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
+  });
+
+  it('a legacy re-review with an N1 table row and a findings block needs no synthetic F id', () => {
+    const findingsJson = JSON.stringify({ findings: [{ severity: 'high', kind: 'correctness', title: 'b', evidence: 'x.ts' }] });
+    const prevTable = `## Taskcell Review\n\nVerdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: b (blocking) | new | Renamed \`F1\` in x.ts |\n\n<findings>${findingsJson}</findings>`;
+    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('N1', true, 'resolved')], new: [] })}`, { previousBody: prevTable });
+    expect(r.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
+    expect(r.text).not.toContain(REREVIEW_MALFORMED_NOTE);
   });
 
   it('renders an accepted new blocking finding as a tracked row', () => {

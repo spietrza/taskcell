@@ -39,14 +39,22 @@ export function extractReviewVerdict(text: string): ReviewVerdict | undefined {
 }
 
 /** A line the poster puts between the heading and the verdict: a quoted notice (`> …`) or the main loop's `Reviewed by …` line. */
-const PRE_VERDICT_LINE_RE = /^(?:>|Reviewed by\b)/;
+const PRE_VERDICT_LINE_RE = /^(?:>(?! \[!(?:CAUTION|WARNING|TIP|NOTE)\]$)|Reviewed by\b)/;
+
+const SUMMARY_ALERT_RE = /^> \[!(?:CAUTION|WARNING|TIP|NOTE)\]\n> /;
+
+/** A comment's summary alert (`> [!CAUTION]` + `> **Verdict: …**`) reduced to its verdict line, so extractReviewVerdict reads it. */
+export function unwrapSummaryAlert(text: string): string {
+  const t = text.trimStart();
+  return SUMMARY_ALERT_RE.test(t) ? t.replace(SUMMARY_ALERT_RE, '') : text;
+}
 
 /** extractReviewVerdict of a posted review comment, past its `## …` heading and any notice or `Reviewed by …` lines before the verdict. */
 export function extractCommentVerdict(body: string): ReviewVerdict | undefined {
   const lines = body.replace(/^\s*##[^\n]*\n/, '').split('\n');
   let i = 0;
   while (i < lines.length && (lines[i]!.trim() === '' || PRE_VERDICT_LINE_RE.test(lines[i]!.trimStart()))) i++;
-  return extractReviewVerdict(lines.slice(i).join('\n'));
+  return extractReviewVerdict(unwrapSummaryAlert(lines.slice(i).join('\n')));
 }
 
 // Same prefix tolerance as VERDICT_RE, and for the same reason: the diff and PR body are untrusted, so a
