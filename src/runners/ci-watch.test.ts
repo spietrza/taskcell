@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { resumeRateLimited } from './resume-rate-limited.js';
 import { ciLogTail } from './ci-watch.js';
 import { watchCiFailures } from './ci-watch.js';
@@ -169,6 +169,24 @@ describe('ci-watch cap escalation', () => {
     expect(body.toLowerCase()).not.toContain('conflict');
     expect(w[1]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']);
     expect(report.escalated).toHaveLength(1);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+  it('pings the maintainer once and sends one Slack message; a second tick is silent', async () => {
+    vi.stubEnv('TASKCELL_MAINTAINER', 'boss');
+    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
+    const fetchMock = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = await run([{ number: 5, comments: [...two, summary] }]);
+    const body = writes(first.calls)[0]?.[writes(first.calls)[0]!.indexOf('--body') + 1] ?? '';
+    expect(body).toContain('@boss');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sent = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body)) as { text: string };
+    expect(sent.text).toContain('https://github.com/o/r/pull/5');
+    expect(sent.text).toContain('CI watch cap');
+    // Later sweep (comment exists, label removed by a human): nothing posted, nothing sent.
+    const next = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }]);
+    expect(writes(next.calls)).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   it('a failed review-label write after the cap comment is retried on the next tick, without a second comment', async () => {
     const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);

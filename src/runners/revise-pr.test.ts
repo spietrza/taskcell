@@ -23,7 +23,7 @@ import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput } from '..
 
 // The rate-limit hand-off branches on Actions; default to off so tests do not depend on the host CI env.
 beforeEach(() => { vi.stubEnv('GITHUB_ACTIONS', ''); });
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
 const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
@@ -1432,11 +1432,47 @@ describe('runRevisePullRequest — round cap', () => {
     // Cap notice was posted
     const reviewPost = ghCalls.find((a) => a[0] === 'pr' && a[1] === 'review' && a.includes('--comment'));
     expect(reviewPost).toBeDefined();
+    // The maintainer (repo owner) is pinged in the notice, once.
+    expect(reviewPost?.join(' ')).toContain('@o');
+    expect(reviewPost?.join(' ')).toContain('<!-- taskcell:handoff cap ');
 
     // Labels were still flipped
     const editCall = ghCalls.find((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('taskcell:needs-human-review'));
     expect(editCall).toBeDefined();
     expect(ghCalls.filter((a) => a[0] === 'api' && a[1] === 'graphql')).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'first hand-off', reviews: '', state: 'OPEN', pings: 1 },
+    { name: 'a trusted earlier notice carries the marker', reviews: '12\n', state: 'OPEN', pings: 0 },
+    { name: 'the PR is closed', reviews: '', state: 'CLOSED', pings: 0 },
+  ])('cap hand-off pings once: $name', async ({ reviews, state, pings }) => {
+    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
+    vi.stubEnv('TASKCELL_MAINTAINER', 'boss');
+    const slack = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', slack);
+    const ghCalls: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      ghCalls.push(args);
+      if (args[0] === 'pr' && args[1] === 'view' && args.includes('state')) return JSON.stringify({ state });
+      if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
+      if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
+      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJsonWithRevisions();
+      // The dedupe lookup must read every page and only trusted authors.
+      if (args[0] === 'api' && String(args[1]).endsWith('/reviews')) {
+        expect(args).toContain('--paginate');
+        expect(args.at(-1)).toContain('"OWNER", "MEMBER", "COLLABORATOR"');
+        return reviews;
+      }
+      return '';
+    };
+    await runRevisePullRequest('7', {
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '', _baseBranch: 'feature-branch', maxRounds: 2, provider: 'claude',
+    });
+    const post = ghCalls.find((a) => a[0] === 'pr' && a[1] === 'review' && a.includes('--comment'));
+    expect(post?.join(' ').includes('@boss') ?? false).toBe(pings === 1);
+    expect(slack).toHaveBeenCalledTimes(pings);
   });
 
   it('does not fail the cap path when label hand-back fails', async () => {
@@ -3556,8 +3592,18 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   });
 
   it('fails the revision when an item has no answer, pushing and re-reviewing nothing', async () => {
+    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
+    const slack = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', slack);
     const { ghCalls, pushes, result } = await run('1. FIXED: src/a.ts — done');
     await expect(result).rejects.toThrow(/no answer/);
+    expect(JSON.stringify(ghCalls)).toContain('cc @o');
+    // One Slack message, after the notice, carrying the PR link and the real reason.
+    expect(slack).toHaveBeenCalledTimes(1);
+    const sent = JSON.parse(String((slack.mock.calls[0] as unknown as [string, { body: string }])[1].body)) as { text: string };
+    expect(sent.text).toContain('https://github.com/o/r/pull/7');
+    expect(sent.text).toContain('have no answer');
+    expect(JSON.stringify(ghCalls)).toContain('taskcell:handoff revise-failed');
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(summary(ghCalls)).toBe('');
     expect(reReview(ghCalls)).toBe(false);

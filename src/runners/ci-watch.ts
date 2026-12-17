@@ -1,3 +1,4 @@
+import { handoffMention, notifyHandoffSlack } from '../core/handoff.js';
 import { failureReason } from '../core/errors.js';
 import { parseMarkers } from '../core/comment-ledger.js';
 import { hasInFlightLabel, hasLabel, NEEDS_REVISION_LABEL, resolveAdds, sameLabel } from '../core/labels.js';
@@ -162,10 +163,15 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
     ...triedLines(revisionCommits(bodies)),
     '',
     ciWatchCapMarker(which),
+    '',
+    handoffMention(repoSlug),
   ].join('\n');
   // Marker first, label second. With the marker already there, the label is added only if it was never applied: a failed
   // write is retried, while a human's removal (a `labeled` event exists) is left alone.
-  if (!(await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body))) {
+  const posted = await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body);
+  if (posted) {
+    await notifyHandoffSlack(repoSlug, pr.number, `CI watch cap reached (${which})`);
+  } else {
     // Only a label applied since the (trusted) cap comment belongs to this hand-off; an outsider's later copy of the marker does not move it.
     // an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
     const marker = ciWatchCapMarker(which);
