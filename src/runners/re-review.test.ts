@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { applyReReviewRules, changedFilesOf, mergeOnlyMarker, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
 import { extractReviewRisk, extractReviewVerdict } from './review-prompt.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
+import { reviewBlockingFindings } from './pr-feedback.js';
 
 const block = (o: unknown): string => `<rereview>${JSON.stringify(o)}</rereview>`;
 const prev = (status: string, blocking = true): object => ({ id: '1', title: 't', blocking, status, evidence: 'e' });
@@ -181,6 +182,24 @@ describe('re-review convergence', () => {
     expect(r.text).not.toContain('Verdict: BLOCKING');
     expect(r.text).toContain('Non-blocking follow-ups:\n- structured nb (src/auth.ts)\n- legacy hi (src/auth.ts)\n- legacy nofile');
     expect(r.downgraded).toBe(2);
+  });
+  it('a follow-up rated high stays out of the Blocking section and the revision checklist; the regression stays in both', () => {
+    const findings = [
+      { severity: 'high', kind: 'correctness', title: 'Reg', evidence: 'broke base' },
+      { severity: 'high', kind: 'correctness', title: 'Follow', evidence: 'nice to have' },
+    ];
+    const reply = (fresh: object[]): string =>
+      `Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: fresh })}\n\n<findings>${JSON.stringify({ findings })}</findings>`;
+    const follow = { title: 'Follow', file: 'src/auth.ts', blocking: true, basis: 'missed-blocking-class' };
+    const mixed = buildPullRequestReviewComment(applyReReviewRules(reply([follow, { title: 'Reg', file: 'src/auth.ts', blocking: true, basis: 'regression' }]), ctx).text, 'abcdef1234567');
+    const blocking = mixed.slice(mixed.indexOf('### Blocking'), mixed.indexOf('### Non-blocking'));
+    expect(blocking).toContain('Reg');
+    expect(blocking).not.toContain('Follow');
+    expect(reviewBlockingFindings(mixed)).toEqual(['[high] Reg — broke base']);
+    // Only the follow-up: the verdict is clean, so nothing is blocking anywhere.
+    const clean = buildPullRequestReviewComment(applyReReviewRules(reply([follow]), ctx).text, 'abcdef1234567');
+    expect(clean).not.toContain('### Blocking');
+    expect(reviewBlockingFindings(clean)).toEqual([]);
   });
   it('an unresolved previous blocker stays BLOCKING', () => {
     const r = applyReReviewRules(`Verdict: NO BLOCKING FINDINGS\n${block({ previous: [prev('not resolved')], new: [] })}`, ctx);

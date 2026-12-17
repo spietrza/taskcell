@@ -8,6 +8,7 @@ import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { MergeOnlyPayload } from '../core/comment-ledger.js';
 import { neutralizePromptTags } from '../context/escape.js';
 import { extractFindings } from '../structured/findings.js';
+import type { Finding } from '../structured/findings.js';
 import { isBlocking, numberedFindings, RENDERED_FINDING_ID_RE } from './review-render.js';
 import { DIFF_GIT_HEADER_RE, extractReviewVerdict, unwrapSummaryAlert, RISK_RE, VERDICT_RE } from './review-prompt.js';
 
@@ -262,6 +263,23 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
   return listed.length >= Math.max(labelled, structuredIds.length, verdictBlocking ? 1 : 0);
 }
 
+const titleKey = (title: string): string => title.trim().toLowerCase();
+
+/**
+ * The reply with each high/critical `<findings>` entry that `follow` picks rated medium, so the rendered comment
+ * (renderReviewBody) and the revision checklist (reviewBlockingFindings) list it as non-blocking, as the verdict does.
+ */
+function downgradeFindings(rest: string, follow: (f: Finding) => boolean): string {
+  let findings: Finding[];
+  try {
+    findings = extractFindings(rest).findings;
+  } catch {
+    return rest;
+  }
+  const json = JSON.stringify({ findings: findings.map((f) => (isBlocking(f) && follow(f) ? { ...f, severity: 'medium' as const } : f)) });
+  return rest.replace(/<findings>[\s\S]*?<\/findings>/gi, () => `<findings>${json}</findings>`);
+}
+
 /**
  * Enforce the re-review rules on the reviewer's reply. A missing, repeated, misplaced or malformed <rereview>
  * block (exactly one is valid, directly after the header verdict/risk lines, so a quoted one can neither stand in
@@ -296,16 +314,20 @@ export function applyReReviewRules(
   // Only a regression or a broken build/test/criterion blocks; every other new finding is a non-blocking follow-up.
   const rejected: string[] = [];
   const followUps: string[] = [];
+  const followUpTitles = new Set<string>();
   const accepted: typeof parsed.new = [];
   for (const f of parsed.new) {
     if (f.blocking && (f.basis === 'regression' || f.basis === 'broken-build-test-or-criterion')) accepted.push(f);
     else {
       if (f.blocking) rejected.push(f.title);
+      followUpTitles.add(titleKey(f.title));
       followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
     }
   }
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved').length;
   const derivedBlocking = unresolvedBlocking + accepted.length > 0;
+  // A clean verdict leaves no blocker; otherwise only the follow-ups the block names lose their blocking severity.
+  const rest = downgradeFindings(peeled.rest, (f) => !derivedBlocking || followUpTitles.has(titleKey(f.title)));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.
@@ -328,7 +350,7 @@ export function applyReReviewRules(
       ...(notes.length > 0 ? ['', 'Downgraded by the re-review rules:', ...notes] : []),
       ...(followUps.length > 0 ? ['', 'Non-blocking follow-ups:', ...followUps] : []),
       '',
-      peeled.rest,
+      rest,
     ].join('\n').trim(),
     downgraded: rejected.length,
   };
