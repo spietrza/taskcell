@@ -334,10 +334,10 @@ export function applyReReviewRules(
   const derivedBlocking = unresolvedBlocking + accepted.length > 0;
   const acceptedPositions = new Set(accepted.flatMap((f) => (f.finding !== undefined ? [f.finding] : [])));
   // A clean verdict leaves no blocker; otherwise only the follow-ups the block names lose their blocking severity:
-  // by position, or by a title that identifies exactly one finding no accepted blocker claims by position.
-  const titleFollows = (f: Finding, i: number, all: readonly Finding[]): boolean =>
-    followUpTitles.has(titleKey(f.title)) && !acceptedPositions.has(i) && all.filter((g) => titleKey(g.title) === titleKey(f.title)).length === 1;
-  const rest = downgradeFindings(peeled.rest, (f, i, all) => !derivedBlocking || followUpPositions.has(i) || titleFollows(f, i, all));
+  // by position, or by a title that identifies exactly one finding. A position an accepted blocker claims never loses it.
+  const titleFollows = (f: Finding, all: readonly Finding[]): boolean =>
+    followUpTitles.has(titleKey(f.title)) && all.filter((g) => titleKey(g.title) === titleKey(f.title)).length === 1;
+  const rest = downgradeFindings(peeled.rest, (f, i, all) => !derivedBlocking || (!acceptedPositions.has(i) && (followUpPositions.has(i) || titleFollows(f, all))));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.

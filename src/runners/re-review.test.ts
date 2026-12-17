@@ -224,6 +224,16 @@ describe('re-review convergence', () => {
     const noPos = fresh.map(({ finding: _, ...f }) => f);
     const r2 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: noPos })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
     expect(reviewBlockingFindings(buildPullRequestReviewComment(r2.text, 'abcdef1234567'))).toHaveLength(3);
+    // A follow-up claiming an accepted regression's position never downgrades it, by position or by title.
+    const collide = [
+      { title: 'Dup', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 1 },
+      { title: 'Other', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 3 },
+      { title: 'Follow', file: 'src/auth.ts', blocking: true, basis: 'missed-blocking-class', finding: 1 },
+      { title: 'Other', file: 'src/auth.ts', blocking: false },
+      { title: 'Dup', file: 'src/auth.ts', blocking: false, finding: 2 },
+    ];
+    const r3 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: collide })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
+    expect(reviewBlockingFindings(buildPullRequestReviewComment(r3.text, 'abcdef1234567'))).toEqual(['[high] Dup — broke base', '[high] Other — also broke base']);
   });
   it('a blocker whose evidence holds a closing findings tag survives re-serialization and checklist extraction', () => {
     const findings = [{ severity: 'high', kind: 'correctness', title: 'Reg', evidence: 'emits </findings> early' }];
