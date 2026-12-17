@@ -194,6 +194,15 @@ test.each<[string, string, boolean]>([
   }
 });
 
+test('at the revise cap, a hub posting as a bot is refused even with a note: its comment would not reset the budget', async () => {
+  const comments = [{ author: { login: 'github-actions[bot]' }, body: '<!-- taskcell-revision-cap -->\nstopped', createdAt: OLD }];
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:needs-human-review'], comments });
+  const base = ctx.gh!;
+  ctx.gh = async (args, ...r) => (args[0] === 'api' && args[1] === 'user' ? 'taskcell-hub[bot]' : base(args, ...r));
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'pr', action: 'revise', note: 'go on' })).rejects.toThrow('comment on the PR on GitHub as yourself');
+  expect(writes).toEqual([]);
+});
+
 test('rereview: clears a stale reviewing claim and human-review, re-adds the trigger', async () => {
   const { writes, call } = await setup({ labels: ['taskcell:reviewing', 'taskcell:reviewed', 'ready for taskcell review', 'taskcell:needs-human-review'] });
   await call({ kind: 'pr', action: 'rereview' });
@@ -252,26 +261,23 @@ test('close on a PR closes it and removes claims and holds', async () => {
   ]);
 });
 
-test('close retried after a failed label cleanup only removes the labels', async () => {
-  const first = await setup({ labels: ['taskcell:secret-blocked', 'vanguard:running'], failRemove: true });
-  await expect(first.call({ kind: 'issue', action: 'close', note: 'bye' })).rejects.toThrow('already closed');
-  expect(first.writes.map((w) => w[1])).toEqual(['comment', 'close', 'edit']);
-  const now = new Date().toISOString();
-  const retry = await setup({ state: 'CLOSED', labels: ['taskcell:secret-blocked', 'vanguard:running'], updatedAt: now, events: [{ event: 'labeled', label: 'vanguard:running' }, { event: 'closed', at: now, actor: 'hub-user' }] });
-  await retry.call({ kind: 'issue', action: 'close', note: 'bye' });
-  expect(retry.writes).toEqual([['issue', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:secret-blocked', '--remove-label', 'vanguard:running']]);
+test('a failed label cleanup after Close names the labels left to remove by hand', async () => {
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked', 'vanguard:running'], failRemove: true });
+  await expect(call({ kind: 'issue', action: 'close', note: 'bye' })).rejects.toThrow('remove these labels on GitHub: taskcell:secret-blocked, vanguard:running');
+  expect(writes.map((w) => w[1])).toEqual(['comment', 'close', 'edit']);
 });
 
-test('Close again on a PR the hub closed removes its leftover holds and claims', async () => {
-  const now = new Date().toISOString();
-  const { writes, call } = await setup({ state: 'CLOSED', labels: ['taskcell:needs-human-review', 'taskcell:verify-failed', 'taskcell:revising'], updatedAt: now, events: [{ event: 'closed', at: now, actor: 'Hub-User' }] });
-  await call({ kind: 'pr', action: 'close' });
-  expect(writes).toEqual([['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:needs-human-review', '--remove-label', 'taskcell:verify-failed', '--remove-label', 'taskcell:revising']]);
+test('close leaves open an item whose claim was re-acquired with the same labels', async () => {
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:secret-blocked', 'vanguard:running'] });
+  ctx.gh = reclaimAfter(ctx.gh!, (a) => a[1] === 'view', 'vanguard:running');
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'issue', action: 'close' })).rejects.toThrow('its claim was left in place');
+  expect(writes).toEqual([]);
 });
 
 test.each<[string, 'issue' | 'pr', NonNullable<Item['events']>]>([
   ['an issue someone else closed', 'issue', [{ event: 'closed', actor: 'someone' }]],
-  ['a PR someone else closed', 'pr', [{ event: 'closed', actor: 'hub-user' }, { event: 'reopened', actor: 'someone' }, { event: 'closed', actor: 'someone' }]],
+  ['a PR closed by hand under the hub\'s own login', 'pr', [{ event: 'closed', actor: 'hub-user' }]],
+  ['an issue closed by hand under the hub\'s own login', 'issue', [{ event: 'closed', actor: 'Hub-User' }]],
   ['a PR with no close event', 'pr', []],
 ])('Close on %s that still carries holds is refused without writes', async (_n, kind, events) => {
   const { writes, call } = await setup({ state: 'CLOSED', labels: ['taskcell:needs-human-review', 'taskcell:secret-blocked', 'taskcell:running'], events });

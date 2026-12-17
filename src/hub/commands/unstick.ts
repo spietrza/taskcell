@@ -11,6 +11,7 @@ import { fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt } 
 import { assertRepoSlug, classifyItemNow, itemNumber } from '../needs-you.js';
 import { IN_FLIGHT_LABELS, isInFlight } from '../stop-reason.js';
 import { readAppConfigStrict } from '../app-config.js';
+import { isBotLogin } from '../../tasks/comment-trust.js';
 import { forgetBoardWaiting, runsInCi } from '../asking.js';
 import { actorOf, defineCommands, githubSlug, optionalString, repoItemTarget, requireOneOf, requireString } from '../command-kit.js';
 import { heldLabels, requestRereview, swapLabels, type LabelStep } from './rereview.js';
@@ -80,14 +81,16 @@ async function openPrFor(repoSlug: string, number: string, gh: GhRunner): Promis
 
 /**
  * Whether revise's round cap holds on PR `number`, by revise's own rules: a trusted cap notice with no trusted human comment
- * after it. The factory's own logins (Actions, and the hub's `gh` identity a local run posts as) are passed as revise's
- * `botLogins`, so their comments never read as a reset; the runner's extra feedback authors are unknown here and could only
- * widen a reset, so leaving them out errs towards asking for a note.
+ * after it. Every caller of the revise runner leaves its `botLogins` unset (the built-in bot rules only), so the hub adds only
+ * logins that can be no reset either way: Actions, and the hub's `gh` identity (a comment the hub may have posted). The
+ * runner's extra feedback authors are unknown here and could only widen a reset, so leaving them out errs towards asking for a
+ * note. Also returns that identity, the author of the note the hub would post.
  */
-async function reviseCapHolds(repoSlug: string, number: string, gh: GhRunner): Promise<boolean> {
-  const [fb, self] = await Promise.all([fetchPullRequestFeedback({ repoSlug, number: Number(number) }, gh), gh(['api', 'user', '--jq', '.login'])]);
-  const trust = { botLogins: ['github-actions[bot]', self.trim()].filter((l) => l !== '') };
-  return revisionCapNoticeAt(fb, trust) !== undefined && revisionBudgetResetAt(fb, trust) === undefined;
+async function reviseCap(repoSlug: string, number: string, gh: GhRunner): Promise<{ holds: boolean; self: string }> {
+  const [fb, login] = await Promise.all([fetchPullRequestFeedback({ repoSlug, number: Number(number) }, gh), gh(['api', 'user', '--jq', '.login'])]);
+  const self = login.trim();
+  const trust = { botLogins: ['github-actions[bot]', self].filter((l) => l !== '') };
+  return { holds: revisionCapNoticeAt(fb, trust) !== undefined && revisionBudgetResetAt(fb, trust) === undefined, self };
 }
 
 /** An item's issue events (a PR's too), oldest first: event, label name, time, actor. */
@@ -120,27 +123,25 @@ export const commands = defineCommands<UnstickCommands>({
       JSON.parse(await gh([noun, 'view', number, '--repo', repoSlug, '--json', pr ? 'state,labels,updatedAt,headRefName,isCrossRepository' : 'state,labels,updatedAt'])) as ItemView;
     const view = await readView();
     const have = view.labels.map((l) => l.name);
-    // A Close whose close went through but whose label cleanup failed: a retry only finishes the cleanup (no note, no second close).
-    // The evidence: the hub's own `gh` identity made the last close. An item anyone else closed is refused as not open.
-    const closedByHub = async (): Promise<boolean> => {
-      const [self, events] = await Promise.all([gh(['api', 'user', '--jq', '.login']), itemEvents(repoSlug, number, gh)]);
-      const last = events.filter((e) => e.event === 'closed').at(-1);
-      return last !== undefined && self.trim() !== '' && last.actor.toLowerCase() === self.trim().toLowerCase();
-    };
-    const finishClose = action === 'close' && view.state === 'CLOSED' && heldLabels(have, CLOSE_REMOVE).length > 0 && (await closedByHub());
-    if (view.state !== 'OPEN' && !finishClose) throw new BadRequestError(`${id} is not open.`);
+    // A closed item is refused whoever closed it: nothing here can tell a failed Close's cleanup from a manual close.
+    if (view.state !== 'OPEN') throw new BadRequestError(`${id} is not open.`);
     if (pr && view.isCrossRepository === true) throw new BadRequestError(`${id} is from a fork.`);
     if (pr && !isFactoryBranch(view.headRefName)) throw new BadRequestError(`${id} is not on a factory branch.`);
-    const note = finishClose ? '' : stripAllMarkers(rawNote).trim();
+    const note = stripAllMarkers(rawNote).trim();
 
-    if (!finishClose) {
-      const { stop, stale } = await classifyItemNow(repoSlug, kind, Number(number), have, view.updatedAt, gh, await runsInCi(ctx.configDir, real).catch(() => false));
-      if (stop === undefined) throw new BadRequestError(`${id} has no stop reason, so there is nothing to unstick.`);
-      if (!stop.actions.includes(action)) throw new BadRequestError(`${id} stopped at "${stop.caption}", which does not allow "${REQUEST_LABEL[action]}".`);
-      // A live run's claim is not a stale one: whatever the stop (a secret hold too), a claim is cleared only on its own evidence of staleness.
-      if (isInFlight(have) && !stale) throw new BadRequestError(`${id} is being worked on.`);
-      if (action === 'revise' && note === '' && (stop.noteRequired === true || (await reviseCapHolds(repoSlug, number, gh)))) {
-        throw new BadRequestError(`${id} hit the revise cap: add a note, because the round budget resets only on a new comment from you.`);
+    const { stop, stale } = await classifyItemNow(repoSlug, kind, Number(number), have, view.updatedAt, gh, await runsInCi(ctx.configDir, real).catch(() => false));
+    if (stop === undefined) throw new BadRequestError(`${id} has no stop reason, so there is nothing to unstick.`);
+    if (!stop.actions.includes(action)) throw new BadRequestError(`${id} stopped at "${stop.caption}", which does not allow "${REQUEST_LABEL[action]}".`);
+    // A live run's claim is not a stale one: whatever the stop (a secret hold too), a claim is cleared only on its own evidence of staleness.
+    if (isInFlight(have) && !stale) throw new BadRequestError(`${id} is being worked on.`);
+    if (action === 'revise') {
+      const cap = await reviseCap(repoSlug, number, gh);
+      if (stop.noteRequired === true || cap.holds) {
+        // Revise resets its round budget only on a trusted human's comment; one the hub posts as a bot would not count.
+        if (cap.self === '' || isBotLogin(cap.self)) {
+          throw new BadRequestError(`${id} hit the revise cap, and the hub posts as ${cap.self || 'an unknown identity'}, whose comment does not reset the round budget: comment on the PR on GitHub as yourself, then send it to revise.`);
+        }
+        if (note === '') throw new BadRequestError(`${id} hit the revise cap: add a note, because the round budget resets only on a new comment from you.`);
       }
     }
 
@@ -198,9 +199,11 @@ export const commands = defineCommands<UnstickCommands>({
       const [label = addLabel] = await step('prepare the trigger label', done, () => resolveAdds([addLabel], repoSlug, gh, [addLabel]));
       await swapLabels(noun, repoSlug, number, have, gh, remove, label, labelStep);
     } else {
-      if (!finishClose) await step(`close ${id}`, done, () => gh([noun, 'close', number, '--repo', repoSlug]).then(() => undefined));
+      // A claim re-acquired since the first read (even one that left the labels as they were) keeps the item open.
+      await claimStillStale(done);
+      await step(`close ${id}`, done, () => gh([noun, 'close', number, '--repo', repoSlug]).then(() => undefined));
       const drop = heldLabels(have, remove);
-      const retry = `${done}; ${id} is already closed, so Close again only removes the labels`;
+      const retry = `${done}; ${id} is already closed, so remove these labels on GitHub: ${drop.join(', ')}`;
       if (drop.length > 0) {
         await claimStillStale(retry);
         await step('remove labels', retry, () => gh([noun, 'edit', number, '--repo', repoSlug, ...drop.flatMap((l) => ['--remove-label', l])]).then(() => undefined));
