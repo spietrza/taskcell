@@ -16,26 +16,49 @@ interface Item {
   isCrossRepository?: boolean;
   updatedAt?: string;
   repoLabels?: string[];
-  openPrs?: { number: number; headRefName: string; body?: string }[];
+  openPrs?: { number: number; headRefName: string; headRepo?: string }[];
+  linkedPrs?: { number: number; headRefName: string; state: string }[];
   comments?: { author: { login: string }; body: string; createdAt: string }[];
+  reviews?: { author: { login: string }; body: string; submittedAt: string }[];
+  /** Labels and state every read after the first returns (something changed the item meanwhile). */
+  later?: { state?: string; labels?: string[] };
+  /** How many reads return the first view before `later` applies (default 1). */
+  changeAfter?: number;
   failComment?: boolean;
   failEdit?: boolean;
+  failRemove?: boolean;
 }
 
 const OLD = '2020-01-01T00:00:00Z';
 
 function fakeGh(it: Item): { gh: GhRunner; writes: string[][] } {
   const writes: string[][] = [];
+  let views = 0;
   const gh: GhRunner = async (args) => {
     const a = args.join(' ');
+    if (args[0] === 'api' && args[1] === 'graphql' && a.includes('closedByPullRequestsReferences')) {
+      return JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: { nodes: it.linkedPrs ?? [] } } } } });
+    }
+    if (args[0] === 'api' && args[1] === 'graphql') {
+      const node = (c: { author: { login: string }; body: string }) => ({ author: { login: c.author.login, __typename: c.author.login.endsWith('[bot]') ? 'Bot' : 'User' }, authorAssociation: 'NONE', body: c.body });
+      return JSON.stringify({ data: { repository: { pullRequest: {
+        headRefOid: 'abc', isDraft: false, commits: { nodes: [] }, reviewThreads: { nodes: [] },
+        reviews: { nodes: (it.reviews ?? []).map((r) => ({ ...node(r), state: 'COMMENTED', submittedAt: r.submittedAt })) },
+        comments: { nodes: (it.comments ?? []).map((c) => ({ ...node(c), createdAt: c.createdAt })) },
+      } } } });
+    }
     if (args[0] === 'label' && args[1] === 'list') return JSON.stringify((it.repoLabels ?? ['ready for taskcell review', 'needs revision', 'ready for agent']).map((name) => ({ name })));
-    if (args[0] === 'api' && a.includes('/pulls')) return (it.openPrs ?? []).map((p) => JSON.stringify([p.number, p.headRefName, p.body ?? ''])).join('\n');
+    if (args[0] === 'api' && a.includes('/pulls')) return (it.openPrs ?? []).map((p) => JSON.stringify([p.number, p.headRefName, p.headRepo ?? 'allowed/repo'])).join('\n');
     if (args[0] === 'api') return 'hub-user';
-    if (args[1] === 'view' && a.includes('comments')) return JSON.stringify({ comments: it.comments ?? [], reviews: [] });
-    if (args[1] === 'view') return JSON.stringify({ state: it.state ?? 'OPEN', labels: (it.labels ?? []).map((name) => ({ name })), updatedAt: it.updatedAt ?? OLD, headRefName: it.headRefName ?? 'chore/taskcell-42-x', isCrossRepository: it.isCrossRepository ?? false });
+    if (args[1] === 'view' && a.includes('comments')) return JSON.stringify({ comments: it.comments ?? [], reviews: it.reviews ?? [] });
+    if (args[1] === 'view') {
+      const now = views++ >= (it.changeAfter ?? 1) && it.later !== undefined ? { ...it, ...it.later } : it;
+      return JSON.stringify({ state: now.state ?? 'OPEN', labels: (now.labels ?? []).map((name) => ({ name })), updatedAt: it.updatedAt ?? OLD, headRefName: it.headRefName ?? 'chore/taskcell-42-x', isCrossRepository: it.isCrossRepository ?? false });
+    }
     if (args[0] === 'run') return '[]';
     if (args[1] === 'comment' && it.failComment) throw new Error('comment boom');
     if (args[1] === 'edit' && it.failEdit && a.includes('--add-label')) { writes.push(args); throw new Error('edit boom'); }
+    if (args[1] === 'edit' && it.failRemove) { writes.push(args); throw new Error('edit boom'); }
     if (['comment', 'edit', 'close'].includes(args[1] ?? '') || (args[0] === 'label' && args[1] === 'create')) writes.push(args);
     return '';
   };
@@ -79,13 +102,28 @@ test('requeue uses the project trigger label', async () => {
   ]);
 });
 
-test.each([
-  ['closing it', [{ number: 9, headRefName: 'feature/x', body: 'Closes #7' }]],
-  ['a same-repo reference', [{ number: 9, headRefName: 'feature/x', body: 'fixes allowed/repo#7' }]],
-  ['a factory branch for it', [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234' }]],
-])('requeue is refused when an open PR exists (%s), naming it', async (_n, openPrs) => {
-  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], openPrs });
+test.each<[string, Item]>([
+  ['GitHub links it to the issue', { linkedPrs: [{ number: 9, headRefName: 'feature/x', state: 'OPEN' }] }],
+  ['a same-repo factory branch for it', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234' }] }],
+])('requeue is refused when an open PR exists (%s), naming it', async (_n, it) => {
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], ...it });
   await expect(call({ kind: 'issue', action: 'requeue', note: 'hi' })).rejects.toThrow('#9');
+  expect(writes).toEqual([]);
+});
+
+test.each<[string, Item]>([
+  ['a linked PR that is closed', { linkedPrs: [{ number: 9, headRefName: 'feature/x', state: 'MERGED' }] }],
+  ['a fork on a factory-looking branch', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234', headRepo: 'evil/repo' }] }],
+  ['a factory branch of another issue', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-77-abcd1234' }] }],
+])('requeue is not blocked by %s', async (_n, it) => {
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], ...it });
+  await call({ kind: 'issue', action: 'requeue' });
+  expect(writes.at(-1)!.slice(0, 2)).toEqual(['issue', 'edit']);
+});
+
+test('a leading-zero id is normalized for the reads, the branch match and the writes', async () => {
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234' }] });
+  await expect(call({ id: 'allowed/repo#007', kind: 'issue', action: 'requeue' })).rejects.toThrow('#9');
   expect(writes).toEqual([]);
 });
 
@@ -123,6 +161,14 @@ test('revise at the revise cap needs a note', async () => {
   expect(writes).toEqual([]);
 });
 
+test('revise needs a note while the cap holds, even after newer bot activity', async () => {
+  const comments = [{ author: { login: 'github-actions[bot]' }, body: '<!-- taskcell-revision-cap -->\nstopped', createdAt: '2020-01-01T00:00:00Z' }];
+  const reviews = [{ author: { login: 'github-actions[bot]' }, body: 'Another review', submittedAt: '2020-01-02T00:00:00Z' }];
+  const { writes, call } = await setup({ labels: ['taskcell:needs-human-review'], comments, reviews });
+  await expect(call({ kind: 'pr', action: 'revise' })).rejects.toThrow('note');
+  expect(writes).toEqual([]);
+});
+
 test('rereview: clears a stale reviewing claim and human-review, re-adds the trigger', async () => {
   const { writes, call } = await setup({ labels: ['taskcell:reviewing', 'taskcell:reviewed', 'ready for taskcell review', 'taskcell:needs-human-review'] });
   await call({ kind: 'pr', action: 'rereview' });
@@ -154,6 +200,39 @@ test('close on a PR closes it and removes claims and holds', async () => {
     ['pr', 'close', '7', '--repo', 'allowed/repo'],
     ['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:needs-human-review', '--remove-label', 'taskcell:verify-failed'],
   ]);
+});
+
+test('close retried after a failed label cleanup only removes the labels', async () => {
+  const first = await setup({ labels: ['taskcell:secret-blocked', 'vanguard:running'], failRemove: true });
+  await expect(first.call({ kind: 'issue', action: 'close', note: 'bye' })).rejects.toThrow('already closed');
+  expect(first.writes.map((w) => w[1])).toEqual(['comment', 'close', 'edit']);
+  const retry = await setup({ state: 'CLOSED', labels: ['taskcell:secret-blocked', 'vanguard:running'], updatedAt: new Date().toISOString() });
+  await retry.call({ kind: 'issue', action: 'close', note: 'bye' });
+  expect(retry.writes).toEqual([['issue', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:secret-blocked', '--remove-label', 'vanguard:running']]);
+});
+
+test('a closed item with nothing left to clean up is still refused', async () => {
+  const { writes, call } = await setup({ state: 'CLOSED', labels: [] });
+  await expect(call({ kind: 'issue', action: 'close' })).rejects.toThrow('not open');
+  expect(writes).toEqual([]);
+});
+
+test('a fresh claim beside a secret hold is a live run', async () => {
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked', 'taskcell:running'], updatedAt: new Date().toISOString() });
+  await expect(call({ kind: 'issue', action: 'requeue' })).rejects.toThrow('is being worked on');
+  expect(writes).toEqual([]);
+});
+
+test.each<[string, number, string[]]>([['before the note', 1, []], ['after the note', 2, ['comment']]])('an item claimed meanwhile (%s) gets no label change', async (_n, changeAfter, wrote) => {
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], later: { labels: ['taskcell:secret-blocked', 'taskcell:running'] }, changeAfter });
+  await expect(call({ kind: 'issue', action: 'requeue', note: 'hi' })).rejects.toThrow('changed while');
+  expect(writes.map((w) => w[1])).toEqual(wrote);
+});
+
+test('an unreadable app config refuses requeue instead of using the default trigger', async () => {
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'] }, '{ not json');
+  await expect(call({ kind: 'issue', action: 'requeue' })).rejects.toThrow('unreadable');
+  expect(writes).toEqual([]);
 });
 
 test.each([

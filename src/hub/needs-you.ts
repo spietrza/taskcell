@@ -101,10 +101,13 @@ const CI_LOGINS = ['github-actions', 'github-actions[bot]'];
  * `isBotLogin`, whose wide `[bot]` match would show Dependabot/Renovate chatter as something the
  * factory is asking. A failed `gh api user` only drops the local identity.
  */
-async function ownLogins(gh: GhRunner, botLogins: readonly string[]): Promise<Set<string>> {
+async function ownLogins(gh: GhRunner, botLogins: readonly string[], strict = false): Promise<Set<string>> {
   const self = await gh(['api', 'user', '--jq', '.login']).then(
     (out) => out.trim(),
-    () => '',
+    (e: unknown) => {
+      if (strict) throw e;
+      return '';
+    },
   );
   return new Set([...CI_LOGINS, ...botLogins, self].filter((login) => login !== '').map((login) => login.toLowerCase()));
 }
@@ -165,6 +168,8 @@ function refineStop<T extends WireNeedsYouItem>(item: T, activity: OwnActivity):
 /**
  * Why an item stopped, read fresh from GitHub for an action that must not trust a stale list: the labels and age it
  * carries now plus the factory's own comments. `inCi` is whether the project runs in Actions (a shorter staleness window).
+ * `stale`: the item's in-flight claim is stale on its own evidence (age, idle Actions), whichever stop wins. Reads are strict
+ * (a failure throws), except the Actions idle check, whose failure reads as "not idle", so the claim counts as live.
  */
 export async function classifyItemNow(
   repoSlug: string,
@@ -175,14 +180,14 @@ export async function classifyItemNow(
   gh: GhRunner,
   inCi: boolean,
   now: number = Date.now(),
-): Promise<NeedsYouStop | undefined> {
+): Promise<{ stop: NeedsYouStop | undefined; stale: boolean }> {
   const lower = labels.map((l) => l.toLowerCase());
   const t = updatedAt === undefined ? NaN : Date.parse(updatedAt);
   const age = Number.isNaN(t) ? undefined : now - t;
   const inFlight = isInFlight(lower);
   const stale = inFlight && age !== undefined && (age > STALE_MS || (inCi && age > STALE_IDLE_CI_MS && (await actionsIdle(repoSlug, gh))));
-  const activity = await lastOwnActivity(repoSlug, kind, number, await ownLogins(gh, []), gh);
-  return classifyStop({
+  const activity = await lastOwnActivity(repoSlug, kind, number, await ownLogins(gh, [], true), gh);
+  const stop = classifyStop({
     kind,
     labels: lower,
     stale,
@@ -191,6 +196,7 @@ export async function classifyItemNow(
     capNotice: activity.capNotice,
     reviewCount: activity.reviewCount,
   });
+  return { stop, stale };
 }
 
 /**
