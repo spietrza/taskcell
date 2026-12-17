@@ -610,17 +610,16 @@ describe('beginRun — writing', () => {
     }
   });
 
-  it('omitDiff keeps only the numeric timing on the record and metric line (no tool names or labels)', async () => {
+  it('omitDiff keeps the numeric timing and tool names on the record and metric line, never labels', async () => {
     const timing = { modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'echo plain-s3cr3t', ms: 20 }] };
     await beginRun(repo, 'TES-TB', TS).writeStages([{ name: 'implementer', result: { ...result, ...timing } }], { omitDiff: true });
     const recordText = await readFile(join(runsRoot(repo), 'TES-TB', `${PREFIX}-implementer.json`), 'utf8');
     const metrics = await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8');
     for (const text of [recordText, metrics]) {
       expect(text).not.toContain('plain-s3cr3t');
-      expect(text).not.toContain('Bash');
     }
-    expect(JSON.parse(recordText)).toMatchObject({ modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: '', label: '', ms: 20 }] });
-    expect(metrics).toContain('"slowest":[{"tool":"","label":"","ms":20}]');
+    expect(JSON.parse(recordText)).toMatchObject({ modelMs: 10, toolMs: 20, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: '', ms: 20 }] });
+    expect(metrics).toContain('"slowest":[{"tool":"Bash","label":"","ms":20}]');
   });
 
   it("omitDiff 'not-scanned' withholds the same payloads but does not claim a secret block", () =>

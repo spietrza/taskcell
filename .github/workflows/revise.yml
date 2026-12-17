@@ -60,6 +60,10 @@ on:
         description: 'Vanguard source ref to build. Empty = the ref this workflow was called at.'
         type: string
         default: ''
+      verify-cmd:
+        description: 'Verification command for the gate (TASKCELL_VERIFY_CMD). Empty = auto-detect from package.json.'
+        type: string
+        default: ''
       max-rounds:
         description: 'How many revise rounds a PR gets before it is handed to a human (--max-rounds), 1-5. Raise it only from a trusted caller that explicitly wants more automatic revisions; the round history on the PR is kept, never reset.'
         type: string
@@ -203,6 +207,7 @@ jobs:
           IN_SANDBOX_MEMORY_MB: ${{ inputs.sandbox-memory-mb }}
           IN_SKILLS: ${{ inputs.skills }}
           IN_MAX_ROUNDS: ${{ inputs.max-rounds }}
+          TASKCELL_VERIFY_CMD: ${{ inputs.verify-cmd }}
           IN_COMMENT_AUTHORS: ${{ inputs.comment-authors }}
         run: |
           [[ "$IN_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::number must be a positive integer, got '$IN_NUMBER'"; exit 1; }

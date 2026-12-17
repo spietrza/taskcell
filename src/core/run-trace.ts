@@ -255,12 +255,12 @@ function fitTiming(t: StageTiming, slowest: SlowStep[]): SlowStep[] {
 
 /**
  * Mask (with the run's secret values) then clip a timing aggregate's labels, at record/metric write time, within
- * TIMING_JSON_MAX. `withheld` (the stage's diff is withheld): only the numbers survive — the tool call that
- * wrote a secret may hold it verbatim, so tool names and labels are blanked.
+ * TIMING_JSON_MAX. `withheld` (the stage's diff is withheld): the label is blanked — the tool call that wrote a
+ * secret may hold it verbatim — but the tool name stays (masked, clipped), so a stalled round still shows which tool.
  */
 export function redactTiming<T extends StageTiming>(t: T, secretValues?: readonly string[], withheld = false): T {
   if (t.slowest === undefined) return t;
-  if (withheld) return { ...t, slowest: t.slowest.map((s) => ({ tool: '', label: '', ms: s.ms })) };
+  if (withheld) return { ...t, slowest: t.slowest.map((s) => ({ tool: clipLabel(s.tool, secretValues, 40), label: '', ms: s.ms })) };
   return { ...t, slowest: fitTiming(t, t.slowest.map((s) => ({ ...s, tool: clipLabel(s.tool, secretValues, 40), label: clipLabel(s.label, secretValues) }))) };
 }
 

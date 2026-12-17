@@ -1929,10 +1929,10 @@ describe('runRevisePullRequest — revise-pass verification', () => {
     await expectSecretBlockPath(run);
   });
 
-  it('runs the simplifier before the gate and reviewer when the round diff is above the threshold', async () => {
+  it('never runs the simplifier, even on a large round diff', async () => {
     const big = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
     const { events } = await runOrdered(() => big, () => 0);
-    expect(events).toEqual(['implementer', 'simplifier', 'verify', 'reviewer']);
+    expect(events).toEqual(['implementer', 'verify', 'reviewer']);
   });
 
   it('repairs a red gate before the reviewer, who then sees the repaired diff', async () => {

@@ -401,48 +401,22 @@ export function planRevision(input: RevisionPlanInput): RevisionPlan {
   return { deps: routing.options, poolPicks: routing.picks, effectiveModel: labelModel ?? routing.options.providerModel };
 }
 
+/** Revise implementer turn cap: the CLI counts every tool round-trip, and 30 ran out after 3.5 min on a 4-item round. */
+export const REVISE_IMPLEMENTER_MAX_TURNS = 50;
+
 /**
- * A revise round runs the simplifier only when its diff changes more than this many lines (added +
- * removed); smaller rounds (CI fixes, conflict resolutions, nits) skip it.
+ * Nudge for the one resume of a revise implementer that stopped early (idle, timeout, turn cap): its edits are on
+ * disk, but the round fails without the answers. Asks for the answers, not for more work.
  */
-export const REVISE_SIMPLIFY_MIN_DIFF_LINES = 50;
-
-/** A unified-diff hunk header; captures the old and new line counts (each defaults to 1 when omitted). */
-const HUNK_SIZES = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-
-/**
- * Added + removed lines of a unified diff. Only lines inside a hunk (sized by its `@@ -a,b +c,d @@` header) count, so
- * `--- a/f` / `+++ b/f` file headers are excluded while content such as an added `++i` or a removed `---` line is not.
- */
-function changedLineCount(diff: string): number {
-  let count = 0;
-  let oldLeft = 0;
-  let newLeft = 0;
-  for (const line of diff.split('\n')) {
-    if (oldLeft <= 0 && newLeft <= 0) {
-      const hunk = HUNK_SIZES.exec(line);
-      if (hunk !== null) {
-        oldLeft = Number(hunk[1] ?? '1');
-        newLeft = Number(hunk[2] ?? '1');
-      }
-      continue;
-    }
-    const marker = line[0];
-    if (marker === '\\') continue; // "\ No newline at end of file"
-    if (marker !== '+') oldLeft -= 1;
-    if (marker !== '-') newLeft -= 1;
-    if (marker === '+' || marker === '-') count += 1;
-  }
-  return count;
-}
-
-/** `skipStage` for a revise round: the simplifier is skipped when the round's diff is at or below the threshold. */
-export function skipSmallReviseSimplify(stage: PipelineStage, previousDiff: string): boolean {
-  return stage.name === STAGE.SIMPLIFIER && changedLineCount(previousDiff) <= REVISE_SIMPLIFY_MIN_DIFF_LINES;
-}
+export const REVISE_ANSWER_NUDGE = [
+  'You stopped before writing your answers. Run no more commands and make no more edits.',
+  'Look at what you changed so far, then write the <checklist_answers> block (and the <point_answers> block, if the task asked for one) now,',
+  'one line per item: FIXED only for what you actually changed, NOT FIXED: <what is left> for the rest.',
+  'Then write <promise>COMPLETE</promise>.',
+].join('\n');
 
 /**
- * The revision's stages: implement → simplify → review, with the review on its own provider, the
+ * The revision's stages: implement → review, with the review on its own provider, the
  * effective model and the review model applied, and the fallbacks wired.
  */
 export function planRevisionPipeline(
@@ -450,8 +424,10 @@ export function planRevisionPipeline(
   agents: { agent: AgentProvider; reviewAgent?: AgentProvider; fallbackAgent?: AgentProvider },
   effectiveModel: string | undefined,
 ): PipelineStage[] {
-  const allStages = implementReviewSimplifyStages();
-  const base = deps.noSimplify === true ? allStages.filter((s) => s.name !== STAGE.SIMPLIFIER) : allStages;
+  // No simplifier in revise: it spent 7-15 min a round, mostly in tools, on code the reviewer then re-reads anyway.
+  const base = implementReviewSimplifyStages()
+    .filter((s) => s.name !== STAGE.SIMPLIFIER)
+    .map((s) => (s.name === STAGE.IMPLEMENTER ? { ...s, maxTurns: REVISE_IMPLEMENTER_MAX_TURNS, resumeUntilComplete: 1, resumeNudge: REVISE_ANSWER_NUDGE } : s));
   let pipeline = agents.reviewAgent !== undefined ? withStageProvider(base, agents.reviewAgent) : base;
   if (effectiveModel !== undefined) {
     const crossProviderReview = deps.reviewProvider !== undefined && deps.reviewProvider !== (deps.provider ?? 'claude');
