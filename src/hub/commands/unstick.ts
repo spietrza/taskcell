@@ -136,7 +136,8 @@ export const commands = defineCommands<UnstickCommands>({
     if (isInFlight(have) && !stale) throw new BadRequestError(`${id} is being worked on.`);
     if (action === 'revise') {
       const cap = await reviseCap(repoSlug, number, gh);
-      if (stop.noteRequired === true || cap.holds) {
+      // Revise's own cap rule decides, not the list's `noteRequired`: a trusted human's comment may already have reset the budget.
+      if (cap.holds) {
         // Revise resets its round budget only on a trusted human's comment; one the hub posts as a bot would not count.
         if (cap.self === '' || isBotLogin(cap.self)) {
           throw new BadRequestError(`${id} hit the revise cap, and the hub posts as ${cap.self || 'an unknown identity'}, whose comment does not reset the round budget: comment on the PR on GitHub as yourself, then send it to revise.`);
@@ -176,12 +177,11 @@ export const commands = defineCommands<UnstickCommands>({
       await step('post the note', '; no label was changed', () => (pr ? commentPullRequest({ repoSlug, number: Number(number) }, body, gh) : commentGithubIssue(repoSlug, number, body, gh)));
       await recheck(done);
     }
-    // The claims removed below were stale at the first read. Right before each label write, an in-flight label added or removed
-    // after the item's last update then (its own label event) is a run that took the item meanwhile: nothing more is written.
-    const claimed = heldLabels(have, IN_FLIGHT_LABELS).length > 0;
+    // Any claim removed below was stale at the first read. Right before each label write and the close, an in-flight label added or
+    // removed after the item's last update then (its own label event) is a run that took the item meanwhile, a first claim on an
+    // unclaimed item too: nothing more is written.
     const since = Date.parse(view.updatedAt ?? '');
     const claimStillStale = async (sofar: string): Promise<void> => {
-      if (!claimed) return;
       const events = await step(`re-read the events of ${id}`, sofar, () => itemEvents(repoSlug, number, gh));
       const moved = events.some((e) => (e.event === 'labeled' || e.event === 'unlabeled') && heldLabels([e.label], IN_FLIGHT_LABELS).length > 0 && !(Date.parse(e.at) <= since));
       if (moved) throw new BadRequestError(`${id} was claimed or released while this was being requested${sofar}; its claim was left in place.`);
@@ -199,7 +199,7 @@ export const commands = defineCommands<UnstickCommands>({
       const [label = addLabel] = await step('prepare the trigger label', done, () => resolveAdds([addLabel], repoSlug, gh, [addLabel]));
       await swapLabels(noun, repoSlug, number, have, gh, remove, label, labelStep);
     } else {
-      // A claim re-acquired since the first read (even one that left the labels as they were) keeps the item open.
+      // A claim taken since the first read (a first one, or one re-acquired with the same labels) keeps the item open.
       await claimStillStale(done);
       await step(`close ${id}`, done, () => gh([noun, 'close', number, '--repo', repoSlug]).then(() => undefined));
       const drop = heldLabels(have, remove);

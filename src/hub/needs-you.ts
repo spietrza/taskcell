@@ -8,6 +8,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import { hasLabel, hasReviewHeading, labelForms, sameLabel, NEEDS_REVISION_LABEL, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import { GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
 import { hasMarker } from '../core/comment-ledger.js';
+import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
 import { ageWords, classifyStop, isInFlight, IN_FLIGHT_LABELS, STALE_IDLE_CI_MS, STALE_MS } from './stop-reason.js';
 import { shownBaseFromLabels } from '../core/base-branch.js';
 import { TaskcellError } from '../core/errors.js';
@@ -67,6 +68,7 @@ interface GhLabelLite {
 
 interface GhCommentLite {
   author?: { login?: string } | null;
+  authorAssociation?: string;
   body?: string;
   createdAt?: string;
   submittedAt?: string;
@@ -115,7 +117,8 @@ async function ownLogins(gh: GhRunner, botLogins: readonly string[], strict = fa
 /** What the factory said on one item: its last comment, and the two facts the stop reason reads from its comments and reviews. */
 export interface OwnActivity {
   lastComment?: { author: string; body: string };
-  /** The factory's newest comment or review carries the revision-cap marker (posted as a PR review, so reviews are read too). */
+  /** The factory's newest comment or review carries the revision-cap marker (posted as a PR review, so reviews are read too),
+   *  and no trusted human (OWNER, MEMBER, COLLABORATOR) commented or reviewed after it, which resets revise's round budget. */
   capNotice: boolean;
   /** Factory comments and reviews that carry the review heading. */
   reviewCount: number;
@@ -139,10 +142,17 @@ async function lastOwnActivity(
   const comments = (view.comments ?? []).filter(mine);
   const reviews = (view.reviews ?? []).filter(mine);
   const last = comments.at(-1);
-  const newest = [...comments, ...reviews].sort((a, b) => (a.createdAt ?? a.submittedAt ?? '').localeCompare(b.createdAt ?? b.submittedAt ?? '')).at(-1);
+  const at = (c: GhCommentLite): string => c.createdAt ?? c.submittedAt ?? '';
+  const newest = [...comments, ...reviews].sort((a, b) => at(a).localeCompare(at(b))).at(-1);
+  // revisionBudgetResetAt's rule: a trusted human's comment after the cap notice starts a fresh round budget.
+  const botLogins = [...own];
+  const resets = (c: GhCommentLite): boolean => {
+    const login = c.author?.login ?? '';
+    return at(c) > at(newest ?? {}) && !isBotLogin(login, botLogins) && classifyAuthor(login, c.authorAssociation ?? '', { botLogins }) === 'association';
+  };
   return {
     ...(last !== undefined ? { lastComment: { author: last.author?.login ?? '', body: redactForPublish(last.body ?? '') } } : {}),
-    capNotice: newest !== undefined && hasMarker('revision-cap', newest.body ?? ''),
+    capNotice: newest !== undefined && hasMarker('revision-cap', newest.body ?? '') && ![...(view.comments ?? []), ...(view.reviews ?? [])].some(resets),
     reviewCount: [...comments, ...reviews].filter((c) => hasReviewHeading(c.body ?? '')).length,
   };
 }

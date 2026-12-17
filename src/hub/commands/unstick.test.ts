@@ -53,7 +53,7 @@ function fakeGh(it: Item): { gh: GhRunner; writes: string[][] } {
     if (args[0] === 'api' && a.includes('/pulls')) return (it.openPrs ?? []).map((p) => JSON.stringify([p.number, p.headRefName, p.headRepo ?? 'allowed/repo'])).join('\n');
     if (args[0] === 'api' && a.includes('/events')) return (it.events ?? []).map((e) => JSON.stringify([e.event, e.label ?? '', e.at ?? OLD, e.actor ?? ''])).join('\n');
     if (args[0] === 'api') return 'hub-user';
-    if (args[1] === 'view' && a.includes('comments')) return JSON.stringify({ comments: it.comments ?? [], reviews: it.reviews ?? [] });
+    if (args[1] === 'view' && a.includes('comments')) return JSON.stringify({ comments: (it.comments ?? []).map(({ association, ...c }) => ({ ...c, authorAssociation: association ?? 'NONE' })), reviews: it.reviews ?? [] });
     if (args[1] === 'view') {
       const now = views++ >= (it.changeAfter ?? 1) && it.later !== undefined ? { ...it, ...it.later } : it;
       return JSON.stringify({ state: now.state ?? 'OPEN', labels: (now.labels ?? []).map((name) => ({ name })), updatedAt: it.updatedAt ?? OLD, headRefName: it.headRefName ?? 'chore/taskcell-42-x', isCrossRepository: it.isCrossRepository ?? false });
@@ -203,6 +203,18 @@ test('at the revise cap, a hub posting as a bot is refused even with a note: its
   expect(writes).toEqual([]);
 });
 
+test('a hub posting as a bot may send to revise once a trusted human commented after the cap notice, the latest factory activity', async () => {
+  const comments = [
+    { author: { login: 'github-actions[bot]' }, body: '<!-- taskcell-revision-cap -->\nstopped', createdAt: '2020-01-01T00:00:00Z' },
+    { author: { login: 'alice' }, body: 'please continue', createdAt: '2020-01-02T00:00:00Z', association: 'MEMBER' },
+  ];
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:needs-human-review'], comments });
+  const base = ctx.gh!;
+  ctx.gh = async (args, ...r) => (args[0] === 'api' && args[1] === 'user' ? 'taskcell-hub[bot]' : base(args, ...r));
+  await dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'pr', action: 'revise' });
+  expect(writes.at(-1)).toContain('needs revision');
+});
+
 test('rereview: clears a stale reviewing claim and human-review, re-adds the trigger', async () => {
   const { writes, call } = await setup({ labels: ['taskcell:reviewing', 'taskcell:reviewed', 'ready for taskcell review', 'taskcell:needs-human-review'] });
   await call({ kind: 'pr', action: 'rereview' });
@@ -270,6 +282,13 @@ test('a failed label cleanup after Close names the labels left to remove by hand
 test('close leaves open an item whose claim was re-acquired with the same labels', async () => {
   const { writes, ctx, repo } = await setup({ labels: ['taskcell:secret-blocked', 'vanguard:running'] });
   ctx.gh = reclaimAfter(ctx.gh!, (a) => a[1] === 'view', 'vanguard:running');
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'issue', action: 'close' })).rejects.toThrow('its claim was left in place');
+  expect(writes).toEqual([]);
+});
+
+test('close leaves open a held, unclaimed item that a run claimed after the last read', async () => {
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:secret-blocked'] });
+  ctx.gh = reclaimAfter(ctx.gh!, (a) => a[1] === 'view', 'taskcell:running');
   await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'issue', action: 'close' })).rejects.toThrow('its claim was left in place');
   expect(writes).toEqual([]);
 });
