@@ -860,29 +860,40 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         );
         log(`revise-pr ${id}: agent -> implementing`);
         if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;
-        outcomes = await runStages(ctx, pipeline, {
-          agent: agents.agent,
-          onEvent: (event) => { if (event.type === 'stage-start') activeStage = event.name; },
-          variables,
-          skipStage: skipSmallReviseSimplify,
-          ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
-          // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
-          gateBeforeReview: async (outs) => {
-            if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
-            // Shared with the first delivery: a secret in the tree (before or after a verify repair) ends the
-            // round before the reviewer sees the diff; the push-time scan below then takes the block path.
-            const scanned = await scanRepairRescan({
-              scan: async () => scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), id, 'pre-review gate', session.credentials.keyEnvNames),
-              repair: async () => {
-                const gate = await runVerifyGate(outs);
-                return { passed: gate.pass, repaired: gate.repaired };
-              },
-              diff: () => ctx.wm.diff(ctx.worktreePath),
-            });
-            gateSecretBlocked = scanned.secretBlock !== undefined;
-            return scanned;
-          },
-        });
+        // The stages completed before the pre-review gate: a gate that throws (diff read, verify) must not lose their cost trace.
+        let gatedOutcomes: StageOutcome[] = [];
+        try {
+          outcomes = await runStages(ctx, pipeline, {
+            agent: agents.agent,
+            onEvent: (event) => { if (event.type === 'stage-start') activeStage = event.name; },
+            variables,
+            skipStage: skipSmallReviseSimplify,
+            ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
+            // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
+            gateBeforeReview: async (outs) => {
+              gatedOutcomes = outs;
+              if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
+              // Shared with the first delivery: a secret in the tree (before or after a verify repair) ends the
+              // round before the reviewer sees the diff; the push-time scan below then takes the block path.
+              const scanned = await scanRepairRescan({
+                scan: async () => scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), id, 'pre-review gate', session.credentials.keyEnvNames),
+                repair: async () => {
+                  const gate = await runVerifyGate(outs);
+                  return { passed: gate.pass, repaired: gate.repaired };
+                },
+                diff: () => ctx.wm.diff(ctx.worktreePath),
+              });
+              gateSecretBlocked = scanned.secretBlock !== undefined;
+              return scanned;
+            },
+          });
+        } catch (err) {
+          if (gatedOutcomes.length > 0) {
+            outcomes = gatedOutcomes;
+            await writeStagesWithoutDiff(true).catch((e: unknown) => log(`revise-pr ${id}: run records not written (${e instanceof Error ? e.message : String(e)})`));
+          }
+          throw err;
+        }
       }
       const stillConflicted = await filesWithConflictMarkers(ctx.worktreePath, conflicted);
       if (baseMerge.status === 'conflicted') await recordBaseMerge(conflicted, stillConflicted.length > 0 ? 'human' : 'agent');

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { cp, mkdtemp, rm, writeFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile, mkdir, readFile, readdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -381,10 +381,25 @@ describe('runRevisePullRequest metrics', () => {
   });
 
   it('a run-record write failure after a push still hands the PR back: the round reports pushed', async () => {
-    // A directory where the metrics file goes makes every append fail.
-    await mkdir(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), { recursive: true });
+    // A symlink at the metrics path: assertStatePath refuses it, so the post-push writeStages rejects.
+    await mkdir(join(repo, '.taskcell', 'runs'), { recursive: true });
+    await symlink(join(repo, 'elsewhere.jsonl'), join(repo, '.taskcell', 'runs', 'metrics.jsonl'));
     const result = await runRevisePullRequest('7', baseDeps());
     expect(result.pushed).toBe(true);
+    expect(existsSync(join(repo, 'elsewhere.jsonl'))).toBe(false);
+  });
+
+  it('a pre-review diff-read failure after the implementer returns keeps its error and its stage metrics, flagged noChanges', async () => {
+    const wm = new WorktreeManager(repo);
+    // The first base-less read is the pre-review secret scan, after the implementer stage completed.
+    const real = wm.outgoingDiff.bind(wm);
+    let reads = 0;
+    wm.outgoingDiff = async (path, base) => { if (base === undefined && ++reads === 1) throw new Error('gate diff broke'); return real(path, base); };
+    await expect(runRevisePullRequest('7', { ...baseDeps(), _worktrees: wm })).rejects.toThrow(/gate diff broke/);
+    expect(reads).toBe(1);
+    const lines = await readMetricLines();
+    expect(lines.some((l) => l.stage === 'implementer')).toBe(true);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
   });
 
   it('a diff-read failure keeps its own error and flags the stage metrics noChanges', async () => {
