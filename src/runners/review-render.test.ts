@@ -135,7 +135,7 @@ describe('rendered review comment', () => {
       });
       const posted = calls[0]![calls[0]!.indexOf('--body') + 1]!;
       expect(posted).not.toContain(secret);
-      expect(posted).not.toContain(secret.replace(/_/g, '\\_'));
+      expect(posted).not.toContain(secret.replace(/[\\_]/g, '\\$&'));
       expect(posted).not.toMatch(/q7Zk/);
       expect(parseFindings(posted)).toHaveLength(1);
     } finally {
@@ -192,7 +192,9 @@ describe('rendered review comment', () => {
     const out = render('Verdict: BLOCKING\nRisk: high — x.\n\nThe change mostly works.\n\n  ## Blocking\n\n**1. Migration did not run on existing installations**\n\nI did not run anything.');
     const [before, inside] = out.split('<summary>Review details</summary>');
     expect(before).toContain('  ## Blocking\n\n**1. Migration did not run on existing installations**');
+    expect(before).not.toContain('I did not run anything.');
     expect(inside).not.toContain('Migration');
+    expect(inside).toContain('I did not run anything.');
     expect(reviewBlockingFindings(out)).toEqual(['**1. Migration did not run on existing installations**']);
   });
 
@@ -202,8 +204,8 @@ describe('rendered review comment', () => {
   });
 
   it('reads a criterion status before its explanation', () => {
-    const out = render('Verdict: BLOCKING\nRisk: low — x.\n\n## Acceptance criteria\n- A — not met (the prerequisite was met)\n- B: met (the old check was not met)\n- | C | not met — D is met |');
-    expect(out).toContain('> 2 acceptance criteria not met');
+    const out = render('Verdict: BLOCKING\nRisk: low — x.\n\n## Acceptance criteria\n- A — not met (the prerequisite was met)\n- B: met (the old check was not met)\n- | C | not met — D is met |\n- E — not met (baseline: met)');
+    expect(out).toContain('> 3 acceptance criteria not met');
   });
 
   it('prose-only findings: the summary counts their severity labels', () => {

@@ -63,7 +63,7 @@ const FINDINGS_HEADING_RE = /^\s*#{1,6}\s.*(?:blocking|finding|issue)/i;
 
 /**
  * Prose without its acceptance-criteria section and its static-review disclaimer lines, which go under "Review details".
- * Only a standalone disclaimer line moves: a list item, an indented line or any line under a findings or blocking
+ * Only a standalone disclaimer line moves: a list item, an indented line or a bold line under a findings or blocking
  * heading stays where it is, so a finding that says "did not run" keeps its section for proseBlockingFindings.
  */
 function splitSecondary(prose: string): { main: string; secondary: string[] } {
@@ -78,7 +78,8 @@ function splitSecondary(prose: string): { main: string; secondary: string[] } {
       inFindings = FINDINGS_HEADING_RE.test(line);
     }
     if (inAc) ac.push(line);
-    else if (!inFindings && DISCLAIMER_RE.test(line) && !HEADING_RE.test(line) && !LIST_OR_INDENTED_RE.test(line)) other.push(line);
+    // Under a findings heading a bold line (`**1. Title**`) is a finding; a plain disclaimer paragraph still moves.
+    else if (DISCLAIMER_RE.test(line) && !HEADING_RE.test(line) && !LIST_OR_INDENTED_RE.test(line) && !(inFindings && /^[*_]{2}/.test(line))) other.push(line);
     else main.push(line);
   }
   return { main: main.join('\n').trim(), secondary: [ac.join('\n').trim(), other.join('\n').trim()].filter((p) => p !== '') };
@@ -93,9 +94,9 @@ const CRITERION_STATUS_RE = /\b(?:not met|partially met|met|cannot tell)\b/gi;
 // A status field: a status word directly after a separator (`:`, a dash or a table pipe), before any explanation.
 const CRITERION_FIELD_RE = /(?:[:|—–]|\s-)[ \t]*[*_`]*[ \t]*(not met|partially met|met|cannot tell)\b/gi;
 
-/** A criterion row's reported status: its last status field, else (no separator) the last status word on the line. */
+/** A criterion row's reported status: its first status field (an explanation follows it), else (no separator) the last status word on the line. */
 function criterionStatus(line: string): string | undefined {
-  return ([...line.matchAll(CRITERION_FIELD_RE)].at(-1)?.[1] ?? line.match(CRITERION_STATUS_RE)?.at(-1))?.toLowerCase();
+  return ([...line.matchAll(CRITERION_FIELD_RE)][0]?.[1] ?? line.match(CRITERION_STATUS_RE)?.at(-1))?.toLowerCase();
 }
 
 /**

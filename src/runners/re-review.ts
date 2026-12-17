@@ -260,7 +260,9 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
   try {
     structuredIds = numberedFindings(extractFindings(previousBody).findings)
       .filter(({ finding }) => isBlocking(finding))
-      .map(({ id }) => id);
+      .map(({ id }) => id)
+      // Only IDs the comment displayed (`F1` in a marker bullet): a legacy re-review's JSON sits beside an `N1`-style table.
+      .filter((id) => previousBody.includes(`\`${id}\``));
   } catch {
     // No parseable findings JSON: only the labels and the verdict count.
   }
