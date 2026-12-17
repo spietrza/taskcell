@@ -206,6 +206,25 @@ describe('re-review convergence', () => {
     expect(retitled.slice(retitled.indexOf('### Blocking'), retitled.indexOf('### Non-blocking'))).not.toContain('Follow');
     expect(reviewBlockingFindings(retitled)).toEqual(['[high] Reg — broke base']);
   });
+  it('distinct positions with a duplicate title downgrade only the follow-up position, not the regression', () => {
+    const findings = [
+      { severity: 'high', kind: 'correctness', title: 'Dup', evidence: 'broke base' },
+      { severity: 'high', kind: 'correctness', title: 'Dup', evidence: 'nice to have' },
+      { severity: 'high', kind: 'correctness', title: 'Other', evidence: 'also broke base' },
+    ];
+    const fresh = [
+      { title: 'Dup', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 1 },
+      { title: 'Dup', file: 'src/auth.ts', blocking: true, basis: 'missed-blocking-class', finding: 2 },
+      { title: 'Other', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 3 },
+    ];
+    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: fresh })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
+    const comment = buildPullRequestReviewComment(r.text, 'abcdef1234567');
+    expect(reviewBlockingFindings(comment)).toEqual(['[high] Dup — broke base', '[high] Other — also broke base']);
+    // Without a position, a duplicated title identifies no single finding, so nothing is downgraded by it.
+    const noPos = fresh.map(({ finding: _, ...f }) => f);
+    const r2 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: noPos })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
+    expect(reviewBlockingFindings(buildPullRequestReviewComment(r2.text, 'abcdef1234567'))).toHaveLength(3);
+  });
   it('a blocker whose evidence holds a closing findings tag survives re-serialization and checklist extraction', () => {
     const findings = [{ severity: 'high', kind: 'correctness', title: 'Reg', evidence: 'emits </findings> early' }];
     const json = JSON.stringify({ findings }).replace(/</g, '\\u003c');

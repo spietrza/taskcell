@@ -271,7 +271,7 @@ const titleKey = (title: string): string => title.trim().toLowerCase();
  * The reply with each high/critical `<findings>` entry that `follow` picks rated medium, so the rendered comment
  * (renderReviewBody) and the revision checklist (reviewBlockingFindings) list it as non-blocking, as the verdict does.
  */
-function downgradeFindings(rest: string, follow: (f: Finding, position: number) => boolean): string {
+function downgradeFindings(rest: string, follow: (f: Finding, position: number, all: readonly Finding[]) => boolean): string {
   let findings: Finding[];
   try {
     findings = extractFindings(rest).findings;
@@ -279,7 +279,7 @@ function downgradeFindings(rest: string, follow: (f: Finding, position: number) 
     return rest;
   }
   // `<` escaped as renderReviewBody does, so a decoded `</findings>` in a string cannot end the block early.
-  const json = JSON.stringify({ findings: findings.map((f, i) => (isBlocking(f) && follow(f, i + 1) ? { ...f, severity: 'medium' as const } : f)) }).replace(/</g, '\\u003c');
+  const json = JSON.stringify({ findings: findings.map((f, i) => (isBlocking(f) && follow(f, i + 1, findings) ? { ...f, severity: 'medium' as const } : f)) }).replace(/</g, '\\u003c');
   return rest.replace(/<findings>[\s\S]*?<\/findings>/gi, () => `<findings>${json}</findings>`);
 }
 
@@ -324,15 +324,20 @@ export function applyReReviewRules(
     if (f.blocking && (f.basis === 'regression' || f.basis === 'broken-build-test-or-criterion')) accepted.push(f);
     else {
       if (f.blocking) rejected.push(f.title);
-      followUpTitles.add(titleKey(f.title));
+      // A position is authoritative; the title is only a fallback when the entry gives none.
       if (f.finding !== undefined) followUpPositions.add(f.finding);
+      else followUpTitles.add(titleKey(f.title));
       followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
     }
   }
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved').length;
   const derivedBlocking = unresolvedBlocking + accepted.length > 0;
-  // A clean verdict leaves no blocker; otherwise only the follow-ups the block names lose their blocking severity.
-  const rest = downgradeFindings(peeled.rest, (f, i) => !derivedBlocking || followUpPositions.has(i) || followUpTitles.has(titleKey(f.title)));
+  const acceptedPositions = new Set(accepted.flatMap((f) => (f.finding !== undefined ? [f.finding] : [])));
+  // A clean verdict leaves no blocker; otherwise only the follow-ups the block names lose their blocking severity:
+  // by position, or by a title that identifies exactly one finding no accepted blocker claims by position.
+  const titleFollows = (f: Finding, i: number, all: readonly Finding[]): boolean =>
+    followUpTitles.has(titleKey(f.title)) && !acceptedPositions.has(i) && all.filter((g) => titleKey(g.title) === titleKey(f.title)).length === 1;
+  const rest = downgradeFindings(peeled.rest, (f, i, all) => !derivedBlocking || followUpPositions.has(i) || titleFollows(f, i, all));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.
