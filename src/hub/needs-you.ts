@@ -220,7 +220,7 @@ export async function needsYouComment(
  * A PR at `needs revision` is the factory's turn — a human (or a hub reply) already asked for one.
  */
 function prReason(pr: { labels: GhLabelLite[]; reviewDecision?: string | null }): string | undefined {
-  const labels = pr.labels.map((l) => l.name);
+  const labels = lowerNames(pr); // GitHub's search matches labels in any case, so the admission must too
   if (labels.includes(NEEDS_REVISION_LABEL)) return undefined;
   if (hasLabel(labels, GITHUB_REVIEW_LABEL)) return GITHUB_REVIEW_LABEL;
   if (hasLabel(labels, GITHUB_VERIFY_FAILED_LABEL)) return GITHUB_VERIFY_FAILED_LABEL;

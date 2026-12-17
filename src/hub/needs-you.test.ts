@@ -546,6 +546,12 @@ describe('listNeedsYou stop reasons', () => {
     expect(items.map((i) => [i.number, i.stop?.code])).toEqual([[1, 'secret-blocked'], [2, 'stale-run']]);
   });
 
+  it('admits mixed-case Taskcell:Needs-Human-Review and Taskcell:Verify-Failed PRs, and skips a Needs Revision one', async () => {
+    const prs = [row(1, ['Taskcell:Needs-Human-Review'], ago(H)), row(2, ['Taskcell:Verify-Failed'], ago(H)), row(3, ['Taskcell:Needs-Human-Review', 'Needs Revision'], ago(H))];
+    const items = await listNeedsYou('o/r', stub({ prs }), { now: NOW });
+    expect(items.map((i) => [i.number, i.reason])).toEqual([[1, 'taskcell:needs-human-review'], [2, 'taskcell:verify-failed']]);
+  });
+
   it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found, and warns once', async () => {
     const issues = [row(1, ['needs info'], ago(H)), row(3, ['taskcell:secret-blocked'], ago(H))];
     const prs = [row(2, ['taskcell:needs-human-review'], ago(H)), row(4, ['taskcell:secret-blocked'], ago(H))];

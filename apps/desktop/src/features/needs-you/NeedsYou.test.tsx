@@ -259,3 +259,24 @@ test('a stop read on open replaces the listed caption: a stalled row refined to 
   expect(screen.getByText('Run failed')).toBeInTheDocument();
   expect(screen.queryByText('Stalled')).toBeNull();
 });
+
+test('a reopened row keeps its refined caption and sentence together, even when the second read fails', async () => {
+  const item: NeedsYouItem = { ...needsYouItems[1]!, reason: 'taskcell:running', lastComment: undefined, stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } };
+  const failed = { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed and left the item marked as running.', actions: ['requeue', 'close'] };
+  stubHub([item], false, false, { lastComment: { author: 'taskcell[bot]', body: 'Taskcell run failed: boom' }, stop: failed });
+  render(<Host />);
+  await screen.findByText('Stalled');
+  open(item);
+  expect(await screen.findByText(failed.sentence)).toBeInTheDocument();
+  open(item); // close
+  // The next comment read fails: the reopened row still reads the stop its caption shows.
+  const ok = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => (url.endsWith('/rpc/needs_you_comment') ? new Response(JSON.stringify({ error: { kind: 'internal', message: 'boom' } }), { status: 500 }) : ok(url, init))));
+  open(item);
+  expect(screen.getByText(failed.sentence)).toBeInTheDocument();
+  expect(screen.getByText('Run failed')).toBeInTheDocument();
+  await vi.waitFor(() => expect(vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/rpc/needs_you_comment'))).toBe(true));
+  expect(screen.getByText(failed.sentence)).toBeInTheDocument();
+  expect(screen.queryByText(item.stop!.sentence)).toBeNull();
+  expect(screen.queryByText('Stalled')).toBeNull();
+});

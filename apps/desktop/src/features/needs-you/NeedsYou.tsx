@@ -303,7 +303,7 @@ export function NeedsYou({
                 </div>
                 {context?.(item)}
                 {expanded && (
-                  <OpenedRow item={item} project={item.repoPath ?? project} onReload={onReload} onStop={(next) => setStops((s) => ({ ...s, [key]: { updatedAt: item.updatedAt, stop: next } }))} />
+                  <OpenedRow item={{ ...item, stop }} project={item.repoPath ?? project} onReload={onReload} onStop={(next) => setStops((s) => ({ ...s, [key]: { updatedAt: item.updatedAt, stop: next } }))} />
                 )}
               </li>
             );
