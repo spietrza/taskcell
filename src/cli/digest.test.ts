@@ -12,7 +12,7 @@ function fakeGh(issues: unknown[]): { gh: GhRunner; calls: string[][] } {
   const gh: GhRunner = async (args) => {
     calls.push(args);
     if (args[0] === 'pr' && args.includes('merged')) return JSON.stringify([{ number: 1, title: 'a', url: 'u1', mergedAt: '2026-12-17T01:00:00Z', labels: [] }]);
-    if (args[0] === 'pr') return JSON.stringify([{ number: 2, title: 'b', url: 'u2', createdAt: '2026-12-16T20:00:00Z', labels: [{ name: 'taskcell:needs-human-review' }] }]);
+    if (args[0] === 'pr') return JSON.stringify([{ number: 2, title: 'b <!channel> <https://x.test|y> &', url: 'u2', createdAt: '2026-12-16T20:00:00Z', labels: [{ name: 'taskcell:needs-human-review' }] }]);
     if (args[0] === 'api') return '2026-12-16T17:00:00Z taskcell:needs-human-review\n2026-12-16T18:00:00Z taskcell:needs-human-review\n2026-12-16T19:00:00Z other label\n';
     if (args[0] === 'issue' && args[1] === 'list') return args.includes('all') ? JSON.stringify(issues) : '[]';
     if (args[0] === 'issue' && args[1] === 'create') return 'https://github.com/o/r/issues/77\n';
@@ -41,6 +41,9 @@ describe('digestCommand', () => {
     expect(calls.some((c) => c[0] === 'issue' && c[1] === 'create')).toBe(true);
     expect(calls).toContainEqual(['issue', 'pin', '77', '--repo', 'o/r']);
     expect(post).toHaveBeenCalledOnce();
+    const slack = (JSON.parse(String((post.mock.calls[0] as unknown[])[1])) as { text: string }).text;
+    expect(slack).toContain('b &lt;!channel&gt; &lt;https://x.test|y&gt; &amp;');
+    expect(slack).not.toMatch(/<!channel>|<https/);
   });
 
   it('prints without posting when --post is off', async () => {
@@ -64,6 +67,11 @@ describe('postDigestIssue', () => {
       if (args[1] === 'list') {
         const label = args[args.indexOf('--label') + 1];
         return JSON.stringify(issues.filter((i) => i.labels.includes(label ?? '')).map(({ number, title, state }) => ({ number, title, state })));
+      }
+      if (args[1] === 'close') {
+        const issue = issues.find((i) => String(i.number) === args[2]);
+        if (issue !== undefined) issue.state = 'CLOSED';
+        return '';
       }
       if (args[1] === 'create') {
         const number = Math.max(76, ...issues.map((i) => i.number)) + 1;
@@ -109,8 +117,8 @@ describe('postDigestIssue', () => {
     const { gh, calls } = repoGh(issues);
     const results = await Promise.all([postDigestIssue(gh, 'o/r', 'a'), postDigestIssue(gh, 'o/r', 'b')]);
     expect(calls.filter((c) => c[0] === 'issue' && c[1] === 'create')).toHaveLength(2);
-    expect(calls.filter((c) => c[1] === 'close').map((c) => c[2])).toEqual(['78']);
-    expect(results).toEqual(['created https://github.com/o/r/issues/77', 'edited #77 (closed duplicate #78)']);
+    expect(calls.filter((c) => c[1] === 'close').map((c) => c[2])).toEqual(['78', '78']);
+    expect(results).toEqual(['edited #77 (closed duplicate #78)', 'edited #77 (closed duplicate #78)']);
     expect(calls.filter((c) => c[1] === 'pin').map((c) => c[2])).toEqual(['77', '77']);
   });
 });

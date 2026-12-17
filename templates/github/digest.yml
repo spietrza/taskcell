@@ -22,7 +22,7 @@ jobs:
       contents: read       # the metrics branch
       issues: write        # the pinned digest issue
       pull-requests: read
-    if: github.actor == 'YOUR_LOGIN' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: github.event_name == 'schedule' || github.actor == 'YOUR_LOGIN'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

@@ -121,8 +121,8 @@ async function reconcile(gh: GhRunner, repo: string, issues: DigestIssue[], full
 
 /**
  * Edit the digest issue in place (the oldest labelled one), or open, label and pin it. Every run closes any other open
- * digest issue, so two first runs racing (each creating one), or a run stopped before closing its duplicate, still
- * converge on one open digest issue on the next run. The digest workflow's `concurrency` group serializes its runs.
+ * digest issue, including right after creating its own, so two first runs racing (each creating one) close the newer
+ * one; a run stopped before that close leaves a duplicate the next successful run closes. The digest workflow's `concurrency` group serializes its runs.
  */
 export async function postDigestIssue(gh: GhRunner, repo: string, body: string): Promise<string> {
   const full = `${DIGEST_MARKER}\n${body}`;
@@ -132,10 +132,14 @@ export async function postDigestIssue(gh: GhRunner, repo: string, body: string):
   const url = (await gh(['issue', 'create', '--repo', repo, '--title', DIGEST_TITLE, '--label', DIGEST_LABEL, '--body', full])).trim();
   const number = Number(url.split('/').pop());
   const after = await digestIssues(gh, repo);
-  if (after[0] !== undefined && after[0].number < number) return (await reconcile(gh, repo, after, full)) ?? `created ${url}`;
+  // Reconcile whenever another open digest issue shows: an older one (edit it, close ours) or a racing run's newer one (close it).
+  if (after.some((i) => i.number !== number && i.state !== 'CLOSED')) return (await reconcile(gh, repo, after, full)) ?? `created ${url}`;
   await pin(gh, repo, String(number));
   return `created ${url}`;
 }
+
+/** Slack's own escaping: PR titles are contributor text, so `<!channel>`, `<@U…>` or `<url|label>` in one must not become a mention or link. */
+const slackEscape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const postJson = async (url: string, body: string): Promise<void> => {
   const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
@@ -151,5 +155,5 @@ export async function digestCommand(cmd: DigestCommand, deps: DigestDeps = {}): 
   const gh = deps.gh ?? defaultGhRunner;
   console.error(`digest: ${await postDigestIssue(gh, cmd.githubRepo, text)}`);
   const hook = deps.slackWebhook ?? readEnv('TASKCELL_DIGEST_SLACK_WEBHOOK');
-  if (hook !== undefined && hook !== '') await (deps.post ?? postJson)(hook, JSON.stringify({ text: `*${DIGEST_TITLE}*\n${text}` }));
+  if (hook !== undefined && hook !== '') await (deps.post ?? postJson)(hook, JSON.stringify({ text: `*${DIGEST_TITLE}*\n${slackEscape(text)}` }));
 }
