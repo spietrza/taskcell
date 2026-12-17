@@ -90,6 +90,8 @@ export interface PipelineStage {
    * there so the nudge names what the stage actually owes.
    */
   resumeNudge?: string;
+  /** Keep the earlier attempts' final text across resumes (newest last): answers written before a stall are not lost. */
+  keepTextAcrossResumes?: boolean;
   /**
    * When this stage's provider throws AgentError (unavailable/rate-limited/non-zero exit), re-run
    * the stage once on this provider+model instead of failing the entire run. Used for the reviewer:
@@ -489,7 +491,9 @@ export async function runBudgetedStages(
       }));
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
       // the loop's cap check reads the same figure.
+      const earlierText = result.finalText;
       result = mergeAttempts(result, resumed);
+      if (stage.keepTextAcrossResumes === true) result = { ...result, finalText: `${earlierText}\n${result.finalText}` };
       stageCost = roundUsd(result.costUsd ?? 0);
     }
 

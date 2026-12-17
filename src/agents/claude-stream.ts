@@ -129,7 +129,8 @@ export async function* runClaudeCli(
     const done = await stream.result;
     res = { ...done, stdout: lines.join('\n') };
     // The run's injected credentials (incl. a custom provider's registered key env vars), masked by exact value first.
-    traced = buildTrace(stamped, startTs, injectedSecretValues());
+    // On an idle cut, calls still open count up to now: the stalled one is then named in the record.
+    traced = buildTrace(stamped, startTs, injectedSecretValues(), idle ? Date.now() : undefined);
   } else {
     res = await input.sandbox.exec(command, {
       cwd: input.workdir,

@@ -410,8 +410,9 @@ export const REVISE_IMPLEMENTER_MAX_TURNS = 50;
  */
 export const REVISE_ANSWER_NUDGE = [
   'You stopped before writing your answers. Run no more commands and make no more edits.',
-  'Look at what you changed so far, then write the <checklist_answers> block (and the <point_answers> block, if the task asked for one) now,',
-  'one line per item: FIXED only for what you actually changed, NOT FIXED: <what is left> for the rest.',
+  'Look at what you changed so far, then write the <checklist_answers> block now, one line per item:',
+  '`N. FIXED: <file/function and how>` only for what you actually changed, `N. NOT FIXED: <what is left>` for the rest.',
+  'If the task asked for a <point_answers> block, write it too: `N. DONE: <file/line and how>` or `N. NOT DONE: <why>`.',
   'Then write <promise>COMPLETE</promise>.',
 ].join('\n');
 
@@ -427,7 +428,7 @@ export function planRevisionPipeline(
   // No simplifier in revise: it spent 7-15 min a round, mostly in tools, on code the reviewer then re-reads anyway.
   const base = implementReviewSimplifyStages()
     .filter((s) => s.name !== STAGE.SIMPLIFIER)
-    .map((s) => (s.name === STAGE.IMPLEMENTER ? { ...s, maxTurns: REVISE_IMPLEMENTER_MAX_TURNS, resumeUntilComplete: 1, resumeNudge: REVISE_ANSWER_NUDGE } : s));
+    .map((s) => (s.name === STAGE.IMPLEMENTER ? { ...s, maxTurns: REVISE_IMPLEMENTER_MAX_TURNS, resumeUntilComplete: 1, resumeNudge: REVISE_ANSWER_NUDGE, keepTextAcrossResumes: true } : s));
   let pipeline = agents.reviewAgent !== undefined ? withStageProvider(base, agents.reviewAgent) : base;
   if (effectiveModel !== undefined) {
     const crossProviderReview = deps.reviewProvider !== undefined && deps.reviewProvider !== (deps.provider ?? 'claude');

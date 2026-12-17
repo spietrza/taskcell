@@ -149,6 +149,17 @@ describe('buildTrace long input', () => {
   });
 });
 
+describe('buildTrace on an idle cut', () => {
+  it('counts a call still open at the cut as a slow call up to the cut', () => {
+    const use = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm verify' } }] } });
+    const lines = [{ ts: 1_000, line: use }];
+    expect(buildTrace(lines, 0)?.timing.slowest).toEqual([]);
+    const cut = buildTrace(lines, 0, undefined, 601_000);
+    expect(cut?.timing.slowest).toEqual([expect.objectContaining({ tool: 'Bash', ms: 600_000 })]);
+    expect(cut?.timing.toolMs).toBe(600_000);
+  });
+});
+
 describe('redactTiming', () => {
   const big = { modelMs: 123456789, toolMs: 987654321, toolCalls: 99999, toolErrors: 9999 };
   const bytes = (t: object): number => Buffer.byteLength(JSON.stringify(t));

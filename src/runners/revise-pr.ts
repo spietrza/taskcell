@@ -964,13 +964,17 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const list = unanswered.map((t) => `- ${t}`).join('\n');
         // Every blocking item of the latest review is taken each round, so the advice is a hand fix, not a split.
         const handFix = 'Every blocking item of the latest review is taken each round: fix some of them by hand first, then re-apply `needs revision`';
+        // A stall is named first: it is what ended the last attempt (a cap may come before it, then a resume that stalled).
+        if (implementerStalled !== undefined) {
+          const slowest = implementerResult?.slowest?.[0];
+          const call = slowest !== undefined && slowest.tool !== '' ? `; its longest tool call was ${slowest.tool} (${Math.round(slowest.ms / 60_000)} min)` : '';
+          const why = implementerStalled === 'idle' ? 'went silent (no output while a command ran)' : 'ran out of time';
+          const alsoCap = implementerStop === 'maxTurns' ? `, after hitting the turn cap${capLabel}` : '';
+          return await failOpenItems(`Revision failed: the implementer ${why}${alsoCap} before answering ${unanswered.length} blocking item(s)${call}; nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
+        }
         if (implementerStop !== undefined) {
           const cap = implementerStop === 'maxTurns' ? `the turn cap${capLabel}` : 'its budget cap';
           return await failOpenItems(`Revision failed: the implementer hit ${cap} before answering ${unanswered.length} blocking item(s); nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
-        }
-        if (implementerStalled !== undefined) {
-          const why = implementerStalled === 'idle' ? 'went silent (no output while a command ran)' : 'ran out of time';
-          return await failOpenItems(`Revision failed: the implementer ${why} before answering ${unanswered.length} blocking item(s); nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
         }
         return await failOpenItems(`Revision failed: ${unanswered.length} blocking item(s) have no answer (fixed / not fixed / disputed), nothing was pushed. This PR needs a hand fix; unanswered:\n${list}\n\nAfter fixing it by hand, re-apply \`needs revision\` to start a normal revision round.`, true);
       }
