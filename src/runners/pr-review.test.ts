@@ -942,7 +942,7 @@ describe('incremental re-review', () => {
     }
   });
 
-  it('rejects a new blocking finding on unchanged code, accepts one on changed code or a missed blocking class', async () => {
+  it('rejects a new blocking finding on unchanged code, accepts a regression, downgrades a missed blocking class', async () => {
     const { gh } = reGh('bbb222');
     const unchanged = await run(gh, `Verdict: BLOCKING\n${rereview({ previous: [prevRow('resolved')], new: [{ title: 'late find', file: 'other.ts', blocking: true, basis: 'changed-since-last-review' }] })}`);
     expect(unchanged.verdict).toBe('clean');
@@ -950,10 +950,10 @@ describe('incremental re-review', () => {
     // A blocking entry without a basis is a malformed block: the stated verdict stands (never fail-open).
     const noBasis = await run(gh, `Verdict: BLOCKING\n${rereview({ previous: [], new: [{ title: 'x', blocking: true }] })}`);
     expect(noBasis.verdict).toBe('blocking');
-    const changed = await run(gh, `Verdict: NO BLOCKING FINDINGS\n${rereview({ previous: [prevRow('resolved')], new: [{ title: 'y', file: 'auth.ts', blocking: true, basis: 'changed-since-last-review' }] })}`);
+    const changed = await run(gh, `Verdict: NO BLOCKING FINDINGS\n${rereview({ previous: [prevRow('resolved')], new: [{ title: 'y', file: 'auth.ts', blocking: true, basis: 'regression' }] })}`);
     expect(changed.verdict).toBe('blocking');
     const missed = await run(gh, `Verdict: NO BLOCKING FINDINGS\n${rereview({ previous: [prevRow('resolved')], new: [{ title: 'z', file: 'other.ts', blocking: true, basis: 'missed-blocking-class' }] })}`);
-    expect(missed.verdict).toBe('blocking');
+    expect(missed.verdict).toBe('clean');
   });
 
   it('does not take the main loop in-pipeline review for the previous review (no skip, no seeded findings)', async () => {
@@ -1048,7 +1048,7 @@ describe('incremental re-review', () => {
   it('accepts a new blocking finding on a changed file past the since-diff truncation cut', async () => {
     const since = `diff --git a/big.ts b/big.ts\n+${'x'.repeat(120_000)}\ndiff --git a/late.ts b/late.ts\n+bug\n`;
     const { gh } = reGh('bbb222', { since });
-    const result = await run(gh, `Verdict: BLOCKING\n${rereview({ previous: [prevRow('resolved')], new: [{ title: 'late bug', file: 'late.ts', blocking: true, basis: 'changed-since-last-review' }] })}`);
+    const result = await run(gh, `Verdict: BLOCKING\n${rereview({ previous: [prevRow('resolved')], new: [{ title: 'late bug', file: 'late.ts', blocking: true, basis: 'regression' }] })}`);
     expect(result.verdict).toBe('blocking');
     expect(result.commentBody).not.toContain('Downgraded by the re-review rules');
     expect(result.pr.reReview?.sinceDiff).toContain('(since-diff truncated)');

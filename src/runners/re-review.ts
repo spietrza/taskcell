@@ -24,7 +24,9 @@ export interface ReReviewContext {
 }
 
 const PREVIOUS_STATUSES = ['resolved', 'not resolved', 'no longer applies'] as const;
-const NEW_BASES = ['changed-since-last-review', 'missed-blocking-class'] as const;
+// Only the first two can block a re-review; the legacy two are still parsed (an old-style block is not malformed)
+// but their findings are listed as non-blocking follow-ups.
+const NEW_BASES = ['regression', 'broken-build-test-or-criterion', 'changed-since-last-review', 'missed-blocking-class'] as const;
 
 const reReviewSchema = z.object({
   previous: z.array(
@@ -78,25 +80,13 @@ export function changedFilesOf(diff: string): string[] {
   });
 }
 
-/** A reviewer's `file` as a repo path: no code quotes, `:line` suffix or leading `./`. */
-function normalizeFile(file: string): string {
-  return file.trim().replace(/^[`'"]+|[`'"]+$/g, '').replace(/:\d+(?:[-:]\d+)?$/, '').replace(/^\.\//, '');
-}
-
-/** Does a reviewer's `file` name one of `paths`? The name as written is tried first, then its normalised form. */
-function namesAnyOf(file: string | undefined, paths: readonly string[]): boolean {
-  if (file === undefined) return false;
-  const candidates = [file, file.trim(), normalizeFile(file)].filter((f) => f !== '');
-  return candidates.some((f) => paths.some((p) => p === f || p.endsWith(`/${f}`)));
-}
-
 /** Prompt block for a re-review. Everything quoted from the PR is untrusted content, escaped like the diff. */
 export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; untrusted: string[] } {
   const rules = [
     `This is a RE-REVIEW: the PR was already reviewed at head ${ctx.previousSha.slice(0, 7)}. Reviews must converge, so:`,
-    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"changed-since-last-review"|"missed-blocking-class"}]}. List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
+    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"regression"|"broken-build-test-or-criterion"}]}. List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
     '- A finding the previous review rated non-blocking keeps that rating on code that did not change since. Never re-rate unchanged code.',
-    '- A NEW blocking finding is allowed only for code changed since the last reviewed head (basis `changed-since-last-review`, `file` must be a file in the diff since that head), or for a blocking-class problem per the repository review guidelines that the previous review missed (basis `missed-blocking-class`). Anything else is non-blocking. The host downgrades a new blocking finding that does not meet this.',
+    '- A NEW blocking finding is allowed only as a regression the revision introduced (basis `regression`, per the repository review guidelines: it removes or weakens something that worked on the base branch, wherever the broken code lives), or as a broken build, typecheck, test or acceptance criterion (basis `broken-build-test-or-criterion`). Every other new finding, however severe, is non-blocking: list it as a follow-up, still visible in the comment. The host downgrades a new blocking finding that does not meet this.',
     '- The verdict is BLOCKING only if at least one blocking finding is not resolved; the host recomputes it from the <rereview> block.',
   ];
   const tag = (name: string, body: string): string[] => ['', `<${name}>`, neutralizePromptTags(body), `</${name}>`];
@@ -278,8 +268,8 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
  * for nor override the real one) leaves the reviewer's stated
  * verdict untouched — a formatting slip never flips it — and is noted; so does a block that drops or re-rates
  * a blocking finding the previous review (`previousBody`) left open (coversPreviousBlocking). `downgraded`
- * counts new blocking findings rejected by the rules; a changed-code finding whose file matches no path in the PR
- * (`prFiles` or the since-diff) is not rejected, and the stated verdict stands unless the table already blocks.
+ * counts new blocking findings downgraded to non-blocking follow-ups (any basis other than a regression or a broken
+ * build/test/criterion). New non-blocking findings are rendered as follow-ups too.
  */
 export function applyReReviewRules(
   text: string,
@@ -303,22 +293,20 @@ export function applyReReviewRules(
     };
   }
 
-  const changed = ctx.changedFiles ?? (ctx.sinceDiff !== undefined ? changedFilesOf(ctx.sinceDiff) : undefined);
-  const known = [...(changed ?? []), ...(ctx.prFiles ?? [])];
+  // Only a regression or a broken build/test/criterion blocks; every other new finding is a non-blocking follow-up.
   const rejected: string[] = [];
-  const unmatched: string[] = [];
+  const followUps: string[] = [];
   const accepted: typeof parsed.new = [];
   for (const f of parsed.new) {
-    if (!f.blocking) continue;
-    if (f.basis === 'missed-blocking-class' || changed === undefined || namesAnyOf(f.file, changed)) accepted.push(f);
-    // A file the host cannot map to any path in the PR is not evidence of unchanged code: never downgrade on it.
-    else if (!namesAnyOf(f.file, known)) unmatched.push(f.title);
-    else rejected.push(f.title);
+    if (f.blocking && (f.basis === 'regression' || f.basis === 'broken-build-test-or-criterion')) accepted.push(f);
+    else {
+      if (f.blocking) rejected.push(f.title);
+      followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
+    }
   }
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved').length;
   const derivedBlocking = unresolvedBlocking + accepted.length > 0;
-  // An unmatched changed-code finding leaves the reviewer's stated verdict in place unless the table already blocks.
-  const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : unmatched.length > 0 ? peeled.verdict : 'Verdict: NO BLOCKING FINDINGS';
+  const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.
   const rows = [
@@ -330,8 +318,7 @@ export function applyReReviewRules(
     '| --- | --- | --- |',
     ...(rows.length === 0 ? ['| (none) | - | The previous review had no findings. |'] : rows),
   ];
-  const notes = rejected.map((t) => `- Not blocking: "${cell(t)}" — a new blocking finding must be on code changed since the last reviewed head or a blocking-class problem the previous review missed.`);
-  const unmatchedNotes = unmatched.map((t) => `- "${cell(t)}" — its file could not be matched to any path in the PR, so the verdict above is the reviewer's own.`);
+  const notes = rejected.map((t) => `- Not blocking: "${cell(t)}" — a new blocking finding must be a regression the revision introduced or a broken build, test or acceptance criterion.`);
   return {
     text: [
       ...(verdictLine !== undefined ? [verdictLine] : []),
@@ -339,7 +326,7 @@ export function applyReReviewRules(
       '',
       table.join('\n'),
       ...(notes.length > 0 ? ['', 'Downgraded by the re-review rules:', ...notes] : []),
-      ...(unmatchedNotes.length > 0 ? ['', 'Not downgraded (file not matched):', ...unmatchedNotes] : []),
+      ...(followUps.length > 0 ? ['', 'Non-blocking follow-ups:', ...followUps] : []),
       '',
       peeled.rest,
     ].join('\n').trim(),

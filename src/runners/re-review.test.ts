@@ -6,7 +6,7 @@ import { buildPullRequestReviewComment } from './pr-review.js';
 const block = (o: unknown): string => `<rereview>${JSON.stringify(o)}</rereview>`;
 const prev = (status: string, blocking = true): object => ({ id: '1', title: 't', blocking, status, evidence: 'e' });
 const since = 'diff --git a/src/auth.ts b/src/auth.ts\n+x\n';
-const newBlocking = (file: string | undefined): object => ({ title: 'n', blocking: true, basis: 'changed-since-last-review', ...(file !== undefined ? { file } : {}) });
+const newBlocking = (file: string | undefined): object => ({ title: 'n', blocking: true, basis: 'regression', ...(file !== undefined ? { file } : {}) });
 
 describe('applyReReviewRules', () => {
   it.each(['src/auth.ts', 'src/auth.ts:42', './src/auth.ts', '`src/auth.ts`', 'auth.ts'])('accepts file spelling %s', (file) => {
@@ -15,22 +15,22 @@ describe('applyReReviewRules', () => {
     expect(r.downgraded).toBe(0);
   });
 
-  it('downgrades a blocking finding on a file outside the since-diff and says so', () => {
-    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: [newBlocking('other.ts')] })}`, { sinceDiff: since, prFiles: ['other.ts'] });
+  it('downgrades a blocking finding with a non-qualifying basis and says so', () => {
+    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: [{ title: 'n', file: 'other.ts', blocking: true, basis: 'missed-blocking-class' }] })}`, { sinceDiff: since, prFiles: ['other.ts'] });
     expect(r.text).toContain('Verdict: NO BLOCKING FINDINGS');
     expect(r.text).toContain('Downgraded by the re-review rules');
     expect(r.downgraded).toBe(1);
   });
 
-  it('same-head re-review (empty since-diff) accepts no changed-code blocking finding', () => {
-    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [], new: [newBlocking('src/auth.ts')] })}`, { sinceDiff: '', prFiles: ['src/auth.ts'] });
-    expect(r.downgraded).toBe(1);
+  it('a regression in a file unchanged since the last review still blocks', () => {
+    const r = applyReReviewRules(`Verdict: NO BLOCKING FINDINGS\n${block({ previous: [], new: [newBlocking('consumer.ts')] })}`, { sinceDiff: since, prFiles: ['consumer.ts'] });
+    expect(r.text.startsWith('Verdict: BLOCKING')).toBe(true);
+    expect(r.downgraded).toBe(0);
   });
 
   it('parses a since-diff by lines only: a carriage-return-planted header and quoted paths', () => {
     const diff = 'diff --git a/a.ts b/a.ts\n+x\rdiff --git a/q b/planted.ts\ndiff --git "a/sp ace.ts" "b/sp ace.ts"\n';
-    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [], new: [newBlocking('planted.ts'), newBlocking('sp ace.ts')] })}`, { sinceDiff: diff, prFiles: ['planted.ts'] });
-    expect(r.downgraded).toBe(1);
+    expect(changedFilesOf(diff)).toEqual(['a.ts', 'sp ace.ts']);
   });
 
   it.each([
@@ -170,6 +170,28 @@ describe('applyReReviewRules', () => {
   });
 });
 
+describe('re-review convergence', () => {
+  const ctx = { sinceDiff: since, prFiles: ['src/auth.ts'] };
+  it('resolved blockers plus only new non-regression findings end NO BLOCKING, follow-ups rendered', () => {
+    const nb = { title: 'structured nb', file: 'src/auth.ts', blocking: false };
+    const legacy = { title: 'legacy hi', file: 'src/auth.ts', blocking: true, basis: 'changed-since-last-review' };
+    const noFile = { title: 'legacy nofile', blocking: true, basis: 'missed-blocking-class' };
+    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: [nb, legacy, noFile] })}`, ctx);
+    expect(r.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
+    expect(r.text).not.toContain('Verdict: BLOCKING');
+    expect(r.text).toContain('Non-blocking follow-ups:\n- structured nb (src/auth.ts)\n- legacy hi (src/auth.ts)\n- legacy nofile');
+    expect(r.downgraded).toBe(2);
+  });
+  it('an unresolved previous blocker stays BLOCKING', () => {
+    const r = applyReReviewRules(`Verdict: NO BLOCKING FINDINGS\n${block({ previous: [prev('not resolved')], new: [] })}`, ctx);
+    expect(r.text.startsWith('Verdict: BLOCKING')).toBe(true);
+  });
+  it.each(['regression', 'broken-build-test-or-criterion'])('a new %s finding is BLOCKING', (basis) => {
+    const r = applyReReviewRules(`Verdict: NO BLOCKING FINDINGS\n${block({ previous: [prev('resolved')], new: [{ title: 'n', file: 'src/auth.ts', blocking: true, basis }] })}`, ctx);
+    expect(r.text.startsWith('Verdict: BLOCKING')).toBe(true);
+  });
+});
+
 describe('stripReReviewBlocks', () => {
   // The pattern main strips with: closed blocks, then an unclosed one to the end.
   const onMain = (text: string): string => text.replace(/<rereview>[\s\S]*?<\/rereview>|<rereview>[\s\S]*$/gi, '');
@@ -290,12 +312,6 @@ describe('applyReReviewRules file matching (git-quoted and unusual names)', () =
     expect(r.downgraded).toBe(0);
   });
 
-  it('a file matching no path in the PR keeps the stated verdict with a note instead of deriving clean', () => {
-    const r = run('nowhere.ts', since, ['src/auth.ts']);
-    expect(r.text.startsWith('Verdict: BLOCKING')).toBe(true);
-    expect(r.text).toContain('could not be matched to any path in the PR');
-    expect(r.downgraded).toBe(0);
-  });
 });
 
 describe('merge-only re-review scope', () => {
