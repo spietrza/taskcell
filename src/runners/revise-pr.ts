@@ -1,6 +1,6 @@
 import { REVIEW_TRIGGER_LABEL, resolveAdds, resolveRemovals } from '../core/labels.js';
 import { readEnv } from '../core/env.js';
-import { handoffMarker, handoffPing, notifyHandoffSlack } from '../core/handoff.js';
+import { deliverHandoffSlack, handoffMarker, handoffPing, slackOwed } from '../core/handoff.js';
 import { hubIdentity, userGhRunner } from '../hub/hub-gh.js';
 import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
@@ -225,6 +225,8 @@ export interface ReviseForge {
    * False when either can't be read (no ping beats a duplicate or one on a closed PR). Undefined: no pings on this forge.
    */
   handoffPending?(marker: string): Promise<boolean>;
+  /** Sends the Slack message a posted hand-off notice still owes (its pending marker); a failure stays owed for a later CI-watch sweep. */
+  deliverHandoff?(log: (line: string) => void): Promise<void>;
   comment(body: string): Promise<void>;
   editLabels(labels: { add?: string[]; remove?: string[]; ensure?: string[] }, log: (line: string) => void): Promise<void>;
   /**
@@ -285,6 +287,7 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
         return false;
       }
     },
+    deliverHandoff: async (l) => { await deliverHandoffSlack(gh, repoSlug, number, l); },
     comment: (body) => commentPullRequest(target, body, gh),
     editLabels: async (labels, l) => { await editPrLabels(gh, repoSlug, number, labels, l); },
     retrigger: async (label, alsoRemove, l) => {
@@ -560,11 +563,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     `revise-pr ${id}: ignored feedback from ${describeIgnoredAuthor(author, association)}`);
   for (const note of notes) log(note);
 
-  /** The maintainer ping for a hand-off on this head, once (a marker in an earlier trusted notice means it was sent). `sent` fires Slack and is called only after the notice landed. */
+  /** The maintainer ping for a hand-off on this head, once (a marker in an earlier trusted notice means it was sent). `sent` delivers the Slack message the notice records as owed; call it only after the notice and the labels landed. */
   const pingOnce = async (kind: string, reason: string): Promise<{ text: string; sent: () => Promise<void> }> => {
     const none = { text: '', sent: async (): Promise<void> => undefined };
     if (deps.out !== undefined || forge.handoffPending === undefined || !(await forge.handoffPending(handoffMarker(kind, pr.headRefOid)))) return none;
-    return { text: `\n\n${handoffPing(forge.repoSlug, kind, pr.headRefOid)}`, sent: async () => { if ((await notifyHandoffSlack(forge.repoSlug, forge.number, reason)) === 'failed') log(`revise-pr ${id}: Slack hand-off message not delivered`); } };
+    return { text: `\n\n${handoffPing(forge.repoSlug, kind, pr.headRefOid)}${slackOwed(reason)}`, sent: async () => { await forge.deliverHandoff?.(log); } };
   };
   /**
    * Explain on the PR why no revision was applied and hand the routing labels back to a human, so the
@@ -574,8 +577,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   const handBackWithNotice = async (reason: string, message: string, ping?: { text: string; sent: () => Promise<void> }): Promise<void> => {
     log(`revise-pr ${id}: ${reason}, posting notice`);
     await forge.notice(message + (ping?.text ?? ''));
-    await ping?.sent();
     await handBackLabels(forge, log);
+    await ping?.sent();
   };
 
   // CI-watch notes (CI failed / conflict) name the head they evaluated. When nothing else was asked and none names the
@@ -972,13 +975,13 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         if (deps.out === undefined) {
           const ping = handOff ? await pingOnce('revise-failed', (notice.split('\n')[0] ?? notice).slice(0, 300)) : undefined;
           const posted = await forge.notice(notice + (ping?.text ?? '')).then(() => true, () => false);
-          if (posted) await ping?.sent();
           // Not handBackPrLabels: a `taskcell:secret-blocked` marker from an earlier block stays on the PR.
           const labels = handOff
             ? { remove: [L.revising, NEEDS_REVISION_LABEL, L.rateLimited], add: [L.review], ensure: [L.review, L.rateLimited] }
             : { remove: [L.revising] };
           await forge.editLabels(labels, log)
             .catch((err: unknown) => log(`revise-pr ${id}: labels -> manual label check (${err instanceof Error ? err.message : String(err)})`));
+          if (posted) await ping?.sent();
         }
         throw new TaskcellError(`revise-pr ${id}: ${notice}`);
       };

@@ -1,4 +1,4 @@
-import { handoffMention, notifyHandoffSlack } from '../core/handoff.js';
+import { deliverHandoffSlack, handoffMention, slackOwed, TRUSTED_AUTHOR_JQ } from '../core/handoff.js';
 import { failureReason } from '../core/errors.js';
 import { parseMarkers } from '../core/comment-ledger.js';
 import { hasInFlightLabel, hasLabel, NEEDS_REVISION_LABEL, resolveAdds, sameLabel } from '../core/labels.js';
@@ -136,7 +136,8 @@ async function addRevisionLabel(ctx: CiWatchContext, pr: GhPr, head: string): Pr
 /**
  * The CI watch's cap was reached: one comment per cap (`ci` or `base`) listing what was tried, then `taskcell:needs-human-review`
  * (never `needs revision`). The comment is posted once; later ticks add nothing. The prose avoids the word the reviser reads as a merge-only ask.
- * `dismissed`: the hand-off happened and a human cleared its label, so nothing (no other cap either) may ping again this sweep.
+ * One hand-off per PR: once either cap's comment exists, the other cap posts nothing either (no second mention or Slack message).
+ * `dismissed`: the hand-off happened and a human cleared its label.
  */
 async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 'ci' | 'base', head: string, found: string[]): Promise<boolean | 'dismissed'> {
   const { repoSlug, dryRun, gh, log, report, sleep = realSleep } = ctx;
@@ -172,17 +173,16 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
     ciWatchCapMarker(which),
     '',
     handoffMention(repoSlug),
-  ].join('\n');
+  ].join('\n') + slackOwed(`CI watch cap reached (${which})`);
   // Marker first, label second. With the marker already there, the label is added only if it was never applied: a failed
   // write is retried, while a human's removal (a `labeled` event exists) is left alone.
-  const posted = await commentOnce(gh, repoSlug, pr.number, ciWatchCapMarker(which), body);
-  if (posted) {
-    if ((await notifyHandoffSlack(repoSlug, pr.number, `CI watch cap reached (${which})`, process.env, sleep)) === 'failed') log(`resume-rate-limited ${id}: ci-watch Slack hand-off message not delivered`);
+  // Strict read of every page (a failure throws to the sweep, which posts nothing): any trusted cap comment, of either cap, is
+  // the PR's hand-off; an outsider's copy of the marker neither suppresses the comment nor moves the cut-off.
+  const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select(((.body // "") | contains(${JSON.stringify(ciWatchCapMarker('ci'))}) or contains(${JSON.stringify(ciWatchCapMarker('base'))})) and ${TRUSTED_AUTHOR_JQ}) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1);
+  if (capAt === undefined) {
+    await gh(['pr', 'comment', String(pr.number), '--repo', repoSlug, '--body', body]);
   } else {
-    // Only a label applied since the (trusted) cap comment belongs to this hand-off; an outsider's later copy of the marker does not move it.
-    // an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
-    const marker = ciWatchCapMarker(which);
-    const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select((.body | contains(${JSON.stringify(marker)})) and ((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot")) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1) ?? 0;
+    // Only a label applied since the cap comment belongs to this hand-off; an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
     const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
     const applied = events.split('\n').some((line) => {
       const cut = line.trim().lastIndexOf(' ');
@@ -194,6 +194,8 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
   await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
   log(`resume-rate-limited ${id}: ci-watch commented and added ${label} (cap reached)`);
   report.escalated.push(line);
+  // After the label: the delivery re-checks that the PR is open and still handed off. A failure stays owed for a later sweep.
+  await deliverHandoffSlack(gh, repoSlug, pr.number, log, process.env, sleep);
   return true;
 }
 
@@ -261,6 +263,8 @@ export async function watchCiFailures(input: CiWatchContext): Promise<void> {
     const say = (line: string): void => log(`resume-rate-limited ${id}: ci-watch ${line}`);
     const labels = (pr.labels ?? []).flatMap((l) => (l.name === undefined ? [] : [l.name]));
     const lower = labels.map((n) => n.toLowerCase());
+    // A PR still handed off: retry a Slack message an earlier sweep or the reviser could not deliver (no-op without a webhook).
+    if (!dryRun && hasLabel(lower, GITHUB_REVIEW_LABEL)) await deliverHandoffSlack(gh, repoSlug, pr.number, log, process.env, sleep);
     if (pr.isDraft || hasInFlightLabel(labels) || SKIP_LABELS.some((l) => hasLabel(lower, l))) continue;
     try {
       const facts = await readMerge(gh, repoSlug, pr.number, sleep, budget).catch((e: unknown) => {
@@ -275,13 +279,9 @@ export async function watchCiFailures(input: CiWatchContext): Promise<void> {
       }
       const head = facts.headRefOid;
       // UNKNOWN: the conflict state is not known, but red CI can still be handled below.
-      let dismissed = false;
       if (facts.mergeStateStatus === 'UNKNOWN') say('mergeStateStatus still UNKNOWN, checking CI only');
-      else if (facts.mergeStateStatus === 'DIRTY') {
-        const conflict = await reviseConflict(ctx, pr, head, facts.baseRefName !== '' ? facts.baseRefName : 'the base');
-        if (conflict === true) continue;
-        dismissed = conflict === 'dismissed';
-      }
+      // A cleared hand-off (`dismissed`) still lets CI be looked at; escalate itself finds that hand-off, whatever the mergeability.
+      else if (facts.mergeStateStatus === 'DIRTY' && (await reviseConflict(ctx, pr, head, facts.baseRefName !== '' ? facts.baseRefName : 'the base')) === true) continue;
       const checks = await requiredChecks(repoSlug, String(pr.number), gh).catch((e: unknown) => {
         say(`failed -> checks unreadable: ${failureReason(e)}`);
         report.failed.push(id);
@@ -301,11 +301,6 @@ export async function watchCiFailures(input: CiWatchContext): Promise<void> {
       const pending = hasHeadMarker('ci-failed', bodies, head);
       if (!pending && bodies.filter(hasCiFailedMarker).length >= MAX_CI_COMMENTS) {
         say(`skip -> already ${MAX_CI_COMMENTS} CI-failure comments`);
-        // A human already cleared this PR's base-cap hand-off: a second cap must not ping them again.
-        if (dismissed) {
-          say('skip -> a human cleared the earlier hand-off, no second one');
-          continue;
-        }
         await escalate(ctx, pr, bodies, 'ci', head, checks.filter((c) => c.bucket === 'fail').map((c) => c.link ? `${escapeForComment(c.name)}: ${c.link}` : escapeForComment(c.name)));
         continue;
       }
