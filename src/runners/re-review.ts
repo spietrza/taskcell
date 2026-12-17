@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { MergeOnlyPayload } from '../core/comment-ledger.js';
 import { neutralizePromptTags } from '../context/escape.js';
+import { extractFindings } from '../structured/findings.js';
 import { DIFF_GIT_HEADER_RE, extractReviewVerdict, unwrapSummaryAlert, RISK_RE, VERDICT_RE } from './review-prompt.js';
 
 export interface ReReviewContext {
@@ -244,15 +245,22 @@ const BLOCKING_LABEL_RE = /^[ \t]*(?:[-*]|\d+[.)])?[ \t]*\[(?:high|critical)\]/g
 /**
  * Does the table account for every blocking finding the previous review left open? Its open blocking rows
  * (when it was itself a re-review) must reappear by id as blocking, and there must be at least as many
- * blocking rows as it had labelled blocking findings — at least one when its verdict was BLOCKING.
+ * blocking rows as it had labelled (or `<findings>` JSON) blocking findings — at least one when its verdict was BLOCKING.
  */
 function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: boolean }>, previousBody: string): boolean {
   const listed = previous.filter((p) => p.blocking).map((p) => cell(p.id));
   const openIds = [...previousBody.matchAll(OPEN_BLOCKING_ROW_RE)].map((m) => m[1]!);
   if (openIds.some((id) => !listed.includes(id))) return false;
   const labelled = previousBody.match(BLOCKING_LABEL_RE)?.length ?? 0;
+  // A rendered review shows its findings as marker bullets, not `[high]` labels: count the blockers in its findings JSON.
+  let structured = 0;
+  try {
+    structured = extractFindings(previousBody).findings.filter((f) => f.severity === 'high' || f.severity === 'critical').length;
+  } catch {
+    structured = 0;
+  }
   const verdictBlocking = extractReviewVerdict(unwrapSummaryAlert(previousBody.replace(PREVIOUS_PREAMBLE_RE, ''))) === 'blocking';
-  return listed.length >= Math.max(labelled, verdictBlocking ? 1 : 0);
+  return listed.length >= Math.max(labelled, structured, verdictBlocking ? 1 : 0);
 }
 
 /**

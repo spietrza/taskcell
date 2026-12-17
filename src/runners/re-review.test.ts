@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { applyReReviewRules, changedFilesOf, mergeOnlyMarker, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
 import { extractReviewRisk, extractReviewVerdict } from './review-prompt.js';
+import { buildPullRequestReviewComment } from './pr-review.js';
 
 const block = (o: unknown): string => `<rereview>${JSON.stringify(o)}</rereview>`;
 const prev = (status: string, blocking = true): object => ({ id: '1', title: 't', blocking, status, evidence: 'e' });
@@ -217,6 +218,20 @@ describe('applyReReviewRules previous-blocking coverage', () => {
     const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved')], new: [] })}`, { previousBody: twoBlocking });
     expect(r.text.startsWith('Verdict: BLOCKING')).toBe(true);
     expect(r.text).toContain(REREVIEW_MALFORMED_NOTE);
+  });
+
+  it('a rendered first pass with two blocking findings needs both in the table', () => {
+    const two = [
+      { severity: 'high', kind: 'correctness', title: 'a', evidence: 'x.ts' },
+      { severity: 'high', kind: 'correctness', title: 'b', evidence: 'y.ts' },
+    ];
+    const previousBody = buildPullRequestReviewComment(`Verdict: BLOCKING\nRisk: high — x\n\nTwo issues.\n\n<findings>${JSON.stringify({ findings: two })}</findings>`, 'abcdef1234567');
+    expect(previousBody).not.toMatch(/\[high\]/);
+    const omitted = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(omitted.text.startsWith('Verdict: BLOCKING')).toBe(true);
+    expect(omitted.text).toContain(REREVIEW_MALFORMED_NOTE);
+    const both = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [row('1', true, 'resolved'), row('2', true, 'resolved')], new: [] })}`, { previousBody });
+    expect(both.text.startsWith('Verdict: NO BLOCKING FINDINGS')).toBe(true);
   });
 
   it('re-rating an open blocking row of a previous re-review keeps the stated verdict', () => {

@@ -154,7 +154,7 @@ const INLINE_RE = /(?<![`\\])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<(?=\/?[a-zA-Z!?])/g
 
 /**
  * Model prose kept as written but contained, so the host markup after it renders as written: an opening fence that never
- * closes is escaped into plain text (as the checklist reader, stripFences, already reads it) instead of running into what
+ * closes, or that is indented (it may sit in a list item), is escaped into plain text (as the checklist reader, stripFences, already reads it) instead of running into what
  * follows, and outside code no tag or comment opens (nothing closes the enclosing `<details>` or swallows what follows)
  * and no line forges an alert.
  */
@@ -179,7 +179,9 @@ function containProse(prose: string): string {
       const fence = FENCE_OPEN_RE.exec(line);
       if (fence !== null && !(fence[1]![0] === '`' && fence[2]!.includes('`'))) {
         const ch = fence[1]![0]!;
-        if (longest[ch]![i + 1]! >= fence[1]!.length) {
+        // Only a fence at column 0 is kept: an indented one may open inside a list item and end with it, so a later fence
+        // this scan pairs it with would instead open a top-level block over the host sections.
+        if (!line.startsWith(' ') && longest[ch]![i + 1]! >= fence[1]!.length) {
           open = { ch, len: fence[1]!.length };
           return line;
         }

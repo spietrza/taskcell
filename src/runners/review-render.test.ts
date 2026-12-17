@@ -164,6 +164,17 @@ describe('rendered review comment', () => {
     expect(render('Verdict: BLOCKING\n\n```ts\nx\n   ```')).toContain('```ts\nx\n   ```');
   });
 
+  it('a fence opened inside a list item cannot pair with a top-level fence over the host sections', () => {
+    const note = '_Linked issue checked: #1._\n_CI checks read for abcdef1._';
+    const prose = 'Verdict: BLOCKING\nRisk: low — x.\n\n- Example\n\n  ~~~\n  code\n~~~';
+    for (const out of [render(prose), render(`${prose}\n${block([findings[1]])}`)]) {
+      expect(out.match(/^ {0,3}~{3,}/gm)).toBeNull();
+      expect(out).toContain('  \\~\\~\\~\n  code\n\\~\\~\\~');
+      expect(out.split('<summary>Review details</summary>')[1]).toContain(note);
+      expect(pullRequestReviewMarkerShas(out)).toEqual([SHA]);
+    }
+  });
+
   it('renders finding evidence after a hard break', () => {
     expect(render(BLOCKING)).toContain('**Off by one** _(high · correctness)_\\\n  b.ts:9 loop bound');
   });
