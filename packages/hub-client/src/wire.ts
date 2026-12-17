@@ -1308,6 +1308,21 @@ export interface NeedsYouItem {
   ask?: 'question' | 'too-vague';
   /** When the issue/PR last changed (ISO 8601, from the tracker); the phone shows it as an age. Absent for a card or when unknown. */
   updatedAt?: string;
+  /** Why the item stopped, derived from labels and the factory's own comments (src/hub/stop-reason.ts). Absent for a card, a credential or a plain question. */
+  stop?: NeedsYouStop;
+}
+
+export type NeedsYouStopCode = 'secret-blocked' | 'run-failed' | 'stale-run' | 'verify-failed' | 'revise-cap' | 'review-loop' | 'human-review';
+export type NeedsYouStopAction = 'requeue' | 'revise' | 'rereview' | 'close';
+
+/** The cause of a stop: a short `caption` (the row's label), one plain `sentence`, and the `actions` that make sense (an issue never revises, a PR never requeues). */
+export interface NeedsYouStop {
+  code: NeedsYouStopCode;
+  caption: string;
+  sentence: string;
+  actions: NeedsYouStopAction[];
+  /** `revise-cap`: a revise needs a note from the person, or the cap holds again. */
+  noteRequired?: true;
 }
 
 /** A Fleet-screen spawned process (Fleet is enabled only on the desktop app's local hub). */
@@ -1707,7 +1722,7 @@ export interface Commands {
   /** HUB_ONLY: the hub "Needs you" read model (src/hub/needs-you.ts) — `gh` and labels only, no model call. */
   list_needs_you: { args: { repoPath: string }; result: { items: NeedsYouItem[]; unchecked?: true } };
   /** HUB_ONLY: the factory's last comment on one waiting issue or PR (the lists carry none), for the view of the item that is opened. */
-  needs_you_comment: { args: { repoPath: string; id: string; kind: 'issue' | 'pr' }; result: { lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague' } };
+  needs_you_comment: { args: { repoPath: string; id: string; kind: 'issue' | 'pr' }; result: { lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague'; stop?: NeedsYouStop } };
   /** HUB_ONLY: `list_needs_you` across every hub repository, each item stamped with its repository. */
   list_needs_you_all: { args: { teamId?: string } | undefined; result: { items: (NeedsYouItem & RepoStamp)[]; failures: RepoReadFailure[] } };
   /** HUB_ONLY: post a reply with the caller's own `gh` identity and move the item on. `card`: answer a card whose run stopped

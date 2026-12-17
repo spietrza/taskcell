@@ -48,3 +48,13 @@ describe('dedupePrs', () => {
     expect(dedupePrs([stale, other], (i) => i !== stale)).toEqual([stale, other]);
   });
 });
+
+describe('needsYouCaption with a stop reason', () => {
+  it('returns the stop caption', () => {
+    expect(needsYouCaption({ kind: 'issue', reason: 'taskcell:running', stop: { caption: 'Stalled' } })).toBe('Stalled');
+  });
+  it('keeps the long-standing caption of a needs-info issue and a changes-requested PR', () => {
+    expect(needsYouCaption({ kind: 'issue', reason: 'needs info', ask: 'question', stop: { caption: 'Secret scan' } })).toBe('Question');
+    expect(needsYouCaption({ kind: 'pr', reason: 'changes requested', stop: { caption: 'Run failed' } })).toBe('Changes requested');
+  });
+});
