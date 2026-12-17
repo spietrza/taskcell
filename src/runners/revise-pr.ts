@@ -64,6 +64,7 @@ import { beginRun, persistBaseMerge, replaceRunSummary, type OmitDiff } from '..
 import { appendStepSummary } from '../core/step-summary.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
 import type { StageOutcome } from '../pipeline/pipeline.js';
+import type { RunResult } from '../core/types.js';
 import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
@@ -867,8 +868,12 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         // The prompt carries only the diff stat; the diff itself is seeded in the sandbox where the prompt points.
         await seedPrDiff(ctx.sandbox, pr.diff);
         const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText)));
+        // The answers-only resume runs only when answers are missing: a stalled attempt that answered everything goes to the gates as is.
+        // Checklist answers only: a missing one fails the round, an unanswered request point only counts as not done.
+        const answersMissing = (r: RunResult): boolean =>
+          parseChecklistAnswers(r.finalText, checklist.length).some((a) => a === undefined);
         pipeline = pipeline.map((stage) =>
-          stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
+          stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate, resumeIf: answersMissing } : stage,
         );
         log(`revise-pr ${id}: agent -> implementing`);
         if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;

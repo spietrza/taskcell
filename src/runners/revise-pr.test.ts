@@ -3436,7 +3436,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
         calls += 1;
         yield { text: 'applying fix' };
         if (firstAttempt !== undefined && calls === 1) return { finalText: firstAttempt.text, turns: 1, sessionId: 'sess-1', stopReason: firstAttempt.stop };
-        if (firstAttempt?.resumeThrows === true && calls === 2) throw new Error('resume failed');
+        if (firstAttempt?.resumeThrows === true && input.prompt.includes('Run no more commands')) throw new Error('resume failed');
         const answer = laterStagesOnly && input.prompt.includes('<blocking_checklist>') ? '' : text;
         // An idle cut carries the call that was still open, as the stream adapter records it.
         const trace = stop === 'idle_timeout' ? { trace: { events: [], totalMs: 600_000, truncated: false }, timing: { modelMs: 0, toolMs: 600_000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'pnpm verify', ms: 600_000 }] } } : undefined;
@@ -3579,8 +3579,11 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   });
 
   it('names a stalled implementer and skips the gate and reviewer', async () => {
-    const { ghCalls, pushes, logs, result } = await run('', { stop: 'idle_timeout' });
+    const { ghCalls, pushes, logs, inputs, result } = await run('', { stop: 'idle_timeout' });
     await expect(result).rejects.toThrow(/went silent/);
+    // The implementer and its one answers-only resume; no reviewer call.
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]?.prompt).toContain('Run no more commands');
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(JSON.stringify(ghCalls)).toContain('went silent');
     expect(logs.some((l) => l.includes('gate and reviewer skipped'))).toBe(true);
@@ -3596,9 +3599,10 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(inputs[1]?.prompt).toContain('Run no more commands');
   });
 
-  it('a failed answers-only resume keeps the first attempt, whose answers still reach the gate and the push', async () => {
-    const { result } = await run('', { firstAttempt: { text: '1. FIXED: src/a.ts — done\n2. NOT FIXED: needs a fixture', stop: 'error_max_turns', resumeThrows: true } });
+  it('an attempt that stopped early with every answer is not resumed and goes to the gates as is', async () => {
+    const { result, inputs } = await run('', { firstAttempt: { text: '1. FIXED: src/a.ts — done\n2. NOT FIXED: needs a fixture', stop: 'error_max_turns', resumeThrows: true } });
     await expect(result).resolves.toMatchObject({ pushed: true });
+    expect(inputs.some((i) => i.prompt.includes('Run no more commands'))).toBe(false);
   });
 
   it('names the stage cap number in the turn-cap notice when the stage sets one', async () => {

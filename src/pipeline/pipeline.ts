@@ -92,6 +92,8 @@ export interface PipelineStage {
   resumeNudge?: string;
   /** Keep the earlier attempts' final text across resumes (newest last): answers written before a stall are not lost. */
   keepTextAcrossResumes?: boolean;
+  /** Resume an incomplete stage only when this holds for its result so far (default: always). */
+  resumeIf?: (result: RunResult) => boolean;
   /**
    * When this stage's provider throws AgentError (unavailable/rate-limited/non-zero exit), re-run
    * the stage once on this provider+model instead of failing the entire run. Used for the reviewer:
@@ -473,6 +475,7 @@ export async function runBudgetedStages(
     while (
       !result.completed &&
       resumesLeft > 0 &&
+      (stage.resumeIf?.(result) ?? true) &&
       result.sessionId !== undefined &&
       spentUsd + stageCost < maxCostUsd &&
       (!isFiniteCap || stageCost < effectiveCap)
@@ -482,23 +485,13 @@ export async function runBudgetedStages(
         { taskId: ctx.taskId, stage: stage.name, exitReason: result.exitReason, resumesLeft },
         'stage incomplete — resuming session',
       );
-      // A failed resume keeps the attempt it followed: that result (its answers, its edits) still reaches the gates.
-      let resumed: RunResult;
-      try {
-        resumed = await runAgent(ctx, stageInput(stage, effectiveAgent, {
+      const resumed = await runAgent(ctx, stageInput(stage, effectiveAgent, {
         ...stageOverrides,
         model: attempt.model,
         ...followUpOverrides(effectiveAgent, result.prompt, result.sessionId, stage.resumeNudge ?? RESUME_NUDGE),
         ...(isFiniteCap ? { maxBudgetUsd: effectiveCap - stageCost } : {}),
         ...(isFiniteGlobal ? { remainingBudgetUsd: roundUsd(remainingGlobal - stageCost) } : {}),
-        }));
-      } catch (err) {
-        // A cancelled run stays cancelled; only a failed follow-up of a stage that keeps its text falls back.
-        if (stage.keepTextAcrossResumes !== true || opts.signal?.aborted === true) throw err;
-        // Only the error's class: a provider message can carry credentials and this log is published before the secret gate.
-        ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, errName: err instanceof Error ? err.name : typeof err }, 'resume failed — keeping the earlier attempt');
-        break;
-      }
+      }));
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
       // the loop's cap check reads the same figure.
       const earlierText = result.finalText;
