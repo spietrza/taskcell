@@ -5,6 +5,7 @@ import { githubSlug } from './command-kit.js';
 import { commentGithubIssue, defaultGhRunner, type GhRunner } from '../tasks/github.js';
 import { readAppConfig, type AppConfig } from './app-config.js';
 import { readLocalWorker } from './local-worker.js';
+import { factoryState } from './factory-checklist.js';
 import { editHubTask, listHubTasks, MAX_BODY_LENGTH, type HubTaskOwner } from './hub-tasks.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { newestRuns } from './card-view.js';
@@ -221,11 +222,17 @@ export async function cachedNeedsYou(
   return { items: [...waiting, ...(withCards ? await askingCards(configDir, repoPath, target) : [])], ...(unchecked ? { unchecked: true as const } : {}) };
 }
 
-/** The project runs in GitHub Actions: no `watch`/local run location, and the hub's local worker is off for it. */
-async function runsInCi(configDir: string, repoPath: string): Promise<boolean> {
+/**
+ * The project runs in CI, read as the desktop's `runsOn` reads it: a ready CI factory wins over the stored location, a
+ * Hub-board project's unset location is the local hub, else GitHub Actions unless set otherwise; and the hub's local worker is off for it.
+ */
+export async function runsInCi(configDir: string, repoPath: string): Promise<boolean> {
   // A parsed `null` is no config: read as the defaults, it must not fail the waiting list.
-  const runLocation = (await readAppConfig(repoPath) as AppConfig | null)?.runLocation;
-  if (runLocation !== undefined && runLocation !== 'github-actions') return false;
+  const cfg = await readAppConfig(repoPath) as AppConfig | null;
+  const hubBoard = cfg?.taskSource === 'hub';
+  const factoryReady = !hubBoard && await factoryState(repoPath).then((f) => f.state === 'ready', () => false);
+  const location = cfg?.runLocation ?? (hubBoard ? 'local' : 'github-actions');
+  if (!factoryReady && location !== 'github-actions') return false;
   return !(await readLocalWorker(configDir, repoPath).then((r) => r.enabled, () => false));
 }
 

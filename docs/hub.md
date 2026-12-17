@@ -551,7 +551,8 @@ repositories, using `gh` and labels only — no model call (`src/hub/needs-you.t
   item is **stale**, and only then listed, when it is unchanged for more than 4 h; for a project that runs in GitHub
   Actions also when unchanged for more than 15 min while the repository has no in-progress or queued Actions run
   (checked at most once per repository per read; if the check fails only the 4 h rule applies). Projects with a local
-  worker or `watch` use the 4 h rule only.
+  worker or `watch` use the 4 h rule only. "Runs in GitHub Actions" is the run location Settings shows: a ready
+  Enable-factory setup wins over the stored location, and a Hub-board project with no location set runs on the local hub.
 
 **Why it stopped.** Each such item carries `stop` (`src/hub/stop-reason.ts`): a caption (the row's label), one sentence
 shown above the factory's last comment in the opened row and in the Board card's quick view, and the actions that fit

@@ -87,12 +87,15 @@ async function saveThreads(configDir: string, threads: Record<string, SlackThrea
   await rename(tmp, threadsFile(configDir));
 }
 
-/** `withStop: false` leaves out the stop line: a question post, whose stop (if any) goes out as a separate notice. */
-export function slackText(item: WaitingItem, hubUrl?: string, withStop = true): string {
+/**
+ * A question post carries the comment and leaves out the stop line (its stop, if any, goes out as a separate notice).
+ * A `notice` carries only the stop line: its item was never eligible as a question, so its tracker comment stays out of the channel.
+ */
+export function slackText(item: WaitingItem, hubUrl?: string, notice = false): string {
   const body = redactForPublish(item.lastComment?.body ?? '').trim();
   const question = body.length > MAX_TEXT ? `${body.slice(0, MAX_TEXT - 1)}…` : body;
   const project = redactForPublish(item.repoSlug || item.repoName || '');
-  const lines = [`${project}: ${redactForPublish(item.title)}`, withStop && item.stop !== undefined ? `${needsYouCaption(item)}: ${item.stop.sentence}` : '', question, hubUrl ? `${hubUrl.replace(/\/+$/, '')}/` : ''];
+  const lines = [`${project}: ${redactForPublish(item.title)}`, notice && item.stop !== undefined ? `${needsYouCaption(item)}: ${item.stop.sentence}` : '', notice ? '' : question, hubUrl ? `${hubUrl.replace(/\/+$/, '')}/` : ''];
   return slackEscape(lines.filter((l) => l !== '').join('\n'));
 }
 

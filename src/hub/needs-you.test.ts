@@ -385,6 +385,13 @@ describe('mergeNeedsYou', () => {
     expect(merged(calls)).toBe(false);
   });
 
+  it('refuses a mixed-case Taskcell:Verify-Failed PR that also carries a review label', async () => {
+    const calls: string[][] = [];
+    const pr = { ...waitingPr, labels: [{ name: 'Taskcell:Needs-Human-Review' }, { name: 'Taskcell:Verify-Failed' }] };
+    await expect(mergeNeedsYou('o/r', 'o/r#5', mergeGh({ pr }, calls))).rejects.toThrow('Verify failed');
+    expect(merged(calls)).toBe(false);
+  });
+
   it('uses the next allowed method, and refuses when none is allowed', async () => {
     const calls: string[][] = [];
     await mergeNeedsYou('o/r', 'o/r#5', mergeGh({ methods: { squashMergeAllowed: false, mergeCommitAllowed: false, rebaseMergeAllowed: true } }, calls));
@@ -550,6 +557,11 @@ describe('listNeedsYou stop reasons', () => {
     const prs = [row(1, ['Taskcell:Needs-Human-Review'], ago(H)), row(2, ['Taskcell:Verify-Failed'], ago(H)), row(3, ['Taskcell:Needs-Human-Review', 'Needs Revision'], ago(H))];
     const items = await listNeedsYou('o/r', stub({ prs }), { now: NOW });
     expect(items.map((i) => [i.number, i.reason])).toEqual([[1, 'taskcell:needs-human-review'], [2, 'taskcell:verify-failed']]);
+  });
+
+  it('keeps a review-labelled PR merge-blocked when it is also at verify-failed, in any case', async () => {
+    const items = await listNeedsYou('o/r', stub({ prs: [row(1, ['Taskcell:Needs-Human-Review', 'Taskcell:Verify-Failed'], ago(H))] }), { now: NOW });
+    expect(items.map((i) => [i.reason, i.mergeBlocked !== undefined])).toEqual([['taskcell:needs-human-review', true]]);
   });
 
   it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found, and warns once', async () => {

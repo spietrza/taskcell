@@ -275,7 +275,7 @@ function toItem(
     ...(lastComment !== undefined ? { lastComment } : {}),
     ...(baseBranch !== undefined && baseBranch !== '' ? { baseBranch } : {}),
     ...(stop !== undefined ? { stop } : {}),
-    ...(kind === 'pr' && reason === GITHUB_VERIFY_FAILED_LABEL ? { mergeBlocked: VERIFY_FAILED_MERGE_BLOCK } : {}),
+    ...(kind === 'pr' && verifyFailed(raw) ? { mergeBlocked: VERIFY_FAILED_MERGE_BLOCK } : {}),
     ...askOf(kind, reason, stop, lastComment?.body),
   };
 }
@@ -297,6 +297,8 @@ async function actionsIdle(repoSlug: string, gh: GhRunner): Promise<boolean> {
 
 // GitHub label names are case-insensitive, and its label search matches any case.
 const lowerNames = (raw: { labels: GhLabelLite[] }): string[] => raw.labels.map((l) => l.name.toLowerCase());
+/** Verify failed blocks a merge whatever reason the row shows: a review label beside it must not lift the gate. */
+const verifyFailed = (raw: { labels: GhLabelLite[] }): boolean => hasLabel(lowerNames(raw), GITHUB_VERIFY_FAILED_LABEL);
 
 /** The label of `labels` that holds the item on this list, as spelled on it: the secret-scan hold, or (when `stale`) an in-flight claim. */
 function heldBy(labels: readonly string[], stale: boolean): string | undefined {
@@ -426,7 +428,7 @@ async function issueIsWaiting(repoSlug: string, number: string, gh: GhRunner): P
 }
 
 /** The PR's head commit when it is open and waiting for a human, else undefined. */
-async function waitingPrHead(repoSlug: string, number: string, gh: GhRunner): Promise<{ headRefOid?: string; reason: string } | undefined> {
+async function waitingPrHead(repoSlug: string, number: string, gh: GhRunner): Promise<{ headRefOid?: string; labels: GhLabelLite[]; reason: string } | undefined> {
   const out = await gh(['pr', 'view', number, '--repo', repoSlug, '--json', 'state,labels,reviewDecision,headRefOid']);
   const pr = JSON.parse(out) as { state: string; labels: GhLabelLite[]; reviewDecision?: string | null; headRefOid?: string };
   const reason = prReason(pr);
@@ -492,7 +494,7 @@ export async function mergeNeedsYou(repoSlug: string, id: string, gh: GhRunner =
   if (head === undefined) {
     throw new TaskcellError(`${id} is not waiting for you, so the hub will not merge it.`);
   }
-  if (head.reason === GITHUB_VERIFY_FAILED_LABEL) throw new TaskcellError(`${id}: ${VERIFY_FAILED_MERGE_BLOCK}`);
+  if (verifyFailed(head)) throw new TaskcellError(`${id}: ${VERIFY_FAILED_MERGE_BLOCK}`);
   // `--required` limits to the required checks. With `--json` the buckets carry the verdict; `gh` only
   // errors when it has nothing to report (no checks at all, or none required) — nothing to wait for.
   // Any other error (auth, network, old gh) is not a verdict on the checks and surfaces as itself.

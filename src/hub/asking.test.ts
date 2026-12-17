@@ -3,9 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { answerCard, askingCards, cachedNeedsYou, forgetBoardWaiting } from './asking.js';
+import { answerCard, askingCards, cachedNeedsYou, forgetBoardWaiting, runsInCi } from './asking.js';
 import { createHubTask, editHubTask, listHubTasks, type HubTaskOwner } from './hub-tasks.js';
 import { OWNER } from './test-kit.js';
+
+// The factory record lives in the user's hub dir: its state is stubbed per test (default: no factory).
+const factory = vi.hoisted(() => ({ state: 'none' }));
+vi.mock('./factory-checklist.js', async (orig) => ({ ...(await orig<object>()), factoryState: async () => ({ state: factory.state, steps: [] }) }));
 
 const owner: HubTaskOwner = { actor: { login: 'token', admin: true }, caller: OWNER };
 let cfg: string;
@@ -16,6 +20,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  factory.state = 'none';
   await rm(cfg, { recursive: true, force: true });
   await rm(repo, { recursive: true, force: true });
 });
@@ -190,4 +195,18 @@ test('an app.json holding JSON null still lists the GitHub items (read as the de
   const read = await cachedNeedsYou(cfg, repo, gh, undefined, false);
   expect(read.unchecked).toBeUndefined();
   expect(read.items.map((i) => i.id)).toEqual(['o/r#7']);
+});
+
+test('the CI stale threshold follows the effective run location, as the desktop reads it', async () => {
+  expect(await runsInCi(cfg, repo)).toBe(true); // no config: GitHub Actions
+  await appConfig({ taskSource: 'hub' });
+  expect(await runsInCi(cfg, repo)).toBe(false); // a Hub-board project with no location runs on the local hub
+  await appConfig({ taskSource: 'hub', runLocation: 'github-actions' });
+  expect(await runsInCi(cfg, repo)).toBe(true);
+  await appConfig({ taskSource: 'github', runLocation: 'watch' });
+  expect(await runsInCi(cfg, repo)).toBe(false);
+  factory.state = 'ready';
+  expect(await runsInCi(cfg, repo)).toBe(true); // a ready CI factory wins over a stored watch
+  await appConfig({ taskSource: 'hub' });
+  expect(await runsInCi(cfg, repo)).toBe(false); // a Hub board ignores the factory, as runsOn does
 });

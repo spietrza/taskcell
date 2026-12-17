@@ -90,6 +90,7 @@ describe('slack questions', () => {
     await notifyNewItems(deps);
     expect(s.calls).toHaveLength(1);
     expect(s.calls[0]!.body.text).toContain('Changes requested: The run failed and left the item marked as running.');
+    expect(s.calls[0]!.body.text).not.toContain('Taskcell run failed: x'); // a stop-only item's comment never reaches the channel
     expect(JSON.parse(await readFile(join(configDir, 'slack-threads.json'), 'utf8'))['/r|o/r#3|changes requested|stop:run-failed']).toMatchObject({ ts: '1.2', notice: true });
     expect(await findSlackThread(configDir, 'C1', '1.2')).toBeUndefined();
   });
@@ -134,9 +135,11 @@ describe('slack questions', () => {
     expect(await findSlackThread(configDir, 'C1', '2.0')).toBeUndefined();
   });
 
-  test('names the stop reason when the item has one', () => {
-    const text = slackText(q(1, 'x', { stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } }));
+  test('a notice names the stop reason and leaves the tracker comment out', () => {
+    const text = slackText(q(1, 'private discussion', { stop: { code: 'stale-run', caption: 'Stalled', sentence: 'Marked as running, but no run has been active for 5h.', actions: ['requeue', 'close'] } }), 'https://hub.example', true);
     expect(text).toContain('Stalled: Marked as running');
+    expect(text).toContain('https://hub.example/');
+    expect(text).not.toContain('private discussion');
   });
 
   test('truncates the question to 3000 characters', () => {
