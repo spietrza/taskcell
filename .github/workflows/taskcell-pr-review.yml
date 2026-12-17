@@ -75,8 +75,20 @@ jobs:
       # One run reviews every labelled PR; four at a time instead of two.
       review-concurrency: '4'
       pinned-only: true
+      persist-metrics: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
       # Spietrza's PAT: re-fires `needs revision` after a blocking review so revise starts (sender gate in taskcell-revise.yml).
       VANGUARD_PUSH_TOKEN: ${{ secrets.VANGUARD_PUSH_TOKEN }}
+
+  # Pushes the review's metrics (uploaded by the review job as an artifact) to the metrics branch. A job of its
+  # own with contents: write: the review job, which runs the model on untrusted PR text, keeps contents: read.
+  persist-metrics:
+    needs: review
+    if: ${{ always() && contains(fromJSON('["success","failure"]'), needs.review.result) }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/persist-metrics.yml
+    with:
+      allowed-actors: '["spietrza","pawelkrystkiewicz"]'

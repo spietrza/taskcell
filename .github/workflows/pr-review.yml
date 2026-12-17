@@ -48,6 +48,10 @@ on:
         description: 'Keep the model credential in a sidecar proxy, out of the sandbox (--llm-proxy). Not usable with a Codex subscription.'
         type: boolean
         default: false
+      persist-metrics:
+        description: 'Upload the review run metrics as a one-day `taskcell-review-metrics` artifact, for a caller job that pushes them with persist-metrics.yml. Off by default.'
+        type: boolean
+        default: false
       skills:
         description: 'Skills directory (--skills), relative to the workspace.'
         type: string
@@ -202,6 +206,7 @@ jobs:
       # `watch-prs` has no provider fallback of its own (only the implement pipeline's review stage does),
       # so when a fallback is configured the review is retried here with the fallback provider and model.
       - name: Review labeled PRs
+        id: review
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
@@ -251,6 +256,20 @@ jobs:
           else
             run_review "$IN_PROVIDER" "$IN_REVIEW_MODEL"
           fi
+
+      # The review job keeps contents: read; the caller pushes this file from its own job (persist-metrics.yml), which runs no model.
+      - name: Upload review metrics
+        if: ${{ always() && inputs.persist-metrics && contains(fromJSON('["success","failure"]'), steps.review.conclusion) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: taskcell-review-metrics
+          # Same state-dir rule as the CLI's stateDir(): `.taskcell/` unless only a legacy `.vanguard/` exists.
+          path: |
+            .taskcell/runs/metrics.jsonl
+            .vanguard/runs/metrics.jsonl
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 1
 
       # A deterministic step (no model, no PR code): the PAT is kept out of the review step above, which reads untrusted PR text.
       - name: Hand blocked factory PRs to revise
