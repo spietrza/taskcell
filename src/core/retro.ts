@@ -1,5 +1,5 @@
 import { parseJsonlLines, parseMetrics } from './stats.js';
-import { parseSince, withinWindow } from './skill-stats.js';
+import { parseSince } from './skill-stats.js';
 import { alignTable } from './table.js';
 import type { MetricRecord } from './stats.js';
 
@@ -50,8 +50,8 @@ export interface RetroInput {
   now: Date;
   /** Window such as `14d` or `12h`; default RETRO_WINDOW_DEFAULT. */
   since?: string;
-  /** `owner/repo` the data belongs to; default: the most common repo in the valid lines. */
-  repo?: string;
+  /** `owner/repo` of the selected checkout: only rows of this repo count. */
+  repo: string;
 }
 
 const EXIT_REASONS: ReadonlySet<string> = new Set(['completed', 'incomplete', 'maxTurns', 'timeout', 'idle', 'error', 'needs_human', 'budget_exceeded']);
@@ -78,19 +78,27 @@ interface DecisionItem extends Item {
   reviewSha: string | null;
 }
 
-/** Evidence plus the timestamp it sorts by. */
-type Unit = RetroEvidence & { at: number };
+/** Evidence plus the timestamp it sorts by, and the unit's earliest qualifying timestamp. */
+type Unit = RetroEvidence & { at: number; first: number; firstTs: string };
 
 const exitReasonsOf = (r: MetricRecord): (string | undefined)[] => [r.exitReason, r.firstExitReason, ...(r.exitReasons ?? [])];
 const bump = (p: RetroPriority): RetroPriority => (p === 'P3' ? 'P2' : 'P1');
 
+const validExit = (v: unknown): boolean => v === undefined || (typeof v === 'string' && EXIT_REASONS.has(v));
+
 function metricItems(text: string, now: number, windowMs: number): MetricItem[] {
   const out: MetricItem[] = [];
-  for (const rec of withinWindow(parseMetrics(text), windowMs, now)) {
-    if (!TASK_ID_RE.test(rec.taskId) || exitReasonsOf(rec).some((r) => r !== undefined && !EXIT_REASONS.has(r))) continue;
-    const m = rec.prUrl === undefined ? undefined : PR_URL_RE.exec(rec.prUrl);
-    if (rec.prUrl !== undefined && m === null) continue;
-    out.push({ ts: new Date(Date.parse(rec.ts!)).toISOString(), at: Date.parse(rec.ts!), rec, ...(m ? { repo: m[1]!, prUrl: rec.prUrl! } : {}) });
+  for (const raw of parseJsonlLines(text)) {
+    // Validate the raw fields: parseMetrics drops a field of the wrong type, which would let a bad line through.
+    if (!validExit(raw.exitReason) || !validExit(raw.firstExitReason)) continue;
+    if (raw.exitReasons !== undefined && (!Array.isArray(raw.exitReasons) || !raw.exitReasons.every((r) => typeof r === 'string' && EXIT_REASONS.has(r)))) continue;
+    const m = raw.prUrl === undefined ? undefined : typeof raw.prUrl === 'string' ? PR_URL_RE.exec(raw.prUrl) : null;
+    if (m === null) continue;
+    const rec = parseMetrics(JSON.stringify(raw))[0];
+    if (rec === undefined || !TASK_ID_RE.test(rec.taskId) || rec.ts === undefined) continue;
+    const at = Date.parse(rec.ts);
+    if (!Number.isFinite(at) || at < now - windowMs || at > now) continue;
+    out.push({ ts: new Date(at).toISOString(), at, rec, ...(m ? { repo: m[1]!, prUrl: m[0] } : {}) });
   }
   return out;
 }
@@ -100,7 +108,7 @@ function decisionItems(text: string, now: number, windowMs: number): DecisionIte
   for (const d of parseJsonlLines(text)) {
     const at = typeof d.timestamp === 'string' ? Date.parse(d.timestamp) : NaN;
     const review = d.review as { verdict?: unknown; sha?: unknown } | null | undefined;
-    if (!Number.isFinite(at) || at < now - windowMs) continue;
+    if (!Number.isFinite(at) || at < now - windowMs || at > now) continue;
     if (!Number.isInteger(d.prNumber) || (d.prNumber as number) < 1) continue;
     if (typeof d.repo !== 'string' || !REPO_RE.test(d.repo)) continue;
     if (review === null || typeof review !== 'object' || (review.sha !== null && typeof review.sha !== 'string')) continue;
@@ -113,26 +121,21 @@ function decisionItems(text: string, now: number, windowMs: number): DecisionIte
   return out;
 }
 
-function modalRepo(items: readonly Item[]): string | undefined {
-  const n = new Map<string, number>();
-  for (const i of items) if (i.repo !== undefined) n.set(i.repo, (n.get(i.repo) ?? 0) + 1);
-  return [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
-}
-
 const issueOf = (taskId: string): number => Number(/(\d+)$/.exec(taskId)![1]);
 
 function finding(p: RetroPattern, units: Map<string, Unit>): RetroFinding | undefined {
   const count = units.size;
   if (count < p.threshold) return undefined;
   const sorted = [...units.entries()].sort((a, b) => b[1].at - a[1].at || a[0].localeCompare(b[0]));
-  const strip = ({ at: _at, ...e }: Unit): RetroEvidence => e;
+  const strip = ({ at: _at, first: _first, firstTs: _firstTs, ...e }: Unit): RetroEvidence => e;
+  const earliest = sorted.reduce((a, b) => (b[1].first < a[1].first ? b : a))[1];
   return {
     key: p.key,
     title: p.title,
     priority: count >= p.threshold * RETRO_BUMP_FACTOR ? bump(p.priority) : p.priority,
     count,
     threshold: p.threshold,
-    firstSeen: sorted[sorted.length - 1]![1].ts,
+    firstSeen: earliest.firstTs,
     lastSeen: sorted[0]![1].ts,
     evidence: sorted.slice(0, RETRO_EVIDENCE_MAX).map(([, e]) => strip(e)),
   };
@@ -143,29 +146,28 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
   const now = input.now.getTime();
   const windowMs = parseSince(input.since ?? RETRO_WINDOW_DEFAULT);
   if (windowMs === undefined) throw new Error(`retro: bad window '${input.since}'.`);
-  let metrics = metricItems(input.metrics, now, windowMs);
-  let decisions = decisionItems(input.decisions, now, windowMs);
-  const repo = input.repo ?? modalRepo([...metrics, ...decisions]);
-  if (repo !== undefined) {
-    metrics = metrics.filter((m) => m.repo === undefined || m.repo === repo);
-    decisions = decisions.filter((d) => d.repo === repo);
-  }
+  const repo = input.repo;
+  const metrics = metricItems(input.metrics, now, windowMs).filter((m) => m.repo === undefined || m.repo === repo);
+  const decisions = decisionItems(input.decisions, now, windowMs).filter((d) => d.repo === repo);
 
-  // One unit (task or PR) keeps its newest evidence row, so retries and several stage lines count once.
+  // One unit (task or PR) keeps its newest evidence row, so retries and several stage lines count once;
+  // its earliest qualifying timestamp is kept apart so a retry never moves firstSeen forward.
+  const withFirst = (u: Unit, prev: Unit | undefined): Unit => (prev !== undefined && prev.first < u.first ? { ...u, first: prev.first, firstTs: prev.firstTs } : u);
   const taskUnits = (pick: (r: MetricRecord) => boolean, stage: string): Map<string, Unit> => {
     const units = new Map<string, Unit>();
     for (const m of metrics) {
       if (m.rec.stage !== stage || !pick(m.rec)) continue;
       const prev = units.get(m.rec.taskId);
-      if (prev === undefined || m.at > prev.at || (m.at === prev.at && m.prUrl !== undefined)) {
-        units.set(m.rec.taskId, { at: m.at, ts: m.ts, taskId: m.rec.taskId, issue: issueOf(m.rec.taskId), ...(m.prUrl !== undefined ? { prUrl: m.prUrl } : {}) });
-      }
+      const next: Unit = { at: m.at, ts: m.ts, first: m.at, firstTs: m.ts, taskId: m.rec.taskId, issue: issueOf(m.rec.taskId), ...(m.prUrl !== undefined ? { prUrl: m.prUrl } : {}) };
+      const newer = prev === undefined || m.at > prev.at || (m.at === prev.at && m.prUrl !== undefined);
+      units.set(m.rec.taskId, newer ? withFirst(next, prev) : withFirst(prev!, next));
     }
     return units;
   };
-  const prEvidence = (pr: number, items: readonly DecisionItem[]): Unit => {
+  const prEvidence = (pr: number, items: readonly DecisionItem[], qualifying: readonly DecisionItem[] = items): Unit => {
     const newest = items.reduce((a, b) => (b.at > a.at ? b : a));
-    return { at: newest.at, ts: newest.ts, prUrl: `https://github.com/${repo}/pull/${pr}` };
+    const oldest = qualifying.reduce((a, b) => (b.at < a.at ? b : a));
+    return { at: newest.at, ts: newest.ts, first: oldest.at, firstTs: oldest.ts, prUrl: `https://github.com/${repo}/pull/${pr}` };
   };
   const groupBy = (key: (d: DecisionItem) => string | undefined): Map<string, DecisionItem[]> => {
     const g = new Map<string, DecisionItem[]>();
@@ -179,7 +181,7 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
   const flips = new Map<string, Unit>();
   for (const [k, items] of groupBy((d) => (d.patchId === undefined ? undefined : `${d.pr}|${d.patchId}`))) {
     const verdicts = new Set(items.map((d) => d.verdict));
-    if (verdicts.has('blocking') && verdicts.has('clean')) flips.set(k, prEvidence(items[0]!.pr, items));
+    if (verdicts.has('blocking') && verdicts.has('clean')) flips.set(k, prEvidence(items[0]!.pr, items, items.filter((d) => d.verdict !== undefined)));
   }
   const missing = new Map<string, Unit>();
   for (const [k, items] of groupBy((d) => (d.headSha === undefined ? undefined : `${d.pr}|${d.headSha}`))) {
@@ -191,7 +193,7 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
     for (const [k, e] of m) {
       const pr = k.split('|')[0]!;
       const prev = out.get(pr);
-      if (prev === undefined || e.at > prev.at) out.set(pr, e);
+      out.set(pr, prev === undefined || e.at > prev.at ? withFirst(e, prev) : withFirst(prev, e));
     }
     return out;
   };

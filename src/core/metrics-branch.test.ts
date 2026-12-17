@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { execa } from 'execa';
-import { pushMetrics, readBranchMetrics, appendBranchLines, readBranchFile, tipLockKey, METRICS_BRANCH_DEFAULT, METRICS_BRANCH_LEGACY } from './metrics-branch.js';
+import { pushMetrics, readBranchMetrics, appendBranchLines, readBranchFile, readBranchFilesReadOnly, tipLockKey, METRICS_BRANCH_DEFAULT, METRICS_BRANCH_LEGACY } from './metrics-branch.js';
 
 let root: string;
 let origin: string;
@@ -172,6 +172,32 @@ it('ignores non-object JSON input before invoking a record key', async () => {
   });
   expect(result).toMatchObject({ pushed: 1, total: 1 });
   expect((await readBranchFile(repo, { file: 'decisions.jsonl' })).trim()).toBe('{"id":1}');
+});
+
+describe('readBranchFilesReadOnly', () => {
+  it('reads several files from one commit and writes no ref, no FETCH_HEAD and nothing in the checkout', async () => {
+    await writeMetrics(repo, [line('a', '2026-10-08T10:00:00.000Z')]);
+    await pushMetrics(repo);
+    await appendBranchLines(repo, ['{"prNumber":1}'], { file: 'decisions.jsonl' });
+    const reader = await clone('reader');
+    const state = async (): Promise<string> =>
+      [(await execa('git', ['-C', reader, 'for-each-ref'])).stdout, (await execa('git', ['-C', reader, 'status', '--porcelain'])).stdout].join('\n');
+    const before = await state();
+    const [metrics, decisions, missing] = await readBranchFilesReadOnly(reader, ['metrics.jsonl', 'decisions.jsonl', 'none.jsonl']);
+    expect(metrics).toContain('"taskId":"a"');
+    expect(decisions).toContain('"prNumber":1');
+    expect(missing).toBe('');
+    expect(await state()).toBe(before);
+    await expect(readFile(join(reader, '.git', 'FETCH_HEAD'))).rejects.toThrow();
+  });
+
+  it('returns empty strings when the branch does not exist, and falls back to the legacy branch', async () => {
+    expect(await readBranchFilesReadOnly(repo, ['metrics.jsonl'])).toEqual(['']);
+    await writeMetrics(repo, [line('old', '2026-10-08T10:00:00.000Z')]);
+    await pushMetrics(repo, { branch: METRICS_BRANCH_LEGACY });
+    expect((await readBranchFilesReadOnly(repo, ['metrics.jsonl']))[0]).toContain('"taskId":"old"');
+    expect(await readBranchFilesReadOnly(repo, ['metrics.jsonl'], { branch: METRICS_BRANCH_DEFAULT })).toEqual(['']);
+  });
 });
 
 describe('legacy metrics branch (pre-rename vanguard-metrics)', () => {

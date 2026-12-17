@@ -198,6 +198,26 @@ export async function readBranchFile(repoPath: string, opts: BranchFileOptions =
   return fileAtName(repoPath, await fetchTipWithLegacy(repoPath, remote, opts.branch, opts.signal), file);
 }
 
+/** The branch tip on the remote, read without writing any ref; undefined when the branch does not exist or the remote is unreachable. */
+async function remoteTip(cwd: string, remote: string, branch: string): Promise<string | undefined> {
+  const out = await git(cwd, ['ls-remote', '--quiet', remote, `refs/heads/${branch}`]).catch(() => '');
+  return /^([0-9a-f]{40,64})\t/.exec(out)?.[1];
+}
+
+/**
+ * Several files from one commit of the branch (each '' when absent), read-only: unlike readBranchFile it
+ * writes no ref and no FETCH_HEAD, only the commit's objects. Same legacy fallback as readBranchFile.
+ */
+export async function readBranchFilesReadOnly(repoPath: string, files: readonly string[], opts: { branch?: string; remote?: string } = {}): Promise<string[]> {
+  const remote = opts.remote ?? 'origin';
+  const tip = (await remoteTip(repoPath, remote, opts.branch ?? METRICS_BRANCH_DEFAULT))
+    ?? (opts.branch === undefined ? await remoteTip(repoPath, remote, METRICS_BRANCH_LEGACY) : undefined);
+  if (tip === undefined) return files.map(() => '');
+  const have = await git(repoPath, ['cat-file', '-e', `${tip}^{commit}`]).then(() => true, () => false);
+  if (!have) await git(repoPath, ['fetch', '--quiet', '--no-write-fetch-head', remote, tip]);
+  return Promise.all(files.map((f) => fileAtName(repoPath, tip, f)));
+}
+
 /** The metrics file as currently on the branch ('' when the branch does not exist). */
 export async function readBranchMetrics(repoPath: string, opts: MetricsBranchOptions = {}): Promise<string> {
   return readBranchFile(repoPath, { ...opts, file: METRICS_FILE });

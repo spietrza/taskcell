@@ -49,6 +49,49 @@ describe('retro detector', () => {
     expect(run([], [dec(1), dec(2), dec(3, { review: { verdict: null, sha: 'x' } }), dec(3)])).toEqual([]);
   });
 
+  it('above threshold: three flipped PRs', () => {
+    const flip = (pr: number): object[] => [dec(pr, { review: { verdict: 'blocking', sha: 'a' } }, day(2)), dec(pr, { review: { verdict: 'clean', sha: 'a' } }, day(1))];
+    expect(run([], [...flip(1), ...flip(2), ...flip(3)])).toMatchObject([{ key: 'review-verdict-flip', count: 3, threshold: 2, priority: 'P2' }]);
+  });
+
+  it('above threshold: four unreviewed PRs', () => {
+    expect(run([], [dec(1), dec(2), dec(3), dec(4)])).toMatchObject([{ key: 'pr-review-missing', count: 4, threshold: 3, priority: 'P3' }]);
+  });
+
+  it('only rows of the given repo count, however many foreign rows there are', () => {
+    const foreign = [5, 6, 7, 8].map((pr) => dec(pr, { repo: 'x/y' }));
+    expect(run([], [...foreign, dec(1), dec(2), dec(3)])).toMatchObject([{ key: 'pr-review-missing', count: 3 }]);
+    const foreignPr = tasks(5, 'implementer', { exitReason: 'maxTurns', prUrl: 'https://github.com/x/y/pull/9' });
+    expect(run([...foreignPr, ...tasks(2, 'implementer', { exitReason: 'maxTurns', prUrl: 'https://github.com/o/r/pull/9' })])).toEqual([]);
+  });
+
+  it('skips lines whose raw exit-reason or PR URL fields have the wrong type', () => {
+    const bad = [
+      m('gh-o-r-1', 'implementer', { exitReason: 'maxTurns', exitReasons: ['maxTurns', 5] }),
+      m('gh-o-r-2', 'implementer', { exitReason: 7, firstExitReason: 'maxTurns' }),
+      m('gh-o-r-3', 'implementer', { exitReason: 'maxTurns', prUrl: 42 }),
+      m('gh-o-r-4', 'implementer', { exitReason: 'maxTurns', exitReasons: 'maxTurns' }),
+    ];
+    expect(run(bad)).toEqual([]);
+  });
+
+  it('rows dated after now do not count', () => {
+    const future = new Date(now.getTime() + 3_600_000).toISOString();
+    expect(run(Array.from({ length: 3 }, (_, i) => m(`gh-o-r-${i + 1}`, 'implementer', { exitReason: 'maxTurns' }, future)))).toEqual([]);
+    expect(run([], [dec(1, {}, future), dec(2, {}, future), dec(3, {}, future)])).toEqual([]);
+  });
+
+  it('a retry keeps firstSeen at the earliest qualifying row', () => {
+    const rows = [m('gh-o-r-1', 'implementer', { exitReason: 'maxTurns' }, day(5)), m('gh-o-r-1', 'implementer', { exitReason: 'maxTurns' }, day(1)), ...['2', '3'].map((n) => m(`gh-o-r-${n}`, 'implementer', { exitReason: 'maxTurns' }, day(2)))];
+    expect(run(rows)[0]).toMatchObject({ firstSeen: day(5), lastSeen: day(1), count: 3 });
+    expect(run([...rows].reverse())[0]).toMatchObject({ firstSeen: day(5), lastSeen: day(1) });
+    const flip = (pr: number, from: number): object[] => [dec(pr, { review: { verdict: 'blocking', sha: 'a' } }, day(from)), dec(pr, { review: { verdict: 'clean', sha: 'a' } }, day(1))];
+    expect(run([], [...flip(1, 6), ...flip(2, 2)])[0]).toMatchObject({ key: 'review-verdict-flip', firstSeen: day(6) });
+    expect(run([], [dec(1, {}, day(9)), ...flip(1, 6), ...flip(2, 2)])[0]).toMatchObject({ key: 'review-verdict-flip', firstSeen: day(6) });
+    const twoHeads = [dec(1, { headSha: 'aaaaaaa' }, day(7)), dec(1, { headSha: 'bbbbbbb' }, day(1)), dec(2), dec(3)];
+    expect(run([], twoHeads)[0]).toMatchObject({ key: 'pr-review-missing', firstSeen: day(7) });
+  });
+
   it('priority bumps at 3x threshold', () => {
     expect(run(tasks(8, 'implementer', { exitReason: 'maxTurns' }))[0]!.priority).toBe('P2');
     expect(run(tasks(9, 'implementer', { exitReason: 'maxTurns' }))[0]!.priority).toBe('P1');
