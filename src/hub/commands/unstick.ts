@@ -57,7 +57,8 @@ const LINKED_PRS_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repos
 
 /**
  * The open PR that already carries issue `number`, if any: one GitHub links to the issue, or one from this repo (not a fork)
- * on a factory branch minted for it (githubBranchPrefixes). `number` is normalized (no leading zeroes).
+ * on a factory branch minted for it (githubBranchPrefixes of the GitHub runner's task id `owner/repo#N`, and of a bare `N`).
+ * `number` is normalized (no leading zeroes).
  */
 async function openPrFor(repoSlug: string, number: string, gh: GhRunner): Promise<{ number: number; branch: string } | undefined> {
   const [owner = '', name = ''] = repoSlug.split('/');
@@ -68,19 +69,34 @@ async function openPrFor(repoSlug: string, number: string, gh: GhRunner): Promis
   if (linked.errors !== undefined) throw new Error(linked.errors.map((e) => e.message ?? 'unknown error').join('; '));
   const hit = (linked.data?.repository?.issue?.closedByPullRequestsReferences?.nodes ?? []).find((p) => p.state === 'OPEN');
   if (hit !== undefined) return { number: hit.number, branch: hit.headRefName };
-  const prefixes = githubBranchPrefixes(number);
+  const prefixes = [...githubBranchPrefixes(`${repoSlug}#${number}`), ...githubBranchPrefixes(number)].map((p) => p.toLowerCase());
   const out = await gh(['api', '--paginate', `repos/${repoSlug}/pulls?state=open&per_page=100`, '--jq', '.[] | [.number, .head.ref, (.head.repo.full_name // "")] | @json']);
   for (const line of out.split('\n').filter((l) => l.trim() !== '')) {
     const [n, branch, headRepo] = JSON.parse(line) as [number, string, string];
-    if (headRepo.toLowerCase() === repoSlug.toLowerCase() && prefixes.some((p) => branch.startsWith(p))) return { number: n, branch };
+    if (headRepo.toLowerCase() === repoSlug.toLowerCase() && prefixes.some((p) => branch.toLowerCase().startsWith(p))) return { number: n, branch };
   }
   return undefined;
 }
 
-/** Whether revise's round cap holds on PR `number`, by revise's own rules: a trusted cap notice with no trusted human comment after it. */
+/**
+ * Whether revise's round cap holds on PR `number`, by revise's own rules: a trusted cap notice with no trusted human comment
+ * after it. The factory's own logins (Actions, and the hub's `gh` identity a local run posts as) are passed as revise's
+ * `botLogins`, so their comments never read as a reset; the runner's extra feedback authors are unknown here and could only
+ * widen a reset, so leaving them out errs towards asking for a note.
+ */
 async function reviseCapHolds(repoSlug: string, number: string, gh: GhRunner): Promise<boolean> {
-  const fb = await fetchPullRequestFeedback({ repoSlug, number: Number(number) }, gh);
-  return revisionCapNoticeAt(fb) !== undefined && revisionBudgetResetAt(fb) === undefined;
+  const [fb, self] = await Promise.all([fetchPullRequestFeedback({ repoSlug, number: Number(number) }, gh), gh(['api', 'user', '--jq', '.login'])]);
+  const trust = { botLogins: ['github-actions[bot]', self.trim()].filter((l) => l !== '') };
+  return revisionCapNoticeAt(fb, trust) !== undefined && revisionBudgetResetAt(fb, trust) === undefined;
+}
+
+/** An item's issue events (a PR's too), oldest first: event, label name, time, actor. */
+async function itemEvents(repoSlug: string, number: string, gh: GhRunner): Promise<{ event: string; label: string; at: string; actor: string }[]> {
+  const out = await gh(['api', '--paginate', `repos/${repoSlug}/issues/${number}/events?per_page=100`, '--jq', '.[] | [.event, (.label.name // ""), .created_at, (.actor.login // "")] | @json']);
+  return out.split('\n').filter((l) => l.trim() !== '').map((l) => {
+    const [event, label, at, actor] = JSON.parse(l) as [string, string, string, string];
+    return { event, label, at, actor };
+  });
 }
 
 export const commands = defineCommands<UnstickCommands>({
@@ -105,7 +121,13 @@ export const commands = defineCommands<UnstickCommands>({
     const view = await readView();
     const have = view.labels.map((l) => l.name);
     // A Close whose close went through but whose label cleanup failed: a retry only finishes the cleanup (no note, no second close).
-    const finishClose = action === 'close' && view.state === 'CLOSED' && heldLabels(have, CLOSE_REMOVE).length > 0;
+    // The evidence: the hub's own `gh` identity made the last close. An item anyone else closed is refused as not open.
+    const closedByHub = async (): Promise<boolean> => {
+      const [self, events] = await Promise.all([gh(['api', 'user', '--jq', '.login']), itemEvents(repoSlug, number, gh)]);
+      const last = events.filter((e) => e.event === 'closed').at(-1);
+      return last !== undefined && self.trim() !== '' && last.actor.toLowerCase() === self.trim().toLowerCase();
+    };
+    const finishClose = action === 'close' && view.state === 'CLOSED' && heldLabels(have, CLOSE_REMOVE).length > 0 && (await closedByHub());
     if (view.state !== 'OPEN' && !finishClose) throw new BadRequestError(`${id} is not open.`);
     if (pr && view.isCrossRepository === true) throw new BadRequestError(`${id} is from a fork.`);
     if (pr && !isFactoryBranch(view.headRefName)) throw new BadRequestError(`${id} is not on a factory branch.`);
@@ -153,7 +175,22 @@ export const commands = defineCommands<UnstickCommands>({
       await step('post the note', '; no label was changed', () => (pr ? commentPullRequest({ repoSlug, number: Number(number) }, body, gh) : commentGithubIssue(repoSlug, number, body, gh)));
       await recheck(done);
     }
-    const labelStep: LabelStep = (what, fn) => step(what, done, fn);
+    // The claims removed below were stale at the first read. Right before each label write, an in-flight label added or removed
+    // after the item's last update then (its own label event) is a run that took the item meanwhile: nothing more is written.
+    const claimed = heldLabels(have, IN_FLIGHT_LABELS).length > 0;
+    const since = Date.parse(view.updatedAt ?? '');
+    const claimStillStale = async (sofar: string): Promise<void> => {
+      if (!claimed) return;
+      const events = await step(`re-read the events of ${id}`, sofar, () => itemEvents(repoSlug, number, gh));
+      const moved = events.some((e) => (e.event === 'labeled' || e.event === 'unlabeled') && heldLabels([e.label], IN_FLIGHT_LABELS).length > 0 && !(Date.parse(e.at) <= since));
+      if (moved) throw new BadRequestError(`${id} was claimed or released while this was being requested${sofar}; its claim was left in place.`);
+    };
+    let sofar = done;
+    const labelStep: LabelStep = async (what, fn) => {
+      await claimStillStale(sofar);
+      await step(what, sofar, fn);
+      sofar = `${sofar === '' ? ' (' : `${sofar.slice(0, -1)}; `}${what}: done)`;
+    };
     if (action === 'rereview') {
       await requestRereview(repoSlug, number, have, gh, remove, labelStep);
     } else if (add !== undefined) {
@@ -164,7 +201,10 @@ export const commands = defineCommands<UnstickCommands>({
       if (!finishClose) await step(`close ${id}`, done, () => gh([noun, 'close', number, '--repo', repoSlug]).then(() => undefined));
       const drop = heldLabels(have, remove);
       const retry = `${done}; ${id} is already closed, so Close again only removes the labels`;
-      if (drop.length > 0) await step('remove labels', retry, () => gh([noun, 'edit', number, '--repo', repoSlug, ...drop.flatMap((l) => ['--remove-label', l])]).then(() => undefined));
+      if (drop.length > 0) {
+        await claimStillStale(retry);
+        await step('remove labels', retry, () => gh([noun, 'edit', number, '--repo', repoSlug, ...drop.flatMap((l) => ['--remove-label', l])]).then(() => undefined));
+      }
     }
     forgetBoardWaiting(real);
     return null;

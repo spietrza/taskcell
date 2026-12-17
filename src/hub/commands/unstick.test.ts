@@ -18,7 +18,9 @@ interface Item {
   repoLabels?: string[];
   openPrs?: { number: number; headRefName: string; headRepo?: string }[];
   linkedPrs?: { number: number; headRefName: string; state: string }[];
-  comments?: { author: { login: string }; body: string; createdAt: string }[];
+  comments?: { author: { login: string }; body: string; createdAt: string; association?: string }[];
+  /** The item's issue events, oldest first (`at` defaults to OLD). */
+  events?: { event: string; label?: string; at?: string; actor?: string }[];
   reviews?: { author: { login: string }; body: string; submittedAt: string }[];
   /** Labels and state every read after the first returns (something changed the item meanwhile). */
   later?: { state?: string; labels?: string[] };
@@ -40,7 +42,7 @@ function fakeGh(it: Item): { gh: GhRunner; writes: string[][] } {
       return JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: { nodes: it.linkedPrs ?? [] } } } } });
     }
     if (args[0] === 'api' && args[1] === 'graphql') {
-      const node = (c: { author: { login: string }; body: string }) => ({ author: { login: c.author.login, __typename: c.author.login.endsWith('[bot]') ? 'Bot' : 'User' }, authorAssociation: 'NONE', body: c.body });
+      const node = (c: { author: { login: string }; body: string; association?: string }) => ({ author: { login: c.author.login, __typename: c.author.login.endsWith('[bot]') ? 'Bot' : 'User' }, authorAssociation: c.association ?? 'NONE', body: c.body });
       return JSON.stringify({ data: { repository: { pullRequest: {
         headRefOid: 'abc', isDraft: false, commits: { nodes: [] }, reviewThreads: { nodes: [] },
         reviews: { nodes: (it.reviews ?? []).map((r) => ({ ...node(r), state: 'COMMENTED', submittedAt: r.submittedAt })) },
@@ -49,6 +51,7 @@ function fakeGh(it: Item): { gh: GhRunner; writes: string[][] } {
     }
     if (args[0] === 'label' && args[1] === 'list') return JSON.stringify((it.repoLabels ?? ['ready for taskcell review', 'needs revision', 'ready for agent']).map((name) => ({ name })));
     if (args[0] === 'api' && a.includes('/pulls')) return (it.openPrs ?? []).map((p) => JSON.stringify([p.number, p.headRefName, p.headRepo ?? 'allowed/repo'])).join('\n');
+    if (args[0] === 'api' && a.includes('/events')) return (it.events ?? []).map((e) => JSON.stringify([e.event, e.label ?? '', e.at ?? OLD, e.actor ?? ''])).join('\n');
     if (args[0] === 'api') return 'hub-user';
     if (args[1] === 'view' && a.includes('comments')) return JSON.stringify({ comments: it.comments ?? [], reviews: it.reviews ?? [] });
     if (args[1] === 'view') {
@@ -104,7 +107,8 @@ test('requeue uses the project trigger label', async () => {
 
 test.each<[string, Item]>([
   ['GitHub links it to the issue', { linkedPrs: [{ number: 9, headRefName: 'feature/x', state: 'OPEN' }] }],
-  ['a same-repo factory branch for it', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234' }] }],
+  ['a same-repo factory branch for it, named as the GitHub runner names it (owner-repo-N), with no GitHub link', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-allowed-repo-7-abcd1234' }] }],
+  ['a same-repo factory branch for its bare number', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234' }] }],
 ])('requeue is refused when an open PR exists (%s), naming it', async (_n, it) => {
   const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], ...it });
   await expect(call({ kind: 'issue', action: 'requeue', note: 'hi' })).rejects.toThrow('#9');
@@ -114,7 +118,8 @@ test.each<[string, Item]>([
 test.each<[string, Item]>([
   ['a linked PR that is closed', { linkedPrs: [{ number: 9, headRefName: 'feature/x', state: 'MERGED' }] }],
   ['a fork on a factory-looking branch', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234', headRepo: 'evil/repo' }] }],
-  ['a factory branch of another issue', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-77-abcd1234' }] }],
+  ['a factory branch of another issue', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-allowed-repo-77-abcd1234' }, { number: 10, headRefName: 'chore/taskcell-gh-77-abcd1234' }] }],
+  ['a factory branch of the same number in another repo', { openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-other-repo-7-abcd1234' }] }],
 ])('requeue is not blocked by %s', async (_n, it) => {
   const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], ...it });
   await call({ kind: 'issue', action: 'requeue' });
@@ -122,7 +127,7 @@ test.each<[string, Item]>([
 });
 
 test('a leading-zero id is normalized for the reads, the branch match and the writes', async () => {
-  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-7-abcd1234' }] });
+  const { writes, call } = await setup({ labels: ['taskcell:secret-blocked'], openPrs: [{ number: 9, headRefName: 'chore/taskcell-gh-allowed-repo-7-abcd1234' }] });
   await expect(call({ id: 'allowed/repo#007', kind: 'issue', action: 'requeue' })).rejects.toThrow('#9');
   expect(writes).toEqual([]);
 });
@@ -169,6 +174,26 @@ test('revise needs a note while the cap holds, even after newer bot activity', a
   expect(writes).toEqual([]);
 });
 
+test.each<[string, string, boolean]>([
+  ["the factory's own login (the hub's gh identity, a configured bot) leaves the cap in force", 'hub-user', true],
+  ['a trusted human resets the budget', 'alice', false],
+])('a member comment after the cap notice: %s', async (_n, login, capHolds) => {
+  const comments = [
+    { author: { login: 'github-actions[bot]' }, body: '<!-- taskcell-revision-cap -->\nstopped', createdAt: '2020-01-01T00:00:00Z' },
+    { author: { login }, body: 'please continue', createdAt: '2020-01-02T00:00:00Z', association: 'MEMBER' },
+  ];
+  // A newer factory review hides the notice from the waiting list's own read, so revise's cap rule alone decides.
+  const reviews = [{ author: { login: 'github-actions[bot]' }, body: 'Another review', submittedAt: '2020-01-01T12:00:00Z' }];
+  const { writes, call } = await setup({ labels: ['taskcell:needs-human-review'], comments, reviews });
+  if (capHolds) {
+    await expect(call({ kind: 'pr', action: 'revise' })).rejects.toThrow('note');
+    expect(writes).toEqual([]);
+  } else {
+    await call({ kind: 'pr', action: 'revise' });
+    expect(writes.at(-1)).toContain('needs revision');
+  }
+});
+
 test('rereview: clears a stale reviewing claim and human-review, re-adds the trigger', async () => {
   const { writes, call } = await setup({ labels: ['taskcell:reviewing', 'taskcell:reviewed', 'ready for taskcell review', 'taskcell:needs-human-review'] });
   await call({ kind: 'pr', action: 'rereview' });
@@ -176,6 +201,31 @@ test('rereview: clears a stale reviewing claim and human-review, re-adds the tri
     ['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'ready for taskcell review'],
     ['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:reviewing', '--remove-label', 'taskcell:reviewed', '--remove-label', 'taskcell:needs-human-review', '--add-label', 'ready for taskcell review'],
   ]);
+});
+
+/** `ctx.gh` whose label events show a claim re-acquired once `after` was called (the run took the item meanwhile). */
+function reclaimAfter(gh: GhRunner, after: (args: string[]) => boolean, label: string): GhRunner {
+  let moved = false;
+  return async (args, ...r) => {
+    if (moved && args.join(' ').includes('/events')) return JSON.stringify(['labeled', label, new Date().toISOString(), 'github-actions[bot]']);
+    const out = await gh(args, ...r);
+    if (after(args)) moved = true;
+    return out;
+  };
+}
+
+test('revise leaves a claim re-acquired while the trigger label was prepared', async () => {
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:revising', 'taskcell:needs-human-review'] });
+  ctx.gh = reclaimAfter(ctx.gh!, (a) => a[0] === 'label' && a[1] === 'create', 'taskcell:revising');
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'pr', action: 'revise' })).rejects.toThrow('its claim was left in place');
+  expect(writes).toEqual([['label', 'create', 'needs revision', '--repo', 'allowed/repo']]);
+});
+
+test('rereview leaves a claim re-acquired after the trigger was removed, naming the step that went through', async () => {
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:reviewing', 'ready for taskcell review', 'taskcell:needs-human-review'] });
+  ctx.gh = reclaimAfter(ctx.gh!, (a) => a[1] === 'edit', 'taskcell:reviewing');
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'pr', action: 'rereview' })).rejects.toThrow('(remove the trigger label: done); its claim was left in place');
+  expect(writes).toEqual([['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'ready for taskcell review']]);
 });
 
 test('rereview writes the legacy trigger spelling the repo has', async () => {
@@ -206,9 +256,27 @@ test('close retried after a failed label cleanup only removes the labels', async
   const first = await setup({ labels: ['taskcell:secret-blocked', 'vanguard:running'], failRemove: true });
   await expect(first.call({ kind: 'issue', action: 'close', note: 'bye' })).rejects.toThrow('already closed');
   expect(first.writes.map((w) => w[1])).toEqual(['comment', 'close', 'edit']);
-  const retry = await setup({ state: 'CLOSED', labels: ['taskcell:secret-blocked', 'vanguard:running'], updatedAt: new Date().toISOString() });
+  const now = new Date().toISOString();
+  const retry = await setup({ state: 'CLOSED', labels: ['taskcell:secret-blocked', 'vanguard:running'], updatedAt: now, events: [{ event: 'labeled', label: 'vanguard:running' }, { event: 'closed', at: now, actor: 'hub-user' }] });
   await retry.call({ kind: 'issue', action: 'close', note: 'bye' });
   expect(retry.writes).toEqual([['issue', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:secret-blocked', '--remove-label', 'vanguard:running']]);
+});
+
+test('Close again on a PR the hub closed removes its leftover holds and claims', async () => {
+  const now = new Date().toISOString();
+  const { writes, call } = await setup({ state: 'CLOSED', labels: ['taskcell:needs-human-review', 'taskcell:verify-failed', 'taskcell:revising'], updatedAt: now, events: [{ event: 'closed', at: now, actor: 'Hub-User' }] });
+  await call({ kind: 'pr', action: 'close' });
+  expect(writes).toEqual([['pr', 'edit', '7', '--repo', 'allowed/repo', '--remove-label', 'taskcell:needs-human-review', '--remove-label', 'taskcell:verify-failed', '--remove-label', 'taskcell:revising']]);
+});
+
+test.each<[string, 'issue' | 'pr', NonNullable<Item['events']>]>([
+  ['an issue someone else closed', 'issue', [{ event: 'closed', actor: 'someone' }]],
+  ['a PR someone else closed', 'pr', [{ event: 'closed', actor: 'hub-user' }, { event: 'reopened', actor: 'someone' }, { event: 'closed', actor: 'someone' }]],
+  ['a PR with no close event', 'pr', []],
+])('Close on %s that still carries holds is refused without writes', async (_n, kind, events) => {
+  const { writes, call } = await setup({ state: 'CLOSED', labels: ['taskcell:needs-human-review', 'taskcell:secret-blocked', 'taskcell:running'], events });
+  await expect(call({ kind, action: 'close', note: 'bye' })).rejects.toThrow('not open');
+  expect(writes).toEqual([]);
 });
 
 test('a closed item with nothing left to clean up is still refused', async () => {
