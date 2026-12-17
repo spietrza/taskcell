@@ -372,6 +372,7 @@ describe('runRevisePullRequest metrics', () => {
     })).rejects.toThrow(/push rejected/);
     const lines = await readMetricLines();
     expect(lines.length).toBeGreaterThan(0);
+    expect(new Set(lines.map((l) => l.stage)).size).toBe(lines.length);
     for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
 
     await rm(join(repo, '.taskcell', 'runs'), { recursive: true, force: true });
@@ -387,6 +388,29 @@ describe('runRevisePullRequest metrics', () => {
     const result = await runRevisePullRequest('7', baseDeps());
     expect(result.pushed).toBe(true);
     expect(existsSync(join(repo, 'elsewhere.jsonl'))).toBe(false);
+  });
+
+  it('a final base-relative read failure after the stages finish keeps its error and writes each stage metric once, flagged noChanges', async () => {
+    const wm = new WorktreeManager(repo);
+    const real = wm.outgoingDiff.bind(wm);
+    let stagesDone = false;
+    let failed = false;
+    // The reviewer is the last stage: once its prompt was sent, the next base-relative read is the final weakening check.
+    wm.outgoingDiff = async (path, base) => {
+      if (base !== undefined && stagesDone && !failed) { failed = true; throw new Error('weakening diff broke'); }
+      return real(path, base);
+    };
+    const agent = agentThatCompletes([]);
+    const run = agent.run.bind(agent);
+    let runs = 0;
+    agent.run = (...args: Parameters<typeof run>) => { if (++runs === 2) stagesDone = true; return run(...args); };
+    await expect(runRevisePullRequest('7', { ...baseDeps(), _agent: agent, _worktrees: wm })).rejects.toThrow(/weakening diff broke/);
+    expect(failed).toBe(true);
+    const lines = await readMetricLines();
+    const stages = lines.map((l) => l.stage);
+    expect(stages).toContain('implementer');
+    expect(new Set(stages).size).toBe(stages.length);
+    for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', runKind: 'revise', noChanges: true });
   });
 
   it('a pre-review diff-read failure after the implementer returns keeps its error and its stage metrics, flagged noChanges', async () => {

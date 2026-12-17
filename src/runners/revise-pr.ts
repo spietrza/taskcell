@@ -674,10 +674,16 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     // For paths where the secret scan never ran: keep the cost trace, keep the diff off disk.
     // What the records were written with, so the step summary withholds the same stages (diffOmittedReason).
     let omitDiff: OmitDiff | undefined;
+    // Set by the round's one stage-record write: the error path below writes only when no other path did.
+    let stagesWritten = false;
+    const writeStages = (meta: Parameters<typeof writer.writeStages>[1]): Promise<void> => {
+      stagesWritten = true;
+      return writer.writeStages(outcomes, meta);
+    };
     // `noPush`: the round returns without pushing (conflict hold, unanswered items), so its lines carry noChanges.
     const writeStagesWithoutDiff = (noPush = false): Promise<void> => {
       omitDiff = 'not-scanned';
-      return writer.writeStages(outcomes, { ...revisionStageMeta, omitDiff, ...(noPush ? { noChanges: true as const } : {}) });
+      return writeStages({ ...revisionStageMeta, omitDiff, ...(noPush ? { noChanges: true as const } : {}) });
     };
     // One block per revision in the Actions job's Summary tab (no GITHUB_STEP_SUMMARY ⇒ no-op).
     const stepSummary = (exit: StepSummaryExit, extra: Pick<StepSummary, 'error'> = {}): Promise<void> => {
@@ -888,10 +894,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
             },
           });
         } catch (err) {
-          if (gatedOutcomes.length > 0) {
-            outcomes = gatedOutcomes;
-            await writeStagesWithoutDiff(true).catch((e: unknown) => log(`revise-pr ${id}: run records not written (${e instanceof Error ? e.message : String(e)})`));
-          }
+          // Recorded by the round's error path below.
+          if (gatedOutcomes.length > 0) outcomes = gatedOutcomes;
           throw err;
         }
       }
@@ -963,22 +967,14 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // Weakened tests still standing make the round partial, like a red verification: never marked ready.
       const verificationFailed = (verification !== undefined && !verification.passed) || weakened.length > 0;
 
-      // Capture round diff BEFORE commit — post-commit git diff HEAD is empty. A git failure here must
-      // not lose the cost trace the persist below exists for: record the outcomes and rethrow.
-      let revisionDiff: string;
+      // Capture round diff BEFORE commit — post-commit git diff HEAD is empty. A git failure here keeps the cost
+      // trace through the round's error path.
+      const revisionDiff = await ctx.wm.diff(ctx.worktreePath);
       // The gate scans the attribute-proof rendering; revisionDiff stays the stored/previewed diff.
-      let gateDiff: string;
+      const gateDiff = await ctx.wm.outgoingDiff(ctx.worktreePath);
       // Merge-only is what the round did: the base was merged and the agent changed nothing outside the files that
       // conflicted (nothing at all after a clean merge). Anything else is an ordinary round: counted, re-reviewed in full.
-      let mergeOnlyDiff: boolean;
-      try {
-        revisionDiff = await ctx.wm.diff(ctx.worktreePath);
-        gateDiff = await ctx.wm.outgoingDiff(ctx.worktreePath);
-        mergeOnlyDiff = mergeOnlyAsk && (cleanMerged || mergedBase !== undefined) && (await ctx.wm.changedPaths(ctx.worktreePath)).every((f) => conflicted.includes(f));
-      } catch (err) {
-        await writeStagesWithoutDiff(true);
-        throw err;
-      }
+      const mergeOnlyDiff = mergeOnlyAsk && (cleanMerged || mergedBase !== undefined) && (await ctx.wm.changedPaths(ctx.worktreePath)).every((f) => conflicted.includes(f));
       const whiteLabel = deps.commitAuthor !== undefined;
 
       // Same gate as the first delivery (runSourcedIssue): a secret in the agent's diff must never reach
@@ -995,7 +991,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       if (block !== undefined) omitDiff = true;
       // Written once the round's push outcome is known: every path that ends without a push (secret block,
       // --out dry-run, cap refusal, no changes, a failed or rejected push) flags its lines noChanges.
-      const writeRoundStages = (pushed: boolean): Promise<void> => writer.writeStages(outcomes, {
+      const writeRoundStages = (pushed: boolean): Promise<void> => writeStages({
         ...revisionStageMeta,
         ...(pushed ? {} : { noChanges: true as const }),
         ...(roundSummaryText !== undefined ? { summary: roundSummaryText } : {}),
@@ -1249,6 +1245,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         undrafted: weakened.length === 0,
       };
     } catch (error) {
+      // Any failure after stages ran (a gate, a diff read, the weakening check) keeps their cost trace, flagged
+      // noChanges; best-effort, so the original error stands. A path that already wrote its records is not written twice.
+      if (!stagesWritten && outcomes.length > 0) await writeStagesWithoutDiff(true).catch((e: unknown) => log(`revise-pr ${id}: run records not written (${e instanceof Error ? e.message : String(e)})`));
       await stepSummary('error', { error: String(error) });
       // A limit no fallback rescued cools the entry (and its fallback) so the next round and other runs skip it;
       // with another token to rotate to it throws CredentialLimited and the round restarts on it.
