@@ -87,7 +87,7 @@ export function changedFilesOf(diff: string): string[] {
 export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; untrusted: string[] } {
   const rules = [
     `This is a RE-REVIEW: the PR was already reviewed at head ${ctx.previousSha.slice(0, 7)}. Reviews must converge, so:`,
-    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"regression"|"broken-build-test-or-criterion","finding":n}]}, where "finding" is the 1-based position of the same finding in your <findings> array. List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
+    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"regression"|"broken-build-test-or-criterion","finding":n}]}, where "finding" is the 1-based position of the same finding in your <findings> array (always give it when two findings share a title). List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
     '- A finding the previous review rated non-blocking keeps that rating on code that did not change since. Never re-rate unchanged code.',
     '- A NEW blocking finding is allowed only as a regression the revision introduced (basis `regression`, per the repository review guidelines: it removes or weakens something that worked on the base branch, wherever the broken code lives), or as a broken build, typecheck, test or acceptance criterion (basis `broken-build-test-or-criterion`). Every other new finding, however severe, is non-blocking: list it as a follow-up, still visible in the comment. The host downgrades a new blocking finding that does not meet this.',
     '- The verdict is BLOCKING only if at least one blocking finding is not resolved; the host recomputes it from the <rereview> block.',
@@ -271,15 +271,9 @@ const titleKey = (title: string): string => title.trim().toLowerCase();
  * The reply with each high/critical `<findings>` entry that `follow` picks rated medium, so the rendered comment
  * (renderReviewBody) and the revision checklist (reviewBlockingFindings) list it as non-blocking, as the verdict does.
  */
-function downgradeFindings(rest: string, follow: (f: Finding, position: number, all: readonly Finding[]) => boolean): string {
-  let findings: Finding[];
-  try {
-    findings = extractFindings(rest).findings;
-  } catch {
-    return rest;
-  }
+function downgradeFindings(rest: string, findings: readonly Finding[], follow: (position: number) => boolean): string {
   // `<` escaped as renderReviewBody does, so a decoded `</findings>` in a string cannot end the block early.
-  const json = JSON.stringify({ findings: findings.map((f, i) => (isBlocking(f) && follow(f, i + 1, findings) ? { ...f, severity: 'medium' as const } : f)) }).replace(/</g, '\\u003c');
+  const json = JSON.stringify({ findings: findings.map((f, i) => (isBlocking(f) && follow(i + 1) ?{ ...f, severity: 'medium' as const } : f)) }).replace(/</g, '\\u003c');
   return rest.replace(/<findings>[\s\S]*?<\/findings>/gi, () => `<findings>${json}</findings>`);
 }
 
@@ -317,27 +311,45 @@ export function applyReReviewRules(
   // Only a regression or a broken build/test/criterion blocks; every other new finding is a non-blocking follow-up.
   const rejected: string[] = [];
   const followUps: string[] = [];
-  const followUpTitles = new Set<string>();
-  const followUpPositions = new Set<number>();
   const accepted: typeof parsed.new = [];
   for (const f of parsed.new) {
     if (f.blocking && (f.basis === 'regression' || f.basis === 'broken-build-test-or-criterion')) accepted.push(f);
     else {
       if (f.blocking) rejected.push(f.title);
-      // A position is authoritative; the title is only a fallback when the entry gives none.
-      if (f.finding !== undefined) followUpPositions.add(f.finding);
-      else followUpTitles.add(titleKey(f.title));
       followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
     }
   }
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved').length;
   const derivedBlocking = unresolvedBlocking + accepted.length > 0;
-  const acceptedPositions = new Set(accepted.flatMap((f) => (f.finding !== undefined ? [f.finding] : [])));
-  // A clean verdict leaves no blocker; otherwise only the follow-ups the block names lose their blocking severity:
-  // by position, or by a title that identifies exactly one finding. A position an accepted blocker claims never loses it.
-  const titleFollows = (f: Finding, all: readonly Finding[]): boolean =>
-    followUpTitles.has(titleKey(f.title)) && all.filter((g) => titleKey(g.title) === titleKey(f.title)).length === 1;
-  const rest = downgradeFindings(peeled.rest, (f, i, all) => !derivedBlocking || (!acceptedPositions.has(i) && (followUpPositions.has(i) || titleFollows(f, all))));
+
+  let findings: Finding[] | undefined;
+  try {
+    findings = extractFindings(peeled.rest).findings;
+  } catch {
+    findings = undefined;
+  }
+  // Tie each entry to its <findings> position. A given position is authoritative; entries without one take the
+  // findings with their title that no position claims, paired in order, only when the two match one to one.
+  // Anything else is ambiguous: nothing is tied by that title, and the reply says so.
+  const positionOf = new Map<(typeof parsed.new)[number], number>();
+  const ambiguous: string[] = [];
+  if (findings !== undefined) {
+    const claimed = new Set(parsed.new.flatMap((f) => (f.finding !== undefined ? [f.finding] : [])));
+    for (const f of parsed.new) if (f.finding !== undefined) positionOf.set(f, f.finding);
+    const unpositioned = parsed.new.filter((f) => f.finding === undefined);
+    for (const key of new Set(unpositioned.map((f) => titleKey(f.title)))) {
+      const entries = unpositioned.filter((f) => titleKey(f.title) === key);
+      const slots = findings.flatMap((g, i) => (titleKey(g.title) === key && !claimed.has(i + 1) ? [i + 1] : []));
+      if (slots.length === entries.length) entries.forEach((f, i) => positionOf.set(f, slots[i] as number));
+      else if (slots.length > 0) ambiguous.push(entries[0]?.title ?? key);
+    }
+  }
+  const positionsOf = (fs: typeof parsed.new): Set<number> => new Set(fs.flatMap((f) => { const p = positionOf.get(f); return p !== undefined ? [p] : []; }));
+  const acceptedPositions = positionsOf(accepted);
+  const followPositions = positionsOf(parsed.new.filter((f) => !accepted.includes(f)));
+  // A clean verdict leaves no blocker; otherwise only tied follow-ups lose their blocking severity, never at a
+  // position an accepted blocker holds.
+  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || (followPositions.has(i) && !acceptedPositions.has(i)));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.
@@ -359,6 +371,9 @@ export function applyReReviewRules(
       table.join('\n'),
       ...(notes.length > 0 ? ['', 'Downgraded by the re-review rules:', ...notes] : []),
       ...(followUps.length > 0 ? ['', 'Non-blocking follow-ups:', ...followUps] : []),
+      ...(derivedBlocking && ambiguous.length > 0
+        ? ['', 'Not tied to a single finding (several share the title; give each its "finding" position), so left as rated:', ...ambiguous.map((t) => `- "${cell(t)}"`)]
+        : []),
       '',
       rest,
     ].join('\n').trim(),

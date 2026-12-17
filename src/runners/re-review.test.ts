@@ -220,10 +220,19 @@ describe('re-review convergence', () => {
     const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: fresh })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
     const comment = buildPullRequestReviewComment(r.text, 'abcdef1234567');
     expect(reviewBlockingFindings(comment)).toEqual(['[high] Dup — broke base', '[high] Other — also broke base']);
-    // Without a position, a duplicated title identifies no single finding, so nothing is downgraded by it.
+    // Without positions, entries and findings sharing a title pair one to one in order: only the regressions block.
     const noPos = fresh.map(({ finding: _, ...f }) => f);
     const r2 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: noPos })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
-    expect(reviewBlockingFindings(buildPullRequestReviewComment(r2.text, 'abcdef1234567'))).toHaveLength(3);
+    expect(reviewBlockingFindings(buildPullRequestReviewComment(r2.text, 'abcdef1234567'))).toEqual(['[high] Dup — broke base', '[high] Other — also broke base']);
+    // A regression's position frees the remaining duplicate for a position-less follow-up.
+    const mixedPos = [fresh[0], { title: 'Dup', file: 'src/auth.ts', blocking: false }, fresh[2]];
+    const r4 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: mixedPos })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
+    expect(reviewBlockingFindings(buildPullRequestReviewComment(r4.text, 'abcdef1234567'))).toEqual(['[high] Dup — broke base', '[high] Other — also broke base']);
+    // Ambiguous: one position-less follow-up for two findings with its title ties to neither, and the reply says so.
+    const ambiguous = [{ title: 'Dup', file: 'src/auth.ts', blocking: false }, fresh[2]];
+    const r5 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: ambiguous })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
+    expect(r5.text).toContain('Not tied to a single finding');
+    expect(r5.text).toContain('- "Dup"');
     // A follow-up claiming an accepted regression's position never downgrades it, by position or by title.
     const collide = [
       { title: 'Dup', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 1 },
