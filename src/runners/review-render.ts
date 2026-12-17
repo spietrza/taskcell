@@ -96,12 +96,14 @@ const AC_HEADING_RE = /^\s*#{1,6}\s.*acceptance criteri/i;
 // The status phrase, alone in its position (a table cell, or the end of a row once parenthetical explanations are gone).
 const STATUS_PHRASE = String.raw`[*_\`]*(not met|partially met|met|cannot tell)(?: from the diff)?[*_\`.]*`;
 const STATUS_CELL_RE = new RegExp(String.raw`^\s*${STATUS_PHRASE}(?:\s|$)`, 'i');
-const STATUS_TAIL_RE = new RegExp(String.raw`(?:^|[\s:|—–])${STATUS_PHRASE}\s*$`, 'i');
+const STATUS_FIELD_RE = /(?:[:|—–]|\s-)[ \t]*[*_`]*[ \t]*(not met|partially met|met|cannot tell)\b/i;
+// The tail status needs its own separator, so an explanation ending in `… baseline met` is not read as one.
+const STATUS_TAIL_RE = new RegExp(String.raw`(?:[:|—–]|\s-)\s*${STATUS_PHRASE}\s*$`, 'i');
 
 /**
  * A criterion row's reported status, read from one structural position (the prompt asks for `- <criterion> — <status>`,
  * any explanation in parentheses after it): a table row's first cell after the criterion that opens with a status, else
- * the status ending the row once parenthetical explanations are removed. Status-like words elsewhere never decide it.
+ * the status ending the row once parenthetical explanations are removed, else the first status after a separator.
  */
 function criterionStatus(line: string): string | undefined {
   if (/^\s*(?:[-*+]\s*)?\|/.test(line)) {
@@ -110,7 +112,8 @@ function criterionStatus(line: string): string | undefined {
   }
   let row = line;
   for (let prev = ''; prev !== row; ) [prev, row] = [row, row.replace(/\([^()]*\)/g, '')];
-  return STATUS_TAIL_RE.exec(row)?.[1]?.toLowerCase();
+  // Fallback (an explanation not in parentheses): the first status directly after a separator, as before.
+  return (STATUS_TAIL_RE.exec(row)?.[1] ?? STATUS_FIELD_RE.exec(line)?.[1])?.toLowerCase();
 }
 
 /**

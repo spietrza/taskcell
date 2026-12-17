@@ -204,8 +204,8 @@ describe('rendered review comment', () => {
   });
 
   it('reads a criterion status before its explanation', () => {
-    const out = render('Verdict: BLOCKING\nRisk: low — x.\n\n## Acceptance criteria\n- A — not met (the prerequisite was met)\n- B: met (the old check was not met)\n- | C | not met — D is met |\n- E — not met (baseline: met)\n- Preserve the label: met by default — not met\n- G: met (the old check was not met) — met');
-    expect(out).toContain('> 4 acceptance criteria not met');
+    const out = render('Verdict: BLOCKING\nRisk: low — x.\n\n## Acceptance criteria\n- A — not met (the prerequisite was met)\n- B: met (the old check was not met)\n- | C | not met — D is met |\n- E — not met (baseline: met)\n- Preserve the label: met by default — not met\n- G: met (the old check was not met) — met\n- H — not met; baseline met');
+    expect(out).toContain('> 5 acceptance criteria not met');
   });
 
   it('prose-only findings: the summary counts their severity labels', () => {
