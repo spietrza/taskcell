@@ -1,6 +1,7 @@
 import type { WatchSource } from './flags.js';
 import { DEFAULT_CONCURRENCY, DEFAULT_LOOP_V1_OWNERSHIP_LABEL, DEFAULT_LINEAR_SPEC_STATE, DEFAULT_LINEAR_SPEC_STATE_NAME, DEFAULT_LINEAR_NEEDS_INFO_STATE, DEFAULT_LINEAR_AGENT_STATE, fail, sameName, parseLimit, parseDependencyRepos } from './flags.js';
 import { DEFAULT_GITHUB_SPEC_LABEL, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
+import { RETRO_LABELS } from './retro-file.js';
 import type { ParseCtx } from './flags.js';
 import type { Command } from './args.js';
 
@@ -126,6 +127,11 @@ function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Comman
       return fail(`${commandKind} --source ${source} requires --label <name>${source === 'jira' ? ' or --trigger-state-name <status>' : ''}${commandKind === 'doctor' && source === 'linear' ? ' (or pick a source: --source github --github-repo <owner/repo>)' : ''}.`);
     }
   }
+
+  // `retro --file` files GitHub issues with these labels: a watch routing on one would hand a retro issue to the factory.
+  const routing = [label, specLabel, agentLabel, needsInfoLabel, values['spec-claimed-label']];
+  const retroRoute = source === 'github' ? routing.find((l): l is string => typeof l === 'string' && RETRO_LABELS.some((r) => sameName(l, r))) : undefined;
+  if (retroRoute !== undefined) return fail(`${commandKind} cannot route on "${retroRoute}": it is a label of factory retro issues (taskcell retro --file).`);
 
   const interval = Number(values.interval);
   const concurrency = Number(values.concurrency);

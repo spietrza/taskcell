@@ -534,6 +534,65 @@ The research sandbox runs under the same egress allowlist as the spec and agent 
 
 `research.yml` does not offer `--web` as an input: widening egress is a deliberate, per-host decision, not a toggle.
 
+## Nightly factory retro (optional)
+
+`taskcell retro --file` turns recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) into one deduplicated `needs triage` issue per pattern; see [autonomous-loop.md](autonomous-loop.md#factory-retro). It needs `persist-metrics: true` in your implement caller (and the review caller, for the review patterns) so the `taskcell-metrics` branch is filled. It needs no secrets and makes no model call. Paste this into `.github/workflows/taskcell-retro.yml`:
+
+```yaml
+name: Taskcell retro
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      file:
+        description: 'File or update the retro issues (otherwise print only)'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: taskcell-retro
+  cancel-in-progress: false
+
+jobs:
+  retro:
+    if: github.event_name == 'schedule' || github.actor == 'YOUR_LOGIN'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: spietrza/taskcell
+          ref: v1
+          path: .taskcell-src
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .taskcell-src/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+      - name: Build the CLI
+        working-directory: .taskcell-src
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace && pnpm build
+      - name: Retro
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          FILE: ${{ inputs.file }}
+        run: |
+          args=()
+          if [ "$EVENT" = schedule ] || [ "$FILE" = true ]; then args+=(--file); fi
+          node .taskcell-src/dist/cli/index.js retro --repo "$GITHUB_WORKSPACE" --github-repo "$GITHUB_REPOSITORY" --since 14d "${args[@]}"
+```
+
+Replace `YOUR_LOGIN` with the maintainer allowed to start a manual run. Your repo does not carry Taskcell, so the job checks it out beside your code (`.taskcell-src`) and builds it, as the reusable workflows do. The `concurrency` group keeps two runs of this workflow from filing at once (on one machine, `retro --file` also takes a per-repo lock). The checkout's `origin` must be the repo given to `--github-repo`. Create the `P1`, `P2` and `P3` labels first (the command stops rather than file an issue without its priority); `needs triage` is created for you. Closing a retro issue as "not planned" mutes that pattern.
+
 ## GitLab: the CI watch
 
 On GitLab the scheduled review sweep from the CI template (`templates/gitlab/taskcell.yml`, hub "GitLab CI"; the job that runs `watch-mrs --once` in a pipeline with `TASKCELL_SWEEP=true`) is also the CI watch: after reviewing, it asks for a revision (`needs revision` plus a `## CI failed on <sha>` or `## Conflicts with <base> on <sha>` note) on factory MRs whose latest pipeline failed or that conflict with their target. Pass `--no-ci-watch` to turn it off and `--dry-run` to preview it. A revise job runs `taskcell revise-pr <iid> --gitlab-project "$CI_PROJECT_PATH" --feedback-authors "<login>"`; only the logins in `--feedback-authors` (and the CI watch's own notes) become change requests. See [cli.md](cli.md) ("CI watch") and [hub.md](hub.md#gitlab-ci). This repo's own `.gitlab-ci.yml` and `.gitlab/` are not touched.

@@ -839,6 +839,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     // A reported cost is the agent CLI's own figure at list prices, never a provider's invoice.
     ...(metricResult.costUsd === undefined ? { costUnknown: true } : { costKind: 'estimated' }),
     ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
+    ...(ciUrl !== undefined ? { ciUrl } : {}),
     ...(runTrigger !== undefined ? { trigger: runTrigger } : {}),
     // Parsed on the host from every folded attempt. A withheld transcript is unknown, so omit the
     // field; an available but unrecognised transcript is the known empty list. `verdict` feeds stats.
