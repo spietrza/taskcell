@@ -13,7 +13,7 @@ export interface NeedsYouCommands {
   /** HUB_ONLY: rename the repo's old `vanguard:*` labels to `taskcell:*` (as `taskcell migrate-labels`). Dry-run unless `apply`. */
   migrate_labels: { args: { repoPath: string; apply?: boolean }; result: MigrateLabelsReport };
   /** HUB_ONLY: the hub "Needs you" read model (src/hub/needs-you.ts) — `gh` and labels only, no model call. */
-  list_needs_you: { args: { repoPath: string }; result: { items: NeedsYouItem[]; unchecked?: true } };
+  list_needs_you: { args: { repoPath: string }; result: { items: NeedsYouItem[]; unchecked?: true; cardsUnread?: true } };
   /** HUB_ONLY: the factory's last comment on one waiting issue or PR (the lists carry none), for the view of the item that is opened. */
   needs_you_comment: { args: { repoPath: string; id: string; kind: 'issue' | 'pr' }; result: { lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague'; stop?: NeedsYouStop } };
   /** HUB_ONLY: `list_needs_you` across every hub repository, each item stamped with its repository. */
@@ -35,8 +35,8 @@ export const commands = defineCommands<NeedsYouCommands>({
   },
   list_needs_you: async ({ ctx, args, allow }) => {
     const real = await allow(requireString(args, 'repoPath'));
-    const { items, unchecked } = await cachedNeedsYou(ctx.configDir, real, ctx.gh, { remaining: MAX_COMMENT_FETCHES });
-    return { items, ...(unchecked ? { unchecked } : {}) };
+    const { items, unchecked, cardsUnread } = await cachedNeedsYou(ctx.configDir, real, ctx.gh, { remaining: MAX_COMMENT_FETCHES });
+    return { items, ...(unchecked ? { unchecked } : {}), ...(cardsUnread ? { cardsUnread } : {}) };
   },
   needs_you_comment: async ({ ctx, args, allow }) => {
     const real = await allow(requireString(args, 'repoPath'));
@@ -55,6 +55,7 @@ export const commands = defineCommands<NeedsYouCommands>({
     // Named as registered (the path the UI knows the project by), not as resolved.
     const registered = new Map<string, string>();
     const unchecked: string[] = [];
+    const incomplete: string[] = [];
     // One comment-fetch budget for every repository, not MAX_COMMENT_FETCHES each.
     const commentBudget = { remaining: MAX_COMMENT_FETCHES };
     const { items, failures } = await projects.listAcrossProjects(
@@ -67,12 +68,14 @@ export const commands = defineCommands<NeedsYouCommands>({
       async (real) => {
         const read = await cachedNeedsYou(ctx.configDir, real, ctx.gh, commentBudget);
         if (read.unchecked) unchecked.push(registered.get(real) ?? real);
+        else if (read.incomplete) incomplete.push(registered.get(real) ?? real);
         return read.items;
       },
       await scope(),
     );
     // A repository whose read failed still lists its last good items; the failure says they may be stale.
     for (const repoPath of unchecked) failures.push({ repoPath, repoName: projects.repoDisplayName(repoPath), error: 'Could not check GitHub; showing the last known items' });
+    for (const repoPath of incomplete) failures.push({ repoPath, repoName: projects.repoDisplayName(repoPath), error: 'Some GitHub searches failed; this list may be incomplete' });
     return { items, failures };
   },
   reply_needs_you: async ({ ctx, caller, args, allow }) => {

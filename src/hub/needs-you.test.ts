@@ -564,23 +564,40 @@ describe('listNeedsYou stop reasons', () => {
     expect(items.map((i) => [i.reason, i.mergeBlocked !== undefined])).toEqual([['taskcell:needs-human-review', true]]);
   });
 
-  it('a failed secret-hold or stale-claim search drops only its own rows, never the question or review the other lists found, and warns once', async () => {
-    const issues = [row(1, ['needs info'], ago(H)), row(3, ['taskcell:secret-blocked'], ago(H))];
-    const prs = [row(2, ['taskcell:needs-human-review'], ago(H)), row(4, ['taskcell:secret-blocked'], ago(H))];
+  it('each soft search failing alone drops only its own rows, marks the list incomplete, and warns once naming the search', async () => {
+    const issues = [row(1, ['needs info'], ago(H)), row(3, ['taskcell:secret-blocked'], ago(H)), row(5, ['taskcell:running'], ago(5 * H))];
+    const prs = [row(2, ['taskcell:needs-human-review'], ago(H)), row(4, ['taskcell:secret-blocked'], ago(H)), row(6, ['taskcell:running'], ago(5 * H))];
     const base = stub({ issues, prs });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const idle = `updated:<${new Date(NOW - 15 * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
     try {
-      // Each secret search fails alone (the other still lists its hold), then every claim search.
-      for (const [failing, expected] of [[['issue', 'secret-blocked'], [1, 2, 4]], [['pr', 'secret-blocked'], [1, 2, 3]], [['', 'updated:<'], [1, 2, 3, 4]]] as const) {
+      const cutoff = (ms: number): string => `updated:<${new Date(NOW - ms).toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
+      // One exact search fails per case: [resource, query needle, inCi, expected warning name, expected numbers].
+      const cases: [string, string, boolean, string, number[]][] = [
+        ['issue', 'secret-blocked', false, 'issue secret-hold', [1, 2, 4, 5, 6]],
+        ['pr', 'secret-blocked', false, 'PR secret-hold', [1, 2, 3, 5, 6]],
+        ['issue', cutoff(4 * H), false, 'issue stale-claim', [1, 2, 3, 4, 6]],
+        ['pr', cutoff(4 * H), false, 'PR stale-claim', [1, 2, 3, 4, 5]],
+        ['issue', idle, true, 'issue stale-claim', [1, 2, 3, 4, 5, 6]], // the 15-minute CI search alone: the 4 h row stays
+        ['pr', idle, true, 'PR stale-claim', [1, 2, 3, 4, 5, 6]],
+      ];
+      for (const [kind, needle, inCi, named, expected] of cases) {
         warn.mockClear();
+        let rejected = 0;
         const gh: GhRunner = async (args) => {
-          if (args[0]?.startsWith(failing[0]) && args.join(' ').includes(failing[1])) throw new Error('search failed');
+          const search = args[args.indexOf('--search') + 1] ?? '';
+          if (args[0] === kind && args.includes('--search') && search.includes(needle)) { rejected += 1; throw new Error('search failed'); }
           return base(args);
         };
-        expect((await listNeedsYou('o/r', gh, { now: NOW, inCi: true })).map((i) => i.number).sort()).toEqual(expected);
+        const list = await listNeedsYou('o/r', gh, { now: NOW, inCi });
+        expect(rejected).toBe(1);
+        expect(list.map((i) => i.number).sort()).toEqual(expected);
+        expect(list.incomplete).toBe(true);
         expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain(named);
         expect(String(warn.mock.calls[0]?.[0])).toContain('search failed');
       }
+      expect((await listNeedsYou('o/r', base, { now: NOW, inCi: true })).incomplete).toBeUndefined();
     } finally {
       warn.mockRestore();
     }

@@ -38,7 +38,7 @@ const TASK_SOURCES: readonly string[] = ['github', 'github-project', 'gitlab', '
 const RUN_LOCATIONS: readonly string[] = ['github-actions', 'gitlab-ci', 'watch', 'local'];
 // A hand-edited app.json may hold anything: only known ids reach the wire.
 const isTaskSource = (v: unknown): v is TaskSourceId => typeof v === 'string' && TASK_SOURCES.includes(v);
-const isRunLocation = (v: unknown): v is RunLocationId => typeof v === 'string' && RUN_LOCATIONS.includes(v);
+export const isRunLocation = (v: unknown): v is RunLocationId => typeof v === 'string' && RUN_LOCATIONS.includes(v);
 /** `taskSource`, else the pre-`taskSource` `source` (github | gitlab | linear): the resolution Settings uses. */
 export const resolveTaskSource = (cfg: { taskSource?: unknown; source?: unknown }): TaskSourceId | undefined =>
   isTaskSource(cfg.taskSource) ? cfg.taskSource : isTaskSource(cfg.source) ? cfg.source : undefined;

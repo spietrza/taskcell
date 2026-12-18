@@ -23,6 +23,21 @@ describe('classifyStop', () => {
     expect(stop?.sentence).toMatch(/^[A-Z][^.]*\.$/);
   });
 
+  it('names the cause of a failed run from a fixed vocabulary only', () => {
+    const sentence = (lastComment: string): string | undefined => classifyStop({ kind: 'issue', labels: ['taskcell:running'], stale: true, lastComment })?.sentence;
+    const tail = 'and left the item marked as running.';
+    const head = 'Taskcell run failed';
+    expect(sentence(`${head} — the AI provider hit a usage/rate limit (not a gate failure); re-apply the trigger label to retry once it clears: Error: x`)).toBe(`The run failed: the AI provider hit a usage or rate limit ${tail}`);
+    expect(sentence(`${head} — the claude credential (CLAUDE_TOKEN) was refused — expired or revoked; refresh the secret and re-apply the trigger label: AgentError: 401`)).toBe(`The run failed: the AI provider refused its credential ${tail}`);
+    expect(sentence(`${head} — fallback provider codex failed (not a rate limit), so claude's failure was not covered: FallbackFailedError: x`)).toBe(`The run failed: the fallback provider failed ${tail}`);
+    expect(sentence(`${head}: AgentError: boom\n\nstack`)).toBe(`The run failed (AgentError) ${tail}`);
+    expect(sentence(`${head}: boom`)).toBe(`The run failed ${tail}`);
+    // Text after the factory's own prefix never reaches the sentence, qualifier phrases included.
+    for (const hostile of [`${head}: Evil sk-SECRET hit a usage/rate limit fallback provider`, `${head}: Bad Error: <!channel> http://evil`, `${head}: Some-Error: x`]) {
+      expect(sentence(hostile)).toBe(`The run failed ${tail}`);
+    }
+  });
+
   it('words the age and the review count', () => {
     expect(classifyStop({ kind: 'issue', labels: ['taskcell:running'], stale: true, age: '5h' })?.sentence).toBe('Marked as running, but no run has been active for 5h.');
     expect(classifyStop({ kind: 'pr', labels: [REVIEW], reviewCount: 5 })?.sentence).toBe('Reviewed 5 times without approval.');

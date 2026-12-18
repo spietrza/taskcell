@@ -49,6 +49,9 @@ export interface NeedsYouItem {
 /** The one merge rule that depends on the item, not the caller: a PR whose verify failed is fixed, not merged. */
 const VERIFY_FAILED_MERGE_BLOCK = 'Verify failed on this PR: fix it before merging.';
 
+/** The waiting items; `incomplete` when a soft search failed, so rows may be missing. */
+export type NeedsYouList = NeedsYouItem[] & { incomplete?: true };
+
 export interface NeedsYouOptions {
   /** Extra logins that are the factory's own voice, as ActionableOptions.botLogins. */
   botLogins?: readonly string[];
@@ -363,7 +366,7 @@ export async function listNeedsYou(
   repoSlug: string,
   gh: GhRunner = defaultGhRunner,
   opts: NeedsYouOptions = {},
-): Promise<NeedsYouItem[]> {
+): Promise<NeedsYouList> {
   assertRepoSlug(repoSlug);
   const scope = ['--repo', repoSlug, '--state', 'open', '-L', String(opts.limit ?? DEFAULT_LIST_LIMIT)];
   // Every list is filtered server-side, so `-L` caps waiting items only — never unrelated open PRs.
@@ -431,7 +434,8 @@ export async function listNeedsYou(
   });
 
   const waiting = [...issueItems, ...prItems];
-  if (waiting.length === 0) return []; // nothing waits — no identity lookup, no comment fetch
+  const result = (rows: NeedsYouItem[]): NeedsYouList => (failed.length > 0 ? Object.assign(rows, { incomplete: true as const }) : rows);
+  if (waiting.length === 0) return result([]); // nothing waits — no identity lookup, no comment fetch
 
   const own = await ownLogins(gh, opts.botLogins ?? []);
   const budget = opts.commentBudget;
@@ -442,10 +446,10 @@ export async function listNeedsYou(
     ({ kind, raw }) => lastOwnActivity(repoSlug, kind, raw.number, own, gh),
     { concurrency: COMMENT_FETCH_CONCURRENCY },
   );
-  return waiting.map(({ kind, raw, reason, idle }, i) => {
+  return result(waiting.map(({ kind, raw, reason, idle }, i) => {
     const outcome = outcomes[i];
     return toItem(repoSlug, kind, raw, reason, outcome?.status === 'fulfilled' ? outcome.value : undefined, idle);
-  });
+  }));
 }
 
 /**

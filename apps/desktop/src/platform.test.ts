@@ -42,5 +42,6 @@ describe('effectiveRunLocation', () => {
     expect(effectiveRunLocation('hub', undefined)).toBe('local');
     expect(effectiveRunLocation('hub', 'gitlab-ci')).toBe('gitlab-ci');
     expect(effectiveRunLocation('github', undefined)).toBe('github-actions');
+    expect(effectiveRunLocation('github', 'bogus')).toBe('github-actions');
   });
 });

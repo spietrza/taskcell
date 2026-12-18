@@ -46,8 +46,8 @@ export function boardCardId(item: Pick<NeedsYouItem, 'kind' | 'id' | 'number' | 
   return `${item.url.includes('/-/issues/') ? 'gl' : 'gh'}-${item.number}`;
 }
 
-/** `placeholder` / `action` reword the box for a PR sent back ("Ask for changes"); the hub call is the same reply. */
-export function ReplyBox({ project, item, onReplied, placeholder = 'Answer the factory…', action = 'Reply' }: { project: string; item: NeedsYouItem; onReplied: () => void; placeholder?: string; action?: string }) {
+/** `placeholder` / `action` reword the box for a PR sent back ("Ask for changes"); the hub call is the same reply. `onRefused` (default `onReplied`) re-reads after a refusal, which is not a success. */
+export function ReplyBox({ project, item, onReplied, onRefused = onReplied, placeholder = 'Answer the factory…', action = 'Reply' }: { project: string; item: NeedsYouItem; onReplied: () => void; onRefused?: () => void; placeholder?: string; action?: string }) {
   const [body, setBody] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +63,7 @@ export function ReplyBox({ project, item, onReplied, placeholder = 'Answer the f
       onReplied();
     } catch (e) {
       setError(String(e));
+      onRefused(); // the item may no longer wait: re-read the list
     } finally {
       setSending(false);
     }
@@ -112,6 +113,7 @@ export function MergeButton({ project, item, onMerged }: { project: string; item
       onMerged();
     } catch (e) {
       setError(String(e));
+      onMerged();
     } finally {
       setMerging(false);
     }
@@ -131,7 +133,7 @@ export function MergeButton({ project, item, onMerged }: { project: string; item
       {refused && blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       {error && (
         <span role="alert" className="text-xs text-destructive-text">
-          Not merged: {error}
+          Not merged: {errorClause(error)}
         </span>
       )}
     </div>
