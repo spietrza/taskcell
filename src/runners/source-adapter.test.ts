@@ -1,7 +1,7 @@
 import { writeStageMarker, clearStageMarker } from '../core/run-stage-marker.js';
 vi.mock('../core/run-stage-marker.js', () => ({ writeStageMarker: vi.fn(async () => {}), clearStageMarker: vi.fn(async () => {}) }));
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -293,6 +293,43 @@ const STAGES: PipelineStage[] = [
 ];
 
 describe('runSourcedIssue', () => {
+  const metricLines = async (repo: string): Promise<Array<Record<string, unknown>>> =>
+    (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it('writes an assigned line, and no stop line, for a run that reaches the implementer', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-assigned-'));
+    try {
+      vi.mocked(resolveVerifyCommand).mockResolvedValue('npm test');
+      vi.mocked(runVerification).mockResolvedValue({ passed: true } as never);
+      runStages.mockImplementationOnce(async (...args: unknown[]) => {
+        (args[2] as { onEvent?: (e: unknown) => void }).onEvent?.({ type: 'stage-start', name: 'implementer', index: 0, of: 2 });
+        return [stageOutcome('implementer', 'sess-1'), stageOutcome('reviewer')];
+      });
+      await runSourcedIssue('group/project#1', { repoPath: repo, triggerLabel: 'ready for agent' }, fakeAdapter([], STAGES));
+      const lines = await metricLines(repo);
+      expect(lines.filter((l) => l.evt === 'assigned')).toHaveLength(1);
+      expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'group/project#1', issue: '1', trigger: 'ready for agent' });
+      expect(lines.some((l) => l.evt === 'assignment_stopped')).toBe(false);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('writes a stop line with the reason when the run fails before the implementer', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-assigned-'));
+    try {
+      const adapter = fakeAdapter([], STAGES);
+      vi.mocked(adapter.prepare).mockRejectedValueOnce(new Error('tracker down'));
+      await expect(runSourcedIssue('group/project#2', { repoPath: repo }, adapter)).rejects.toThrow('tracker down');
+      const lines = await metricLines(repo);
+      expect(lines.map((l) => l.evt)).toEqual(['assigned', 'assignment_stopped']);
+      expect(lines[0]).toMatchObject({ issue: '2' });
+      expect(lines[1]).toMatchObject({ taskId: 'group/project#2', reason: expect.stringContaining('preflight failure') });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   it.each([1, 0.8])('an implementer cost at or above the run budget ($%s) skips the reviewer and opens a draft saying why', async (maxCostUsd) => {
     vi.mocked(resolveVerifyCommand).mockResolvedValue('npm test');
     vi.mocked(runVerification).mockResolvedValue({ passed: true } as never);

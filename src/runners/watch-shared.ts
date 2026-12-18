@@ -1,6 +1,7 @@
 import { isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { assessTaskReadiness, isTaskcellSpec, SPEC_TAG } from '../tasks/triage.js';
-import { formatFailureComment } from '../core/errors.js';
+import { issueNumberOf, persistAssigned, persistAssignmentStopped } from '../core/run-store.js';
+import { failureReason, formatFailureComment } from '../core/errors.js';
 import { UsageCapError, usageCapMessage } from '../core/usage-cap.js';
 import type { Task } from '../tasks/fetcher.js';
 import type { RunSpecGeneratorDeps } from './spec.js';
@@ -158,20 +159,36 @@ export async function runSpecCore(
 export async function triageAgentRun(
   id: string,
   fetcher: { fetch: (id: string) => Promise<Task> },
-  runner: (id: string) => Promise<WatchRunOutcome>,
+  /** `assignmentRecorded`: triageAgentRun wrote the `assigned` line, so the runner must not write another. */
+  runner: (id: string, assignmentRecorded: boolean) => Promise<WatchRunOutcome>,
   action: {
     comment: (body: string) => Promise<void>;
     toNeedsInfo: () => Promise<void>;
   },
   allowedAuthors?: readonly string[],
+  /**
+   * Where to record the run: its `assigned` line is written on entry, before the fetch, and a triage stop adds
+   * `assignment_stopped`. The `runner` is told whether that line was written (RunIssueDeps.assignmentRecorded).
+   */
+  metrics?: { repoPath: string; trigger?: string },
 ): Promise<WatchRunOutcome> {
-  const task = await fetcher.fetch(id);
+  const assigned = metrics !== undefined && (await persistAssigned(metrics.repoPath, { taskId: id, issue: issueNumberOf(id), trigger: metrics.trigger }).catch(() => false));
+  const stopped = (reason: string): Promise<void> =>
+    metrics === undefined || !assigned ? Promise.resolve() : persistAssignmentStopped(metrics.repoPath, { taskId: id, reason }).catch(() => undefined);
+  let task: Task;
+  try {
+    task = await fetcher.fetch(id);
+  } catch (error) {
+    await stopped(`preflight failure: ${failureReason(error)}`);
+    throw error;
+  }
   if (assessTaskReadiness(task, 'agent', { allowedAuthors }) === 'needs_info') {
+    await stopped('triage needs info');
     await action.comment(clarifyMessage('agent'));
     await action.toNeedsInfo();
     return { parked: true }; // no PR, already routed -> watchOnce skips onNoChange
   }
-  return runner(id);
+  return runner(id, assigned);
 }
 
 /**

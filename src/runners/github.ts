@@ -310,6 +310,8 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
   const repo = opts.deps.repoSlug;
   const fetcher = new GitHubTaskFetcher(repo, opts.gh);
   const needsInfoLabel = opts.needsInfoLabel;
+  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) };
+  const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
   const agentLabels = opts.ownerLabel !== undefined ? [opts.ownerLabel, opts.label] : [opts.label];
   const guard = vouchGuard(repo, opts.deps.feedbackAuthors, opts.gh, [opts.label]);
   const guardedFetcher = {
@@ -330,6 +332,7 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       const tasks = await applyDependencyGate(trusted, {
         repo,
         trigger: opts.label,
+        metricsRepoPath: opts.deps.repoPath,
         ...(opts.dependencyRepos !== undefined ? { dependencyRepos: opts.dependencyRepos } : {}),
         ...(needsInfoLabel !== undefined ? { needsInfoLabel } : {}),
         ...(opts.gh !== undefined ? { gh: opts.gh } : {}),
@@ -369,12 +372,12 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       ),
     runOne:
       needsInfoLabel === undefined
-        ? (id) => runGithubIssue(id, opts.deps, guard)
+        ? (id) => runGithubIssue(id, runDeps, guard)
         : (id) =>
-            triageAgentRun(id, guardedFetcher, (i) => runGithubIssue(i, opts.deps, guard), {
+            triageAgentRun(id, guardedFetcher, (i, assignmentRecorded) => runGithubIssue(i, { ...runDeps, assignmentRecorded }, guard), {
               comment: (body) => commentGithubIssue(repo, id, body, opts.gh),
               toNeedsInfo: () => editGithubLabels(repo, id, { remove: [opts.claimedLabel], add: [needsInfoLabel] }, opts.gh, log),
-            }, opts.deps.feedbackAuthors),
+            }, opts.deps.feedbackAuthors, triageMetrics),
     review: (id) => editGithubLabels(repo, id, { remove: [opts.claimedLabel], add: [opts.reviewLabel] }, opts.gh, log),
     onNoChange: (id) =>
       commentAndRevert(
@@ -628,7 +631,7 @@ export function githubProjectWatchPrimitives(opts: WatchGithubProjectOptions, lo
         await editGithubLabels(id.slice(0, id.indexOf('#')), id, { remove: [GITHUB_SECRET_BLOCKED_LABEL] }, gh, log).catch(() => undefined);
       }
     },
-    runOne: (id) => runGithubIssue(id, opts.deps),
+    runOne: (id) => runGithubIssue(id, { ...opts.deps, triggerLabel: opts.triggerStatus }),
     review: (id) => setStatus(id, opts.reviewStatus),
     onNoChange: (id) => commentAndRevert(commentGithubIssue(repo, id, NO_CHANGE_MSG, gh), setStatus(id, opts.triggerStatus)),
     // The only configured statuses are trigger/claimed/review and reverting to the trigger status

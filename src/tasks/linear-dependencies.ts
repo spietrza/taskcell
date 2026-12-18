@@ -1,5 +1,6 @@
 import { failureReason } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
+import { issueNumberOf, persistStoppedAssignment } from '../core/run-store.js';
 import { dedupeRefs, escalatesToNeedsInfo, evaluateDependencies, lookupFailed, parseStartDate, postUnlessRepeated, runDependencyGate, directiveLines } from './dependency-gate.js';
 import { commentLinearIssue, LinearGraphqlRequestError, linearGraphql, parseIdentifier } from './linear-cli.js';
 import type { DependencyVerdict, StartDate, WalkAdapter } from './dependency-gate.js';
@@ -316,6 +317,8 @@ export interface LinearDependencyGateOptions {
   /** Issues read by earlier polls; defaults to a process-wide cache with a short TTL. */
   lookups?: LookupCache;
   log?: (line: string) => void;
+  /** Where to record a held issue as an assigned run that stopped (metrics.jsonl of this checkout), once per hold while it stays listed; absent ⇒ not recorded. */
+  metrics?: { repoPath: string; trigger?: string };
 }
 
 const reportedComments = new Map<string, string>();
@@ -329,6 +332,8 @@ interface LoggedReason {
   invalid?: { reason: string; at: number };
   /** An error comment was posted for the current failure streak. */
   commented?: boolean;
+  /** This hold's `assigned` + `assignment_stopped` lines were written (or attempted). */
+  recorded?: boolean;
   /** Last poll that listed the issue (ms); entries unlisted for `FORGET_AFTER_MS` are dropped. */
   seenAt: number;
 }
@@ -460,8 +465,13 @@ export async function applyLinearDependencyGate(tasks: Task[], opts: LinearDepen
       const failed = verdict.status === 'error' ? (previous?.failures ?? 0) + 1 : 0;
       if (previous?.reason !== reason || (failed > 0 && failed % LOG_EVERY === 0)) log(`taskcell: ${task.id} skipped -> ${reason}`);
       const invalid = verdict.status === 'invalid' ? { reason: verdict.reason, at: previous?.invalid?.reason === verdict.reason && confirmedFor(task) !== undefined ? previous.invalid.at : at } : undefined;
-      const entry: LoggedReason = { reason, failures: failed, seenAt: at, ...(invalid !== undefined ? { invalid } : {}), ...(failed > 0 && previous?.commented === true ? { commented: true } : {}) };
+      const entry: LoggedReason = { reason, failures: failed, seenAt: at, ...(invalid !== undefined ? { invalid } : {}), ...(failed > 0 && previous?.commented === true ? { commented: true } : {}), ...(previous?.recorded === true ? { recorded: true } : {}) };
       logged.set(task.id, entry);
+      // A failed lookup is retried every poll and is no stop; a wait or an invalid dependency is, recorded once while the issue stays listed.
+      if (opts.metrics !== undefined && verdict.status !== 'error' && entry.recorded !== true) {
+        entry.recorded = true;
+        await persistStoppedAssignment(opts.metrics.repoPath, { taskId: task.id, issue: issueNumberOf(task.id), trigger: opts.metrics.trigger, reason: verdict.status === 'waiting' ? 'dependency wait' : 'dependency hold' }).catch(() => undefined);
+      }
       try {
         if (verdict.status === 'error') {
           // The comment names no reason (it may change every poll), so one comment covers the whole outage; retried only every LOG_EVERY polls.

@@ -864,10 +864,11 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
 }
 
 /** Append one chained record to `.taskcell/runs/metrics.jsonl` (telemetry: best-effort, but a refused path throws; never rotated, since `stats` and `metrics push` read only the live file). */
-async function appendMetric(repoPath: string, metric: object): Promise<void> {
+/** Lines written: 0 when the best-effort telemetry write failed. */
+async function appendMetric(repoPath: string, metric: object): Promise<number> {
   const file = join(runsRoot(repoPath), 'metrics.jsonl');
   await assertStatePath(repoPath, file); // a symlinked leaf or parent is refused loudly, not swallowed as telemetry
-  await appendAudit(STREAMS.metrics, localAdapter({ file, repoPath, maxBytes: Number.POSITIVE_INFINITY }), metric as Record<string, unknown>, { actor: defaultActor() });
+  return await appendAudit(STREAMS.metrics, localAdapter({ file, repoPath, maxBytes: Number.POSITIVE_INFINITY }), metric as Record<string, unknown>, { actor: defaultActor() });
 }
 
 /**
@@ -1077,6 +1078,51 @@ export async function persistDecisionProbe(
   await ensureStateDir(localRepoPath, runsRoot(localRepoPath));
   const metric = { evt: 'decision_probe', ts: opts.timestamp ?? new Date().toISOString(), taskId, ...probe };
   await appendMetric(localRepoPath, metric);
+}
+
+/**
+ * Append one `{ evt: 'assigned', ts, taskId, issue, trigger }` line to metrics.jsonl: the factory took an issue on,
+ * whether or not the run ever reaches a stage. `taskcell stats` counts these as assigned tasks.
+ * True only when the line was written (a failed telemetry write resolves false, a refused state path rejects).
+ */
+export async function persistAssigned(
+  localRepoPath: string,
+  event: { taskId: string; issue?: string | undefined; trigger?: string | undefined },
+  opts: { timestamp?: string } = {},
+): Promise<boolean> {
+  await ensureStateDir(localRepoPath, runsRoot(localRepoPath));
+  const { taskId, issue, trigger } = event;
+  return (await appendMetric(localRepoPath, {
+    evt: 'assigned',
+    ts: opts.timestamp ?? new Date().toISOString(),
+    taskId,
+    ...(issue !== undefined ? { issue } : {}),
+    ...(trigger !== undefined ? { trigger } : {}),
+  })) > 0;
+}
+
+/** The issue number a task id or ref names: what follows the last `#`, else the whole ref (`DEV-639`). */
+export function issueNumberOf(ref: string): string {
+  return ref.slice(ref.lastIndexOf('#') + 1);
+}
+
+/** An issue that never became a run: its `assigned` line and the `assignment_stopped` line with why (best-effort; no stop line without its assigned line). */
+export async function persistStoppedAssignment(
+  localRepoPath: string,
+  event: { taskId: string; issue: string; trigger?: string | undefined; reason: string },
+): Promise<void> {
+  if (!(await persistAssigned(localRepoPath, event).catch(() => false))) return;
+  await persistAssignmentStopped(localRepoPath, { taskId: event.taskId, reason: event.reason }).catch(() => undefined);
+}
+
+/** Append one `{ evt: 'assignment_stopped', ts, taskId, reason }` line: an assigned run ended before the implementer started. */
+export async function persistAssignmentStopped(
+  localRepoPath: string,
+  event: { taskId: string; reason: string },
+  opts: { timestamp?: string } = {},
+): Promise<void> {
+  await ensureStateDir(localRepoPath, runsRoot(localRepoPath));
+  await appendMetric(localRepoPath, { evt: 'assignment_stopped', ts: opts.timestamp ?? new Date().toISOString(), ...event });
 }
 
 /**

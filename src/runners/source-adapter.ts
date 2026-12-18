@@ -17,6 +17,9 @@ import { executeIssueRun } from './run-execution.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
 import { applyProjectEgress, finishRunProjectEgress } from '../sandbox/project-hosts.js';
 import { withLimitRetries } from './limit-policy.js';
+import { issueNumberOf, persistAssigned, persistAssignmentStopped } from '../core/run-store.js';
+import { failureReason } from '../core/errors.js';
+import { STAGE } from '../pipeline/pipeline.js';
 
 // The decisions and the execution moved out; these names stay importable from here.
 export { MODEL_LABEL_PREFIX, modelFromLabels, resolveForkScorerConfig } from './run-plan.js';
@@ -149,6 +152,10 @@ export interface RunIssueDeps extends RunOptions, CredentialDeps {
   repoPath: string;
   /** Egress enclave + llm-proxy wiring from `startSandboxContext`; absent = direct mode. */
   sandboxContext?: SandboxWiring;
+  /** The label that triggered this run (watch mode); stamped on its `assigned` metric line. */
+  triggerLabel?: string;
+  /** The `assigned` metric line was already written for this run (triageAgentRun); runSourcedIssue does not write another. */
+  assignmentRecorded?: boolean;
   reuse?: boolean;
   /** Keep a local base that is ahead of/diverged from origin (default: outside CI only). See resolveRemoteBaseRef. */
   keepLocalIfAhead?: boolean;
@@ -281,7 +288,41 @@ export async function runSourcedIssue(
 ): Promise<RunIssueResult> {
   // Entries that hit a limit during this run: skipped by the next attempt even when the cool-down file cannot be written.
   const exhausted = new Set<string>();
-  return withLimitRetries(issueRef, configuredDeps, (deps) => runSourcedIssueAttempt(issueRef, deps, tracker, host, exhausted));
+  // Every run writes one `assigned` line on entry, before preflight (unless triageAgentRun already wrote it); one that ends
+  // before the implementer starts also writes `assignment_stopped` under the same taskId (best-effort telemetry; no stop
+  // line when the assigned line could not be written).
+  const taskId = issueRef;
+  const assigned =
+    configuredDeps.assignmentRecorded === true ||
+    (await persistAssigned(configuredDeps.repoPath, { taskId, issue: issueNumberOf(issueRef), trigger: configuredDeps.triggerLabel }).catch(() => false));
+  let runStarted = false;
+  let implementerStarted = false;
+  const stop = async (reason: string): Promise<void> => {
+    if (assigned && !implementerStarted) await persistAssignmentStopped(configuredDeps.repoPath, { taskId, reason }).catch(() => undefined);
+  };
+  try {
+    const result = await withLimitRetries(issueRef, configuredDeps, (deps) =>
+      runSourcedIssueAttempt(
+        issueRef,
+        {
+          ...deps,
+          onEvent: (e) => {
+            if (e.type === 'run-start') runStarted = true;
+            if (e.type === 'stage-start' && e.name === STAGE.IMPLEMENTER) implementerStarted = true;
+            deps.onEvent?.(e);
+          },
+        },
+        tracker,
+        host,
+        exhausted,
+      ),
+    );
+    if (result.baseRed === true) await stop('preflight failure: base branch red');
+    return result;
+  } catch (error) {
+    await stop(`${runStarted ? 'crash' : 'preflight failure'}: ${failureReason(error)}`);
+    throw error;
+  }
 }
 
 async function runSourcedIssueAttempt(

@@ -302,6 +302,8 @@ export function gitlabWatchPrimitives(opts: WatchGitlabOptions): WatchPrimitives
   const glab = opts.gl ?? defaultGlabRunner;
   const fetcher = new GitLabTaskFetcher(project, glab);
   const needsInfoLabel = opts.needsInfoLabel;
+  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) };
+  const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
   const agentLabels = opts.ownerLabel !== undefined ? [opts.ownerLabel, opts.label] : [opts.label];
   // Ready issues still carrying the hold label from an earlier secret block (re-triggered by a
   // human): the claim clears it too. See githubIssueWatchPrimitives.
@@ -329,13 +331,13 @@ export function gitlabWatchPrimitives(opts: WatchGitlabOptions): WatchPrimitives
       ),
     runOne:
       needsInfoLabel === undefined
-        ? (id) => runGitlabIssue(id, opts.deps)
+        ? (id) => runGitlabIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runGitlabIssue(i, opts.deps), {
+            triageAgentRun(id, fetcher, (i, assignmentRecorded) => runGitlabIssue(i, { ...runDeps, assignmentRecorded }), {
               comment: (body) => commentGitlabIssue(project, id, body, glab),
               toNeedsInfo: () =>
                 editGitlabLabels(project, id, { remove: [opts.claimedLabel], add: [needsInfoLabel] }, glab),
-            }, opts.deps.feedbackAuthors),
+            }, opts.deps.feedbackAuthors, triageMetrics),
     review: (id) =>
       // Explicitly remove claimedLabel for robustness when non-scoped labels are configured.
       editGitlabLabels(project, id, { remove: [opts.claimedLabel], add: [opts.reviewLabel] }, glab),

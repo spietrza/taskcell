@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { jiraTracker, jiraWatchPrimitives, jiraSpecPrimitives } from './jira.js';
 import type { JiraRequest } from '../tasks/jira.js';
@@ -64,6 +67,28 @@ describe('jiraWatchPrimitives', () => {
     const { request, calls } = recorder({ 'POST /rest/api/3/search/jql': () => ({ issues: [] }) });
     await jiraWatchPrimitives({ ...base, deps: { ...base.deps, request }, triggerStatus: 'Ready' }).listReady();
     expect((calls[0]?.body as { jql: string }).jql).toBe('status = "Ready" ORDER BY created ASC');
+  });
+
+  it('a status-only watch records the trigger status on the assigned line (direct and triage paths)', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-jira-assign-'));
+    try {
+      const { request } = recorder({
+        'GET /rest/api/3/issue/ENG-3': () => issue('ENG-3', { labels: [] }),
+        'GET /rest/api/3/issue/ENG-3/comment': () => ({ comments: [], total: 0 }),
+        'GET /rest/api/3/issue/ENG-3/transitions': () => ({ transitions: [{ id: '31', name: 'Ask', to: { name: 'Needs Info' } }] }),
+      });
+      const deps = { ...base.deps, repoPath: repo, request, flow: 'no-such-flow' };
+      await expect(jiraWatchPrimitives({ ...base, deps, triggerStatus: 'Ready' }).runOne('ENG-3')).rejects.toThrow();
+      await expect(jiraWatchPrimitives({ ...base, deps, triggerStatus: 'Ready', needsInfoState: 'Needs Info' }).runOne('ENG-3')).resolves.toEqual({ parked: true });
+      const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines.filter((l) => l.evt === 'assigned')).toEqual([
+        expect.objectContaining({ taskId: 'ENG-3', issue: 'ENG-3', trigger: 'Ready' }),
+        expect.objectContaining({ taskId: 'ENG-3', issue: 'ENG-3', trigger: 'Ready' }),
+      ]);
+      expect(lines.at(-1)).toMatchObject({ evt: 'assignment_stopped', reason: 'triage needs info' });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 });
 

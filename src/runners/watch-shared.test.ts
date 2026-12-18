@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runsRoot } from '../core/run-store.js';
 import { specComment, holdMessage, commentAndRevert, failureOrCapComment, triageAgentRun } from './watch-shared.js';
 import * as watch from './watch.js';
 import * as linear from './linear.js';
@@ -39,6 +43,59 @@ describe('watch-shared', () => {
     expect(comment).toHaveBeenCalledOnce();
     expect(toNeedsInfo).toHaveBeenCalledOnce();
     expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('triageAgentRun records assigned + stopped when triage sends the ticket to needs info', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-triage-'));
+    try {
+      const vague = { id: 'o/r#5', ref: '5', title: 't', description: '', labels: [], comments: [] } as unknown as Task;
+      const action = { comment: vi.fn(async () => undefined), toNeedsInfo: vi.fn(async () => undefined) };
+      await triageAgentRun('o/r#5', { fetch: async () => vague }, vi.fn(async () => ({})), action, undefined, { repoPath: repo, trigger: 'ready for agent' });
+      const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+      expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'o/r#5', issue: '5', trigger: 'ready for agent' });
+      expect(lines[1]).toMatchObject({ evt: 'assignment_stopped', taskId: 'o/r#5', reason: 'triage needs info' });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('triageAgentRun records a stop when the ticket cannot be fetched', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-triage-'));
+    try {
+      const action = { comment: vi.fn(async () => undefined), toNeedsInfo: vi.fn(async () => undefined) };
+      await expect(triageAgentRun('o/r#6', { fetch: async () => { throw new Error('gh down'); } }, vi.fn(async () => ({})), action, undefined, { repoPath: repo })).rejects.toThrow('gh down');
+      const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+      expect(lines.map((l) => l.evt)).toEqual(['assigned', 'assignment_stopped']);
+      expect(lines[0]).toMatchObject({ taskId: 'o/r#6', issue: '6' });
+      expect(lines[1].reason).toContain('preflight failure: ');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('triageAgentRun records assigned before the fetch, and a ticket that proceeds gets no stop line', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-triage-'));
+    try {
+      const ready = { id: 'o/r#7', ref: '7', title: 't', description: 'Add a retry to the fetcher in src/a.ts.\n\n## Acceptance criteria\n- A failed fetch is retried once', labels: [], comments: [] } as unknown as Task;
+      const action = { comment: vi.fn(async () => undefined), toNeedsInfo: vi.fn(async () => undefined) };
+      const fetch = vi.fn(async () => {
+        const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n');
+        expect(lines).toHaveLength(1);
+        return ready;
+      });
+      const runner = vi.fn(async () => ({}));
+      await triageAgentRun('o/r#7', { fetch }, runner, action, undefined, { repoPath: repo });
+      const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+      expect(lines.map((l) => l.evt)).toEqual(['assigned']);
+      expect(runner).toHaveBeenCalledWith('o/r#7', true);
+      // A failed assigned write is reported to the runner, which then writes the line itself.
+      const notADir = join(repo, 'file');
+      await writeFile(notADir, '');
+      await triageAgentRun('o/r#7', { fetch: async () => ready }, runner, action, undefined, { repoPath: notADir });
+      expect(runner).toHaveBeenLastCalledWith('o/r#7', false);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 
   it('each source module owns its primitives; watch.ts re-exports them', () => {

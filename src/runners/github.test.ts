@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 vi.mock('../tasks/github.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../tasks/github.js')>()),
   addPrGateLabel: vi.fn(async () => {}),
@@ -300,5 +303,27 @@ describe('vouchGuard', () => {
   it('keeps the author of a trusted author', async () => {
     const guarded = await vouchGuard('owner/repo', undefined, ghFor('MEMBER'), ['ready for agent'])(task);
     expect(guarded.author).toBe('outsider');
+  });
+});
+
+describe('githubIssueWatchPrimitives assignment metrics', () => {
+  it('a triage stop through the watch primitives writes one assigned and one stopped line with the issue number and trigger', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-gh-assign-'));
+    try {
+      const gh: GhRunner = async (args) =>
+        args[0] === 'issue' && args[1] === 'view'
+          ? JSON.stringify({ number: 9, title: 't', body: '', labels: [], comments: [], author: { login: 'o' }, authorAssociation: 'MEMBER', state: 'OPEN' })
+          : args[0] === 'api' && args[1]?.startsWith('repos/owner/repo/issues/9') === true
+            ? JSON.stringify({ user: { login: 'o' }, author_association: 'MEMBER' })
+            : '[]';
+      const p = githubIssueWatchPrimitives({ deps: { repoPath: repo, repoSlug: 'owner/repo' }, label: 'ready for agent', claimedLabel: 'taskcell:running', reviewLabel: 'r', needsInfoLabel: 'needs info', gh } as never);
+      await expect(p.runOne('owner/repo#9')).resolves.toEqual({ parked: true });
+      const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'owner/repo#9', issue: '9', trigger: 'ready for agent' });
+      expect(lines[1]).toMatchObject({ evt: 'assignment_stopped', taskId: 'owner/repo#9', reason: 'triage needs info' });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 });

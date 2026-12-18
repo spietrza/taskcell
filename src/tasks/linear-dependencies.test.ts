@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { linearGraphql } from './linear-cli.js';
 import { applyLinearDependencyGate, checkLinearDependencies, parseLinearBodyDependencies } from './linear-dependencies.js';
@@ -377,6 +380,30 @@ describe('applyLinearDependencyGate', () => {
     const stays = new Map<string, string>();
     await applyLinearDependencyGate([task('DEV-3')], { ...opts(), graphql: fakeSend({ 'DEV-3': { blockedBy: ['DEV-3'] } }, stays), linear: commentRunner(stays) });
     expect(stays.get('DEV-3')).toContain('It stays in its trigger state and is checked again once it is fixed.');
+  });
+  it('records a held issue as one assigned + stopped pair while it stays listed, and again once it was moved out and back', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-linear-assign-'));
+    try {
+      const comments = new Map<string, string>();
+      const send = fakeSend({ 'DEV-1': {}, 'DEV-2': { blockedBy: ['DEV-1'] }, 'DEV-3': { blockedBy: ['DEV-3'] } }, comments);
+      const state = opts();
+      const gate = { ...state, graphql: send, linear: commentRunner(comments), moveToNeedsInfo: async () => undefined, metrics: { repoPath: repo, trigger: 'agent' } };
+      for (let poll = 0; poll < 3; poll++) await applyLinearDependencyGate([task('DEV-1'), task('DEV-2')], gate);
+      await applyLinearDependencyGate([task('DEV-3')], gate);
+      await applyLinearDependencyGate([task('DEV-3')], gate);
+      const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines.map((l) => [l.evt, l.taskId, l.reason])).toEqual([
+        ['assigned', 'DEV-2', undefined],
+        ['assignment_stopped', 'DEV-2', 'dependency wait'],
+        ['assigned', 'DEV-3', undefined],
+        ['assignment_stopped', 'DEV-3', 'dependency hold'],
+        ['assigned', 'DEV-3', undefined],
+        ['assignment_stopped', 'DEV-3', 'dependency hold'],
+      ]);
+      expect(lines[0]).toMatchObject({ issue: 'DEV-2', trigger: 'agent' });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
   it('comments once on a waiting issue, an unparseable id and a failed move: across polls and across a restart', async () => {
     const comments = new Map<string, string>();

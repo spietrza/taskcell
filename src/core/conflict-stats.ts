@@ -53,7 +53,7 @@ export function parseBaseMerges(text: string): BaseMergeEvent[] {
 }
 
 /** The UTC Monday (YYYY-MM-DD) of the week `ts` falls in; '' for an unparseable timestamp. */
-function weekOf(ts: string): string {
+export function weekOf(ts: string): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return '';
   d.setUTCHours(0, 0, 0, 0);

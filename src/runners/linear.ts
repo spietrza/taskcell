@@ -178,6 +178,8 @@ interface LinearReadyOptions {
   linear?: LinearCliRunner;
   graphql?: LinearGraphql;
   moveToNeedsInfo?: (id: string) => Promise<void>;
+  /** Record held issues as assigned runs that stopped (see LinearDependencyGateOptions.metrics). */
+  metrics?: { repoPath: string; trigger?: string };
 }
 
 /** List and dependency-check with one resolved GraphQL sender for the whole poll. */
@@ -191,6 +193,7 @@ async function listLinearReady(opts: LinearReadyOptions): Promise<Task[]> {
   return applyLinearDependencyGate(await fetcher.list({ labels: [opts.label], state: opts.state }), {
     ...(opts.moveToNeedsInfo !== undefined ? { moveToNeedsInfo: opts.moveToNeedsInfo } : {}),
     ...(opts.linear !== undefined ? { linear: opts.linear } : {}),
+    ...(opts.metrics !== undefined ? { metrics: opts.metrics } : {}),
     graphql,
   });
 }
@@ -204,6 +207,8 @@ export function linearWatchPrimitives(opts: WatchLinearOptions): WatchPrimitives
   });
   const trigger = opts.triggerState ?? 'unstarted';
   const needsInfoState = opts.needsInfoState;
+  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) };
+  const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
   return {
     listReady: () =>
       listLinearReady({
@@ -211,18 +216,19 @@ export function linearWatchPrimitives(opts: WatchLinearOptions): WatchPrimitives
         state: trigger,
         ...(opts.team !== undefined ? { team: opts.team } : {}),
         ...(needsInfoState !== undefined ? { moveToNeedsInfo: (id: string) => setLinearState(id, needsInfoState, opts.linear) } : {}),
+        metrics: triageMetrics,
         ...(opts.linear !== undefined ? { linear: opts.linear } : {}),
         ...(opts.graphql !== undefined ? { graphql: opts.graphql } : {}),
       }),
     claim: (id) => setLinearState(id, opts.claimedState, opts.linear),
     runOne:
       needsInfoState === undefined
-        ? (id) => runLinearIssue(id, opts.deps)
+        ? (id) => runLinearIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runLinearIssue(i, opts.deps), {
+            triageAgentRun(id, fetcher, (i, assignmentRecorded) => runLinearIssue(i, { ...runDeps, assignmentRecorded }), {
               comment: (body) => commentLinearIssue(id, body, opts.linear),
               toNeedsInfo: () => setLinearState(id, needsInfoState, opts.linear),
-            }, opts.deps.feedbackAuthors),
+            }, opts.deps.feedbackAuthors, triageMetrics),
     review: (id) => setLinearState(id, opts.reviewState, opts.linear),
     onNoChange: (id) =>
       commentAndRevert(
