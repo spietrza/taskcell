@@ -19,46 +19,60 @@ export const ROUND_CAP_LABELS = ['needs triage', 'P3'] as const;
 export interface RoundCapState {
   round: number;
   filed: Record<string, string>;
-  pending: Array<{ title: string; evidence: string }>;
+  pending: RoundCapPending[];
+}
+
+/** A follow-up an earlier round could not file, under the key it was to be filed with. */
+export interface RoundCapPending {
+  key: string;
+  title: string;
+  evidence: string;
 }
 
 /** From the PR's earlier factory reviews (see factoryReviews in pr-review.ts): the round and the follow-ups they recorded. */
 export function roundCapState(earlierBodies: readonly string[]): RoundCapState {
   const filed: Record<string, string> = {};
-  const pending = new Map<string, { title: string; evidence: string }>();
+  const pending = new Map<string, RoundCapPending>();
   for (const body of earlierBodies) {
     for (const m of parseMarkers<RoundCapPayload>('round-cap', body)) filed[m.key] ??= m.url;
-    for (const m of parseMarkers<RoundCapPendingPayload>('round-cap-pending', body)) if (!pending.has(m.key)) pending.set(m.key, { title: m.title, evidence: m.evidence });
+    for (const m of parseMarkers<RoundCapPendingPayload>('round-cap-pending', body)) if (!pending.has(m.key)) pending.set(m.key, { key: m.key, title: m.title, evidence: m.evidence });
   }
-  return { round: earlierBodies.length + 1, filed, pending: [...pending].filter(([key]) => filed[key] === undefined).map(([, f]) => f) };
+  return { round: earlierBodies.length + 1, filed, pending: [...pending.values()].filter((p) => filed[p.key] === undefined) };
 }
 
+const normTitle = (title: string): string => title.replace(/\s+/g, ' ').trim().toLowerCase();
+
 /**
- * Same finding across rounds: its title, case and spacing aside. Never the evidence, which a later review may reword;
- * so findings that share a title share one follow-up.
+ * Same finding across rounds: its title, case and spacing aside, and which of the round's findings with that title it is
+ * (`occurrence`, 0 for the first). Never the evidence, which a later review may reword.
  */
-export const roundCapKey = (f: { title: string }): string => createHash('sha256').update(f.title.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex').slice(0, 16);
+export const roundCapKey = (f: { title: string }, occurrence = 0): string =>
+  createHash('sha256').update(`${normTitle(f.title)}${occurrence > 0 ? `#${occurrence}` : ''}`).digest('hex').slice(0, 16);
 
 const oneLine = (s: string): string => stripAllMarkers(s).replace(/\s+/g, ' ').trim();
 
 /**
  * File a follow-up issue (`needs triage`, `P3`, never `ready for agent`) per downgraded finding not filed in an earlier
  * round, and return the review note: that the cap applied and the follow-ups, with a hidden record per issue, or a pending
- * record (retried by later rounds, see roundCapState) per issue that could not be filed.
+ * record (retried by later rounds, see roundCapState) per issue that could not be filed; `unfiled` counts those.
+ * `capped` are this round's distinct findings; `pending` the earlier unfiled ones, skipped when a capped one has their key.
  */
 export async function fileRoundCapFollowUps(
-  input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string }>; filed: Readonly<Record<string, string>>; publish: boolean },
+  input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string }>; pending?: readonly RoundCapPending[]; filed: Readonly<Record<string, string>>; publish: boolean },
   gh: GhRunner,
   log?: (line: string) => void,
-): Promise<string> {
+): Promise<{ note: string; unfiled: number }> {
   const lines = [`_Review round ${input.round}: past the round cap of ${input.cap}, only security findings, regressions and failing CI block. Other findings are non-blocking follow-ups._`];
   const records: string[] = [];
-  const seen = new Set<string>();
+  const occurrences = new Map<string, number>();
+  const keyed = input.capped.map((f) => {
+    const n = occurrences.get(normTitle(f.title)) ?? 0;
+    occurrences.set(normTitle(f.title), n + 1);
+    return { ...f, key: roundCapKey(f, n) };
+  });
   let labelled = false;
-  for (const f of input.capped) {
-    const key = roundCapKey(f);
-    if (seen.has(key)) continue;
-    seen.add(key);
+  let unfiled = 0;
+  for (const { key, ...f } of [...keyed, ...(input.pending ?? []).filter((p) => !keyed.some((k) => k.key === p.key))]) {
     const title = oneLine(f.title);
     const existing = input.filed[key];
     if (existing !== undefined) {
@@ -90,12 +104,13 @@ export async function fileRoundCapFollowUps(
       records.push(writeMarker('round-cap', { key, url }));
     } catch (error) {
       log?.(`review-pr ${input.repoSlug}#${input.prNumber}: follow-up for "${title}" not filed (${error instanceof Error ? error.message : String(error)})`);
-      lines.push(`- ${title}: follow-up could not be filed; the next review retries it`);
+      unfiled += 1;
+      lines.push(`- ${title}: follow-up could not be filed; the review blocks until a later review files it`);
       // Redacted here: the record is encoded, so the publish-time secret scan cannot see into it.
       records.push(writeMarker('round-cap-pending', { key, title: redactForPublish(title), evidence: redactForPublish(oneLine(f.evidence)) }));
     }
   }
-  return [...lines, ...(records.length > 0 ? [''] : []), ...records].join('\n');
+  return { note: [...lines, ...(records.length > 0 ? [''] : []), ...records].join('\n'), unfiled };
 }
 
 /** `reviewRoundCap` from the repo's approver policy as checked out (the base branch in CI); undefined when absent or unreadable, so the default applies. */

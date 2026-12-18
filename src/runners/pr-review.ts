@@ -3,7 +3,7 @@ import { renderReviewBody } from './review-render.js';
 import { REVIEW_HEADING, hasReviewHeading } from '../core/labels.js';
 import { hasLabel } from '../core/labels.js';
 import type { InstructionOverlay } from '../context/instruction-files.js';
-import { instructionSourceNote } from './review-prompt.js';
+import { instructionSourceNote, VERDICT_RE } from './review-prompt.js';
 import { defaultGhRunner } from '../tasks/github.js';
 import { TaskcellError } from '../core/errors.js';
 import { GITHUB_GATE_CONFIG_LABEL } from '../github-labels.js';
@@ -31,6 +31,7 @@ import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { capDiff } from '../context/diff-summary.js';
 import { fileRoundCapFollowUps, roundCapState } from './round-cap.js';
+import type { RoundCapPending } from './round-cap.js';
 import { applyReReviewRules, DEFAULT_ROUND_CAP, changedFilesOf, mergeOnlyResolvedFiles, parseFollowUpMarkers, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
 import { isTrustedBotLogin } from '../tasks/comment-trust.js';
 import type { ReReviewContext } from './re-review.js';
@@ -72,7 +73,7 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   /** Follow-ups earlier rounds filed for capped findings: finding key -> issue URL. */
   roundCapFiled?: Record<string, string>;
   /** Follow-ups earlier rounds could not file and no later round filed: retried by this review. */
-  roundCapPending?: Array<{ title: string; evidence: string }>;
+  roundCapPending?: RoundCapPending[];
 }
 
 export interface HeadCheck {
@@ -352,8 +353,23 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
       log?.(`review-pr ${target.repoSlug}#${target.number}: since-diff ${previousSha.slice(0, 7)}...${head.slice(0, 7)} unavailable (${error instanceof Error ? error.message : String(error)}); using the full diff`);
     }
   }
+  // Each earlier review's rating holds only on code unchanged since the head it was made at: the files changed from that head.
+  const changedSince = new Map<string, string[] | undefined>([[head, []], [previousSha, sinceDiff === '' ? [] : changedFiles]]);
+  for (const r of earlier) {
+    const sha = pullRequestReviewMarkerShas(r.body).at(-1)!;
+    if (changedSince.has(sha)) continue;
+    try {
+      changedSince.set(sha, changedFilesOf(omitGeneratedFiles(await gh(['api', `repos/${target.repoSlug}/compare/${sha}...${head}`, '-H', 'Accept: application/vnd.github.diff']))));
+    } catch {
+      changedSince.set(sha, undefined);
+    }
+  }
+  const ratings = earlier.map((r) => {
+    const changed = changedSince.get(pullRequestReviewMarkerShas(r.body).at(-1)!);
+    return { body: r.body, ...(changed !== undefined ? { changedFiles: changed } : {}) };
+  });
   const followUps = await verifiedFollowUps(target, view, gh, since, previousSha, log);
-  return { previousBody, previousSha, earlierBodies: earlier.map((r) => r.body), revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
+  return { previousBody, previousSha, earlier: ratings, revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
 }
 
 const bareLogin = (login: string): string => login.toLowerCase().replace(/^app\//, '').replace(/\[bot\]$/, '');
@@ -678,7 +694,8 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
 
   const id = `${target.repoSlug}#${target.number}`;
   // Not for --out (publish:false): that caller asked for a file and must get one. Not when forced (re-label).
-  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid) {
+  // A follow-up an earlier round could not file is retried even on a reviewed head: that review withheld its clean verdict for it.
+  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid && (pr.roundCapPending ?? []).length === 0) {
     deps.log?.(`review-pr ${id}: already reviewed at ${pr.headRefOid.slice(0, 7)}`);
     return { pr, commentBody: '', skipped: true };
   }
@@ -710,10 +727,13 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
   const roundCap = deps.roundCap ?? DEFAULT_ROUND_CAP;
   const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}) }) : { text: outcome.text, downgraded: 0, capped: [] };
-  const toFile = [...reviewed.capped, ...(pr.roundCapPending ?? [])];
-  const roundCapNote = toFile.length > 0 && pr.round !== undefined
-    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: toFile, filed: pr.roundCapFiled ?? {}, publish: deps.publish !== false }, gh, deps.log)
-    : '';
+  const pending = pr.roundCapPending ?? [];
+  const capFiling = (reviewed.capped.length > 0 || pending.length > 0) && pr.round !== undefined
+    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, pending, filed: pr.roundCapFiled ?? {}, publish: deps.publish !== false }, gh, deps.log)
+    : { note: '', unfiled: 0 };
+  const roundCapNote = capFiling.note;
+  // A follow-up that could not be filed withholds a clean verdict: a clean PR may merge with no later review to retry it.
+  if (capFiling.unfiled > 0) reviewed.text = reviewed.text.trimStart().replace(VERDICT_RE, (m) => m.replace(/NO BLOCKING FINDINGS/i, 'BLOCKING'));
   const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: [[linkedIssueNote(pr), checksNote(pr)].filter((l) => l !== '').join('\n'), roundCapNote].filter((l) => l !== '').join('\n\n'), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
   const verdict = extractReviewVerdict(reviewed.text);
   await deps.onReviewed?.({ pr, ...(verdict !== undefined ? { verdict } : {}) });

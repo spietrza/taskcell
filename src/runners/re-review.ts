@@ -17,8 +17,11 @@ export interface ReReviewContext {
   /** The previous factory review's body and the head SHA it was made at. */
   previousBody: string;
   previousSha: string;
-  /** Every earlier factory review body, oldest first (the last is `previousBody`): a non-blocking rating any of them recorded still counts. */
-  earlierBodies?: string[];
+  /**
+   * Every earlier factory review, oldest first (the last is the previous one), with the files changed from the head it was
+   * made at to the current head (absent when unknown): a non-blocking rating it recorded holds on code unchanged since.
+   */
+  earlier?: Array<{ body: string; changedFiles?: string[] }>;
   /** Revision Summary comments posted since that review, oldest first. */
   revisionSummaries: string[];
   /** Diff from the previously reviewed head to the current one; absent when it could not be fetched (e.g. force-push). */
@@ -398,14 +401,33 @@ export const DEFAULT_ROUND_CAP = 3;
 const exemptFromCap = (f: { title: string; evidence?: string; kind?: string; regression?: boolean | undefined }): boolean =>
   f.kind === 'security' || f.regression === true || UNSCOPABLE_RE.test(`${f.title} ${f.evidence ?? ''}`);
 
+const BASIS_CELL_RE = new RegExp(` \\| (?:new \\| (${NEW_BASES.join('|')})(?: — | \\|)|[a-z ]+ \\| basis: (${NEW_BASES.join('|')});)`);
+
 /**
- * The basis the host wrote for a previous review's `N` row: the `| new | <basis> — <file> |` cell it was accepted
- * with, or the `basis: <basis>;` prefix the host keeps on the row while it stays unresolved.
+ * The basis of a previous review's `N` row: the `| new | <basis> — <file> |` cell it was accepted with, or the
+ * `basis: <basis>;` prefix the host keeps on the row while it stays unresolved. A row an older host wrote (a file in
+ * its `new` cell, plain evidence once carried) is judged by the finding it was accepted from, in the latest earlier
+ * review that accepted it: `regression` when that finding is exempt from the cap, the other basis when it is not;
+ * undefined (the row keeps blocking) when no such review or finding is found.
  */
-const rowBasis = (previousBody: string, id: string): string | undefined => {
-  const line = previousBody.split('\n').find((l) => l.startsWith(`| ${id}: `));
-  const m = line === undefined ? null : / \| (?:new \| ([a-z-]+)|[a-z ]+ \| basis: ([a-z-]+);)/.exec(line);
-  return m?.[1] ?? m?.[2];
+const rowBasis = (bodies: readonly string[], id: string, title: string): string | undefined => {
+  const line = bodies.at(-1)?.split('\n').find((l) => l.startsWith(`| ${id}: `));
+  const m = line === undefined ? null : BASIS_CELL_RE.exec(line);
+  if (m !== null) return m[1] ?? m[2];
+  for (const body of [...bodies].reverse()) {
+    const accepted = body.split('\n').find((l) => l.startsWith(`| ${id}: ${cell(title)} (blocking) | new | `));
+    if (accepted === undefined) continue;
+    const own = BASIS_CELL_RE.exec(accepted);
+    if (own !== null) return own[1];
+    try {
+      const same = extractFindings(body).findings.filter((f) => titleKey(f.title) === titleKey(title));
+      if (same.length > 0) return same.some(exemptFromCap) ? 'regression' : 'broken-build-test-or-criterion';
+    } catch {
+      // No readable findings in that review: the row cannot be classified.
+    }
+    return undefined;
+  }
+  return undefined;
 };
 
 const titleKey = (title: string): string => title.trim().toLowerCase();
@@ -431,7 +453,7 @@ function downgradeFindings(rest: string, findings: readonly Finding[], follow: (
  */
 export function applyReReviewRules(
   text: string,
-  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'earlierBodies' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number },
+  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'earlier' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number },
 ): { text: string; downgraded: number; capped: Array<Pick<Finding, 'title' | 'evidence'>> } {
   const peeled = peelVerdict(stripReReviewBlocks(text));
   let parsed: z.infer<typeof reReviewSchema> | undefined;
@@ -505,24 +527,29 @@ export function applyReReviewRules(
   }
   // A finding an earlier review recorded as non-blocking stays non-blocking on unchanged code, whatever the current review
   // says. Same finding means the same title and evidence: a distinct finding that shares only the title is not suppressed.
-  const prevNonBlocking = new Set<string>();
+  // Each rating is tied to the head its review was made at: it holds only when the code stayed unchanged from that head.
+  const sinceUnchanged = ctx.sinceDiff !== undefined && ctx.sinceDiff.trim() === '';
+  const previousChanged = sinceUnchanged ? [] : ctx.changedFiles;
+  const earlier = ctx.earlier ?? [{ body: ctx.previousBody ?? '', ...(previousChanged !== undefined ? { changedFiles: previousChanged } : {}) }];
+  const ratings: Array<{ nonBlocking: Set<string>; changedFiles?: string[] | undefined }> = [];
   if (roundPast) {
-    for (const body of ctx.earlierBodies ?? [ctx.previousBody ?? '']) {
+    for (const { body, changedFiles } of earlier) {
       try {
-        for (const f of extractFindings(body).findings) if (!isBlocking(f)) prevNonBlocking.add(sig(f));
+        ratings.push({ nonBlocking: new Set(extractFindings(body).findings.filter((f) => !isBlocking(f)).map(sig)), changedFiles });
       } catch {
         // No readable findings in that review: it records no rating.
       }
     }
   }
-  const sinceUnchanged = ctx.sinceDiff !== undefined && ctx.sinceDiff.trim() === '';
-  const unchanged = (file?: string): boolean => sinceUnchanged || (file !== undefined && ctx.changedFiles !== undefined && !ctx.changedFiles.some((c) => file.includes(c)));
-  const promoted = (f: Finding | undefined, file?: string): boolean => f !== undefined && prevNonBlocking.has(sig(f)) && unchanged(file);
+  const unchangedSince = (changed: string[] | undefined, file?: string): boolean =>
+    changed !== undefined && (changed.length === 0 || (file !== undefined && !changed.some((c) => file.includes(c))));
+  const promoted = (f: Finding | undefined, file?: string): boolean => f !== undefined && ratings.some((r) => r.nonBlocking.has(sig(f)) && unchangedSince(r.changedFiles, file));
   // Each current blocking security finding or regression (also under another kind or title) still blocks; the cap applies to the rest.
   const exempt = roundPast ? (findings ?? []).filter((f) => isBlocking(f) && exemptFromCap(f) && !promoted(f)) : [];
   const exemptBlocking = exempt.length > 0;
   const exemptTitles = new Set(exempt.map((f) => titleKey(f.title)));
   const capActive = roundPast;
+  const reviewBodies = [...(ctx.earlier ?? []).map((e) => e.body), ctx.previousBody ?? ''];
   const capCleared = new Set<string>();
   // What each cleared row stands for (a recorded finding, or the row itself): the identity its follow-up is filed and deduped under.
   const clearedInfo = new Map<string, { title: string; evidence: string }>();
@@ -532,7 +559,7 @@ export function applyReReviewRules(
       if (!p.blocking || p.status !== 'not resolved' || p.regression === true || exemptFromCap(p) || exemptTitles.has(titleKey(p.title))) continue;
       const rec = recorded.get(p.id);
       // An `N` row (a new blocker accepted earlier) is judged by the basis the host wrote in its own row.
-      const own = rec !== undefined ? undefined : rowBasis(ctx.previousBody ?? '', p.id);
+      const own = rec !== undefined ? undefined : rowBasis(reviewBodies, p.id, p.title);
       if (rec === undefined ? own !== 'broken-build-test-or-criterion' : exemptFromCap(rec)) continue;
       capCleared.add(p.id);
       const info = rec !== undefined ? { title: rec.title, evidence: rec.evidence } : { title: p.title, evidence: p.evidence };
@@ -602,8 +629,8 @@ export function applyReReviewRules(
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding. A carried
   // `N` row keeps the basis it was accepted with, so the round cap can still tell a regression from the rest.
-  const carriedBasis = (id: string): string => {
-    const basis = /^N\d+$/.test(id) ? rowBasis(ctx.previousBody ?? '', id) : undefined;
+  const carriedBasis = (id: string, title: string): string => {
+    const basis = /^N\d+$/.test(id) ? rowBasis(reviewBodies, id, title) : undefined;
     return basis !== undefined ? `basis: ${basis}; ` : '';
   };
   const rows = [
@@ -611,7 +638,7 @@ export function applyReReviewRules(
       ? `| ${cell(p.id)}: ${cell(p.title)} | out of scope | Answered as outside the issue's acceptance criteria${scoped.get(p.id) !== '' ? `; follow-up: ${cell(scoped.get(p.id) ?? '')}` : ''}. |`
       : capCleared.has(p.id)
         ? `| ${cell(p.id)}: ${cell(p.title)} | ${p.status} | Past the review round cap: no longer blocking (see the round cap note). ${cell(p.evidence)} |`
-        : `| ${cell(p.id)}: ${cell(p.title)}${p.blocking ? ' (blocking)' : ''} | ${p.status} | ${carriedBasis(p.id)}${cell(p.evidence)} |`),
+        : `| ${cell(p.id)}: ${cell(p.title)}${p.blocking ? ' (blocking)' : ''} | ${p.status} | ${carriedBasis(p.id, p.title)}${cell(p.evidence)} |`),
     ...kept.map((f, i) => `| N${i + 1}: ${cell(f.title)} (blocking) | new | ${cell(f.basis ?? '')}${f.file !== undefined ? ` — ${cell(f.file)}` : ''} |`),
   ];
   const table = [
