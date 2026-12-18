@@ -29,6 +29,7 @@ jobs:
     with:
       allowed-actors: '["spietrza","pawelkrystkiewicz"]'
       number: ${{ github.event.issue.number || inputs.issue }}
-      provider: claude
+      provider: codex
+      research-model: gpt-6.3-astra
     secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}

@@ -119,6 +119,14 @@ jobs:
           gh label create "needs research" --repo "$GITHUB_REPOSITORY" --color 1D76DB --force
           state_label researching --color BFDADC
 
+      # The sandbox has no network, so the factory's run history is fetched here (read-only, the job token) for research
+      # that needs real numbers; a repository without the branch skips it.
+      - name: Fetch metrics branch
+        run: |
+          for b in taskcell-metrics vanguard-metrics; do
+            git fetch --no-tags origin "+refs/heads/$b:refs/heads/$b" 2>/dev/null && echo "fetched $b" || true
+          done
+
       # `--web` is deliberately not offered: it needs widened sandbox egress (see the egress note in the docs).
       - name: Research the issue
         env:

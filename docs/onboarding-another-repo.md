@@ -232,6 +232,8 @@ Same shape: a caller with its triggers, permissions, `concurrency` and `if:`, pl
 | `research.yml` | `allowed-actors`, `number` (issue number, required), `provider`, `research-model`, `vanguard-ref` | `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_AUTH_JSON` |
 | `revise.yml` | `allowed-actors`, `comment-authors` (JSON array of extra logins whose PR comments count as change requests, e.g. an outside contributor without write access; they cannot start a run and are never trusted for round or cap markers), `number` (PR number, required), `provider`, `llm-proxy`, `upload-run-records`, `skills` (default `.vanguard-src/skills`; keep it, a missing custom path fails the run), `sandbox-memory-mb` (as for `implement.yml`), `max-rounds` (default 2, allowed 1–5: revise rounds before a human takes over; raise it only from a trusted caller), `verify-cmd` (gate command, as for `implement.yml`; the reviser is told not to run it itself, only the type check and the tests for what it changed), `timeout-minutes` (default 90), `vanguard-ref` | `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_AUTH_JSON`, `VANGUARD_PUSH_TOKEN` |
 
+`research.yml` fetches the `taskcell-metrics` (or legacy `vanguard-metrics`) branch into the checkout when it exists, so research can read the factory's run history offline; with `provider: codex` set `research-model` to a Codex model (this repo uses `gpt-6.3-astra`) and pass `CODEX_AUTH_JSON`.
+
 Inside a called workflow the `inputs` context means the `workflow_call` inputs, not your `workflow_dispatch` ones, so the caller passes the number in: `number: ${{ github.event.issue.number || inputs.issue }}` for research, `number: ${{ github.event.pull_request.number || inputs.pr }}` for revise. Revise runs at most 2 rounds.
 
 **Needs a human edit — `revise.yml` has no `fallback-provider`/`fallback-model` inputs yet.** `revise-pr` (the CLI `revise.yml` calls) now accepts `--fallback-provider`/`--fallback-model` and retries a rate-limited or otherwise-unavailable primary provider on the fallback inside the one CLI call — unlike the PR-review path, there is no separate preflight or shell-level retry to add. Taskcell cannot make this edit itself (`.github/workflows/**` is a hard constraint); apply it by hand to `revise.yml`:
@@ -533,6 +535,65 @@ The research sandbox runs under the same egress allowlist as the spec and agent 
 - General search/fetch: your preferred search API endpoint
 
 `research.yml` does not offer `--web` as an input: widening egress is a deliberate, per-host decision, not a toggle.
+
+## Nightly factory retro (optional)
+
+`taskcell retro --file` turns recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) into one deduplicated `needs triage` issue per pattern; see [autonomous-loop.md](autonomous-loop.md#factory-retro). It needs `persist-metrics: true` in your implement caller (and the review caller, for the review patterns) so the `taskcell-metrics` branch is filled. It needs no secrets and makes no model call. Paste this into `.github/workflows/taskcell-retro.yml`:
+
+```yaml
+name: Taskcell retro
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      file:
+        description: 'File or update the retro issues (otherwise print only)'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: taskcell-retro
+  cancel-in-progress: false
+
+jobs:
+  retro:
+    if: github.event_name == 'schedule' || github.actor == 'YOUR_LOGIN'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: spietrza/taskcell
+          ref: v1
+          path: .taskcell-src
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .taskcell-src/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+      - name: Build the CLI
+        working-directory: .taskcell-src
+        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace && pnpm build
+      - name: Retro
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          FILE: ${{ inputs.file }}
+        run: |
+          args=()
+          if [ "$EVENT" = schedule ] || [ "$FILE" = true ]; then args+=(--file); fi
+          node .taskcell-src/dist/cli/index.js retro --repo "$GITHUB_WORKSPACE" --github-repo "$GITHUB_REPOSITORY" --since 14d "${args[@]}"
+```
+
+Replace `YOUR_LOGIN` with the maintainer allowed to start a manual run. Your repo does not carry Taskcell, so the job checks it out beside your code (`.taskcell-src`) and builds it, as the reusable workflows do. The `concurrency` group keeps two runs of this workflow from filing at once (on one machine, `retro --file` also takes a per-repo lock). The checkout's `origin` must be the repo given to `--github-repo`. Create the `P1`, `P2` and `P3` labels first (the command stops rather than file an issue without its priority); `needs triage` is created for you. Closing a retro issue as "not planned" mutes that pattern.
 
 ## GitLab: the CI watch
 

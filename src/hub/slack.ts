@@ -33,6 +33,8 @@ export interface SlackThread {
 
 const MAX_THREADS = 5000;
 const MAX_TEXT = 3000;
+/** Stop notices posted in one pass; the rest are stored as posted and summarised in one message. */
+export const MAX_NOTICES_PER_PASS = 5;
 const TIMEOUT_MS = 15_000;
 const threadsFile = (configDir: string): string => join(configDir, 'slack-threads.json');
 
@@ -119,20 +121,35 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
       ...(item.ask === 'question' ? [{ item, key: itemKey(item), notice: false }] : []),
       ...(isNotice(item) ? [{ item, key: noticeKey(item), notice: true }] : []),
     ]);
-    const fresh = posts.filter((p) => !(p.key in threads));
+    const unposted = posts.filter((p) => !(p.key in threads));
+    const freshNotices = unposted.filter((p) => p.notice);
+    const over = freshNotices.slice(MAX_NOTICES_PER_PASS);
+    const overSet = new Set(over);
+    const fresh: { item: WaitingItem; key: string; notice: boolean; text?: string; covers?: typeof over }[] = unposted.filter((p) => !overSet.has(p));
+    if (over.length > 0) {
+      // One message says how many more stopped; its items are stored as posted only once Slack accepts it.
+      const link = cfg.hubUrl ? ` Open the hub: ${cfg.hubUrl.replace(/\/+$/, '')}/` : '';
+      fresh.push({ item: over[0]!.item, key: `summary|${randomUUID()}`, notice: true, text: slackEscape(`${over.length} more item(s) stopped.${link}`), covers: over });
+    }
     let failed = 0;
     const reasons: string[] = [];
-    for (const { item, key, notice } of fresh) {
-      const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(notice ? { notice: true as const } : {}) };
-      threads[key] = { channel: cfg.channel, ts: '', ...ref };
+    const trim = (): void => {
       const entries = Object.entries(threads);
       for (const [k] of entries.slice(0, Math.max(0, entries.length - MAX_THREADS))) delete threads[k];
-      await saveThreads(configDir, threads);
+    };
+    for (const { item, key, notice, text, covers } of fresh) {
+      const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(notice ? { notice: true as const } : {}) };
+      // A summary keeps no record of its own (its thread takes no replies), so it never evicts a replyable thread.
+      if (covers === undefined) {
+        threads[key] = { channel: cfg.channel, ts: '', ...ref };
+        trim();
+        await saveThreads(configDir, threads);
+      }
       try {
         const res = await (cfg.fetchImpl ?? fetch)(`${cfg.apiUrl ?? 'https://slack.com/api'}/chat.postMessage`, {
           method: 'POST',
           headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${cfg.token}` },
-          body: JSON.stringify({ channel: cfg.channel, text: slackText(item, cfg.hubUrl, notice), mrkdwn: false, link_names: false, unfurl_links: false, unfurl_media: false }),
+          body: JSON.stringify({ channel: cfg.channel, text: text ?? slackText(item, cfg.hubUrl, notice), mrkdwn: false, link_names: false, unfurl_links: false, unfurl_media: false }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         const out = (await res.json().catch(() => undefined)) as { ok?: boolean; ts?: string; channel?: string; error?: unknown } | undefined;
@@ -144,7 +161,10 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
           continue;
         }
         if (!res.ok || out?.ok !== true || typeof out.ts !== 'string') throw new Error('unexpected response');
-        threads[key] = { channel: typeof out.channel === 'string' ? out.channel : cfg.channel, ts: out.ts, ...ref };
+        if (covers === undefined) threads[key] = { channel: typeof out.channel === 'string' ? out.channel : cfg.channel, ts: out.ts, ...ref };
+        // An accepted summary stores its items as posted; until then (rejected, no answer, restart) they stay eligible.
+        for (const o of covers ?? []) threads[o.key] = { channel: cfg.channel, ts: '', repoPath: o.item.repoPath ?? '', id: o.item.id, kind: o.item.kind, notice: true };
+        trim();
         await saveThreads(configDir, threads);
       } catch {
         failed += 1;

@@ -203,7 +203,11 @@ export const COMMANDS = [
   command('lessons', 'record: distil 0-3 lessons from a closed factory PR or MR; list | dismiss <id>: show or dismiss live lessons.', ['repo', 'branch', 'json', 'github-repo', 'gitlab-project', 'pr', 'dry-run', 'provider-model', 'feedback-authors'], {
     mr: str('<n>', '(record) GitLab MR number, with --gitlab-project'),
   }, {}, 'record|list|dismiss <id>'),
-  command('retro', 'Detect recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) from the metrics branch and print them (read-only).', ['repo', 'branch', 'json', 'since'], {}, {
+  command('retro', 'Detect recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) from the metrics branch and print them (read-only unless --file).', ['repo', 'branch', 'json', 'since', 'github-repo'], {
+    file: bool('File one deduplicated `needs triage` issue per pattern on --github-repo (the only writes: issue create/edit, the label)'),
+    'max-new': str('<n>', 'With --file: at most N new issues per run (default: 3)'),
+  }, {
+    'github-repo': { help: 'With --file: the repo to file in (must be the checkout\'s origin)' },
     branch: { help: 'Metrics branch to read (default: taskcell-metrics)' },
     since: { help: 'Window to look at, e.g. 14d or 12h (default: 14d)' },
   }),

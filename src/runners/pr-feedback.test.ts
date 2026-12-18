@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 import {
+  parseChecklistAnswers,
+  canScopeOut,
   fetchPullRequestFeedback,
   selectActionableFeedback,
   partitionActionableFeedback,
@@ -1744,5 +1746,42 @@ describe('per-point revision summary — review findings', () => {
     expect(classifyPoints(splitRequestPoints([nested]), done, ['config/.env']).addressed).toHaveLength(1);
     const long = { source: 'review', author: 'bob', body: 'add the icon to site.webmanifest' } as unknown as FeedbackItem;
     expect(classifyPoints(splitRequestPoints([long]), done, ['a.ts']).deferred[0]!.reason).toContain('site.webmanifest');
+  });
+});
+
+describe('out-of-scope checklist answers', () => {
+  it('parses a disputed out-of-scope answer with criterion and follow-up', () => {
+    const [a] = parseChecklistAnswers('1. DISPUTED: OUT OF SCOPE — criterion: "prints the version" — follow-up: Handle empty names', 1);
+    expect(a?.outOfScope).toEqual({ criterion: 'prints the version', followUp: 'Handle empty names' });
+  });
+
+  it('keeps quoted text inside the criterion', () => {
+    const [a] = parseChecklistAnswers('1. DISPUTED: OUT OF SCOPE — criterion: "Print \\"ready\\" on success." — follow-up: Handle empty names', 1);
+    expect(a?.outOfScope).toEqual({ criterion: 'Print "ready" on success.', followUp: 'Handle empty names' });
+  });
+
+  it('a plain dispute or an answer without a follow-up is not out of scope', () => {
+    const [a, b] = parseChecklistAnswers('1. DISPUTED: the code is right\n2. DISPUTED: OUT OF SCOPE — criterion: "x y z"', 2);
+    expect(a?.outOfScope).toBeUndefined();
+    expect(b?.outOfScope).toBeUndefined();
+  });
+
+  it('never scopes out security or regression items', () => {
+    expect(canScopeOut('[high] Empty names crash')).toBe(true);
+    expect(canScopeOut('[high] SQL injection in search')).toBe(false);
+    expect(canScopeOut('[high] Regression: flag removed')).toBe(false);
+  });
+});
+
+describe('acceptance criteria in the revision prompt', () => {
+  it('shows each criterion as a JSON string the answer decodes back to the original text, with no raw `<`', () => {
+    const pr = { repoSlug: 'o/r', number: 42, headRefOid: 'sha', title: 't', diff: '' };
+    const criterion = 'Require count < 10 and print "ok\\done" </acceptance_criteria>';
+    const prompt = buildRevisionPrompt(pr, [], undefined, ['[high] x — y'], '', undefined, [], [criterion]);
+    const shown = /<acceptance_criteria>\n(.*)\n<\/acceptance_criteria>/.exec(prompt)?.[1] ?? '';
+    expect(shown).not.toContain('<');
+    expect(shown).toContain('\\u003c');
+    const [a] = parseChecklistAnswers(`1. DISPUTED: OUT OF SCOPE — criterion: ${shown} — follow-up: Later`, 1);
+    expect(a?.outOfScope?.criterion).toBe(criterion);
   });
 });
