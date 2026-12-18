@@ -17,9 +17,6 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const [a, b] = args;
     const pr = prs.find((p) => String(p.number) === args[2]);
     // Label history: by default the review label was applied once (a cap marker without it is a human's removal).
-    // The hand-off lock (a reaction on the PR): always won here.
-    if (a === 'api' && args[1] === '-i') return 'HTTP/2.0 201 Created\n\n{"id":1}';
-    if (a === 'api' && String(args[1]).endsWith('/reactions')) return '';
     if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review 2030-01-01T00:00:00Z\n';
     const onPr = prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`));
     const idOf = (p: Pr, i: number): number => p.number * 100 + i;
@@ -224,77 +221,6 @@ describe('ci-watch cap escalation', () => {
     const report = await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
     expect(writes(calls)).toEqual([]);
     expect(report.failed).toEqual(['o/r#5']);
-  });
-  /**
-   * Sweeps under `alice` and, with `second`, another writer: PR reactions as on GitHub (one per user and kind, a second add
-   * returns the first with 200). The first sweep's cap lookup reads, then stalls until `open()`, before it writes anything.
-   */
-  function lockedSweeps(second: string) {
-    const pr: Pr = { number: 5, comments: [...two, summary] };
-    const { gh: inner, calls } = fake([pr]);
-    const reactions: { id: number; user: string; content: string; at: string }[] = [];
-    let next = 1;
-    let open!: () => void;
-    let gate: Promise<void> | undefined = new Promise((resolve) => { open = resolve; });
-    let lookups = 0;
-    const as = (user: string): GhRunner => async (args) => {
-      if (args[0] === 'api' && String(args[1]).endsWith('/permission')) return 'write';
-      if (args[0] === 'api' && args[1] === '-i') {
-        const content = String(args.at(-1)).slice('content='.length);
-        const mine = reactions.find((r) => r.user === user && r.content === content);
-        const r = mine ?? { id: next++, user, content, at: new Date().toISOString() };
-        if (mine === undefined) reactions.push(r);
-        return `HTTP/2.0 ${mine === undefined ? '201 Created' : '200 OK'}\n\n${JSON.stringify({ id: r.id, user: { login: user, type: 'User' }, created_at: r.at })}`;
-      }
-      if (args[0] === 'api' && String(args[1]).endsWith('/reactions')) {
-        const content = /\.content == "(\w+)"/.exec(String(args.at(-1)))?.[1];
-        return reactions.filter((r) => r.content === content).map((r) => JSON.stringify([r.id, r.user, 'User', r.at])).join('\n');
-      }
-      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'DELETE') {
-        const i = reactions.findIndex((r) => String(args[3]).endsWith(`/reactions/${r.id}`) && r.user === user);
-        if (i >= 0) reactions.splice(i, 1);
-        return '';
-      }
-      if (args[0] === 'api' && String(args[1]).endsWith('/issues/5/comments') && String(args.at(-1)).includes('taskcell-ci-watch-cap')) {
-        lookups += 1;
-        const out = await inner(args);
-        const g = gate;
-        gate = undefined;
-        if (g !== undefined) await g;
-        return out;
-      }
-      return inner(args);
-    };
-    const sweep = (user: string): Promise<unknown> => resumeRateLimited({ repoSlug: 'o/r', gh: as(user), log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
-    return { calls, reactions, open: () => open(), lookups: () => lookups, first: () => sweep('alice'), second: () => sweep(second) };
-  }
-  it.each([['the same identity', 'alice'], ['two different writers', 'bob']])('two overlapping sweeps (%s) hand the PR off once: the second does not reach the cap lookup while the first holds the lock', async (_n, second) => {
-    const s = lockedSweeps(second);
-    const first = s.first();
-    await vi.waitFor(() => expect(s.lookups()).toBe(1));
-    await s.second();
-    s.open();
-    await first;
-    expect(s.lookups()).toBe(1);
-    expect(writes(s.calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
-    expect(s.reactions).toEqual([]);
-  });
-  it('a sweep whose cap lookup stalled past its lock lease posts nothing after another sweep took over', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      const s = lockedSweeps('bob');
-      const first = s.first();
-      await vi.waitFor(() => expect(s.lookups()).toBe(1));
-      // The first sweep read "no cap comment", then stalled; its lock goes stale and another sweep hands the PR off.
-      vi.setSystemTime(Date.now() + 11 * 60_000);
-      await s.second();
-      expect(writes(s.calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
-      s.open();
-      await first;
-      expect(writes(s.calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
   });
   it('a failed review-label write after the cap comment is retried on the next tick, without a second comment', async () => {
     const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);

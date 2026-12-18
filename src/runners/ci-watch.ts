@@ -1,4 +1,4 @@
-import { claimPr, ESCALATE_LOCK_CONTENT, handoffMention, TRUSTED_AUTHOR_JQ } from '../core/handoff.js';
+import { handoffMention, TRUSTED_AUTHOR_JQ } from '../core/handoff.js';
 import { failureReason } from '../core/errors.js';
 import { parseMarkers } from '../core/comment-ledger.js';
 import { hasInFlightLabel, hasLabel, NEEDS_REVISION_LABEL, resolveAdds, sameLabel } from '../core/labels.js';
@@ -172,39 +172,28 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
   // write is retried, while a human's removal (a `labeled` event exists) is left alone.
   // Strict read of every page (a failure throws to the sweep, which posts nothing): any trusted cap comment, of either cap, is
   // the PR's hand-off; an outsider's copy of the marker neither suppresses the comment nor moves the cut-off.
-  // One hand-off per PR across overlapping sweeps: the cap lookup and the comment run under a per-PR lock, so two sweeps cannot
-  // both find no cap comment and both post the mention.
-  const lock = await claimPr(gh, repoSlug, pr.number, ESCALATE_LOCK_CONTENT);
-  if (lock === undefined) {
-    log(`resume-rate-limited ${id}: ci-watch skip -> another sweep is handing this PR off`);
+  // One hand-off per PR: sweeps are serialized by the caller's concurrency group, so two cannot both find no cap comment.
+  const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select(((.body // "") | contains(${JSON.stringify(ciWatchCapMarker('ci'))}) or contains(${JSON.stringify(ciWatchCapMarker('base'))})) and ${TRUSTED_AUTHOR_JQ}) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1);
+  if (capAt !== undefined) {
+    // Only a label applied since the cap comment belongs to this hand-off; an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
+    const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
+    const applied = events.split('\n').some((line) => {
+      const cut = line.trim().lastIndexOf(' ');
+      return cut > 0 && sameLabel(line.trim().slice(0, cut), GITHUB_REVIEW_LABEL) && Date.parse(line.trim().slice(cut + 1)) >= capAt;
+    });
+    if (applied) return 'dismissed';
+  }
+  // At the write boundary, after the lookups: the PR must still be open (the list is from the start of the sweep).
+  const state = await gh(['pr', 'view', String(pr.number), '--repo', repoSlug, '--json', 'state']).then((out) => (JSON.parse(out) as { state?: string }).state, () => undefined);
+  if (state !== 'OPEN') {
+    log(`resume-rate-limited ${id}: ci-watch skip -> PR not confirmed open (${state ?? 'unreadable'}), no hand-off`);
     return true;
   }
-  try {
-    const capAt = (await gh(['api', `repos/${repoSlug}/issues/${pr.number}/comments`, '--paginate', '--jq', `.[] | select(((.body // "") | contains(${JSON.stringify(ciWatchCapMarker('ci'))}) or contains(${JSON.stringify(ciWatchCapMarker('base'))})) and ${TRUSTED_AUTHOR_JQ}) | .created_at`])).trim().split('\n').map(Date.parse).filter((t) => !Number.isNaN(t)).at(-1);
-    if (capAt !== undefined) {
-      // Only a label applied since the cap comment belongs to this hand-off; an earlier add (e.g. a reviser hand-back) a maintainer cleared does not count.
-      const events = await gh(['api', `repos/${repoSlug}/issues/${pr.number}/events`, '--paginate', '--jq', '.[] | select(.event == "labeled") | "\\(.label.name) \\(.created_at)"']);
-      const applied = events.split('\n').some((line) => {
-        const cut = line.trim().lastIndexOf(' ');
-        return cut > 0 && sameLabel(line.trim().slice(0, cut), GITHUB_REVIEW_LABEL) && Date.parse(line.trim().slice(cut + 1)) >= capAt;
-      });
-      if (applied) return 'dismissed';
-    }
-    // At the write boundary, after the lookups: the PR must still be open (the list is from the start of the sweep), then the
-    // lease, so a sweep that stalled past it (another may have taken over) or saw the PR close posts no mention.
-    const state = await gh(['pr', 'view', String(pr.number), '--repo', repoSlug, '--json', 'state']).then((out) => (JSON.parse(out) as { state?: string }).state, () => undefined);
-    if (state !== 'OPEN' || lock.expired()) {
-      log(`resume-rate-limited ${id}: ci-watch skip -> ${state === 'OPEN' ? 'hand-off lock expired' : `PR not confirmed open (${state ?? 'unreadable'})`}, no hand-off`);
-      return true;
-    }
-    if (capAt === undefined) await gh(['pr', 'comment', String(pr.number), '--repo', repoSlug, '--body', body]);
-    const [label = GITHUB_REVIEW_LABEL] = await resolveAdds([GITHUB_REVIEW_LABEL], repoSlug, gh);
-    await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
-    log(`resume-rate-limited ${id}: ci-watch commented and added ${label} (cap reached)`);
-    report.escalated.push(line);
-  } finally {
-    await lock.release();
-  }
+  if (capAt === undefined) await gh(['pr', 'comment', String(pr.number), '--repo', repoSlug, '--body', body]);
+  const [label = GITHUB_REVIEW_LABEL] = await resolveAdds([GITHUB_REVIEW_LABEL], repoSlug, gh);
+  await gh(['pr', 'edit', String(pr.number), '--repo', repoSlug, '--add-label', label]);
+  log(`resume-rate-limited ${id}: ci-watch commented and added ${label} (cap reached)`);
+  report.escalated.push(line);
   return true;
 }
 

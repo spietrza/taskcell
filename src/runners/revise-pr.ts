@@ -276,11 +276,13 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
     notice: (body) => postPullRequestReview(target, body, 'comment', gh),
     handoffPending: async (marker) => {
       try {
-        const { state } = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'state'])) as { state?: string };
-        if (state !== 'OPEN') return false;
         // Every page, trusted authors only: an outsider's copy of the marker must not suppress the ping.
         const seen = await gh(['api', `repos/${repoSlug}/pulls/${number}/reviews`, '--paginate', '--jq', `.[] | select((.body // "" | contains(${JSON.stringify(marker)})) and ((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")) or .user.type == "Bot")) | .id`]);
-        return seen.trim() === '';
+        if (seen.trim() !== '') return false;
+        // State last, right before the notice: a PR closed while the history was read gets no ping. Revise runs on one PR are
+        // serialized by the caller's concurrency group, so two cannot both find no marker.
+        const { state } = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'state'])) as { state?: string };
+        return state === 'OPEN';
       } catch {
         return false;
       }
