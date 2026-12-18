@@ -336,6 +336,8 @@ export function applyReReviewRules(
   const positionOf = new Map<(typeof parsed.new)[number], number>();
   const ambiguous: string[] = [];
   const followOnly = new Set<number>();
+  // A title an open previous blocker still carries is never all follow-ups: its finding may be that blocker.
+  const openTitles = new Set(parsed.previous.filter((p) => p.blocking && p.status === 'not resolved').map((p) => titleKey(p.title)));
   if (findings !== undefined) {
     const claimed = new Set(parsed.new.flatMap((f) => (f.finding !== undefined ? [f.finding] : [])));
     for (const f of parsed.new) if (f.finding !== undefined) positionOf.set(f, f.finding);
@@ -345,7 +347,7 @@ export function applyReReviewRules(
       const slots = findings.flatMap((g, i) => (titleKey(g.title) === key && !claimed.has(i + 1) ? [i + 1] : []));
       if (entries.length === 1 && slots.length === 1) positionOf.set(entries[0] as (typeof parsed.new)[number], slots[0] as number);
       // No accepted entry has this title: every unclaimed finding with it is a follow-up, whichever is which.
-      else if (slots.length > 0 && !entries.some((f) => accepted.includes(f))) slots.forEach((i) => followOnly.add(i));
+      else if (slots.length > 0 && !openTitles.has(key) && !entries.some((f) => accepted.includes(f))) slots.forEach((i) => followOnly.add(i));
       else if (slots.length > 0) ambiguous.push(entries[0]?.title ?? key);
     }
   }

@@ -238,6 +238,10 @@ describe('re-review convergence', () => {
     // No accepted entry has the title, so neither Dup finding is a blocker: both leave the checklist.
     expect(reviewBlockingFindings(buildPullRequestReviewComment(r5.text, 'abcdef1234567'))).toEqual(['[high] Other — also broke base']);
     expect(r5.text).not.toContain('Not tied to a single finding');
+    // An open previous blocker with that title keeps both Dup findings: one of them may be it.
+    const open = { id: '1', title: 'Dup', blocking: true, status: 'not resolved', evidence: 'e' };
+    const r7 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [open], new: ambiguous })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
+    expect(reviewBlockingFindings(buildPullRequestReviewComment(r7.text, 'abcdef1234567'))).toEqual(['[high] Dup — broke base', '[high] Dup — nice to have', '[high] Other — also broke base']);
     // Two position-less follow-ups sharing a title leave the checklist in either order.
     const twoFollow = [{ title: 'Dup', file: 'src/auth.ts', blocking: false }, { title: 'Dup', file: 'src/auth.ts', blocking: true, basis: 'missed-blocking-class' }, fresh[2]];
     for (const entries of [twoFollow, [twoFollow[1], twoFollow[0], twoFollow[2]]]) {
