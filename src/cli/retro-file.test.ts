@@ -382,3 +382,10 @@ describe('ciUrl and flags', () => {
     expect(parseCli(['retro'], '/w')).not.toHaveProperty('file');
   });
 });
+
+describe('retro body signals', () => {
+  it('states the exact detector fields for the PR-scoped patterns', () => {
+    expect(buildRetroBody({ ...finding(), key: 'review-verdict-flip' }, 'o/r', '14d')).toContain('same `prNumber` and `patchId` whose non-null `review.verdict` values include both `blocking` and `clean`');
+    expect(buildRetroBody({ ...finding(), key: 'pr-review-missing' }, 'o/r', '14d')).toContain('`prNumber` + `headSha` whose every decision in the window has `review.sha` null');
+  });
+});

@@ -21,8 +21,8 @@ const SIGNALS = {
   'implement-turn-cap': 'an `implementer` line where `exitReason`, `firstExitReason` or any `exitReasons` entry is `maxTurns`',
   'implement-ended-incomplete': 'an `implementer` line whose final `exitReason` is not `completed` and with no `stoppedBy`',
   'review-no-verdict': 'a `reviewer` line with `verdict` `incomplete` or `exitReason` not `completed`, with no `stoppedBy`',
-  'review-verdict-flip': 'decisions with the same PR and patch whose review verdicts include both `blocking` and `clean`',
-  'pr-review-missing': 'a PR head whose every decision in the window has no review',
+  'review-verdict-flip': 'decisions with the same `prNumber` and `patchId` whose non-null `review.verdict` values include both `blocking` and `clean`',
+  'pr-review-missing': 'a `prNumber` + `headSha` whose every decision in the window has `review.sha` null',
 } as const satisfies Record<keyof typeof RETRO_PATTERNS, string>;
 const UNITS: Record<keyof typeof RETRO_PATTERNS, string> = {
   'implement-turn-cap': 'tasks',
