@@ -1,5 +1,5 @@
-import { open, readFile, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { REPO_RE, RETRO_PATTERNS, RETRO_WINDOW_DEFAULT, detectRetro } from '../core/retro.js';
 import { defaultGhRunner, type GhRunner } from '../tasks/github.js';
@@ -180,6 +180,13 @@ export async function reclaim(file: string): Promise<boolean> {
   }
 }
 
+/** The user's own lock directory (`~/.taskcell/locks`, mode 0700): never the shared temp dir, where another user could plant the file. */
+async function privateLockDir(): Promise<string> {
+  const dir = join(homedir(), '.taskcell', 'locks');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 /**
  * Run `fn` holding this machine's retro lock for `repo`, so two `--file` runs never interleave a read and a create.
  * Runs on different machines are serialized by the workflow's `concurrency` group (docs/onboarding-another-repo.md).
@@ -255,7 +262,7 @@ export async function fileRetro(
     return f === undefined ? undefined : { kind: 'create', f, ...(closed !== undefined ? { followsUp: closed.number } : {}) };
   };
 
-  return withRepoLock(repo, deps.lockDir ?? tmpdir(), async () => {
+  return withRepoLock(repo, deps.lockDir ?? (await privateLockDir()), async () => {
     const mine = await list();
     const actions: RetroFileAction[] = [];
     const toCreate: { f: RetroFinding; followsUp?: number }[] = [];
