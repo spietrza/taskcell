@@ -330,10 +330,12 @@ export function applyReReviewRules(
   }
   // Tie each entry to its <findings> position. A given position is authoritative; an entry without one is tied by
   // title only when it is the single such entry and one unclaimed finding has that title. Never by order: swapped
-  // entries would downgrade a regression. Anything else is ambiguous and left as rated (a follow-up may stay in the
-  // checklist; a regression is never dropped), and the reply says so.
+  // entries would downgrade a regression. When no accepted entry has the title, all its findings are follow-ups.
+  // Only a title shared by a regression and a follow-up without positions is ambiguous: both stay as rated (the
+  // follow-up stays in the checklist; a regression is never dropped), and the reply says so.
   const positionOf = new Map<(typeof parsed.new)[number], number>();
   const ambiguous: string[] = [];
+  const followOnly = new Set<number>();
   if (findings !== undefined) {
     const claimed = new Set(parsed.new.flatMap((f) => (f.finding !== undefined ? [f.finding] : [])));
     for (const f of parsed.new) if (f.finding !== undefined) positionOf.set(f, f.finding);
@@ -342,6 +344,8 @@ export function applyReReviewRules(
       const entries = unpositioned.filter((f) => titleKey(f.title) === key);
       const slots = findings.flatMap((g, i) => (titleKey(g.title) === key && !claimed.has(i + 1) ? [i + 1] : []));
       if (entries.length === 1 && slots.length === 1) positionOf.set(entries[0] as (typeof parsed.new)[number], slots[0] as number);
+      // No accepted entry has this title: every unclaimed finding with it is a follow-up, whichever is which.
+      else if (slots.length > 0 && !entries.some((f) => accepted.includes(f))) slots.forEach((i) => followOnly.add(i));
       else if (slots.length > 0) ambiguous.push(entries[0]?.title ?? key);
     }
   }
@@ -350,7 +354,7 @@ export function applyReReviewRules(
   const followPositions = positionsOf(parsed.new.filter((f) => !accepted.includes(f)));
   // A clean verdict leaves no blocker; otherwise only tied follow-ups lose their blocking severity, never at a
   // position an accepted blocker holds.
-  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || (followPositions.has(i) && !acceptedPositions.has(i)));
+  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || ((followPositions.has(i) || followOnly.has(i)) && !acceptedPositions.has(i)));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.

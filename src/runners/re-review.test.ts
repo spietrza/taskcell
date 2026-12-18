@@ -232,12 +232,18 @@ describe('re-review convergence', () => {
     const mixedPos = [fresh[0], { title: 'Dup', file: 'src/auth.ts', blocking: false }, fresh[2]];
     const r4 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: mixedPos })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
     expect(reviewBlockingFindings(buildPullRequestReviewComment(r4.text, 'abcdef1234567'))).toEqual(['[high] Dup — broke base', '[high] Other — also broke base']);
-    // Ambiguous: one position-less follow-up for two findings with its title ties to neither, and the reply says so.
+    // One position-less follow-up for two findings with its title, and no regression with that title.
     const ambiguous = [{ title: 'Dup', file: 'src/auth.ts', blocking: false }, fresh[2]];
     const r5 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: ambiguous })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
-    expect(r5.text).toContain('Not tied to a single finding');
-    expect(r5.text).toContain('- "Dup"');
-    expect(reviewBlockingFindings(buildPullRequestReviewComment(r5.text, 'abcdef1234567'))).toEqual(['[high] Dup — broke base', '[high] Dup — nice to have', '[high] Other — also broke base']);
+    // No accepted entry has the title, so neither Dup finding is a blocker: both leave the checklist.
+    expect(reviewBlockingFindings(buildPullRequestReviewComment(r5.text, 'abcdef1234567'))).toEqual(['[high] Other — also broke base']);
+    expect(r5.text).not.toContain('Not tied to a single finding');
+    // Two position-less follow-ups sharing a title leave the checklist in either order.
+    const twoFollow = [{ title: 'Dup', file: 'src/auth.ts', blocking: false }, { title: 'Dup', file: 'src/auth.ts', blocking: true, basis: 'missed-blocking-class' }, fresh[2]];
+    for (const entries of [twoFollow, [twoFollow[1], twoFollow[0], twoFollow[2]]]) {
+      const r6 = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prev('resolved')], new: entries })}\n\n<findings>${JSON.stringify({ findings })}</findings>`, ctx);
+      expect(reviewBlockingFindings(buildPullRequestReviewComment(r6.text, 'abcdef1234567'))).toEqual(['[high] Other — also broke base']);
+    }
     // A follow-up claiming an accepted regression's position never downgrades it, by position or by title.
     const collide = [
       { title: 'Dup', file: 'src/auth.ts', blocking: true, basis: 'regression', finding: 1 },
