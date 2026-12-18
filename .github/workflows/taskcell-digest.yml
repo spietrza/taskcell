@@ -1,0 +1,37 @@
+name: Taskcell Digest
+# Daily factory digest (07:00 UTC) for this repo: the caller of templates/github/digest.yml, built from this checkout.
+# Edits the one pinned "Taskcell factory digest" issue in place; posts to Slack when the secret is set.
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: taskcell-digest-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  digest:
+    if: github.event_name == 'schedule' || github.actor == 'spietrza'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read       # the metrics branch
+      issues: write        # the pinned digest issue
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Post the digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASKCELL_DIGEST_SLACK_WEBHOOK: ${{ secrets.TASKCELL_DIGEST_SLACK_WEBHOOK }} # optional
+        run: node dist/cli/index.js digest --github-repo "$GITHUB_REPOSITORY" --post
