@@ -463,7 +463,8 @@ const index = [
   ['The default. A Claude subscription token or an API key.', 'Domyślny. Token subskrypcji Claude albo klucz API.'],
   ['An OpenAI API key, or a ChatGPT plan.', 'Klucz API OpenAI albo plan ChatGPT.'],
   ['The Cursor CLI, added to the sandbox image on request.', 'CLI Cursora, dodawane do obrazu sandboxa na życzenie.'],
-  ['Other models through Anthropic-compatible endpoints.', 'Inne modele przez endpointy zgodne z Anthropic.'],
+  ['Models from many labs on one OpenRouter key.', 'Modele wielu firm na jednym kluczu OpenRouter.'],
+  ['GLM models on a z.ai GLM Coding Plan.', 'Modele GLM na planie z.ai GLM Coding Plan.'],
   ['<p class="cmd-label">Claude builds, Codex reviews</p>', '<p class="cmd-label">Claude buduje, Codex recenzuje</p>'],
 
   // keys
