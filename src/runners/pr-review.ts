@@ -732,7 +732,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}) }) : { text: outcome.text, downgraded: 0, capped: [] };
   const pending = pr.roundCapPending ?? [];
   const capFiling = (reviewed.capped.length > 0 || pending.length > 0) && pr.round !== undefined
-    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, pending, filed: pr.roundCapFiled ?? {}, filedSigs: pr.roundCapFiledSigs ?? {}, publish: deps.publish !== false }, gh, deps.log)
+    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, pending, filed: pr.roundCapFiled ?? {}, filedSigs: pr.roundCapFiledSigs ?? {}, authors: deps.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR], publish: deps.publish !== false }, gh, deps.log)
     : { note: '', unfiled: 0 };
   const roundCapNote = capFiling.note;
   // A follow-up that could not be filed withholds a clean verdict: a clean PR may merge with no later review to retry it.

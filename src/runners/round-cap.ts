@@ -66,11 +66,14 @@ const findingSig = (f: { title: string; evidence: string }): string =>
  * round, and return the review note: that the cap applied and the follow-ups, with a hidden record per issue, or a pending
  * record (retried by later rounds, see roundCapState) per issue that could not be filed; `unfiled` counts those.
  * `capped` are this round's distinct findings; `pending` the earlier unfiled ones, skipped when a capped one has their key.
- * A capped finding takes the key of the earlier record (filed, by `filedSigs`, or pending) with its exact title and evidence;
- * otherwise its title and occurrence among the rest, so reworded evidence keeps the key.
+ * A capped finding takes the key of the earlier record (filed, by `filedSigs`, or pending) with its exact title and evidence,
+ * or one of its `aliases` (the wordings earlier reviews recorded it under); otherwise its title and occurrence among the rest,
+ * so reworded evidence keeps the key. When more follow-ups of that title are on file than findings left to match them, which
+ * one it is cannot be told: it gets a key of its own rather than a sibling's issue. `authors` are the identities the
+ * factory files issues as (default `github-actions`).
  */
 export async function fileRoundCapFollowUps(
-  input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string }>; pending?: readonly RoundCapPending[]; filed: Readonly<Record<string, string>>; filedSigs?: Readonly<Record<string, string>>; publish: boolean },
+  input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string; aliases?: ReadonlyArray<{ title: string; evidence: string }> }>; pending?: readonly RoundCapPending[]; filed: Readonly<Record<string, string>>; filedSigs?: Readonly<Record<string, string>>; authors?: readonly string[]; publish: boolean },
   gh: GhRunner,
   log?: (line: string) => void,
 ): Promise<{ note: string; unfiled: number }> {
@@ -79,17 +82,21 @@ export async function fileRoundCapFollowUps(
   const known = new Map<string, string>([...Object.entries(input.filedSigs ?? {}), ...(input.pending ?? []).map((p): [string, string] => [findingSig(p), p.key])]);
   const taken = new Set<string>();
   const bySig = input.capped.map((f) => {
-    const key = known.get(findingSig(f));
-    if (key === undefined || taken.has(key)) return undefined;
-    taken.add(key);
+    const key = [f, ...(f.aliases ?? [])].map((a) => known.get(findingSig(a))).find((k) => k !== undefined && !taken.has(k));
+    if (key !== undefined) taken.add(key);
     return key;
   });
+  // Per title: earlier keys (filed or pending) no signature claimed, against this round's findings left to take them.
+  const recordedKeys = new Set([...Object.keys(input.filed), ...(input.pending ?? []).map((p) => p.key)]);
+  const openOf = (f: { title: string }): number => Array.from({ length: recordedKeys.size + 1 }, (_, n) => roundCapKey(f, n)).filter((k) => recordedKeys.has(k) && !taken.has(k)).length;
+  const missing = (f: { title: string }): number => input.capped.filter((g, i) => bySig[i] === undefined && normTitle(g.title) === normTitle(f.title)).length;
+  const ambiguous = new Set(input.capped.filter((f) => openOf(f) > missing(f)).map((f) => normTitle(f.title)));
   const occurrences = new Map<string, number>();
   const keyed = input.capped.map((f, i) => {
     let key = bySig[i];
     if (key === undefined) {
       let n = occurrences.get(normTitle(f.title)) ?? 0;
-      while (taken.has(roundCapKey(f, n))) n += 1;
+      while (taken.has(roundCapKey(f, n)) || (ambiguous.has(normTitle(f.title)) && recordedKeys.has(roundCapKey(f, n)))) n += 1;
       occurrences.set(normTitle(f.title), n + 1);
       key = roundCapKey(f, n);
       taken.add(key);
@@ -103,7 +110,7 @@ export async function fileRoundCapFollowUps(
     const existing = input.filed[key];
     if (existing !== undefined) {
       lines.push(`- ${title}: follow-up already filed, ${existing}`);
-      records.push(writeMarker('round-cap', { key, url: existing, sig: findingSig(f) }));
+      records.push(...sigRecords(key, existing, f));
       continue;
     }
     if (!input.publish) {
@@ -117,17 +124,17 @@ export async function fileRoundCapFollowUps(
       }
       // A run that filed this issue but failed to post its review left no record: find the issue by the tag in its body instead of filing it twice.
       const tag = `taskcell-round-cap-key: ${input.prNumber}-${key}`;
-      const found = await existingIssue(input.repoSlug, tag, gh);
+      const found = await existingIssue(input.repoSlug, tag, input.authors ?? ['github-actions'], gh);
       if (found !== undefined) {
         lines.push(`- ${title}: follow-up already filed, ${found}`);
-        records.push(writeMarker('round-cap', { key, url: found, sig: findingSig(f) }));
+        records.push(...sigRecords(key, found, f));
         continue;
       }
       const body = [`Follow-up from the review of ${input.prUrl} (PR #${input.prNumber}), round ${input.round}: a finding past the review round cap, so it did not block the merge.`, '', `**${title}**`, '', oneLine(f.evidence), '', tag].join('\n');
       const url = (await gh(['issue', 'create', '--repo', input.repoSlug, '--title', redactForPublish(title), '--body', redactForPublish(body), ...ROUND_CAP_LABELS.flatMap((l) => ['--label', l])])).trim().split('\n').pop() ?? '';
       if (!/^https:\/\/\S+$/.test(url)) throw new Error(`unexpected gh output: ${url}`);
       lines.push(`- ${title}: follow-up filed, ${url}`);
-      records.push(writeMarker('round-cap', { key, url, sig: findingSig(f) }));
+      records.push(...sigRecords(key, url, f));
     } catch (error) {
       log?.(`review-pr ${input.repoSlug}#${input.prNumber}: follow-up for "${title}" not filed (${error instanceof Error ? error.message : String(error)})`);
       unfiled += 1;
@@ -149,11 +156,28 @@ export async function readRoundCap(repoPath: string): Promise<number | undefined
   }
 }
 
-/** An issue of the repo whose body carries `tag`, searched in any state; undefined when none or the search fails. */
-async function existingIssue(repoSlug: string, tag: string, gh: GhRunner): Promise<string | undefined> {
+/** One record per wording of the finding (itself and its aliases), so a later round finds the issue by any of them. */
+const sigRecords = (key: string, url: string, f: { title: string; evidence: string; aliases?: ReadonlyArray<{ title: string; evidence: string }> }): string[] =>
+  [...new Set([f, ...(f.aliases ?? [])].map(findingSig))].map((sig) => writeMarker('round-cap', { key, url, sig }));
+
+/** The logins an issue author may be shown as: an App's `app/<slug>` is `<slug>[bot]`, and GitHub Actions' also its review login. */
+const issueAuthorLogins = (login: string): string[] =>
+  login.startsWith('app/') ? [`${login.slice(4)}[bot]`, ...(login === 'app/github-actions' ? ['github-actions'] : [])] : [login];
+
+/**
+ * An issue of the repo the factory filed for `tag`: its body carries the tag, one of `authors` opened it and it has the
+ * follow-up labels (and not `ready for agent`). Searched in any state; undefined when none or the search fails. Anyone can
+ * open an issue that quotes the tag: only the factory's own one stands for the follow-up.
+ */
+async function existingIssue(repoSlug: string, tag: string, authors: readonly string[], gh: GhRunner): Promise<string | undefined> {
   try {
-    const issues = JSON.parse(await gh(['issue', 'list', '--repo', repoSlug, '--state', 'all', '--search', `"${tag}" in:body`, '--json', 'url,body', '--limit', '20'])) as Array<{ url?: string; body?: string }>;
-    return issues.find((i) => (i.body ?? '').includes(tag))?.url;
+    type Listed = { url?: string; body?: string; author?: { login?: string } | null; labels?: Array<{ name?: string }> | null };
+    const issues = JSON.parse(await gh(['issue', 'list', '--repo', repoSlug, '--state', 'all', '--search', `"${tag}" in:body`, '--json', 'url,body,author,labels', '--limit', '20'])) as Listed[];
+    const ours = (i: Listed): boolean => {
+      const labels = (i.labels ?? []).map((l) => l.name ?? '');
+      return issueAuthorLogins(i.author?.login ?? '').some((l) => authors.includes(l)) && ROUND_CAP_LABELS.every((l) => labels.includes(l)) && !labels.includes('ready for agent');
+    };
+    return issues.find((i) => (i.body ?? '').includes(tag) && ours(i))?.url;
   } catch {
     return undefined;
   }

@@ -138,7 +138,7 @@ describe('applyReReviewRules round cap', () => {
     expect(extractReviewVerdict(legacy(odd({ regression: true })).text)).toBe('blocking');
   });
 
-  it('classifies a legacy N row with no matching structured finding by the row itself', () => {
+  it('keeps a legacy N row with no matching structured finding blocking, whatever its title', () => {
     const legacy = (title: string): ReturnType<typeof applyReReviewRules> => {
       const other = finding({ title: 'Unrelated', severity: 'medium' });
       const r2 = buildPullRequestReviewComment(`Verdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: ${title} (blocking) | new | a.ts |\n\n${findingsBlock(other)}`, HEAD);
@@ -146,10 +146,19 @@ describe('applyReReviewRules round cap', () => {
       const carried = reply([{ id: 'N1', title, blocking: true, status: 'not resolved', evidence: 'still there' }], []);
       return applyReReviewRules(carried, { sinceDiff: '', previousBody: r3, earlier: [r2, r3].map((body) => ({ body, changedFiles: [] })), round: 4 });
     };
+    // The older host accepted a regression this way too: with no finding to tell its basis, a neutral title still blocks.
     const r4 = legacy('Odd bug');
-    expect(extractReviewVerdict(r4.text)).toBe('clean');
-    expect(r4.capped).toEqual([{ title: 'Odd bug', evidence: 'still there' }]);
+    expect(extractReviewVerdict(r4.text)).toBe('blocking');
+    expect(r4.capped).toEqual([]);
     expect(extractReviewVerdict(legacy('Removes the empty-name guard').text)).toBe('blocking');
+  });
+
+  it('ties a reworded capped finding to the previous review\'s finding under its open row, not a vanished same-title sibling', () => {
+    const [a, b] = [finding({ title: 'Odd bug', evidence: 'first defect', severity: 'medium' }), finding({ title: 'Odd bug', evidence: 'second defect', severity: 'medium' })];
+    const reworded = finding({ title: 'Odd bug', evidence: 'second defect, reworded' });
+    const rows = [prevRow('Odd bug', { blocking: false, status: 'resolved' }), prevRow('Odd bug', { id: 'F2', blocking: false })];
+    const r5 = applyReReviewRules(reply(rows, [], reworded), { sinceDiff: 'diff --git a/a.ts b/a.ts\n+x\n', changedFiles: ['a.ts'], previousBody: cleanBody(a, b), round: 5 });
+    expect(r5.capped).toEqual([{ title: 'Odd bug', evidence: 'second defect, reworded', aliases: [{ title: 'Odd bug', evidence: 'second defect' }] }]);
   });
 
   it('an earlier non-blocking rating does not hold for a finding on the source path of a rename since', () => {
@@ -239,6 +248,52 @@ describe('fileRoundCapFollowUps', () => {
     const after = roundCapState([out4.note, out5.note]);
     expect(after.pending).toEqual([]);
     expect(Object.values(after.filed).sort()).toEqual(['https://github.com/o/r/issues/101', 'https://github.com/o/r/issues/102']);
+  });
+
+  it('never gives a reworded same-title finding its vanished sibling\'s issue; its earlier wording finds its own', async () => {
+    const created: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'issue' && args[1] === 'create') {
+        created.push([...args]);
+        return `https://github.com/o/r/issues/${100 + created.length}\n`;
+      }
+      return args[1] === 'list' ? '[]' : '';
+    };
+    const [a, b] = [{ title: 'Odd bug', evidence: 'first defect' }, { title: 'Odd bug', evidence: 'second defect' }];
+    const input = { repoSlug: 'o/r', prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', cap: 3, publish: true };
+    const out4 = await fileRoundCapFollowUps({ ...input, round: 4, capped: [a, b], filed: {} }, gh);
+    const state = roundCapState([out4.note]);
+    const reworded = { title: 'Odd bug', evidence: 'second defect, reworded' };
+    // A is gone, B is reworded: with its earlier wording (from the previous review's row) it keeps its own issue.
+    const own = await fileRoundCapFollowUps({ ...input, round: 5, capped: [{ ...reworded, aliases: [b] }], filed: state.filed, filedSigs: state.filedSigs }, gh);
+    expect(created).toHaveLength(2);
+    expect(own.note).toContain('issues/102');
+    expect(own.note).not.toContain('issues/101');
+    // Without it, which sibling it is cannot be told: a follow-up of its own, never A's issue.
+    const bare = await fileRoundCapFollowUps({ ...input, round: 5, capped: [reworded], filed: state.filed, filedSigs: state.filedSigs }, gh);
+    expect(created).toHaveLength(3);
+    expect(bare.note).not.toContain('issues/101');
+  });
+
+  it('reuses only an issue the factory itself filed with the follow-up labels', async () => {
+    const tagOf = (args: readonly string[]): string => /"(.*)" in:body/.exec(args.join(' '))?.[1] ?? '';
+    const run = async (issue: object): Promise<string[][]> => {
+      const created: string[][] = [];
+      const gh: GhRunner = async (args) => {
+        if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify([{ url: 'https://github.com/o/r/issues/7', body: `x ${tagOf(args)}`, ...issue }]);
+        if (args[0] === 'issue' && args[1] === 'create') {
+          created.push([...args]);
+          return 'https://github.com/o/r/issues/101\n';
+        }
+        return '';
+      };
+      await fileRoundCapFollowUps({ repoSlug: 'o/r', prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', round: 4, cap: 3, capped: [{ title: 'Odd bug', evidence: 'e' }], filed: {}, publish: true }, gh);
+      return created;
+    };
+    const labels = [{ name: 'needs triage' }, { name: 'P3' }];
+    expect(await run({ author: { login: 'app/github-actions' }, labels })).toHaveLength(0);
+    expect(await run({ author: { login: 'mallory' }, labels })).toHaveLength(1);
+    expect(await run({ author: { login: 'app/github-actions' }, labels: [{ name: 'P3' }] })).toHaveLength(1);
   });
 });
 

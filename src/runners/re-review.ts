@@ -409,6 +409,9 @@ export function acceptedOutOfScope(
   return accepted;
 }
 
+/** A finding the round cap downgraded, with the other wordings (`aliases`) earlier reviews recorded it under. */
+export type CappedFinding = Pick<Finding, 'title' | 'evidence'> & { aliases?: Array<Pick<Finding, 'title' | 'evidence'>> };
+
 /** Review rounds after which only security findings, regressions and failing CI still block (the default `reviewRoundCap`). */
 export const DEFAULT_ROUND_CAP = 3;
 
@@ -422,8 +425,8 @@ const BASIS_CELL_RE = new RegExp(` \\| (?:new \\| (${NEW_BASES.join('|')})(?: â€
  * The basis of a previous review's `N` row: the `| new | <basis> â€” <file> |` cell it was accepted with, or the
  * `basis: <basis>;` prefix the host keeps on the row while it stays unresolved. A row an older host wrote (a file in
  * its `new` cell, plain evidence once carried) is judged by the finding it was accepted from, in the latest earlier
- * review that accepted it: `regression` when that finding is exempt from the cap, the other basis when it is not; with
- * no such finding, by the accepted row's own title and cell. Undefined (the row keeps blocking) when no review accepted it.
+ * review that accepted it: `regression` when that finding is exempt from the cap, the other basis when it is not. Undefined
+ * (the row keeps blocking) when no review accepted it or no finding it was accepted from is left to tell its basis.
  */
 const rowBasis = (bodies: readonly string[], id: string, title: string): string | undefined => {
   const line = bodies.at(-1)?.split('\n').find((l) => l.startsWith(`| ${id}: `));
@@ -440,8 +443,9 @@ const rowBasis = (bodies: readonly string[], id: string, title: string): string 
     } catch {
       // No readable findings in that review: the row alone classifies it.
     }
-    // No finding it was accepted from: the row itself, a regression when its own words say so (UNSCOPABLE_RE).
-    return exemptFromCap({ title, evidence: accepted }) ? 'regression' : 'broken-build-test-or-criterion';
+    // No finding it was accepted from: the basis it was accepted on is unknown (an older host accepted regressions this
+    // way too), so the row keeps blocking; recorded as a regression when its own words say so (UNSCOPABLE_RE).
+    return exemptFromCap({ title, evidence: accepted }) ? 'regression' : undefined;
   }
   return undefined;
 };
@@ -470,7 +474,7 @@ function downgradeFindings(rest: string, findings: readonly Finding[], follow: (
 export function applyReReviewRules(
   text: string,
   ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'earlier' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number },
-): { text: string; downgraded: number; capped: Array<Pick<Finding, 'title' | 'evidence'>> } {
+): { text: string; downgraded: number; capped: CappedFinding[] } {
   const peeled = peelVerdict(stripReReviewBlocks(text));
   let parsed: z.infer<typeof reReviewSchema> | undefined;
   try {
@@ -629,16 +633,23 @@ export function applyReReviewRules(
     return capActive && f !== undefined && isBlocking(f) && !exemptFromCap(f) && !stillBlocking.has(titleKey(f.title)) && !acceptedPositions.has(i);
   };
   // Everything the cap downgraded, once each: current findings (under the identity of the row they continue) and cleared rows no current finding matches.
-  const cappedByKey = new Map<string, { title: string; evidence: string }>();
+  const cappedByKey = new Map<string, CappedFinding>();
   const identity = (f: { title: string; evidence: string }): string => `${titleKey(f.title)}\0${f.evidence.trim()}`;
   // A current finding continues the cleared row it matches exactly, else the first unclaimed one with its title.
   const unclaimed = [...cleared];
+  const priorClaimed = new Set<string>();
   for (const [i, f] of (findings ?? []).entries()) {
     if (!cappedAt(i + 1)) continue;
     const exact = unclaimed.findIndex((c) => identity(c.info) === identity(f));
     const at = exact >= 0 ? exact : unclaimed.findIndex((c) => [c.rowTitle, c.info.title].some((t) => titleKey(t) === titleKey(f.title)));
     const info = at >= 0 ? unclaimed.splice(at, 1)[0]!.info : { title: f.title, evidence: f.evidence };
-    cappedByKey.set(identity(info), info);
+    // Its stable identity: the finding the previous review recorded under the one open row with its title (the reviewer
+    // reuses row ids). Its follow-up is looked up by that wording too, so reworded evidence finds its own issue, never a sibling's.
+    const rows = at >= 0 ? [] : parsed.previous.filter((p) => p.status === 'not resolved' && titleKey(p.title) === titleKey(f.title) && recorded.has(p.id) && !priorClaimed.has(p.id));
+    const prior = rows.length === 1 ? recorded.get(rows[0]!.id) : undefined;
+    if (prior !== undefined) priorClaimed.add(rows[0]!.id);
+    const aliases = [...(identity(info) !== identity(f) ? [f] : []), ...(prior !== undefined && identity(prior) !== identity(info) ? [prior] : [])].map((a) => ({ title: a.title, evidence: a.evidence }));
+    cappedByKey.set(identity(info), { ...info, ...(aliases.length > 0 ? { aliases } : {}) });
   }
   for (const { info } of unclaimed) cappedByKey.set(identity(info), info);
   const capped = [...cappedByKey.values()];
