@@ -636,7 +636,7 @@ export function parsePointAnswers(text: string, count: number): Array<PointAnswe
  */
 const FILE_MENTION_RE = /(?<![\w./-])(?!(?:e\.g|i\.e)(?![\w/-]))[\w./-]*(?:\w|(?<![\w.-]))\.[A-Za-z][A-Za-z0-9]*(?![\w(])/g;
 
-const FILE_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'mjs', 'cjs', 'jsx', 'json', 'md', 'mdx', 'yml', 'yaml', 'rs', 'py', 'go', 'toml', 'css', 'scss', 'html', 'sh', 'sql', 'txt', 'proto', 'rb', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'lock', 'webmanifest']);
+const FILE_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'mjs', 'cjs', 'jsx', 'json', 'md', 'mdx', 'yml', 'yaml', 'rs', 'py', 'go', 'toml', 'css', 'scss', 'html', 'sh', 'sql', 'txt', 'proto', 'rb', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'lock', 'webmanifest', 'hcl']);
 
 /** A mention is a file only with a `/` or a known extension, so `githubForge.fetch` or `process.env` is a code symbol. */
 const isFileMention = (m: string): boolean => m.includes('/') || FILE_EXTENSIONS.has(m.slice(m.lastIndexOf('.') + 1).toLowerCase());

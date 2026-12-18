@@ -1718,7 +1718,7 @@ describe('per-point revision summary — review findings', () => {
   });
 
   it('still defers a point naming a file absent from the diff', () => {
-    for (const f of ['src/runners/revise-pr.ts', 'revise-pr.ts', './docs/cli.md']) {
+    for (const f of ['src/runners/revise-pr.ts', 'revise-pr.ts', './docs/cli.md', 'flow-b.hcl']) {
       const item = { source: 'review', author: 'bob', body: `fix ${f} handling` } as unknown as FeedbackItem;
       expect(classifyPoints(splitRequestPoints([item]), done, ['src/b.ts']).deferred).toHaveLength(1);
     }
