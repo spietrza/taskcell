@@ -209,6 +209,36 @@ test('a read with a failed soft search is incomplete and kept only for the failu
   }
 });
 
+test('an incomplete read does not replace the last complete one a hard failure falls back to', async () => {
+  const { gh } = await githubRepo();
+  let mode: 'ok' | 'partial' | 'down' = 'ok';
+  const held = { number: 8, title: 'Held', url: 'https://github.com/o/r/issues/8', labels: [{ name: 'taskcell:secret-blocked' }], updatedAt: '2026-11-20T10:00:00Z' };
+  const flaky: typeof gh = async (args) => {
+    const secret = args[0] === 'issue' && args[1] === 'list' && args.join(' ').includes('secret-blocked');
+    if (secret && mode === 'partial') throw new Error('search failed');
+    if (secret) return JSON.stringify([held]);
+    if (mode === 'down' && args[0] === 'issue' && args[1] === 'list' && args.includes('--label')) throw new Error('down');
+    return gh(args);
+  };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    forgetBoardWaiting(repo);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    expect((await cachedNeedsYou(cfg, repo, flaky, undefined, false)).items.map((i) => i.id).sort()).toEqual(['o/r#7', 'o/r#8']);
+    mode = 'partial';
+    vi.setSystemTime(Date.now() + 61_000); // past the list TTL, well within the fallback's age limit
+    expect((await cachedNeedsYou(cfg, repo, flaky, undefined, false)).items.map((i) => i.id)).toEqual(['o/r#7']);
+    mode = 'down';
+    vi.setSystemTime(Date.now() + 16_000); // past the failure TTL
+    const down = await cachedNeedsYou(cfg, repo, flaky, undefined, false);
+    expect(down.unchecked).toBe(true);
+    expect(down.items.map((i) => i.id).sort()).toEqual(['o/r#7', 'o/r#8']);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 test('withCards=false lists GitHub items only, not the run records asking', async () => {
   const { gh } = await githubRepo();
   await appConfig({ taskSource: 'github' });

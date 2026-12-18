@@ -212,7 +212,8 @@ export async function cachedNeedsYou(
   // While GitHub cannot be read, no per-item comment fetches (each would fail too): the last good items keep their comments.
   const waiting = commentBudget !== undefined && repoSlug !== undefined && !unchecked ? await withLastComments(repoSlug, github, run, entry.comments, commentBudget) : github;
   for (const i of github) if (entry.comments.has(i.id) && !entry.stamps.has(i.id)) entry.stamps.set(i.id, i.updatedAt);
-  if (!unchecked && githubCache.get(repoPath) === entry) {
+  // An incomplete read never replaces the last complete one, so a later hard failure still falls back to every row.
+  if (!unchecked && !incomplete && githubCache.get(repoPath) === entry) {
     // The board reads fetch no comments: keep those an earlier read of the same (unchanged) item had.
     const before = new Map(lastGood.get(repoPath)?.items.map((i) => [i.id, i]));
     lastGood.set(repoPath, {
