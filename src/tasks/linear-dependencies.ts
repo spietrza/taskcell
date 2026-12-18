@@ -470,7 +470,7 @@ export async function applyLinearDependencyGate(tasks: Task[], opts: LinearDepen
       // A failed lookup is retried every poll and is no stop; a wait or an invalid dependency is, recorded once while the issue stays listed.
       if (opts.metrics !== undefined && verdict.status !== 'error' && entry.recorded !== true) {
         entry.recorded = true;
-        await persistStoppedAssignment(opts.metrics.repoPath, { taskId: task.id, issue: issueNumberOf(task.id), trigger: opts.metrics.trigger, reason: verdict.status === 'waiting' ? 'dependency wait' : `dependency hold: ${verdict.reason}` }).catch(() => undefined);
+        await persistStoppedAssignment(opts.metrics.repoPath, { taskId: task.id, issue: issueNumberOf(task.id), trigger: opts.metrics.trigger, reason: verdict.status === 'waiting' ? 'dependency wait' : 'dependency hold' }).catch(() => undefined);
       }
       try {
         if (verdict.status === 'error') {

@@ -396,9 +396,9 @@ describe('applyLinearDependencyGate', () => {
         ['assigned', 'DEV-2', undefined],
         ['assignment_stopped', 'DEV-2', 'dependency wait'],
         ['assigned', 'DEV-3', undefined],
-        ['assignment_stopped', 'DEV-3', 'dependency hold: dependency cycle: DEV-3 → DEV-3'],
+        ['assignment_stopped', 'DEV-3', 'dependency hold'],
         ['assigned', 'DEV-3', undefined],
-        ['assignment_stopped', 'DEV-3', 'dependency hold: dependency cycle: DEV-3 → DEV-3'],
+        ['assignment_stopped', 'DEV-3', 'dependency hold'],
       ]);
       expect(lines[0]).toMatchObject({ issue: 'DEV-2', trigger: 'agent' });
     } finally {

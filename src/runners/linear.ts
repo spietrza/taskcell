@@ -188,12 +188,12 @@ async function listLinearReady(opts: LinearReadyOptions): Promise<Task[]> {
   const fetcher = new LinearCliTaskFetcher({
     ...(opts.team !== undefined ? { team: opts.team } : {}),
     ...(opts.linear !== undefined ? { linear: opts.linear } : {}),
-    ...(opts.metrics !== undefined ? { metrics: opts.metrics } : {}),
     graphql,
   });
   return applyLinearDependencyGate(await fetcher.list({ labels: [opts.label], state: opts.state }), {
     ...(opts.moveToNeedsInfo !== undefined ? { moveToNeedsInfo: opts.moveToNeedsInfo } : {}),
     ...(opts.linear !== undefined ? { linear: opts.linear } : {}),
+    ...(opts.metrics !== undefined ? { metrics: opts.metrics } : {}),
     graphql,
   });
 }

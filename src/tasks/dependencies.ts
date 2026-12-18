@@ -267,7 +267,7 @@ export async function applyDependencyGate(tasks: Task[], opts: DependencyGateOpt
         } else if (verdict.status === 'waiting') {
           await park(GITHUB_WAITING_LABEL, waitingBefore ? undefined : `Taskcell will not start this issue yet: it ${waitingClause(verdict, refText)}. It is labelled \`${GITHUB_WAITING_LABEL}\`. ${RESUME_NOTE(opts.trigger)}`, []);
         }
-        if (verdict.status !== 'ready') await recordHold(opts, task, verdict.status === 'waiting' ? 'dependency wait' : `dependency hold: ${verdict.reason}`);
+        if (verdict.status !== 'ready') await recordHold(opts, task, verdict.status === 'waiting' ? 'dependency wait' : 'dependency hold');
       } catch (error) {
         log(`taskcell: ${task.id} dependency hold could not be recorded: ${failureReason(error)}`);
       }

@@ -1647,6 +1647,38 @@ describe('linearWatchPrimitives', () => {
     const revert = calls.find((a) => a[0] === 'issue' && a[1] === 'update' && a.includes('Todo'));
     expect(revert).toBeDefined();
   });
+
+  it('listReady records a dependency-held issue as an assigned run that stopped', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-linear-watch-assign-'));
+    try {
+      const node = { identifier: 'ENG-1788', state: { type: 'unstarted' }, cycle: null, inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] } };
+      const graphql = async (body: { query: string }): Promise<unknown> => {
+        if (body.query.includes('comments(')) return { data: { issue: { first: { nodes: [] }, last: { nodes: [] } } } };
+        if (body.query.includes('inverseRelations')) return body.query.includes('issues(') ? { data: { issues: { nodes: [node] } } } : { data: { issue: node } };
+        const listed = { identifier: 'ENG-1788', title: 'T', url: 'u', description: 'Start: 2999-01-01', state: { name: 'Todo', type: 'unstarted' }, labels: { nodes: [{ name: 'vanguard' }] } };
+        return { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [listed] } } };
+      };
+      const primitives = linearWatchPrimitives({
+        deps: { repoPath: repo } as never,
+        label: 'vanguard',
+        claimedState: 'In Progress',
+        reviewState: 'In Review',
+        linear: async () => '',
+        graphql,
+      });
+
+      expect(await primitives.listReady()).toEqual([]);
+
+      const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines.map((l) => [l.evt, l.taskId, l.reason])).toEqual([
+        ['assigned', 'ENG-1788', undefined],
+        ['assignment_stopped', 'ENG-1788', 'dependency wait'],
+      ]);
+      expect(lines[0]).toMatchObject({ trigger: 'vanguard' });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('gitlabWatchPrimitives', () => {
