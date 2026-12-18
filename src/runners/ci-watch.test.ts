@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { resumeRateLimited } from './resume-rate-limited.js';
 import { ciLogTail } from './ci-watch.js';
 import { watchCiFailures } from './ci-watch.js';
@@ -6,7 +6,7 @@ import { partitionActionableFeedback, ciFailedMarker, revisionMarker } from './p
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { GhRunner } from '../tasks/github.js';
 
-interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string; labelHead?: string; labelEvents?: string }
+interface Pr { number: number; headRefName?: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean; labels?: string[]; checks?: { name: string; bucket: string; link?: string }[] | 'none'; comments?: string[]; outsider?: string[]; merge?: string[]; viewHead?: string; base?: string; labelHead?: string; labelEvents?: string; state?: string }
 
 const FAIL = [{ name: 'test', bucket: 'fail', link: 'https://github.com/o/r/actions/runs/42/job/7' }];
 
@@ -18,7 +18,21 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const pr = prs.find((p) => String(p.number) === args[2]);
     // Label history: by default the review label was applied once (a cap marker without it is a human's removal).
     if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review 2030-01-01T00:00:00Z\n';
-    if (a === 'api' && String(args[1]).endsWith('/comments')) return '2025-01-01T00:00:00Z\n'; // when the cap comment landed
+    const onPr = prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`));
+    const idOf = (p: Pr, i: number): number => p.number * 100 + i;
+    if (a === 'api' && String(args[1]).endsWith('/comments')) {
+      const trusted = (onPr?.comments ?? []).map((body, i) => ({ id: idOf(onPr!, i), body }));
+      // When a trusted cap comment (either cap) landed.
+      return trusted.some((c) => c.body.includes('<!-- taskcell-ci-watch-cap: ')) ? '2025-01-01T00:00:00Z\n' : '';
+    }
+    if (a === 'api' && String(args[1]).endsWith('/reviews')) return '';
+    if (a === 'api' && args[1] === '-X') {
+      for (const p of prs) {
+        const i = (p.comments ?? []).findIndex((_b, n) => String(args[3]).endsWith(`/comments/${idOf(p, n)}`));
+        if (p.comments !== undefined && i >= 0) p.comments[i] = String(args[5]).slice('body='.length);
+      }
+      return '{}';
+    }
     if (a === 'api') return `${login}\n`;
     if (b === 'list' && args.includes('--label')) return '[]';
     if (a === 'pr' && b === 'list') {
@@ -31,11 +45,14 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const withComments = args.includes('comments') || args.includes('headRefOid,comments');
     if (a === 'pr' && b === 'view' && !withComments) {
       const state = pr?.merge && pr.merge.length > 1 ? pr.merge.shift() : (pr?.merge?.[0] ?? 'CLEAN');
-      return JSON.stringify({ number: pr?.number, headRefOid: pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', baseRefName: pr?.base ?? 'main', mergeStateStatus: state });
+      return JSON.stringify({ number: pr?.number, headRefOid: pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', baseRefName: pr?.base ?? 'main', mergeStateStatus: state, state: pr?.state ?? 'OPEN', labels: (pr?.labels ?? []).map((name) => ({ name })) });
     }
     // `labelHead`: the head a concurrent revise round pushed by the time the label is written.
     if (a === 'pr' && b === 'view') return JSON.stringify({ headRefOid: pr?.labelHead ?? pr?.viewHead ?? pr?.headRefOid ?? 'abcdef1234', comments: (pr?.comments ?? []).map((body) => ({ body, author: { login: 'alice' }, authorAssociation: 'OWNER' })).concat((pr?.outsider ?? []).map((body) => ({ body, author: { login: 'eve' }, authorAssociation: 'NONE' }))) });
     if (a === 'run') return 'step failed\n<!-- x -->\n```evil```';
+    // Writes land on the fake PR, so a later read in the same sweep sees them.
+    if (a === 'pr' && b === 'comment' && pr !== undefined) pr.comments = [...(pr.comments ?? []), args[args.indexOf('--body') + 1] ?? ''];
+    if (a === 'pr' && b === 'edit' && pr !== undefined && args.includes('--add-label')) pr.labels = [...(pr.labels ?? []), args[args.indexOf('--add-label') + 1] ?? ''];
     if (a === 'pr' && (b === 'comment' || b === 'edit')) return '';
     if (a === 'label' || a === 'api') return '[]';
     throw new Error(`unexpected gh ${args.join(' ')}`);
@@ -169,6 +186,41 @@ describe('ci-watch cap escalation', () => {
     expect(body.toLowerCase()).not.toContain('conflict');
     expect(w[1]).toEqual(['pr', 'edit', '5', '--repo', 'o/r', '--add-label', 'taskcell:needs-human-review']);
     expect(report.escalated).toHaveLength(1);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+  it('pings the maintainer once; a second tick is silent', async () => {
+    vi.stubEnv('TASKCELL_MAINTAINER', 'boss');
+    const first = await run([{ number: 5, comments: [...two, summary] }]);
+    const body = writes(first.calls)[0]?.[writes(first.calls)[0]!.indexOf('--body') + 1] ?? '';
+    expect(body).toContain('@boss');
+    // Later sweep (comment exists, label removed by a human): nothing posted.
+    const next = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }]);
+    expect(writes(next.calls)).toEqual([]);
+  });
+  it('a PR closed between the list and the hand-off gets no comment or label', async () => {
+    const { calls, report } = await run([{ number: 5, comments: [...two, summary], state: 'CLOSED' }]);
+    expect(writes(calls)).toEqual([]);
+    expect(report.escalated).toEqual([]);
+  });
+  it('both caps reached and the base-cap hand-off cleared by a human: no CI-cap hand-off, no ping', async () => {
+    const both = [...two, '<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->', '<!-- taskcell-ci-watch-cap: base -->'];
+    const { calls, report } = await run([{ number: 5, merge: ['DIRTY'], comments: both }]);
+    expect(writes(calls)).toEqual([]);
+    expect(report.escalated).toEqual([]);
+    // A later sweep after the conflict cleared (CLEAN, CI cap still reached): still no second hand-off.
+    const clean = await run([{ number: 5, merge: ['CLEAN'], comments: both }]);
+    expect(writes(clean.calls)).toEqual([]);
+    expect(clean.report.escalated).toEqual([]);
+  });
+  it('an unreadable comment history posts no cap comment or mention', async () => {
+    const { gh: inner, calls } = fake([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }]);
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'api' && String(args[1]).endsWith('/issues/5/comments')) throw new Error('HTTP 502');
+      return inner(args);
+    };
+    const report = await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
+    expect(writes(calls)).toEqual([]);
+    expect(report.failed).toEqual(['o/r#5']);
   });
   it('a failed review-label write after the cap comment is retried on the next tick, without a second comment', async () => {
     const { gh: inner, calls } = fake([{ number: 5, comments: [...two, summary] }]);
