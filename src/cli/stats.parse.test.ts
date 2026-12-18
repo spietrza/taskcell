@@ -17,6 +17,10 @@ describe('parseCli stats', () => {
     expect(parseCli(['stats', '--approver'], '/work')).toEqual({ kind: 'stats', repoPath: '/work', json: false, approver: true });
   });
 
+  it('forwards stats --since without --skills, for the assignment window', () => {
+    expect(parseCli(['stats', '--json', '--since', '30d'], '/work')).toMatchObject({ kind: 'stats', json: true, since: '30d' });
+  });
+
   it('parses stats --skills [--since]', () => {
     expect(parseCli(['stats', '--skills', '--since', '30d'], '/work')).toEqual({ kind: 'stats', repoPath: '/work', json: false, approver: false, skills: true, since: '30d' });
   });

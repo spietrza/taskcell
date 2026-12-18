@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runsRoot } from '../core/run-store.js';
 import { specComment, holdMessage, commentAndRevert, failureOrCapComment, triageAgentRun } from './watch-shared.js';
 import * as watch from './watch.js';
 import * as linear from './linear.js';
@@ -39,6 +43,34 @@ describe('watch-shared', () => {
     expect(comment).toHaveBeenCalledOnce();
     expect(toNeedsInfo).toHaveBeenCalledOnce();
     expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('triageAgentRun records assigned + stopped when triage sends the ticket to needs info', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-triage-'));
+    try {
+      const vague = { id: 'o/r#5', ref: '5', title: 't', description: '', labels: [], comments: [] } as unknown as Task;
+      const action = { comment: vi.fn(async () => undefined), toNeedsInfo: vi.fn(async () => undefined) };
+      await triageAgentRun('o/r#5', { fetch: async () => vague }, vi.fn(async () => ({})), action, undefined, { repoPath: repo, trigger: 'ready for agent' });
+      const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+      expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'o/r#5', issue: '5', trigger: 'ready for agent' });
+      expect(lines[1]).toMatchObject({ evt: 'assignment_stopped', taskId: 'o/r#5', reason: 'triage needs info' });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('triageAgentRun records a stop when the ticket cannot be fetched', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-triage-'));
+    try {
+      const action = { comment: vi.fn(async () => undefined), toNeedsInfo: vi.fn(async () => undefined) };
+      await expect(triageAgentRun('o/r#6', { fetch: async () => { throw new Error('gh down'); } }, vi.fn(async () => ({})), action, undefined, { repoPath: repo })).rejects.toThrow('gh down');
+      const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+      expect(lines.map((l) => l.evt)).toEqual(['assigned', 'assignment_stopped']);
+      expect(lines[0]).toMatchObject({ taskId: 'o/r#6', issue: '6' });
+      expect(lines[1].reason).toContain('preflight failure: ');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 
   it('each source module owns its primitives; watch.ts re-exports them', () => {

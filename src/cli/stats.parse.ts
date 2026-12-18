@@ -25,8 +25,8 @@ export function parseStatsCommand(ctx: ParseCtx): Command {
     json: values.json === true,
     approver: values.approver === true,
     ...(values.skills === true ? { skills: true } : {}),
-    // Without --skills, --since is accepted and ignored, as it always was on stats.
-    ...(values.skills === true && typeof values.since === 'string' ? { since: values.since } : {}),
+    // Without --skills, --since windows only the assignment counts (an unparseable value there means no window).
+    ...(typeof values.since === 'string' ? { since: values.since } : {}),
     ...(typeof values.branch === 'string' ? { branch: values.branch } : {}),
     ...(typeof values['github-repo'] === 'string' ? { githubRepo: values['github-repo'] } : {}),
     ...(statsFeedbackAuthors !== undefined ? { feedbackAuthors: statsFeedbackAuthors } : {}),

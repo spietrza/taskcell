@@ -315,10 +315,10 @@ describe('parseCli run', () => {
     [['stats', 'extra'], { kind: 'stats', repoPath: '/work', json: false, approver: false }],
     [['stats', '--branch', 'stats'], { kind: 'stats', repoPath: '/work', json: false, approver: false, branch: 'stats' }],
     [['--repo', 'stats', 'stats'], { kind: 'stats', repoPath: 'stats', json: false, approver: false }],
-    [['stats', '--since', '30d'], { kind: 'stats', repoPath: '/work', json: false, approver: false }],
-    [['stats', '--since', 'soon', '--json'], { kind: 'stats', repoPath: '/work', json: true, approver: false }],
-    [['stats', '--approver', '--since', '30d'], { kind: 'stats', repoPath: '/work', json: false, approver: true }],
-    [['stats', '--github-repo', 'a/b', '--feedback-authors', 'x', '--since', '2026-01-01'], { kind: 'stats', repoPath: '/work', json: false, approver: false, githubRepo: 'a/b', feedbackAuthors: ['x'] }],
+    [['stats', '--since', '30d'], { kind: 'stats', repoPath: '/work', json: false, approver: false, since: '30d' }],
+    [['stats', '--since', 'soon', '--json'], { kind: 'stats', repoPath: '/work', json: true, approver: false, since: 'soon' }],
+    [['stats', '--approver', '--since', '30d'], { kind: 'stats', repoPath: '/work', json: false, approver: true, since: '30d' }],
+    [['stats', '--github-repo', 'a/b', '--feedback-authors', 'x', '--since', '2026-01-01'], { kind: 'stats', repoPath: '/work', json: false, approver: false, githubRepo: 'a/b', feedbackAuthors: ['x'], since: '2026-01-01' }],
   ])('parses %j as main does', (argv, expected) => {
     const parsed = parseCli(argv, '/work');
     expect(parsed).toMatchObject(expected);

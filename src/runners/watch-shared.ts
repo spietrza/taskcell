@@ -1,6 +1,7 @@
 import { isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
 import { assessTaskReadiness, isTaskcellSpec, SPEC_TAG } from '../tasks/triage.js';
-import { formatFailureComment } from '../core/errors.js';
+import { issueNumberOf, persistStoppedAssignment } from '../core/run-store.js';
+import { failureReason, formatFailureComment } from '../core/errors.js';
 import { UsageCapError, usageCapMessage } from '../core/usage-cap.js';
 import type { Task } from '../tasks/fetcher.js';
 import type { RunSpecGeneratorDeps } from './spec.js';
@@ -164,9 +165,20 @@ export async function triageAgentRun(
     toNeedsInfo: () => Promise<void>;
   },
   allowedAuthors?: readonly string[],
+  /** Where to record the run: a triage stop writes its own `assigned` + `assignment_stopped` pair (a run that proceeds records itself in runSourcedIssue). */
+  metrics?: { repoPath: string; trigger?: string },
 ): Promise<WatchRunOutcome> {
-  const task = await fetcher.fetch(id);
+  const stopped = (task: { id: string; ref?: string }, reason: string): Promise<void> =>
+    metrics === undefined ? Promise.resolve() : persistStoppedAssignment(metrics.repoPath, { taskId: task.id, issue: task.ref ?? issueNumberOf(task.id), trigger: metrics.trigger, reason });
+  let task: Task;
+  try {
+    task = await fetcher.fetch(id);
+  } catch (error) {
+    await stopped({ id }, `preflight failure: ${failureReason(error)}`);
+    throw error;
+  }
   if (assessTaskReadiness(task, 'agent', { allowedAuthors }) === 'needs_info') {
+    await stopped(task, 'triage needs info');
     await action.comment(clarifyMessage('agent'));
     await action.toNeedsInfo();
     return { parked: true }; // no PR, already routed -> watchOnce skips onNoChange

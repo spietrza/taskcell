@@ -1080,6 +1080,50 @@ export async function persistDecisionProbe(
 }
 
 /**
+ * Append one `{ evt: 'assigned', ts, taskId, issue, trigger }` line to metrics.jsonl: the factory took an issue on,
+ * whether or not the run ever reaches a stage. `taskcell stats` counts these as assigned tasks.
+ */
+export async function persistAssigned(
+  localRepoPath: string,
+  event: { taskId: string; issue?: string | undefined; trigger?: string | undefined },
+  opts: { timestamp?: string } = {},
+): Promise<void> {
+  await ensureStateDir(localRepoPath, runsRoot(localRepoPath));
+  const { taskId, issue, trigger } = event;
+  await appendMetric(localRepoPath, {
+    evt: 'assigned',
+    ts: opts.timestamp ?? new Date().toISOString(),
+    taskId,
+    ...(issue !== undefined ? { issue } : {}),
+    ...(trigger !== undefined ? { trigger } : {}),
+  });
+}
+
+/** The issue number a task id or ref names: what follows the last `#`, else the whole ref (`DEV-639`). */
+export function issueNumberOf(ref: string): string {
+  return ref.slice(ref.lastIndexOf('#') + 1);
+}
+
+/** An issue that never became a run: its `assigned` line and the `assignment_stopped` line with why (both best-effort). */
+export async function persistStoppedAssignment(
+  localRepoPath: string,
+  event: { taskId: string; issue: string; trigger?: string | undefined; reason: string },
+): Promise<void> {
+  await persistAssigned(localRepoPath, event).catch(() => undefined);
+  await persistAssignmentStopped(localRepoPath, event).catch(() => undefined);
+}
+
+/** Append one `{ evt: 'assignment_stopped', ts, taskId, reason }` line: an assigned run ended before the implementer started. */
+export async function persistAssignmentStopped(
+  localRepoPath: string,
+  event: { taskId: string; reason: string },
+  opts: { timestamp?: string } = {},
+): Promise<void> {
+  await ensureStateDir(localRepoPath, runsRoot(localRepoPath));
+  await appendMetric(localRepoPath, { evt: 'assignment_stopped', ts: opts.timestamp ?? new Date().toISOString(), ...event });
+}
+
+/**
  * Append one `base_merge` line to `.taskcell/runs/metrics.jsonl`: how a reviser's check of a PR branch
  * against its base ended. `taskcell stats` and the hub's `conflict_stats` command (shown on the Runs page) roll these up as conflicts per week.
  */

@@ -152,6 +152,8 @@ export function jiraWatchPrimitives(opts: WatchJiraOptions): WatchPrimitives {
     if (opts.triggerStatus !== undefined) await transitionJiraIssue(request, id, opts.triggerStatus);
   };
   const needsInfoState = opts.needsInfoState;
+  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) };
+  const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
   const reviewMerged = opts.reviewMerged ?? ((url: string) => defaultReviewMerged(url, opts.deps.repoPath));
   return {
     listReady: async () => {
@@ -173,12 +175,12 @@ export function jiraWatchPrimitives(opts: WatchJiraOptions): WatchPrimitives {
     },
     runOne:
       needsInfoState === undefined
-        ? (id) => runJiraIssue(id, opts.deps)
+        ? (id) => runJiraIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runJiraIssue(i, opts.deps), {
+            triageAgentRun(id, fetcher, (i) => runJiraIssue(i, runDeps), {
               comment: (body) => comment(id, body),
               toNeedsInfo: () => transitionJiraIssue(request, id, needsInfoState),
-            }, opts.deps.feedbackAuthors),
+            }, opts.deps.feedbackAuthors, triageMetrics),
     review: (id) => transitionJiraIssue(request, id, opts.reviewState),
     onNoChange: (id) => commentAndRevert(comment(id, NO_CHANGE_MSG), restoreTrigger(id)),
     onSecretBlocked: (id) =>

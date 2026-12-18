@@ -2,6 +2,7 @@ import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { WaitingKind } from '../core/comment-ledger.js';
 import { hasLabel, withoutLabel } from '../core/labels.js';
 import { failureReason, NoRetryError } from '../core/errors.js';
+import { issueNumberOf, persistStoppedAssignment } from '../core/run-store.js';
 import { classifyAuthor } from './comment-trust.js';
 import { commentGithubIssue, defaultGhRunner, editGithubLabels } from './github.js';
 import { GITHUB_WAITING_LABEL } from '../github-labels.js';
@@ -183,6 +184,8 @@ export interface DependencyGateOptions {
    * `taskcell:waiting` for at most `holdMs`, then starts anyway. A check that throws lets the issue pass.
    */
   overlap?: { check: (task: Task) => Promise<OverlapHold[]>; holdMs: number };
+  /** Where to record a held issue as an assigned run that stopped (metrics.jsonl of this checkout); absent ⇒ not recorded. */
+  metricsRepoPath?: string;
 }
 
 const REPEAT_NOTE = (trigger: string): string =>
@@ -200,6 +203,13 @@ async function trustedComments(repo: string, task: Task, gh: GhRunner): Promise<
     .filter((comment) => classifyAuthor(comment.author?.login ?? '', comment.authorAssociation ?? '') !== 'untrusted')
     .map((comment) => comment.body ?? '')
     .reverse();
+}
+
+/** Record a held issue as an assigned run that stopped before the implementer (see persistStoppedAssignment). */
+async function recordDependencyHold(opts: DependencyGateOptions, task: Task, verdict: DependencyVerdict): Promise<void> {
+  if (opts.metricsRepoPath === undefined || verdict.status === 'ready') return;
+  const reason = verdict.status === 'waiting' ? 'dependency wait' : `dependency hold: ${verdict.reason}`;
+  await persistStoppedAssignment(opts.metricsRepoPath, { taskId: task.id, issue: task.ref ?? issueNumberOf(task.id), trigger: opts.trigger, reason });
 }
 
 /**
@@ -255,6 +265,7 @@ export async function applyDependencyGate(tasks: Task[], opts: DependencyGateOpt
         } else if (verdict.status === 'waiting') {
           await park(GITHUB_WAITING_LABEL, waitingBefore ? undefined : `Taskcell will not start this issue yet: it ${waitingClause(verdict, refText)}. It is labelled \`${GITHUB_WAITING_LABEL}\`. ${RESUME_NOTE(opts.trigger)}`, []);
         }
+        await recordDependencyHold(opts, task, verdict);
       } catch (error) {
         log(`taskcell: ${task.id} dependency hold could not be recorded: ${failureReason(error)}`);
       }

@@ -204,6 +204,8 @@ export function linearWatchPrimitives(opts: WatchLinearOptions): WatchPrimitives
   });
   const trigger = opts.triggerState ?? 'unstarted';
   const needsInfoState = opts.needsInfoState;
+  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) };
+  const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
   return {
     listReady: () =>
       listLinearReady({
@@ -217,12 +219,12 @@ export function linearWatchPrimitives(opts: WatchLinearOptions): WatchPrimitives
     claim: (id) => setLinearState(id, opts.claimedState, opts.linear),
     runOne:
       needsInfoState === undefined
-        ? (id) => runLinearIssue(id, opts.deps)
+        ? (id) => runLinearIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runLinearIssue(i, opts.deps), {
+            triageAgentRun(id, fetcher, (i) => runLinearIssue(i, runDeps), {
               comment: (body) => commentLinearIssue(id, body, opts.linear),
               toNeedsInfo: () => setLinearState(id, needsInfoState, opts.linear),
-            }, opts.deps.feedbackAuthors),
+            }, opts.deps.feedbackAuthors, triageMetrics),
     review: (id) => setLinearState(id, opts.reviewState, opts.linear),
     onNoChange: (id) =>
       commentAndRevert(
