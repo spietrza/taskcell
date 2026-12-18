@@ -124,16 +124,16 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
     const unposted = posts.filter((p) => !(p.key in threads));
     const freshNotices = unposted.filter((p) => p.notice);
     const over = freshNotices.slice(MAX_NOTICES_PER_PASS);
-    const fresh: { item: WaitingItem; key: string; notice: boolean; text?: string; undo?: string[] }[] = unposted.filter((p) => !over.includes(p));
+    const overSet = new Set(over);
+    const fresh: { item: WaitingItem; key: string; notice: boolean; text?: string; covers?: typeof over }[] = unposted.filter((p) => !overSet.has(p));
     if (over.length > 0) {
-      // Stored as posted, so the next pass does not post them; one message says how many more stopped.
-      for (const { item, key } of over) threads[key] = { channel: cfg.channel, ts: '', repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, notice: true };
+      // One message says how many more stopped; its items are stored as posted only once Slack accepts it.
       const link = cfg.hubUrl ? ` Open the hub: ${cfg.hubUrl.replace(/\/+$/, '')}/` : '';
-      fresh.push({ item: over[0]!.item, key: `summary|${randomUUID()}`, notice: true, text: slackEscape(`${over.length} more item(s) stopped.${link}`), undo: over.map((o) => o.key) });
+      fresh.push({ item: over[0]!.item, key: `summary|${randomUUID()}`, notice: true, text: slackEscape(`${over.length} more item(s) stopped.${link}`), covers: over });
     }
     let failed = 0;
     const reasons: string[] = [];
-    for (const { item, key, notice, text, undo } of fresh) {
+    for (const { item, key, notice, text, covers } of fresh) {
       const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(notice ? { notice: true as const } : {}) };
       threads[key] = { channel: cfg.channel, ts: '', ...ref };
       const entries = Object.entries(threads);
@@ -149,8 +149,6 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
         const out = (await res.json().catch(() => undefined)) as { ok?: boolean; ts?: string; channel?: string; error?: unknown } | undefined;
         if (out?.ok === false) {
           delete threads[key];
-          // A definitely rejected summary leaves its items eligible: they are summarised on the next pass.
-          for (const k of undo ?? []) delete threads[k];
           await saveThreads(configDir, threads);
           failed += 1;
           reasons.push(typeof out.error === 'string' ? out.error.slice(0, 100) : 'rejected');
@@ -158,6 +156,8 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
         }
         if (!res.ok || out?.ok !== true || typeof out.ts !== 'string') throw new Error('unexpected response');
         threads[key] = { channel: typeof out.channel === 'string' ? out.channel : cfg.channel, ts: out.ts, ...ref };
+        // An accepted summary stores its items as posted; until then (rejected, no answer, restart) they stay eligible.
+        for (const o of covers ?? []) threads[o.key] = { channel: cfg.channel, ts: '', repoPath: o.item.repoPath ?? '', id: o.item.id, kind: o.item.kind, notice: true };
         await saveThreads(configDir, threads);
       } catch {
         failed += 1;

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
@@ -136,6 +136,28 @@ describe('slack questions', () => {
     for (const i of items) expect(stored[`/r|${i.id}|taskcell:secret-blocked|stop:secret-blocked`]).toBeDefined();
     await notifyNewItems(deps);
     expect(s.calls).toHaveLength(n + 1);
+  });
+
+  test('a restart before the summary is sent leaves the overflow notices eligible', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const file = join(configDir, 'slack-threads.json');
+    const s = numbered();
+    const snapshots: string[] = [];
+    const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+      snapshots.push(await readFile(file, 'utf8'));
+      return s.fetchImpl(...args);
+    }) as typeof fetch;
+    const items = Array.from({ length: 8 }, (_, i) => ({ ...q(i, 'x', { kind: 'issue', id: `o/r#${i}`, reason: 'taskcell:secret-blocked', stop: secret }), ask: undefined }) as unknown as WaitingItem);
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl } };
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(6);
+    // Up to and during the summary request, no overflow notice is stored as posted.
+    for (const snap of snapshots) for (const i of items.slice(5)) expect(snap).not.toContain(`|${i.id}|`);
+    // The hub restarts during the first post: the stored state is what was saved before that request.
+    await writeFile(file, snapshots[0]!);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(12); // notices 1-5 under the cap, then a summary of the other 2
+    expect(s.calls.at(-1)).toContain('2 more');
   });
 
   test('a rejected summary leaves the overflow notices to be summarised on the next pass', async () => {
