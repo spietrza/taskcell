@@ -154,6 +154,8 @@ export interface RunIssueDeps extends RunOptions, CredentialDeps {
   sandboxContext?: SandboxWiring;
   /** The label that triggered this run (watch mode); stamped on its `assigned` metric line. */
   triggerLabel?: string;
+  /** The `assigned` metric line was already written for this run (triageAgentRun); runSourcedIssue does not write another. */
+  assignmentRecorded?: boolean;
   reuse?: boolean;
   /** Keep a local base that is ahead of/diverged from origin (default: outside CI only). See resolveRemoteBaseRef. */
   keepLocalIfAhead?: boolean;
@@ -286,21 +288,17 @@ export async function runSourcedIssue(
 ): Promise<RunIssueResult> {
   // Entries that hit a limit during this run: skipped by the next attempt even when the cool-down file cannot be written.
   const exhausted = new Set<string>();
-  // Every run writes one `assigned` line (once the tracker has named the task, so its taskId is the one the stage records use);
-  // one that ends before the implementer starts also writes `assignment_stopped` (best-effort telemetry).
-  let taskId = issueRef;
-  let issue = issueNumberOf(issueRef);
-  let assigned = false;
+  // Every run writes one `assigned` line on entry, before preflight (unless triageAgentRun already wrote it); one that ends
+  // before the implementer starts also writes `assignment_stopped` under the same taskId (best-effort telemetry; no stop
+  // line when the assigned line could not be written).
+  const taskId = issueRef;
+  const assigned =
+    configuredDeps.assignmentRecorded === true ||
+    (await persistAssigned(configuredDeps.repoPath, { taskId, issue: issueNumberOf(issueRef), trigger: configuredDeps.triggerLabel }).then(() => true, () => false));
   let runStarted = false;
   let implementerStarted = false;
-  const assign = async (): Promise<void> => {
-    if (assigned) return;
-    assigned = true;
-    await persistAssigned(configuredDeps.repoPath, { taskId, issue, trigger: configuredDeps.triggerLabel }).catch(() => undefined);
-  };
   const stop = async (reason: string): Promise<void> => {
-    await assign();
-    if (!implementerStarted) await persistAssignmentStopped(configuredDeps.repoPath, { taskId, reason }).catch(() => undefined);
+    if (assigned && !implementerStarted) await persistAssignmentStopped(configuredDeps.repoPath, { taskId, reason }).catch(() => undefined);
   };
   try {
     const result = await withLimitRetries(issueRef, configuredDeps, (deps) =>
@@ -317,11 +315,6 @@ export async function runSourcedIssue(
         tracker,
         host,
         exhausted,
-        async (task) => {
-          taskId = tracker.taskId(task);
-          issue = task.ref ?? issue;
-          await assign();
-        },
       ),
     );
     if (result.baseRed === true) await stop('preflight failure: base branch red');
@@ -338,7 +331,6 @@ async function runSourcedIssueAttempt(
   tracker: Tracker,
   host: ReviewHost,
   exhausted: Set<string>,
-  onPrepared: (task: Task) => Promise<void>,
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
   const deps = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
@@ -353,7 +345,6 @@ async function runSourcedIssueAttempt(
     const baseStages = await resolveBaseStages(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
     const [{ task: fetchedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
-    await onPrepared(fetchedTask);
     const cooldowns = await readCooldowns(deps.repoPath).catch(() => new Map<string, Date>());
     const plan = await planIssueRun({
       fetchedTask,

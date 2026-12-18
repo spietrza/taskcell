@@ -1104,13 +1104,13 @@ export function issueNumberOf(ref: string): string {
   return ref.slice(ref.lastIndexOf('#') + 1);
 }
 
-/** An issue that never became a run: its `assigned` line and the `assignment_stopped` line with why (both best-effort). */
+/** An issue that never became a run: its `assigned` line and the `assignment_stopped` line with why (best-effort; no stop line without its assigned line). */
 export async function persistStoppedAssignment(
   localRepoPath: string,
   event: { taskId: string; issue: string; trigger?: string | undefined; reason: string },
 ): Promise<void> {
-  await persistAssigned(localRepoPath, event).catch(() => undefined);
-  await persistAssignmentStopped(localRepoPath, event).catch(() => undefined);
+  if (!(await persistAssigned(localRepoPath, event).then(() => true, () => false))) return;
+  await persistAssignmentStopped(localRepoPath, { taskId: event.taskId, reason: event.reason }).catch(() => undefined);
 }
 
 /** Append one `{ evt: 'assignment_stopped', ts, taskId, reason }` line: an assigned run ended before the implementer started. */

@@ -177,7 +177,7 @@ export function jiraWatchPrimitives(opts: WatchJiraOptions): WatchPrimitives {
       needsInfoState === undefined
         ? (id) => runJiraIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runJiraIssue(i, runDeps), {
+            triageAgentRun(id, fetcher, (i) => runJiraIssue(i, { ...runDeps, assignmentRecorded: true }), {
               comment: (body) => comment(id, body),
               toNeedsInfo: () => transitionJiraIssue(request, id, needsInfoState),
             }, opts.deps.feedbackAuthors, triageMetrics),

@@ -1,5 +1,9 @@
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runsRoot } from '../core/run-store.js';
 import {
   watchOnce,
   specOnce,
@@ -852,6 +856,27 @@ describe('githubProjectWatchPrimitives', () => {
 
     const ready = await primitives.listReady();
     expect(ready.map((r) => r.id)).toEqual(['owner/repo#1', 'owner/repo#3', 'owner/repo#4']);
+  });
+
+  it('runOne records the trigger status on the assigned line of a board without a label filter', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-project-assign-'));
+    try {
+      const primitives = githubProjectWatchPrimitives({
+        // An unknown flow fails before the tracker fetch, right after the assigned line is written.
+        deps: { auth: { type: 'api', apiKey: 'test' } as never, repoPath: repo, repoSlug: 'owner/repo', flow: 'no-such-flow' },
+        projectNumber: 1,
+        triggerStatus: 'Todo',
+        claimedStatus: 'In Progress',
+        reviewStatus: 'In Review',
+        gh: makeFakeGh([]),
+      });
+      await expect(primitives.runOne('owner/repo#4')).rejects.toThrow();
+      const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'owner/repo#4', issue: '4', trigger: 'Todo' });
+      expect(lines[1]).toMatchObject({ evt: 'assignment_stopped', reason: expect.stringContaining('preflight failure') });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 
   it('watchOnce wiring: claims ready items and calls item-edit for claim and review', async () => {

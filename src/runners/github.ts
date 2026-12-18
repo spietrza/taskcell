@@ -374,7 +374,7 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       needsInfoLabel === undefined
         ? (id) => runGithubIssue(id, runDeps, guard)
         : (id) =>
-            triageAgentRun(id, guardedFetcher, (i) => runGithubIssue(i, runDeps, guard), {
+            triageAgentRun(id, guardedFetcher, (i) => runGithubIssue(i, { ...runDeps, assignmentRecorded: true }, guard), {
               comment: (body) => commentGithubIssue(repo, id, body, opts.gh),
               toNeedsInfo: () => editGithubLabels(repo, id, { remove: [opts.claimedLabel], add: [needsInfoLabel] }, opts.gh, log),
             }, opts.deps.feedbackAuthors, triageMetrics),
@@ -631,7 +631,7 @@ export function githubProjectWatchPrimitives(opts: WatchGithubProjectOptions, lo
         await editGithubLabels(id.slice(0, id.indexOf('#')), id, { remove: [GITHUB_SECRET_BLOCKED_LABEL] }, gh, log).catch(() => undefined);
       }
     },
-    runOne: (id) => runGithubIssue(id, { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) }),
+    runOne: (id) => runGithubIssue(id, { ...opts.deps, triggerLabel: opts.triggerStatus }),
     review: (id) => setStatus(id, opts.reviewStatus),
     onNoChange: (id) => commentAndRevert(commentGithubIssue(repo, id, NO_CHANGE_MSG, gh), setStatus(id, opts.triggerStatus)),
     // The only configured statuses are trigger/claimed/review and reverting to the trigger status

@@ -221,7 +221,7 @@ export function linearWatchPrimitives(opts: WatchLinearOptions): WatchPrimitives
       needsInfoState === undefined
         ? (id) => runLinearIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runLinearIssue(i, runDeps), {
+            triageAgentRun(id, fetcher, (i) => runLinearIssue(i, { ...runDeps, assignmentRecorded: true }), {
               comment: (body) => commentLinearIssue(id, body, opts.linear),
               toNeedsInfo: () => setLinearState(id, needsInfoState, opts.linear),
             }, opts.deps.feedbackAuthors, triageMetrics),

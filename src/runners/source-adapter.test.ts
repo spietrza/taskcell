@@ -308,7 +308,7 @@ describe('runSourcedIssue', () => {
       await runSourcedIssue('group/project#1', { repoPath: repo, triggerLabel: 'ready for agent' }, fakeAdapter([], STAGES));
       const lines = await metricLines(repo);
       expect(lines.filter((l) => l.evt === 'assigned')).toHaveLength(1);
-      expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'gl-1', issue: '1', trigger: 'ready for agent' });
+      expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'group/project#1', issue: '1', trigger: 'ready for agent' });
       expect(lines.some((l) => l.evt === 'assignment_stopped')).toBe(false);
     } finally {
       await rm(repo, { recursive: true, force: true });

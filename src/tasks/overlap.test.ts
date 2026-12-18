@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runsRoot } from '../core/run-store.js';
 import { applyDependencyGate } from './dependencies.js';
 import { createOverlapChecker, isSharedPath, overlapHoldMs, overlapMarker } from './overlap.js';
 import { resumeRateLimited } from '../runners/resume-rate-limited.js';
@@ -60,6 +64,20 @@ describe('overlap hold', () => {
     expect(comments(s)[0]).toContain('PR #9 (`src/a.ts`)');
     expect(comments(s)[0]).not.toContain('#10');
     expect(s.calls.some((c) => c[0] === 'issue' && c[1] === 'edit' && c.includes('taskcell:waiting'))).toBe(true);
+  });
+
+  it('records an overlap hold as an assigned run that stopped', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-overlap-'));
+    try {
+      const s = setup([pr(9, ['src/a.ts'])]);
+      expect(await applyDependencyGate([issue(1, 'src/a.ts')], { repo: 'o/r', trigger: 'ready for agent', gh: s.gh, now: NOW, log: () => {}, overlap: { check: s.check, holdMs: 6 * HOUR }, metricsRepoPath: repo })).toEqual([]);
+      const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines.map((l) => l.evt)).toEqual(['assigned', 'assignment_stopped']);
+      expect(lines[0]).toMatchObject({ taskId: 'o/r#1', issue: '1', trigger: 'ready for agent' });
+      expect(lines[1]).toMatchObject({ taskId: 'o/r#1', reason: 'overlap hold' });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 
   it('holds on an in-flight run, but never on itself', async () => {
