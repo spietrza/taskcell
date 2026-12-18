@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   digest:
-    if: github.event_name == 'schedule' || github.actor == 'spietrza'
+    if: github.event_name == 'schedule' || contains(fromJSON('["spietrza","pawelkrystkiewicz"]'), github.actor)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
