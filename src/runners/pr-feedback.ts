@@ -636,6 +636,11 @@ export function parsePointAnswers(text: string, count: number): Array<PointAnswe
  */
 const FILE_MENTION_RE = /(?<![\w./-])(?!(?:e\.g|i\.e)(?![\w/-]))[\w./-]*(?:\w|(?<![\w.-]))\.[A-Za-z][A-Za-z0-9]*(?![\w(])/g;
 
+const FILE_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'mjs', 'cjs', 'jsx', 'json', 'md', 'mdx', 'yml', 'yaml', 'rs', 'py', 'go', 'toml', 'css', 'scss', 'html', 'sh', 'sql', 'txt', 'proto', 'rb', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'lock', 'webmanifest']);
+
+/** A mention is a file only with a `/` or a known extension, so `githubForge.fetch` or `process.env` is a code symbol. */
+const isFileMention = (m: string): boolean => m.includes('/') || FILE_EXTENSIONS.has(m.slice(m.lastIndexOf('.') + 1).toLowerCase());
+
 export interface ClassifiedPoints {
   addressed: Array<{ item: FeedbackItem; point: string; text?: string }>;
   deferred: Array<{ item: FeedbackItem; reason: string; text?: string }>;
@@ -657,7 +662,7 @@ export function classifyPoints(points: readonly RequestPoint[], answers: Readonl
       continue;
     }
     const answer = answers[n++];
-    const absent = (pointText(p).match(FILE_MENTION_RE) ?? []).filter((f) => !diffPaths.some((d) => d === f || d.endsWith(`/${f.replace(/^\.\//, '')}`)));
+    const absent = (pointText(p).match(FILE_MENTION_RE) ?? []).filter((f) => isFileMention(f) && !diffPaths.some((d) => d === f || d.endsWith(`/${f.replace(/^\.\//, '')}`)));
     if (answer === undefined) out.deferred.push({ ...label, reason: 'the reviser gave no answer for this point' });
     else if (!answer.done) out.deferred.push({ ...label, reason: answer.detail });
     else if (absent.length > 0) out.deferred.push({ ...label, reason: `names ${absent.join(', ')}, which is not in the revision diff` });

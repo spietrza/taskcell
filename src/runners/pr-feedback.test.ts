@@ -1710,6 +1710,20 @@ describe('per-point revision summary — review findings', () => {
     expect(splitRequestPoints([item], 'main').map((p) => p.judged)).toEqual([false]);
   });
 
+  it('does not read code symbols as files', () => {
+    for (const sym of ['githubForge.fetch', 'pr.linkedIssue', 'process.env']) {
+      const item = { source: 'review', author: 'bob', body: `fix ${sym} handling` } as unknown as FeedbackItem;
+      expect(classifyPoints(splitRequestPoints([item]), done, ['src/b.ts']).addressed).toHaveLength(1);
+    }
+  });
+
+  it('still defers a point naming a file absent from the diff', () => {
+    for (const f of ['src/runners/revise-pr.ts', 'revise-pr.ts', './docs/cli.md']) {
+      const item = { source: 'review', author: 'bob', body: `fix ${f} handling` } as unknown as FeedbackItem;
+      expect(classifyPoints(splitRequestPoints([item]), done, ['src/b.ts']).deferred).toHaveLength(1);
+    }
+  });
+
   it('defers a point naming a one-character file absent from the diff', () => {
     const item = { source: 'review', author: 'bob', body: 'rename the helper in a.ts, e.g. to foo' } as unknown as FeedbackItem;
     expect(classifyPoints(splitRequestPoints([item]), done, ['src/b.ts']).deferred[0]!.reason).toBe('names a.ts, which is not in the revision diff');
@@ -1722,10 +1736,9 @@ describe('per-point revision summary — review findings', () => {
     expect(classifyPoints(splitRequestPoints([item]), done, ['api/schema.proto']).addressed).toHaveLength(1);
   });
 
-  it('defers a point naming a dotfile absent from the diff', () => {
-    const item = { source: 'review', author: 'bob', body: 'add the new key to .env and .gitignore' } as unknown as FeedbackItem;
-    expect(classifyPoints(splitRequestPoints([item]), done, ['src/a.ts']).deferred[0]!.reason).toContain('.env');
-    expect(classifyPoints(splitRequestPoints([item]), done, ['.env', '.gitignore']).addressed).toHaveLength(1);
+  it('defers a point naming a nested dotfile or long extension absent from the diff', () => {
+    const bare = { source: 'review', author: 'bob', body: 'add the new key to .env and .gitignore' } as unknown as FeedbackItem;
+    expect(classifyPoints(splitRequestPoints([bare]), done, ['src/a.ts']).addressed).toHaveLength(1);
     const nested = { source: 'review', author: 'bob', body: 'set the key in config/.env' } as unknown as FeedbackItem;
     expect(classifyPoints(splitRequestPoints([nested]), done, ['.env']).deferred[0]!.reason).toContain('config/.env');
     expect(classifyPoints(splitRequestPoints([nested]), done, ['config/.env']).addressed).toHaveLength(1);
