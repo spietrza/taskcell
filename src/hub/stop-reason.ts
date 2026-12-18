@@ -44,6 +44,21 @@ function stop(code: NeedsYouStop['code'], caption: string, sentence: string, act
   return { code, caption, sentence, actions, ...(noteRequired ? { noteRequired } : {}) };
 }
 
+/** The failed-run sentence: a fixed phrase per known cause, else only an error class name; no other comment text. */
+function failedSentence(comment: string): string {
+  const head = comment.split('\n')[0] ?? '';
+  const at = head.indexOf(': ');
+  // Qualifiers are read only from the factory's own prefix, before the error text it quotes.
+  const prefix = at < 0 ? head : head.slice(0, at);
+  const detail = at < 0 ? '' : head.slice(at + 2);
+  const tail = 'and left the item marked as running.';
+  if (prefix.includes('hit a usage/rate limit')) return `The run failed: the AI provider hit a usage or rate limit ${tail}`;
+  if (prefix.includes('fallback provider')) return `The run failed: the fallback provider failed ${tail}`;
+  if (prefix.includes('was refused — expired or revoked')) return `The run failed: the AI provider refused its credential ${tail}`;
+  const cls = /^([A-Za-z]+Error)(?::|$)/.exec(detail)?.[1];
+  return cls !== undefined ? `The run failed (${cls}) ${tail}` : `The run failed ${tail}`;
+}
+
 /** The cause of a stop, or undefined when none of the known ones applies. First match wins, in the order of docs/hub.md. */
 export function classifyStop(f: StopFacts): NeedsYouStop | undefined {
   const pr = f.kind === 'pr';
@@ -53,7 +68,7 @@ export function classifyStop(f: StopFacts): NeedsYouStop | undefined {
   }
   if (isInFlight(f.labels) && f.stale === true) {
     const actions: NeedsYouStopAction[] = pr ? ['revise', 'rereview', ...close] : ['requeue', ...close];
-    if (f.lastComment?.startsWith(FAILED_RUN_PREFIX)) return stop('run-failed', 'Run failed', 'The run failed and left the item marked as running.', actions);
+    if (f.lastComment?.startsWith(FAILED_RUN_PREFIX)) return stop('run-failed', 'Run failed', failedSentence(f.lastComment), actions);
     return stop('stale-run', 'Stalled', `Marked as running, but no run has been active for ${f.age ?? 'a while'}.`, actions);
   }
   if (!pr) return undefined;

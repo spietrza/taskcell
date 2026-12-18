@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { notifyNewItems, type WaitingItem } from './push.js';
-import { findSlackThread, slackText, takeSlackConfig } from './slack.js';
+import { findSlackThread, MAX_NOTICES_PER_PASS, slackText, takeSlackConfig } from './slack.js';
 import type { NeedsYouStop } from '../wire.js';
 
 const q = (n: number, body: string, extra: Partial<WaitingItem> = {}): WaitingItem => ({
@@ -119,6 +119,80 @@ describe('slack questions', () => {
     expect(s.calls[1]).toContain('The secret scan withheld this change');
     expect(await findSlackThread(configDir, 'C1', '1.0')).toMatchObject({ id: 'o/r#5' });
     expect(await findSlackThread(configDir, 'C1', '2.0')).toBeUndefined();
+  });
+
+  test('stop notices are capped per pass: the rest are stored as posted and summarised once', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const s = numbered();
+    const n = 5; // pinned apart from the constant
+    expect(MAX_NOTICES_PER_PASS).toBe(5);
+    const items = Array.from({ length: n + 3 }, (_, i) => ({ ...q(i, 'x', { kind: 'issue', id: `o/r#${i}`, reason: 'taskcell:secret-blocked', stop: secret }), ask: undefined }) as unknown as WaitingItem);
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', hubUrl: 'https://hub.example', fetchImpl: s.fetchImpl } };
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(n + 1);
+    expect(s.calls.at(-1)).toContain('3 more');
+    expect(s.calls.at(-1)).toContain('https://hub.example/');
+    const stored = JSON.parse(await readFile(join(configDir, 'slack-threads.json'), 'utf8')) as Record<string, unknown>;
+    for (const i of items) expect(stored[`/r|${i.id}|taskcell:secret-blocked|stop:secret-blocked`]).toBeDefined();
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(n + 1);
+  });
+
+  test('a restart before the summary is sent leaves the overflow notices eligible', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const file = join(configDir, 'slack-threads.json');
+    const s = numbered();
+    const snapshots: string[] = [];
+    const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+      snapshots.push(await readFile(file, 'utf8'));
+      return s.fetchImpl(...args);
+    }) as typeof fetch;
+    const items = Array.from({ length: 8 }, (_, i) => ({ ...q(i, 'x', { kind: 'issue', id: `o/r#${i}`, reason: 'taskcell:secret-blocked', stop: secret }), ask: undefined }) as unknown as WaitingItem);
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl } };
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(6);
+    // Up to and during the summary request, no overflow notice is stored as posted.
+    for (const snap of snapshots) for (const i of items.slice(5)) expect(snap).not.toContain(`|${i.id}|`);
+    // The hub restarts during the first post: the stored state is what was saved before that request.
+    await writeFile(file, snapshots[0]!);
+    await notifyNewItems(deps);
+    expect(s.calls).toHaveLength(12); // notices 1-5 under the cap, then a summary of the other 2
+    expect(s.calls.at(-1)).toContain('2 more');
+  });
+
+  test('a rejected summary leaves the overflow notices to be summarised on the next pass', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let sent = 0;
+    const fetchImpl = (async () => {
+      sent += 1;
+      return new Response(JSON.stringify(sent === 6 ? { ok: false, error: 'no' } : { ok: true, ts: `${sent}.0`, channel: 'C1' }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const items = Array.from({ length: 8 }, (_, i) => ({ ...q(i, 'x', { kind: 'issue', id: `o/r#${i}`, reason: 'taskcell:secret-blocked', stop: secret }), ask: undefined }) as unknown as WaitingItem);
+    const deps = { configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl } };
+    await notifyNewItems(deps);
+    expect(sent).toBe(6);
+    await notifyNewItems(deps);
+    expect(sent).toBe(9); // 3 notices, the 3 rejected ones, posted now (the cap is not hit again)
+    err.mockRestore();
+  });
+
+  test('an accepted summary keeps a full thread store within its limit', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const file = join(configDir, 'slack-threads.json');
+    const max = 5000; // pinned apart from the constant
+    const full = Object.fromEntries(Array.from({ length: max }, (_, i) => [`old|${i}`, { channel: 'C1', ts: `0.${i}`, repoPath: '/r', id: `old-${i}`, kind: 'card' }]));
+    await writeFile(file, JSON.stringify(full));
+    const s = numbered();
+    const items = Array.from({ length: 105 }, (_, i) => ({ ...q(i, 'x', { kind: 'issue', id: `o/r#${i}`, reason: 'taskcell:secret-blocked', stop: secret }), ask: undefined }) as unknown as WaitingItem);
+    await notifyNewItems({ configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } });
+    expect(s.calls.at(-1)).toContain('100 more');
+    const stored = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+    expect(Object.keys(stored)).toHaveLength(max);
+    for (const i of items) expect(stored[`/r|${i.id}|taskcell:secret-blocked|stop:secret-blocked`]).toBeDefined();
+    // Exactly the 105 oldest records are evicted: the question at the boundary still routes its replies.
+    expect(await findSlackThread(configDir, 'C1', '0.104')).toBeUndefined();
+    expect(await findSlackThread(configDir, 'C1', '0.105')).toMatchObject({ id: 'old-105' });
   });
 
   test('a first delivery with both a question and a stop posts a replyable question without the stop, and a separate notice', async () => {

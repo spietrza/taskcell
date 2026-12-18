@@ -82,13 +82,15 @@ test('shows the factory question as text; a reply to an issue and to a PR each r
 
 test('a refused reply keeps the item and says why', async () => {
   const item = needsYouItems[0];
-  stubHub([item], true);
+  const calls = stubHub([item], true);
   render(<Host />);
   await screen.findByText(item.title);
   open(item);
+  const before = calls.filter((c) => c.cmd === 'list_needs_you_all').length;
   reply(item, 'late answer');
   expect(await screen.findByRole('alert')).toHaveTextContent('Reply not sent');
   expect(screen.getByText(item.title)).toBeInTheDocument();
+  await vi.waitFor(() => expect(calls.filter((c) => c.cmd === 'list_needs_you_all').length).toBeGreaterThan(before));
 });
 
 test('each waiting item has a caption naming what it is', async () => {
@@ -131,17 +133,19 @@ test('Merge names the PR base branch, merges, and the item leaves the list', asy
 
 test('a refused merge keeps the item and says why; an issue has no Merge button', async () => {
   const [issue, pr] = [needsYouItems[0], needsYouItems[1]];
-  stubHub([issue, pr], false, true);
+  const calls = stubHub([issue, pr], false, true);
   render(<Host />);
   await screen.findByText(pr.title);
   open(issue);
   expect(screen.queryByRole('button', { name: /^Merge/ })).toBeNull();
   open(pr);
   expect(screen.getAllByRole('button').filter((b) => b.textContent?.startsWith('Merge'))).toHaveLength(1);
+  const before = calls.filter((c) => c.cmd === 'list_needs_you_all').length;
   fireEvent.click(screen.getByRole('button', { name: /^Merge/ }));
   fireEvent.click(screen.getByRole('button', { name: /^Confirm merge/ }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Not merged');
   expect(screen.getByText(pr.title)).toBeInTheDocument();
+  await vi.waitFor(() => expect(calls.filter((c) => c.cmd === 'list_needs_you_all').length).toBeGreaterThan(before));
 });
 
 test('the section says how many items wait', async () => {
