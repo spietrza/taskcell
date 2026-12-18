@@ -328,9 +328,10 @@ export function applyReReviewRules(
   } catch {
     findings = undefined;
   }
-  // Tie each entry to its <findings> position. A given position is authoritative; entries without one take the
-  // findings with their title that no position claims, paired in order, only when the two match one to one.
-  // Anything else is ambiguous: nothing is tied by that title, and the reply says so.
+  // Tie each entry to its <findings> position. A given position is authoritative; an entry without one is tied by
+  // title only when it is the single such entry and one unclaimed finding has that title. Never by order: swapped
+  // entries would downgrade a regression. Anything else is ambiguous and left as rated (a follow-up may stay in the
+  // checklist; a regression is never dropped), and the reply says so.
   const positionOf = new Map<(typeof parsed.new)[number], number>();
   const ambiguous: string[] = [];
   if (findings !== undefined) {
@@ -340,7 +341,7 @@ export function applyReReviewRules(
     for (const key of new Set(unpositioned.map((f) => titleKey(f.title)))) {
       const entries = unpositioned.filter((f) => titleKey(f.title) === key);
       const slots = findings.flatMap((g, i) => (titleKey(g.title) === key && !claimed.has(i + 1) ? [i + 1] : []));
-      if (slots.length === entries.length) entries.forEach((f, i) => positionOf.set(f, slots[i] as number));
+      if (entries.length === 1 && slots.length === 1) positionOf.set(entries[0] as (typeof parsed.new)[number], slots[0] as number);
       else if (slots.length > 0) ambiguous.push(entries[0]?.title ?? key);
     }
   }
