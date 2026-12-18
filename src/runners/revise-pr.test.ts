@@ -3549,7 +3549,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
 
   it('a dispute-only round files the follow-ups, posts the summary with their links and records, and requests the re-review', async () => {
     const { ghCalls, pushes, prompt, result } = await run(oos, { noChange: true, priorRound: true, linkedIssue: true, botReview: true });
-    expect(prompt).toContain('<acceptance_criteria>\nThe CLI prints the version\n</acceptance_criteria>');
+    expect(prompt).toContain('<acceptance_criteria>\n"The CLI prints the version"\n</acceptance_criteria>');
     await expect(result).resolves.toMatchObject({ pushed: false });
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     const create = ghCalls.find((a) => a[0] === 'issue' && a[1] === 'create');

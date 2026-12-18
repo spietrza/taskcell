@@ -835,8 +835,21 @@ describe('incremental re-review', () => {
   const rereview = (obj: unknown): string => `<rereview>${JSON.stringify(obj)}</rereview>`;
   const prevRow = (status: string, blocking = true): object => ({ id: '1', title: 'null deref', blocking, status, evidence: 'see auth.ts' });
 
-  function reGh(head: string, opts: { reviews?: unknown[]; since?: string | Error; summary?: string; comments?: unknown[]; issues?: Record<string, unknown> } = {}): { calls: string[][]; gh: GhRunner } {
+  function reGh(head: string, opts: { reviews?: unknown[]; since?: string | Error; summary?: string; comments?: unknown[]; restComments?: unknown[]; issues?: Record<string, unknown> } = {}): { calls: string[][]; gh: GhRunner } {
     const calls: string[][] = [];
+    const comments = [
+      { author: { login: 'github-actions' }, body: opts.summary ?? '## Revision Summary — o/r#12\nfixed', createdAt: '2024-01-02T10:00:00Z' },
+      { author: { login: 'github-actions' }, body: '## Revision Summary — old', createdAt: '2023-12-01T10:00:00Z' },
+      ...((opts.comments ?? []) as Array<{ author: { login: string }; body: string; createdAt: string }>),
+    ];
+    // REST spells the App as `<slug>[bot]` with `type: Bot`; gh pr view drops both.
+    const rest = [
+      ...comments.map((c) => {
+        const bot = c.author.login === 'github-actions' || c.author.login.endsWith('[bot]');
+        return { user: { login: c.author.login === 'github-actions' ? 'github-actions[bot]' : c.author.login, type: bot ? 'Bot' : 'User' }, body: c.body, created_at: c.createdAt };
+      }),
+      ...(opts.restComments ?? []),
+    ];
     const reviews = opts.reviews ?? [{ author: { login: 'github-actions' }, body: prevBody, submittedAt: '2024-01-01T10:00:00Z' }];
     const gh: GhRunner = async (args) => {
       calls.push(args);
@@ -844,13 +857,10 @@ describe('incremental re-review', () => {
         return ghPrView({
           headRefOid: head,
           reviews: reviews.map((r) => ({ state: 'COMMENTED', ...(r as object) })),
-          comments: [
-            { author: { login: 'github-actions' }, body: opts.summary ?? '## Revision Summary — o/r#12\nfixed', createdAt: '2024-01-02T10:00:00Z' },
-            { author: { login: 'github-actions' }, body: '## Revision Summary — old', createdAt: '2023-12-01T10:00:00Z' },
-            ...(opts.comments ?? []),
-          ],
+          comments,
         });
       }
+      if (args[0] === 'api' && args.includes('repos/o/r/issues/12/comments?per_page=100')) return JSON.stringify([rest]);
       if (isPrDiffRead(args)) return 'diff --git a/auth.ts b/auth.ts\n+x\ndiff --git a/other.ts b/other.ts\n+y';
       if (args[0] === 'api') {
         if (opts.since instanceof Error) throw opts.since;
@@ -994,14 +1004,14 @@ describe('incremental re-review', () => {
   it('records only follow-ups the factory identity wrote in its summary for this PR and reviewed head, on an open issue it created', async () => {
     const issue = (n: number): string => `https://github.com/o/r/issues/${n}`;
     const rec = (n: number, o: Partial<{ pr: number; head: string }> = {}): string => followUpMarker({ finding: 'F1', review: 'r', issue: n, pr: 12, head: 'aaa111', criterion: 'c', ...o });
-    const ok = { author: { login: 'app/github-actions' }, state: 'OPEN', createdAt: '2024-01-02T09:00:00Z' };
+    const ok = { author: { login: 'app/github-actions', is_bot: true }, state: 'OPEN', createdAt: '2024-01-02T09:00:00Z' };
     const { gh, calls } = reGh('bbb222', {
       // A line that only links an issue (14), with no host record, counts for nothing.
       summary: `## Revision Summary — o/r#12\n1. x — **disputed**: OUT OF SCOPE (follow-up issue: ${issue(14)})\n${[rec(5), rec(6), rec(7, { head: 'ccc333' }), rec(8), rec(10, { pr: 123 }), rec(11)].join('\n')}`,
       comments: [{ author: { login: 'other-app[bot]' }, body: `## Revision Summary — o/r#12\n${rec(9)}`, createdAt: '2024-01-02T11:00:00Z' }],
       issues: {
         '5': ok,
-        '6': { ...ok, author: { login: 'app/other-app' } },
+        '6': { ...ok, author: { login: 'app/other-app', is_bot: true } },
         '7': ok,
         '8': { ...ok, createdAt: '2023-12-31T00:00:00Z' },
         '9': ok,
@@ -1017,6 +1027,22 @@ describe('incremental re-review', () => {
     expect(followUps[issue(5)]).toEqual({ finding: 'F1', review: 'r', issue: 5, pr: 12, head: 'aaa111', criterion: 'c' });
     // A summary from any other App, a record for another PR or head, and a link with no record are never followed.
     expect(calls.filter((a) => a[0] === 'issue' && a[1] === 'view').map((a) => a[2])).toEqual(['5', '6', '8', '11']);
+  });
+
+  it('rejects a follow-up record or issue from a user holding the factory identity\'s login', async () => {
+    const rec = (n: number): string => followUpMarker({ finding: 'F1', review: 'r', issue: n, pr: 12, head: 'aaa111', criterion: 'c' });
+    const ok = { author: { login: 'app/github-actions', is_bot: true }, state: 'OPEN', createdAt: '2024-01-02T09:00:00Z' };
+    const { gh, calls } = reGh('bbb222', {
+      // The App's summary names issue 6, which a user with the App's login opened.
+      summary: `## Revision Summary — o/r#12\n${rec(6)}`,
+      // gh pr view shows this user's comment as `github-actions`, like the App's; only REST says `type: User`.
+      restComments: [{ user: { login: 'github-actions', type: 'User' }, body: `## Revision Summary — o/r#12\n${rec(5)}`, created_at: '2024-01-02T11:00:00Z' }],
+      issues: { '5': ok, '6': { ...ok, author: { login: 'github-actions', is_bot: false } } },
+    });
+    const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
+    await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: () => {} });
+    expect((reviewer.mock.calls[0]![0] as PullRequestForReview).reReview?.followUps).toBeUndefined();
+    expect(calls.filter((a) => a[0] === 'issue' && a[1] === 'view').map((a) => a[2])).toEqual(['6']);
   });
 
   it('keeps untrusted re-review content outside <task_instructions>', async () => {

@@ -282,6 +282,12 @@ export interface BaseResolution {
   rebased?: boolean;
 }
 
+/**
+ * A criterion as the JSON string literal the reviser quotes back. `<` is written `\u003c`, which no tag can open but
+ * JSON.parse reverses, so the decoded answer equals the issue's text (neutralizePromptTags' `&lt;` would not).
+ */
+export const criterionLiteral = (criterion: string): string => JSON.stringify(criterion).replaceAll('<', '\\u003c');
+
 /** `1. a\n2. b` — one numbered line per entry. */
 const numberedList = (entries: readonly string[]): string => entries.map((text, i) => `${i + 1}. ${text}`).join('\n');
 
@@ -321,7 +327,7 @@ export function buildRevisionPrompt(
           `<review_feedback> is followed by a numbered <blocking_checklist> of ${checklist.length} open item(s). In your final message, before <promise>COMPLETE</promise>, answer EVERY item in one <checklist_answers> block, one line per item, in this exact form:`,
           '`N. FIXED: <file/function and how>`, `N. NOT FIXED: <why>` or `N. DISPUTED: <evidence>`. An item with no answer fails the revision.',
           ...(criteria.length > 0
-            ? ['A blocker that lies outside the linked issue\'s acceptance criteria may instead be answered `N. DISPUTED: OUT OF SCOPE — criterion: <the quote as a JSON string> — follow-up: <one-line title and what to do>`, with no code change. The quote must be one line of <acceptance_criteria>, verbatim, written as a JSON string literal (double-quoted, with any `"` or `\\` inside escaped as `\\"` and `\\\\`); the re-review accepts the answer only then, and only once the follow-up issue exists. Never for a security finding or a regression: those must be fixed.']
+            ? ['A blocker that lies outside the linked issue\'s acceptance criteria may instead be answered `N. DISPUTED: OUT OF SCOPE — criterion: <the quote as a JSON string> — follow-up: <one-line title and what to do>`, with no code change. The quote must be one line of <acceptance_criteria>, each of which is already a JSON string literal: copy that line exactly as written, escapes included; the re-review accepts the answer only then, and only once the follow-up issue exists. Never for a security finding or a regression: those must be fixed.']
             : []),
         ]
       : []),
@@ -358,7 +364,7 @@ export function buildRevisionPrompt(
       ? ['<blocking_checklist>', neutralizePromptTags(numberedList(checklist)), '</blocking_checklist>', '']
       : []),
     ...(checklist.length > 0 && criteria.length > 0
-      ? ['<acceptance_criteria>', neutralizePromptTags(criteria.join('\n')), '</acceptance_criteria>', '']
+      ? ['<acceptance_criteria>', criteria.map(criterionLiteral).join('\n'), '</acceptance_criteria>', '']
       : []),
     '<diff_summary>',
     neutralizePromptTags(prDiffSummary(pr.diff)),
