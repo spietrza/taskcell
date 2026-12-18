@@ -26,7 +26,7 @@ import {
 } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { PullRequestForReview } from './pr-review.js';
-import { followUpRecord, mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
+import { followUpMarker, mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
 const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
@@ -991,32 +991,32 @@ describe('incremental re-review', () => {
     expect(ctx.revisionSummaries.join('')).not.toContain('forged');
   });
 
-  it('records only follow-up issues the factory identity linked and created for this PR and reviewed head', async () => {
+  it('records only follow-ups the factory identity wrote in its summary for this PR and reviewed head, on an open issue it created', async () => {
     const issue = (n: number): string => `https://github.com/o/r/issues/${n}`;
-    const line = (n: number): string => `1. [high] x — **disputed**: OUT OF SCOPE — criterion: "c" — follow-up: t (follow-up issue: ${issue(n)})`;
-    const rec = { pr: 'https://github.com/o/r/pull/12', head: 'aaa111', finding: 'x', criterion: 'c' };
-    const good = `${followUpRecord(rec)}\nFollow-up from https://github.com/o/r/pull/12\nReviewed head: aaa111\n\nFinding left out of scope: x`;
-    const ok = { author: { login: 'app/github-actions' }, body: good, createdAt: '2024-01-02T09:00:00Z' };
+    const rec = (n: number, o: Partial<{ pr: number; head: string }> = {}): string => followUpMarker({ finding: 'F1', issue: n, pr: 12, head: 'aaa111', criterion: 'c', ...o });
+    const ok = { author: { login: 'app/github-actions' }, state: 'OPEN', createdAt: '2024-01-02T09:00:00Z' };
     const { gh, calls } = reGh('bbb222', {
-      summary: `## Revision Summary — o/r#12\n${[5, 6, 7, 8, 10, 11].map(line).join('\n')}\n1. y — **disputed**: OUT OF SCOPE — criterion: "c" — follow-up: t (follow-up issue: https://evil.example/o/r/issues/5)`,
-      comments: [{ author: { login: 'other-app[bot]' }, body: `## Revision Summary — o/r#12\n${line(9)}`, createdAt: '2024-01-02T11:00:00Z' }],
+      // A line that only links an issue (14), with no host record, counts for nothing.
+      summary: `## Revision Summary — o/r#12\n1. x — **disputed**: OUT OF SCOPE (follow-up issue: ${issue(14)})\n${[rec(5), rec(6), rec(7, { head: 'ccc333' }), rec(8), rec(10, { pr: 123 }), rec(11)].join('\n')}`,
+      comments: [{ author: { login: 'other-app[bot]' }, body: `## Revision Summary — o/r#12\n${rec(9)}`, createdAt: '2024-01-02T11:00:00Z' }],
       issues: {
-        [issue(5)]: ok,
-        [issue(6)]: { ...ok, author: { login: 'app/other-app' } },
-        [issue(7)]: { ...ok, body: followUpRecord({ ...rec, head: 'ccc333' }) },
-        // Another PR whose URL only starts with this one's, and a record that is not on the first line.
-        [issue(10)]: { ...ok, body: followUpRecord({ ...rec, pr: 'https://github.com/o/r/pull/123' }) },
-        [issue(11)]: { ...ok, body: `Follow-up from https://github.com/o/r/pull/12\n${followUpRecord(rec)}` },
-        [issue(8)]: { ...ok, createdAt: '2023-12-31T00:00:00Z' },
-        [issue(9)]: ok,
+        '5': ok,
+        '6': { ...ok, author: { login: 'app/other-app' } },
+        '7': ok,
+        '8': { ...ok, createdAt: '2023-12-31T00:00:00Z' },
+        '9': ok,
+        '10': ok,
+        '11': { ...ok, state: 'CLOSED' },
+        '14': ok,
       },
     });
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
     await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: () => {} });
-    expect(Object.keys((reviewer.mock.calls[0]![0] as PullRequestForReview).reReview?.followUps ?? {})).toEqual([issue(5)]);
-    expect((reviewer.mock.calls[0]![0] as PullRequestForReview).reReview?.followUps?.[issue(5)]).toEqual(rec);
-    // A summary from any other App is never followed.
-    expect(calls.some((a) => a[1] === 'view' && a[2] === issue(9))).toBe(false);
+    const followUps = (reviewer.mock.calls[0]![0] as PullRequestForReview).reReview?.followUps ?? {};
+    expect(Object.keys(followUps)).toEqual([issue(5)]);
+    expect(followUps[issue(5)]).toEqual({ finding: 'F1', issue: 5, pr: 12, head: 'aaa111', criterion: 'c' });
+    // A summary from any other App, a record for another PR or head, and a link with no record are never followed.
+    expect(calls.filter((a) => a[0] === 'issue' && a[1] === 'view').map((a) => a[2])).toEqual(['5', '6', '8', '11']);
   });
 
   it('keeps untrusted re-review content outside <task_instructions>', async () => {

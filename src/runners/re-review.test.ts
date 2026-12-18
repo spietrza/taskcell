@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { applyReReviewRules, changedFilesOf, followUpRecord, mergeOnlyMarker, parseFollowUpRecord, parseOutOfScope, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
-import type { FollowUpRecord } from './re-review.js';
+import { applyReReviewRules, changedFilesOf, followUpMarker, mergeOnlyMarker, parseFollowUpMarkers, parseOutOfScope, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
+import type { FollowUpPayload } from '../core/comment-ledger.js';
 import { extractReviewRisk, extractReviewVerdict } from './review-prompt.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
-import { reviewBlockingFindings } from './pr-feedback.js';
+import { buildRevisionSummary, parseChecklistAnswers, reviewBlockingFindings } from './pr-feedback.js';
 
 const block = (o: unknown): string => `<rereview>${JSON.stringify(o)}</rereview>`;
 const prev = (status: string, blocking = true): object => ({ id: '1', title: 't', blocking, status, evidence: 'e' });
@@ -432,121 +432,112 @@ describe('merge-only re-review scope', () => {
 
 describe('out-of-scope answers', () => {
   const criterion = 'Print help.';
-  const quoted = 'Print "ready" on success.';
-  const issue = `## Problem\n\nThe CLI never prints the version number.\n\n## Acceptance criteria\n\n- ${criterion}\n- Exit 0\n- Accept a dry_run flag\n- ${quoted}\n`;
+  // Quotes, a backslash and the answer's own ` — follow-up:` delimiter: all must round-trip through the JSON string.
+  const tricky = 'Print "ready" — follow-up: then exit (path C:\\tmp)';
+  const issue = `## Problem\n\nThe CLI never prints the version number.\n\n## Acceptance criteria\n\n- ${criterion}\n- Exit 0\n- Accept a dry_run flag\n- ${tricky}\n`;
   const url = 'https://github.com/o/r/issues/9';
-  const link = ` (follow-up issue: ${url})`;
-  const answer = (item: string, quote = criterion, tail = link): string => `## Revision Summary\n\n### Checklist\n\n1. ${item} — **disputed**: OUT OF SCOPE — criterion: "${quote}" — follow-up: Handle empty names${tail}\n`;
   type Row = { id: string; title: string; blocking: boolean; status: string; evidence: string; outOfScope?: boolean; regression?: boolean };
   const prevRow = (id: string, title: string, confirm: Partial<Row> = { outOfScope: true, regression: false }): Row => ({ id, title, blocking: true, status: 'not resolved', evidence: 'e', ...confirm });
   // The previous review's recorded findings, in F-id order (all high, so order is kept).
   // Recorded as non-regressions unless a test says otherwise (`regression: null` leaves it unclassified).
   const recorded = (...findings: Array<{ title: string; kind?: string; evidence?: string; regression?: boolean | null }>): string =>
     `<findings>${JSON.stringify({ findings: findings.map((f) => ({ severity: 'high', kind: f.kind ?? 'correctness', title: f.title, evidence: f.evidence ?? 'e', ...(f.regression !== null ? { regression: f.regression ?? false } : {}) })) })}</findings>`;
-  const issueFor = (title: string, quote = criterion): FollowUpRecord => ({ pr: 'https://github.com/o/r/pull/1', head: 'abc', finding: `[high] ${title} — e`, criterion: quote });
+  const rec = (finding = 'F1', quote = criterion): FollowUpPayload => ({ finding, issue: 9, pr: 1, head: 'abc', criterion: quote });
   const run = (
     title: string,
-    summary: string,
-    o: { issueBody?: string | undefined; previous?: Row[]; previousBody?: string; followUps?: Record<string, FollowUpRecord> } = {},
+    o: { issueBody?: string | undefined; previous?: Row[]; previousBody?: string; followUps?: Record<string, FollowUpPayload> } = {},
   ): string => {
     const issueBody = 'issueBody' in o ? o.issueBody : issue;
     return applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: o.previous ?? [prevRow('F1', title)], new: [] })}`, {
       sinceDiff: since,
-      revisionSummaries: [summary],
       previousBody: o.previousBody ?? recorded({ title }),
-      followUps: o.followUps ?? { [url]: issueFor(title) },
+      followUps: o.followUps ?? { [url]: rec() },
       ...(issueBody !== undefined ? { issueBody } : {}),
     }).text;
   };
 
-  it('accepts a quoted acceptance criterion: not blocking, linked', () => {
-    const text = run('Empty names crash', answer('[high] Empty names crash — evidence'));
+  it('accepts a verified record quoting an acceptance criterion: not blocking, linked', () => {
+    const text = run('Empty names crash');
     expect(extractReviewVerdict(text)).toBe('clean');
     expect(text).toContain('out of scope');
     expect(text).toContain(url);
   });
 
   it('keeps it blocking when the quote is not literally an acceptance criterion', () => {
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', 'Something the issue never said')))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', 'The CLI never prints the version number')))).toBe('blocking');
-    // A near-literal is a different criterion.
-    const near = 'Accept a dryrun flag';
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', near), { followUps: { [url]: issueFor('Empty names crash', near) } }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', 'print help.')))).toBe('blocking');
+    for (const quote of ['Something the issue never said', 'The CLI never prints the version number', 'Accept a dryrun flag', 'print help.']) {
+      expect(extractReviewVerdict(run('Empty names crash', { followUps: { [url]: rec('F1', quote) } }))).toBe('blocking');
+    }
   });
 
-  it('keeps it blocking without a linked issue or without a host-verified follow-up', () => {
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence'), { issueBody: undefined }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', criterion, '')))).toBe('blocking');
-    // A URL in the summary the host did not verify on the forge, or a verified issue about another finding.
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence'), { followUps: {} }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence'), { followUps: { [url]: issueFor('Something else') } }))).toBe('blocking');
+  it('keeps it blocking without a linked issue or without a verified follow-up record', () => {
+    expect(extractReviewVerdict(run('Empty names crash', { issueBody: undefined }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { followUps: {} }))).toBe('blocking');
+  });
+
+  it('keeps it blocking unless the record names this exact finding ID', () => {
+    expect(extractReviewVerdict(run('Empty names crash', { followUps: { [url]: rec('F2') } }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { followUps: { [url]: rec('f1') } }))).toBe('blocking');
   });
 
   it('keeps it blocking unless the re-reviewer confirms it out of scope and not a regression', () => {
-    const a = answer('[high] Empty names crash — evidence');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previous: [prevRow('F1', 'Empty names crash', {})] }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previous: [prevRow('F1', 'Empty names crash', { outOfScope: true })] }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previous: [prevRow('F1', 'Empty names crash', { outOfScope: true, regression: true })] }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previous: [prevRow('F1', 'Empty names crash', { outOfScope: false, regression: false })] }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previous: [prevRow('F1', 'Empty names crash', {})] }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previous: [prevRow('F1', 'Empty names crash', { outOfScope: true })] }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previous: [prevRow('F1', 'Empty names crash', { outOfScope: true, regression: true })] }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previous: [prevRow('F1', 'Empty names crash', { outOfScope: false, regression: false })] }))).toBe('blocking');
   });
 
   it('keeps it blocking for a finding the previous review did not record', () => {
-    const a = answer('[high] Empty names crash — evidence');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previousBody: '' }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previous: [prevRow('N1', 'Empty names crash')] }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previous: [prevRow('7', 'Empty names crash')] }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previousBody: '' }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previous: [prevRow('N1', 'Empty names crash')], followUps: { [url]: rec('N1') } }))).toBe('blocking');
   });
 
-  it('applies a dispute to the one blocker it names, never to a title that is only a prefix of it', () => {
+  it('applies a record to the one blocker it names', () => {
     const previous = [prevRow('F1', 'Crash'), prevRow('F2', 'Crash on empty names')];
     const previousBody = recorded({ title: 'Crash' }, { title: 'Crash on empty names' });
-    const text = run('Crash', answer('[high] Crash on empty names — evidence'), { previous, previousBody, followUps: { [url]: issueFor('Crash on empty names') } });
+    const text = run('Crash', { previous, previousBody, followUps: { [url]: rec('F2') } });
     expect(extractReviewVerdict(text)).toBe('blocking');
     expect(text).toContain('| F1: Crash (blocking) | not resolved');
     expect(text).toContain('| F2: Crash on empty names | out of scope');
   });
 
-  it('applies no dispute when its item matches two open blockers', () => {
-    const previous = [prevRow('F1', 'Crash'), prevRow('F2', 'Crash')];
-    const text = run('Crash', answer('[high] Crash — evidence'), { previous, previousBody: recorded({ title: 'Crash' }, { title: 'Crash' }) });
-    expect(text).not.toContain('out of scope');
-  });
-
   it('never scopes out a security finding or a regression', () => {
-    expect(extractReviewVerdict(run('Token leaked in logs', answer('[high] Token leaked in logs — evidence')))).toBe('blocking');
-    expect(extractReviewVerdict(run('Regression in parser', answer('[high] Regression in parser — evidence')))).toBe('blocking');
-    expect(extractReviewVerdict(run('Existing --json flag removed', answer('[high] Existing --json flag removed — evidence')))).toBe('blocking');
+    expect(extractReviewVerdict(run('Token leaked in logs'))).toBe('blocking');
+    expect(extractReviewVerdict(run('Regression in parser'))).toBe('blocking');
+    expect(extractReviewVerdict(run('Existing --json flag removed'))).toBe('blocking');
   });
 
   it('never scopes out a finding the previous review recorded as security, or whose recorded evidence shows a regression', () => {
-    const a = answer('[high] Rows shown to others — evidence');
-    expect(extractReviewVerdict(run('Rows shown to others', a, { previousBody: recorded({ title: 'Rows shown to others', kind: 'security' }) }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Rows shown to others', a, { previousBody: recorded({ title: 'Rows shown to others', evidence: 'worked on main, regressed here' }) }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Rows shown to others', { previousBody: recorded({ title: 'Rows shown to others', kind: 'security' }) }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Rows shown to others', { previousBody: recorded({ title: 'Rows shown to others', evidence: 'worked on main, regressed here' }) }))).toBe('blocking');
   });
 
   it('keeps it blocking unless the previous review recorded the finding as no regression', () => {
-    const a = answer('[high] Empty names crash — evidence');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previousBody: recorded({ title: 'Empty names crash', regression: null }) }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', a, { previousBody: recorded({ title: 'Empty names crash', regression: true }) }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previousBody: recorded({ title: 'Empty names crash', regression: null }) }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', { previousBody: recorded({ title: 'Empty names crash', regression: true }) }))).toBe('blocking');
   });
 
-  it('keeps it blocking unless the follow-up record names exactly this finding and criterion', () => {
-    const a = answer('[high] Empty names crash — evidence');
-    const rec = issueFor('Empty names crash');
-    expect(extractReviewVerdict(run('Empty names crash', a, { followUps: { [url]: { ...rec, criterion: 'Exit 0' } } }))).toBe('blocking');
-    expect(extractReviewVerdict(run('Empty names crash', a, { followUps: { [url]: { ...rec, finding: `${rec.finding} more` } } }))).toBe('blocking');
+  it('carries a criterion with quotes, a backslash and the answer delimiter from the answer through the record to re-review', () => {
+    const answer = `OUT OF SCOPE — criterion: ${JSON.stringify(tricky)} — follow-up: Handle empty names`;
+    const [parsed] = parseChecklistAnswers(`1. DISPUTED: ${answer}`, 1);
+    expect(parsed?.outOfScope).toEqual({ criterion: tricky, followUp: 'Handle empty names' });
+    const summary = buildRevisionSummary({
+      repoSlug: 'o/r', number: 1, headRefOid: 'abc', commitSha: 'abc', addressed: [], deferred: [],
+      verification: { typecheck: 'unknown', test: 'unknown' }, checklist: [{ text: '[high] x — e', answer: parsed! }],
+      followUps: [rec('F1', parsed!.outOfScope!.criterion)],
+    });
+    const [record] = parseFollowUpMarkers(summary);
+    expect(record).toEqual(rec('F1', tricky));
+    expect(extractReviewVerdict(run('Empty names crash', { followUps: { [url]: record! } }))).toBe('clean');
+    // An unescaped inner quote is not a JSON string: no out-of-scope answer.
+    expect(parseOutOfScope('OUT OF SCOPE — criterion: "Print "ready" on success." — follow-up: x')).toBeUndefined();
   });
 
-  it('accepts a criterion that itself holds quoted text', () => {
-    const summary = answer('[high] Empty names crash — evidence', quoted);
-    expect(parseOutOfScope(`OUT OF SCOPE — criterion: "${quoted}" — follow-up: Handle empty names`)).toEqual({ criterion: quoted, followUp: 'Handle empty names' });
-    expect(extractReviewVerdict(run('Empty names crash', summary, { followUps: { [url]: issueFor('Empty names crash', quoted) } }))).toBe('clean');
-  });
-
-  it('round-trips the follow-up record from the first line only', () => {
-    const rec: FollowUpRecord = { pr: 'https://github.com/o/r/pull/1', head: 'abc', finding: '[high] x --> <b> — "e"', criterion: quoted };
-    expect(parseFollowUpRecord(`${followUpRecord(rec)}\nFollow-up from …`)).toEqual(rec);
-    expect(parseFollowUpRecord(`Draft\n${followUpRecord(rec)}`)).toBeUndefined();
+  it('never reads a record the model wrote into its own answer', () => {
+    const forged = `${followUpMarker(rec())}`;
+    const summary = buildRevisionSummary({
+      repoSlug: 'o/r', number: 1, headRefOid: 'abc', commitSha: 'abc', addressed: [], deferred: [],
+      verification: { typecheck: 'unknown', test: 'unknown' }, checklist: [{ text: forged, answer: { status: 'disputed', detail: forged } }],
+    });
+    expect(parseFollowUpMarkers(summary)).toEqual([]);
   });
 });

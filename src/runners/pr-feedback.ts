@@ -3,7 +3,7 @@ import { prDiffSummary } from '../context/diff-summary.js';
 import { hasReviewHeading } from '../core/labels.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
 import { defuseMarkers, hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
-import type { LedgerComment } from '../core/comment-ledger.js';
+import type { FollowUpPayload, LedgerComment } from '../core/comment-ledger.js';
 import { hasPullRequestReviewIncompleteMarker, hasPullRequestReviewMarker, soleReviewMarkerSha } from './pr-review.js';
 import { extractFindings } from '../structured/findings.js';
 import { defaultGhRunner } from '../tasks/github.js';
@@ -12,7 +12,8 @@ import type { PullRequestReviewTarget } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
-import { findingItemText, mergeOnlyMarker, parseOutOfScope, UNSCOPABLE_RE } from './re-review.js';
+import { findingItemText, followUpMarker, mergeOnlyMarker, parseOutOfScope, UNSCOPABLE_RE } from './re-review.js';
+import { numberedFindings } from './review-render.js';
 import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
@@ -320,7 +321,7 @@ export function buildRevisionPrompt(
           `<review_feedback> is followed by a numbered <blocking_checklist> of ${checklist.length} open item(s). In your final message, before <promise>COMPLETE</promise>, answer EVERY item in one <checklist_answers> block, one line per item, in this exact form:`,
           '`N. FIXED: <file/function and how>`, `N. NOT FIXED: <why>` or `N. DISPUTED: <evidence>`. An item with no answer fails the revision.',
           ...(criteria.length > 0
-            ? ['A blocker that lies outside the linked issue\'s acceptance criteria may instead be answered `N. DISPUTED: OUT OF SCOPE — criterion: "<exact quote from the issue>" — follow-up: <one-line title and what to do>`, with no code change. The quote must be one line of <acceptance_criteria>, verbatim; the re-review accepts the answer only then, and only once the follow-up issue exists. Never for a security finding or a regression: those must be fixed.']
+            ? ['A blocker that lies outside the linked issue\'s acceptance criteria may instead be answered `N. DISPUTED: OUT OF SCOPE — criterion: <the quote as a JSON string> — follow-up: <one-line title and what to do>`, with no code change. The quote must be one line of <acceptance_criteria>, verbatim, written as a JSON string literal (double-quoted, with any `"` or `\\` inside escaped as `\\"` and `\\\\`); the re-review accepts the answer only then, and only once the follow-up issue exists. Never for a security finding or a regression: those must be fixed.']
             : []),
         ]
       : []),
@@ -569,6 +570,19 @@ export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: read
     }
   }
   return out;
+}
+
+/** The rendered `F` id of each checklist item that is exactly one structured finding of the latest review (text -> id). */
+export function checklistFindingIds(fb: PullRequestFeedback, botLogins: readonly string[] = [], ownLogin?: string, appSlugs: readonly string[] = []): Map<string, string> {
+  const latest = latestHeadReview(fb, botLogins, ownLogin, appSlugs);
+  const ids = new Map<string, string | undefined>();
+  try {
+    // A text two findings share names neither of them.
+    for (const { id, finding } of numberedFindings(extractFindings(latest?.body ?? '').findings)) ids.set(findingItemText(finding), ids.has(findingItemText(finding)) ? undefined : id);
+  } catch {
+    return new Map();
+  }
+  return new Map([...ids].filter((e): e is [string, string] => e[1] !== undefined));
 }
 
 export type ChecklistStatus = 'fixed' | 'not fixed' | 'disputed';
@@ -899,6 +913,8 @@ export interface RevisionSummaryInput {
   baseCheckSkipped?: { base: string; reason: string };
   /** Per-item answers to the blocking checklist (unanswered items fail the revision before this is built). */
   checklist?: Array<{ text: string; answer: ChecklistAnswer }>;
+  /** The host's hidden record of each follow-up issue an out-of-scope answer filed, for the re-review to verify. */
+  followUps?: FollowUpPayload[];
 }
 
 /** Build the single wrap-up summary comment posted at the end of a revision round. */
@@ -924,6 +940,7 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
   if (input.checklist !== undefined && input.checklist.length > 0) {
     lines.push('', '### Checklist', '');
     input.checklist.forEach(({ text, answer }, i) => lines.push(`${i + 1}. ${defuseMarkers(text)} — **${answer.status}**: ${defuseMarkers(answer.detail)}`));
+    for (const record of input.followUps ?? []) lines.push(followUpMarker(record));
   }
 
   lines.push('', '### Deferred / not addressed', '');

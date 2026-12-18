@@ -1743,7 +1743,7 @@ describe('out-of-scope checklist answers', () => {
   });
 
   it('keeps quoted text inside the criterion', () => {
-    const [a] = parseChecklistAnswers('1. DISPUTED: OUT OF SCOPE — criterion: "Print "ready" on success." — follow-up: Handle empty names', 1);
+    const [a] = parseChecklistAnswers('1. DISPUTED: OUT OF SCOPE — criterion: "Print \\"ready\\" on success." — follow-up: Handle empty names', 1);
     expect(a?.outOfScope).toEqual({ criterion: 'Print "ready" on success.', followUp: 'Handle empty names' });
   });
 

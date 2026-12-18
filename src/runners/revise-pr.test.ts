@@ -9,7 +9,8 @@ import { revisionStagePick, runRevisePullRequest } from './revise-pr.js';
 import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { StagePick } from './model-pool-routing.js';
 import { ciFailedMarker, conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
-import { parseFollowUpRecord } from './re-review.js';
+import { parseFollowUpMarkers } from './re-review.js';
+import { buildPullRequestReviewComment } from './pr-review.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import { watchCiFailures } from './ci-watch.js';
 import * as registry from '../agents/registry.js';
@@ -3488,7 +3489,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3505,7 +3506,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
       if (args[0] === 'api' && args[1] === 'graphql') {
         const query = args.find((a) => a.startsWith('query=')) ?? '';
-        if (query.includes('reviewThreads')) return makeFeedbackJson({ comments: { nodes: [...(opts.priorRound === true ? [{ author: { login: 'github-actions' }, body: revisionMarker('deadbeef'), createdAt: '2024-01-09T00:00:00Z' }] : []), ...(opts.noChecklist === true ? [{ ...findingsComment, body: 'Please rename the helper.' }] : [findingsComment])] } });
+        if (query.includes('reviewThreads')) return makeFeedbackJson({ comments: { nodes: [...(opts.priorRound === true ? [{ author: { login: 'github-actions' }, body: revisionMarker('deadbeef'), createdAt: '2024-01-09T00:00:00Z' }] : []), ...(opts.botReview === true ? [botReview] : opts.noChecklist === true ? [{ ...findingsComment, body: 'Please rename the helper.' }] : [findingsComment])] } });
         return JSON.stringify({ data: {} });
       }
       return '';
@@ -3535,37 +3536,60 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   const summary = (calls: string[][]): string =>
     calls.filter((a) => a[0] === 'pr' && a[1] === 'comment').map((a) => a[a.indexOf('--body') + 1] ?? '').find((b) => b.includes('Revision Summary')) ?? '';
 
+  // The latest bot review of the head, with two structured blocking findings: F1 and F2.
+  const botReview = {
+    author: { login: 'github-actions' },
+    body: buildPullRequestReviewComment(`Verdict: BLOCKING\n\n<findings>${JSON.stringify({ findings: [
+      { severity: 'high', kind: 'correctness', title: 'Empty input crashes', evidence: 'parse() throws', regression: false },
+      { severity: 'high', kind: 'correctness', title: 'No empty-input test', evidence: 'none', regression: false },
+    ] })}</findings>`, 'deadbeef'),
+    createdAt: '2024-01-11T10:02:00Z',
+  };
   const oos = '<checklist_answers>\n1. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Handle empty input\n2. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Add an empty-input test\n</checklist_answers>';
 
-  it('a dispute-only round files the follow-ups, posts the summary with their links and requests the re-review', async () => {
-    const { ghCalls, pushes, prompt, result } = await run(oos, { noChange: true, priorRound: true, linkedIssue: true });
+  it('a dispute-only round files the follow-ups, posts the summary with their links and records, and requests the re-review', async () => {
+    const { ghCalls, pushes, prompt, result } = await run(oos, { noChange: true, priorRound: true, linkedIssue: true, botReview: true });
     expect(prompt).toContain('<acceptance_criteria>\nThe CLI prints the version\n</acceptance_criteria>');
     await expect(result).resolves.toMatchObject({ pushed: false });
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     const create = ghCalls.find((a) => a[0] === 'issue' && a[1] === 'create');
     expect(create).toBeDefined();
     expect(create?.includes('--label')).toBe(false);
-    // The host-written record binds the issue to this PR, the reviewed head, the finding and the criterion.
-    expect(parseFollowUpRecord(create?.[create.indexOf('--body') + 1] ?? '')).toEqual({ pr: 'https://github.com/o/r/pull/7', head: 'deadbeef', finding: '`parse()` drops the last row', criterion: 'The CLI prints the version' });
     expect(summary(ghCalls)).toContain('(follow-up issue: https://github.com/o/r/issues/99)');
+    // The host's hidden record in its own summary binds each issue to the finding ID, this PR, the reviewed head and the criterion.
+    expect(parseFollowUpMarkers(summary(ghCalls))).toEqual(['F1', 'F2'].map((finding) => ({ finding, issue: 99, pr: 7, head: 'deadbeef', criterion: 'The CLI prints the version' })));
     expect(reReview(ghCalls)).toBe(true);
   });
 
   it('keeps a dispute plain when its follow-up issue cannot be created', async () => {
-    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, issueCreate: 'fail', linkedIssue: true });
+    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, issueCreate: 'fail', linkedIssue: true, botReview: true });
     await result.catch(() => undefined);
     expect(summary(ghCalls)).not.toContain('follow-up issue:');
     expect(summary(ghCalls)).toContain('not accepted as out of scope');
+    expect(parseFollowUpMarkers(summary(ghCalls))).toEqual([]);
+  });
+
+  it('creates no follow-up issue for a quote that is not one of the acceptance criteria', async () => {
+    const wrong = oos.replace('1. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version"', '1. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints its version"');
+    const { ghCalls, result } = await run(wrong, { noChange: true, priorRound: true, linkedIssue: true, botReview: true });
+    await expect(result).rejects.toThrow();
+    expect(ghCalls.filter((a) => a[0] === 'issue' && a[1] === 'create')).toHaveLength(0);
+  });
+
+  it('creates no follow-up issue for a checklist item that is not a finding of the latest review', async () => {
+    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, linkedIssue: true });
+    await expect(result).rejects.toThrow();
+    expect(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'create')).toBe(false);
   });
 
   it('refuses an out-of-scope answer in the first round', async () => {
-    const { ghCalls, result } = await run(oos, { noChange: true, linkedIssue: true });
+    const { ghCalls, result } = await run(oos, { noChange: true, linkedIssue: true, botReview: true });
     await expect(result).rejects.toThrow();
     expect(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'create')).toBe(false);
   });
 
   it('refuses an out-of-scope answer when no linked issue gives criteria to quote', async () => {
-    const { ghCalls, prompt, result } = await run(oos, { noChange: true, priorRound: true });
+    const { ghCalls, prompt, result } = await run(oos, { noChange: true, priorRound: true, botReview: true });
     await expect(result).rejects.toThrow();
     expect(prompt).not.toContain('<acceptance_criteria>');
     expect(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'create')).toBe(false);

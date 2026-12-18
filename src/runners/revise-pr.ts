@@ -18,6 +18,7 @@ import {
   selectActionableFeedback,
   buildRevisionPrompt,
   canScopeOut,
+  checklistFindingIds,
   replyAndResolveThread,
   countRevisionRoundsFromFeedback,
   revisionBudgetResetAt,
@@ -51,7 +52,8 @@ import type { RunContext } from '../core/taskcell.js';
 import { isFactoryBranch } from '../worktree/manager.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
 import { loadLessonsForTask } from '../core/lessons.js';
-import { acceptanceCriteria, changedFilesOf, followUpRecord } from './re-review.js';
+import { acceptanceCriteria, changedFilesOf, spaces } from './re-review.js';
+import type { FollowUpPayload } from '../core/comment-ledger.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { seedPrDiff } from '../context/diff-summary.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
@@ -517,7 +519,7 @@ export function revisionStagePick(
 const oneLineTitle = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 100);
 
 // Only a URL the forge returned counts as a created follow-up issue.
-const ISSUE_URL_RE = /^https?:\/\/\S+$/;
+const ISSUE_URL_RE = /^https?:\/\/\S+\/issues\/(\d+)$/;
 
 /** The implementer stage's final text across a round's outcomes. */
 const implementerTextOf = (outs: readonly StageOutcome[]): string =>
@@ -641,6 +643,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin, isFactoryAuthored(pr) ? openerAppSlugs(pr.author) : []);
   // Out-of-scope answers are offered from round 2, only with the linked issue's acceptance criteria to quote.
   const scopeCriteria = rounds >= 1 && pr.linkedIssue !== undefined ? [...acceptanceCriteria(pr.linkedIssue.body)] : [];
+  const findingIds = checklistFindingIds(fb, deps.botLogins, ownLogin, isFactoryAuthored(pr) ? openerAppSlugs(pr.author) : []);
   const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
   const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
@@ -1021,28 +1024,43 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       }
       if (implementerStop === 'maxTurns') log(`revise-pr ${id}: the implementer hit the turn cap${capLabel}; the revision may be partial`);
       const pointAnswers = parsePointAnswers(answerText, askedPoints.length);
-      // An out-of-scope answer counts only when it was offered (round 2 on, with criteria) and never for a security finding or a regression: it is then kept as a plain dispute.
+      // An out-of-scope answer counts only when it was offered (round 2 on, with criteria), quotes one of those criteria verbatim,
+      // answers a finding the host can name by its ID, and never for a security finding or a regression: otherwise it is kept as
+      // a plain dispute, before any follow-up issue is created.
       const checklistAnswers = checklist.map((text, i) => {
         const answer = answers[i]!;
-        if (answer?.outOfScope === undefined || (scopeCriteria.length > 0 && canScopeOut(text))) return { text, answer };
-        return { text, answer: { status: answer.status, detail: `not accepted as out of scope (${scopeCriteria.length === 0 ? 'not offered this round' : 'security or regression'}): ${answer.detail}` } };
+        if (answer?.outOfScope === undefined) return { text, answer };
+        const refused = scopeCriteria.length === 0 ? 'not offered this round'
+          : !canScopeOut(text) ? 'security or regression'
+          : !scopeCriteria.includes(spaces(answer.outOfScope.criterion)) ? 'the quote is not one of the issue\'s acceptance criteria'
+          : !findingIds.has(text) ? 'not a finding of the latest review'
+          : undefined;
+        return refused === undefined ? { text, answer } : { text, answer: { status: answer.status, detail: `not accepted as out of scope (${refused}): ${answer.detail}` } };
       });
 
-      // The follow-up issue of each out-of-scope answer (no trigger label), linked from the summary comment. An answer whose
-      // issue could not be created is kept as a plain dispute, so the re-review does not clear the blocker.
-      const resolveFollowUps = (): Promise<typeof checklistAnswers> => Promise.all(checklistAnswers.map(async ({ text, answer }) => {
-        if (answer.outOfScope === undefined) return { text, answer };
-        // Never lets the model's own text pose as the host's link.
-        const detail = answer.detail.replace(/follow-up issue:/gi, 'follow-up ref:');
-        const { criterion, followUp } = answer.outOfScope;
-        const url = forge.createFollowUp === undefined
-          ? undefined
-          : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`${followUpRecord({ pr: pr.url, head: pr.headRefOid, finding: text, criterion })}\nFollow-up from ${pr.url}\nReviewed head: ${pr.headRefOid}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: "${criterion}"\n\nDraft: ${followUp}`))
-            .catch((err: unknown) => { log(`revise-pr ${id}: follow-up issue not created (${err instanceof Error ? err.message : String(err)})`); return undefined; });
-        return url !== undefined && ISSUE_URL_RE.test(url)
-          ? { text, answer: { status: answer.status, detail: `${detail} (follow-up issue: ${url})`, outOfScope: answer.outOfScope } }
-          : { text, answer: { status: answer.status, detail: `not accepted as out of scope (no follow-up issue was created): ${detail}` } };
-      }));
+      // The follow-up issue of each out-of-scope answer (no trigger label), linked from the summary comment, and the host's
+      // hidden record of it for the re-review. An answer whose issue could not be created is kept as a plain dispute.
+      const resolveFollowUps = async (): Promise<{ checklist: typeof checklistAnswers; records: FollowUpPayload[] }> => {
+        const records: FollowUpPayload[] = [];
+        const resolved = await Promise.all(checklistAnswers.map(async ({ text, answer }) => {
+          if (answer.outOfScope === undefined) return { text, answer };
+          // Never lets the model's own text pose as the host's link.
+          const detail = answer.detail.replace(/follow-up issue:/gi, 'follow-up ref:');
+          const { criterion, followUp } = answer.outOfScope;
+          const url = forge.createFollowUp === undefined
+            ? undefined
+            : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`Follow-up from ${pr.url}\nReviewed head: ${pr.headRefOid}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: ${JSON.stringify(criterion)}\n\nDraft: ${followUp}`))
+              .catch((err: unknown) => { log(`revise-pr ${id}: follow-up issue not created (${err instanceof Error ? err.message : String(err)})`); return undefined; });
+          const issue = ISSUE_URL_RE.exec(url ?? '')?.[1];
+          const finding = findingIds.get(text);
+          if (url === undefined || issue === undefined || finding === undefined) {
+            return { text, answer: { status: answer.status, detail: `not accepted as out of scope (no follow-up issue was created): ${detail}` } };
+          }
+          records.push({ finding, issue: Number(issue), pr: forge.number, head: pr.headRefOid, criterion });
+          return { text, answer: { status: answer.status, detail: `${detail} (follow-up issue: ${url})`, outOfScope: answer.outOfScope } };
+        }));
+        return { checklist: resolved, records };
+      };
 
       // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
       if (!gated && !gateSecretBlocked) await runVerifyGate(outcomes);
@@ -1187,7 +1205,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           // Every blocker answered as out of scope: no code change is the expected result. Follow-ups are filed, the summary posted and the re-review requested.
           if (checklist.length > 0 && checklistAnswers.every(({ answer }) => answer.outOfScope !== undefined)) {
             if (deps.out === undefined) {
-              const summaryChecklist = await resolveFollowUps();
+              const followUps = await resolveFollowUps();
               await forge.comment(buildRevisionSummary({
                 repoSlug: forge.repoSlug,
                 number: forge.number,
@@ -1197,7 +1215,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
                 deferred: [],
                 verification: { typecheck: 'unknown', test: 'unknown' },
                 whiteLabel,
-                checklist: summaryChecklist,
+                checklist: followUps.checklist,
+                followUps: followUps.records,
               }));
               await handBackLabels(forge, log);
               await forge.requestReReview(log);
@@ -1306,7 +1325,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
 
       // Post the single final round summary.
       const verificationStatus = verification === undefined ? 'unknown' : verification.passed ? 'pass' : 'fail';
-      const summaryChecklist = await resolveFollowUps();
+      const followUps = await resolveFollowUps();
       const summaryText = buildRevisionSummary({
         repoSlug: forge.repoSlug,
         number: forge.number,
@@ -1315,7 +1334,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         ...classifyPoints(requestPoints, pointAnswers, diffFiles.map((f) => f.path)),
         verification: { typecheck: verificationStatus, test: verificationStatus },
         whiteLabel,
-        ...(summaryChecklist.length > 0 ? { checklist: summaryChecklist } : {}),
+        ...(followUps.checklist.length > 0 ? { checklist: followUps.checklist, followUps: followUps.records } : {}),
         ...(mergedBase !== undefined ? { mergedBase } : cleanMerged ? { mergedBase: { base: baseName, files: [], ...(rebased ? { rebased: true } : {}) } } : {}),
         ...(mergeOnly ? { mergeOnly } : {}),
         ...(baseMerge.status === 'skipped' ? { baseCheckSkipped: { base: baseName, reason: baseMerge.reason } } : {}),
