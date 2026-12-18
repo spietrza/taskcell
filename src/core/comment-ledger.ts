@@ -388,6 +388,48 @@ declareMarker({
     }
   },
 });
+/**
+ * A follow-up issue filed for a finding the review round cap downgraded: the finding's key and the issue URL, written into the
+ * review that filed it so later rounds do not file it again, and the signature of the finding's title and evidence (absent in
+ * older records) so a later round can tell same-title findings apart.
+ */
+export interface RoundCapPayload {
+  key: string;
+  url: string;
+  sig?: string;
+}
+declareMarker({
+  kind: 'round-cap',
+  ...names('round-cap'),
+  anchor: 'line',
+  authors: 'anyone',
+  tail: ':[ \\t]*([a-f0-9]{16})[ \\t]+(https://[^\\s<>]+)(?:[ \\t]+([a-f0-9]{16}))?',
+  render: (p: RoundCapPayload) => `: ${p.key} ${p.url}${p.sig !== undefined ? ` ${p.sig}` : ''}`,
+  parse: (g) => (g[0] !== undefined && g[1] !== undefined ? { key: g[0], url: g[1], ...(g[2] !== undefined && g[2] !== '' ? { sig: g[2] } : {}) } : undefined),
+});
+/** A downgraded finding whose follow-up issue could not be filed: kept in the review so a later round retries it, even when no longer reported. */
+export interface RoundCapPendingPayload {
+  key: string;
+  title: string;
+  evidence: string;
+}
+const roundCapPendingSchema = z.object({ title: z.string(), evidence: z.string() });
+declareMarker({
+  kind: 'round-cap-pending',
+  ...names('round-cap-pending'),
+  anchor: 'line',
+  authors: 'anyone',
+  tail: ':[ \\t]*([a-f0-9]{16})[ \\t]+([A-Za-z0-9_-]+)',
+  render: (p: RoundCapPendingPayload) => `: ${p.key} ${Buffer.from(JSON.stringify({ title: p.title, evidence: p.evidence })).toString('base64url')}`,
+  parse: (g) => {
+    try {
+      const d = roundCapPendingSchema.parse(JSON.parse(Buffer.from(g[1] ?? '', 'base64url').toString('utf8')));
+      return g[0] !== undefined ? { key: g[0], ...d } : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+});
 declareMarker({
   kind: 'rate-limited',
   ...names('rate-limited'),

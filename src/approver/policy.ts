@@ -37,6 +37,8 @@ export const approverPolicySchema = z.object({
   dependencyRepos: z.array(z.string().regex(/^[\w.-]+\/[\w.-]+$/).refine((r) => r.split('/').every((part) => !/^\.+$/.test(part)), 'no dot-only path segments')).optional(),
   /** Act mode: the login the approver's own comments come back under (an App's bare name, as `gh pr view --json comments` reports it), so its markers dedupe. */
   approverLogins: z.array(z.string().min(1)).optional(),
+  /** Review rounds on one PR after which only security findings, regressions and failing CI block; the rest become follow-up issues (default 3). GitHub PRs only. */
+  reviewRoundCap: z.number().int().min(1).optional(),
 });
 
 export interface LoadedPolicy {

@@ -2,6 +2,7 @@
 // (`taskcell review-pr`) and reviser (`taskcell revise-pr`) code, run in the run's own sandbox with the run's credential.
 import { failureReason } from '../core/errors.js';
 import { openAgentSession, type CredentialDeps } from '../runners/agent-session.js';
+import { readRoundCap } from '../runners/round-cap.js';
 import { commentPullRequest, reviewPullRequest } from '../runners/pr-review.js';
 import { handOffBlockingReview } from '../runners/review-handoff.js';
 import { DEFAULT_MAX_ROUNDS } from '../runners/pr-feedback.js';
@@ -69,11 +70,13 @@ export async function runPrJob(job: NonNullable<CreateRunParams['prJob']>, deps:
   } as unknown as Extract<Command, { kind: 'review-pr' }>;
   const outcomes: SummaryOutcome[] = [];
   try {
+    const roundCap = await readRoundCap(deps.repoPath);
     const result = await reviewPullRequest(prRef, {
       repoSlug,
       gh: deps.gh,
       log,
       ...(deps.reviewAuthors !== undefined ? { reviewAuthors: deps.reviewAuthors } : {}),
+      ...(roundCap !== undefined ? { roundCap } : {}),
       reviewer: (pr, opts) => runDefaultReviewer(pr, cmd, deps.auth, deps.sandboxContext, opts, outcomes, deps.gh, openAgentSession),
     });
     // The hub's revise (below, no maxRounds) runs at the default cap, not the Actions caller's.

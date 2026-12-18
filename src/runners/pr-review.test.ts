@@ -164,7 +164,7 @@ describe('fetchPullRequestForReview', () => {
 
     const pr = await fetchPullRequestForReview({ repoSlug: 'o/r', number: 12 }, gh);
 
-    expect(pr).toEqual(prForReview({ checks: 'unreadable', checksReadAt: expect.any(String) as string }));
+    expect(pr).toEqual(prForReview({ round: 1, roundCapFiled: {}, roundCapFiledSigs: {}, roundCapPending: [], checks: 'unreadable', checksReadAt: expect.any(String) as string }));
     expect(calls[0]).toEqual([
       'pr',
       'view',

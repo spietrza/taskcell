@@ -1,3 +1,4 @@
+import { readRoundCap } from '../runners/round-cap.js';
 import { githubDefaultBranch, defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -122,6 +123,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       }
     };
     try {
+      const roundCap = await readRoundCap(cmd.repoPath);
       await deliver(
         await runReview(cmd.prRef, {
           reviewer,
@@ -131,6 +133,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
           ...(!toFile ? { onReviewed: recordReview } : {}),
           ...(fallbackNote !== undefined ? { fallbackNote } : {}),
           ...(cmd.force === true ? { force: true } : {}),
+          ...(roundCap !== undefined ? { roundCap } : {}),
           ...(cmd.feedbackAuthors !== undefined ? { allowedAuthors: cmd.feedbackAuthors } : {}),
           ...(cmd.repoSlug !== undefined ? { repoSlug: cmd.repoSlug } : {}),
           ...(/^\d+$/.test(process.env.GITHUB_RUN_ID ?? '') ? { runId: process.env.GITHUB_RUN_ID! } : {}),
