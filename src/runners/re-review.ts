@@ -443,7 +443,17 @@ export function applyReReviewRules(
       followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
     }
   }
-  const scoped = acceptedOutOfScope(parsed.previous, ctx.issueBody, ctx.previousBody, ctx.followUps);
+  let findings: Finding[] | undefined;
+  try {
+    findings = extractFindings(peeled.rest).findings;
+  } catch {
+    findings = undefined;
+  }
+  // Any security or regression finding in the current review, or findings that cannot be read, suspends every
+  // dispute this round: a reclassified blocker cannot slip through under another title. Verdict, severity and rows
+  // all read the same `scoped`.
+  const veto = findings === undefined || findings.some((g) => g.kind === 'security' || g.regression === true);
+  const scoped = veto ? new Map<string, string>() : acceptedOutOfScope(parsed.previous, ctx.issueBody, ctx.previousBody, ctx.followUps);
   // A scoped finding is downgraded only in a current entry bound to it: the same title and evidence as the previous
   // review recorded under the verified ID, unique among the current findings, and never a security finding or a regression.
   const recordedById = new Map<string, Finding>();
@@ -463,18 +473,7 @@ export function applyReReviewRules(
     if (f === undefined || f.kind === 'security' || f.regression === true || !scopedSigs.has(sig(f))) return false;
     return (findings ?? []).filter((g) => sig(g) === sig(f)).length === 1;
   };
-  let findings: Finding[] | undefined;
-  try {
-    findings = extractFindings(peeled.rest).findings;
-  } catch {
-    findings = undefined;
-  }
-  // A scoped blocker the current review now rates as security or a regression stays open: neither is ever scoped out.
-  const reclassified = (id: string): boolean => {
-    const f = recordedById.get(id);
-    return f !== undefined && (findings ?? []).some((g) => titleKey(g.title) === titleKey(f.title) && (g.kind === 'security' || g.regression === true));
-  };
-  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && (!scoped.has(p.id) || reclassified(p.id))).length;
+  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id)).length;
   const derivedBlocking = unresolvedBlocking + accepted.length > 0;
 
   // Tie each entry to its <findings> position. A given position is authoritative; an entry without one is tied by

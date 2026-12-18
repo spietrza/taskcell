@@ -431,6 +431,8 @@ describe('merge-only re-review scope', () => {
 });
 
 describe('out-of-scope answers', () => {
+  // The re-review's own structured findings: none here, so no current security finding vetoes a dispute.
+  const NO_FINDINGS = '<findings>{"findings":[]}</findings>';
   const criterion = 'Print help.';
   // Quotes, a backslash and the answer's own ` — follow-up:` delimiter: all must round-trip through the JSON string.
   const tricky = 'Print "ready" — follow-up: then exit (path C:\\tmp)';
@@ -451,7 +453,7 @@ describe('out-of-scope answers', () => {
     const issueBody = 'issueBody' in o ? o.issueBody : issue;
     const previousBody = o.previousBody ?? recorded({ title });
     const followUps = Object.fromEntries(Object.entries(o.followUps ?? { [url]: rec() }).map(([k, r]) => [k, r.review === '' ? { ...r, review: findingsDigest(previousBody) } : r]));
-    return applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: o.previous ?? [prevRow('F1', title)], new: [] })}`, {
+    return applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: o.previous ?? [prevRow('F1', title)], new: [] })}\n\n${NO_FINDINGS}`, {
       sinceDiff: since,
       previousBody,
       followUps,
@@ -524,7 +526,8 @@ describe('out-of-scope answers', () => {
   it('keeps a lone scoped blocker open when the current review reclassifies it as security or a regression', () => {
     const previousBody = recorded({ title: 'Crash' });
     for (const extra of [{ kind: 'security' }, { kind: 'correctness', regression: true }]) {
-      const current = `<findings>${JSON.stringify({ findings: [{ severity: 'high', title: 'Crash', evidence: 'e', ...extra }] })}</findings>`;
+      // Renamed on purpose: a reclassification under a more specific title must not slip through either.
+      const current = `<findings>${JSON.stringify({ findings: [{ severity: 'high', title: 'Token leak via crash dump', evidence: 'e2', ...extra }] })}</findings>`;
       const text = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prevRow('F1', 'Crash')], new: [] })}\n\n${current}`, {
         sinceDiff: since,
         previousBody,
@@ -533,6 +536,7 @@ describe('out-of-scope answers', () => {
       }).text;
       expect(extractReviewVerdict(text)).toBe('blocking');
       expect(text).not.toContain('"severity":"medium"');
+      expect(text).not.toContain('| out of scope |');
     }
   });
 
