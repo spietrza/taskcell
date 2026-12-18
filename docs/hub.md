@@ -582,7 +582,9 @@ capped at 100. The read is kept for 60 s per repository and shared with the Boar
 comments; the open quick view reads its item's with `needs_you_comment`). Home's lists fetch the first 30 items' last
 comments once per kept read, and a failed fetch drops just that comment, not the list. A failed GitHub read is kept for
 15 s: the last good items come back flagged unchecked (a failure entry in `list_needs_you_all`, a "Could not check
-whether this card waits for you" note in the quick view).
+whether this card waits for you" note in the quick view). When only a secret-hold or stale-claim search fails, the list
+is still shown but flagged incomplete (kept 15 s too): `list_needs_you_all` adds a failure entry for the repository,
+"Some GitHub searches failed; this list may be incomplete".
 
 `reply_needs_you` posts the reply as the hub's `gh` user, then hands the item back to the factory:
 a Task moves from `needs info` to the project's trigger label (`label` in `.taskcell/app.json`, else
@@ -1102,7 +1104,7 @@ Optional: set `TASKCELL_EXPO_PUSH_TOKEN` to an Expo access token (sent as a bear
 
 ## Slack: agent questions
 
-The hub can post each new agent question (a card whose agent stopped to ask, or a non-vague `needs info` issue) to one Slack channel, in addition to "Waiting for you" and push. A reply in the question's Slack thread can answer it (see "Answering from Slack" below). An item that stopped for any reason but `human-review` (see "Waiting for you") is posted once too, with its caption and stop sentence, as a separate notice under its own key (`…|stop:<code>`): a reply in its thread is not dispatched. An item that is both a question and stopped gets two posts: the question (without the stop line), which takes replies, and the notice, which does not; a question already posted does not hold back a later stop notice.
+The hub can post each new agent question (a card whose agent stopped to ask, or a non-vague `needs info` issue) to one Slack channel, in addition to "Waiting for you" and push. A reply in the question's Slack thread can answer it (see "Answering from Slack" below). An item that stopped for any reason but `human-review` (see "Waiting for you") is posted once too, with its caption and stop sentence, as a separate notice under its own key (`…|stop:<code>`): a reply in its thread is not dispatched. At most 5 stop notices are posted per pass (`MAX_NOTICES_PER_PASS`): one summary message says how many more items stopped (with the hub link when set), and once Slack accepts it those items are recorded as posted (until then they stay eligible for the next pass); agent questions are not capped. An item that is both a question and stopped gets two posts: the question (without the stop line), which takes replies, and the notice, which does not; a question already posted does not hold back a later stop notice.
 
 Setup:
 

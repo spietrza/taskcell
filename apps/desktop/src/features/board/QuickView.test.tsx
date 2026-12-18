@@ -151,6 +151,21 @@ describe('QuickView', () => {
     expect(screen.getByLabelText('reply to o/r#9')).toBeInTheDocument();
   });
 
+  test('a refused reply or merge asks the board to re-read', async () => {
+    const onChanged = vi.fn();
+    render(<QuickView task={task} project="/repo" onClose={() => {}} onFullPage={() => {}} onChanged={onChanged} />);
+    await screen.findByText(/Waiting for you/);
+    onChanged.mockClear();
+    hubCall.mockRejectedValueOnce(new Error('not waiting'));
+    fireEvent.change(screen.getByLabelText('reply to o/r#9'), { target: { value: 'late' } });
+    fireEvent.click(screen.getByRole('button', { name: /^(Reply|Send|Answer)/ }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    hubCall.mockRejectedValueOnce(new Error('checks pending'));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge into main' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm merge into main' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+  });
+
   test('a card with no runs shows no receipt', async () => {
     vi.mocked(listRuns).mockResolvedValue([]);
     open({ ...task, column: 'running', stage: 'implementer' });

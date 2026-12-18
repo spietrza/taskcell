@@ -94,6 +94,40 @@ test('list_needs_you_all keeps the last items of a repository GitHub could not b
   }
 });
 
+test('list_needs_you_all reports a repository whose soft searches failed as possibly incomplete, and rereads it soon', async () => {
+  const { forgetBoardWaiting } = await import('../asking.js');
+  const repo = await tmpGitRepo('https://github.com/allowed/repo.git');
+  const { savePaths } = await import('../projects.js');
+  let lists = 0;
+  const gh = async (args: string[]): Promise<string> => {
+    if (args[0] === 'issue' && args[1] === 'list' && args.includes('--search')) { lists += 1; throw new Error('search failed'); }
+    return fakeGh([])(args);
+  };
+  const { ctx } = await makeCtx(repo, { gh });
+  await savePaths(ctx.configDir, [repo]);
+  forgetBoardWaiting(repo);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const now = vi.spyOn(Date, 'now');
+  try {
+    const out = await dispatchRpc(ctx, 'list_needs_you_all', {}) as { items: unknown[]; failures: { repoPath: string; error: string }[] };
+    expect(out.items).toHaveLength(1);
+    expect(out.failures).toHaveLength(1);
+    expect(out.failures[0]?.error).toBe('Some GitHub searches failed; this list may be incomplete');
+    const seen = lists;
+    const t = Date.now();
+    now.mockReturnValue(t + 5_000);
+    const again = await dispatchRpc(ctx, 'list_needs_you_all', {}) as { failures: unknown[] };
+    expect(again.failures).toHaveLength(1); // kept within the failure TTL
+    expect(lists).toBe(seen);
+    now.mockReturnValue(t + 16_000); // past the failure TTL, well inside the normal one
+    await dispatchRpc(ctx, 'list_needs_you_all', {});
+    expect(lists).toBeGreaterThan(seen);
+  } finally {
+    now.mockRestore();
+    warn.mockRestore();
+  }
+});
+
 test('needs_you_comment reads one item\'s last comment and refuses another repository', async () => {
   const repo = await tmpGitRepo('https://github.com/allowed/repo.git');
   const calls: string[][] = [];

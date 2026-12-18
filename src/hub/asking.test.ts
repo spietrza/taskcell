@@ -178,6 +178,67 @@ test('a drop nobody read after for ten minutes is forgotten: the next read is a 
   expect(state.lists).toBe(3);
 });
 
+test('a read with a failed soft search is incomplete and kept only for the failure TTL', async () => {
+  const { gh, state } = await githubRepo();
+  const failing: typeof gh = async (args) => {
+    if (args[0] === 'pr' && args[1] === 'list' && args.join(' ').includes('secret-blocked')) throw new Error('search failed');
+    return gh(args);
+  };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    forgetBoardWaiting(repo);
+    vi.setSystemTime(Date.now() + 11 * 60_000); // forget the drop, so the read is a normal one
+    await cachedNeedsYou(cfg, repo, gh, undefined, false);
+    forgetBoardWaiting(repo);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    const read = await cachedNeedsYou(cfg, repo, failing, undefined, false);
+    expect(read.incomplete).toBe(true);
+    expect(read.unchecked).toBeUndefined();
+    expect(read.items.map((i) => i.id)).toEqual(['o/r#7']);
+    const lists = state.lists;
+    vi.setSystemTime(Date.now() + 5_000);
+    const again = await cachedNeedsYou(cfg, repo, gh, undefined, false);
+    expect(again.incomplete).toBe(true); // kept within the failure TTL
+    expect(state.lists).toBe(lists);
+    vi.setSystemTime(Date.now() + 11_000);
+    expect((await cachedNeedsYou(cfg, repo, gh, undefined, false)).incomplete).toBeUndefined();
+    expect(state.lists).toBe(lists + 1);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test('an incomplete read does not replace the last complete one a hard failure falls back to', async () => {
+  const { gh } = await githubRepo();
+  let mode: 'ok' | 'partial' | 'down' = 'ok';
+  const held = { number: 8, title: 'Held', url: 'https://github.com/o/r/issues/8', labels: [{ name: 'taskcell:secret-blocked' }], updatedAt: '2026-11-20T10:00:00Z' };
+  const flaky: typeof gh = async (args) => {
+    const secret = args[0] === 'issue' && args[1] === 'list' && args.join(' ').includes('secret-blocked');
+    if (secret && mode === 'partial') throw new Error('search failed');
+    if (secret) return JSON.stringify([held]);
+    if (mode === 'down' && args[0] === 'issue' && args[1] === 'list' && args.includes('--label')) throw new Error('down');
+    return gh(args);
+  };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    forgetBoardWaiting(repo);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    expect((await cachedNeedsYou(cfg, repo, flaky, undefined, false)).items.map((i) => i.id).sort()).toEqual(['o/r#7', 'o/r#8']);
+    mode = 'partial';
+    vi.setSystemTime(Date.now() + 61_000); // past the list TTL, well within the fallback's age limit
+    expect((await cachedNeedsYou(cfg, repo, flaky, undefined, false)).items.map((i) => i.id)).toEqual(['o/r#7']);
+    mode = 'down';
+    vi.setSystemTime(Date.now() + 16_000); // past the failure TTL
+    const down = await cachedNeedsYou(cfg, repo, flaky, undefined, false);
+    expect(down.unchecked).toBe(true);
+    expect(down.items.map((i) => i.id).sort()).toEqual(['o/r#7', 'o/r#8']);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 test('withCards=false lists GitHub items only, not the run records asking', async () => {
   const { gh } = await githubRepo();
   await appConfig({ taskSource: 'github' });
@@ -205,6 +266,11 @@ test('the CI stale threshold follows the effective run location, as the desktop 
   expect(await runsInCi(cfg, repo)).toBe(true);
   await appConfig({ taskSource: 'github', runLocation: 'watch' });
   expect(await runsInCi(cfg, repo)).toBe(false);
+  await appConfig({ taskSource: 'github', runLocation: 'bogus' as never });
+  expect(await runsInCi(cfg, repo)).toBe(true); // an unknown location is read as a missing one
+  await appConfig({ taskSource: 'hub', runLocation: 'bogus' as never });
+  expect(await runsInCi(cfg, repo)).toBe(false);
+  await appConfig({ taskSource: 'github', runLocation: 'watch' });
   factory.state = 'ready';
   expect(await runsInCi(cfg, repo)).toBe(true); // a ready CI factory wins over a stored watch
   await appConfig({ taskSource: 'hub' });
