@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.17.15](https://github.com/spietrza/taskcell/compare/v1.17.14...v1.17.15) (2026-12-18)
+
+
+### Features
+
+* Daily factory digest: merged, parked (with age), in revise, failures, cost (spietrza/taskcell[#1770](https://github.com/spietrza/taskcell/issues/1770)) ([#1771](https://github.com/spietrza/taskcell/issues/1771)) ([4013cd7](https://github.com/spietrza/taskcell/commit/4013cd7c7734ea543bb9d163880a694f52a45f01))
+* Hub: one-click unstick actions for a stopped item (spietrza/taskcell[#1747](https://github.com/spietrza/taskcell/issues/1747)) ([#1764](https://github.com/spietrza/taskcell/issues/1764)) ([e5594c8](https://github.com/spietrza/taskcell/commit/e5594c8e5c2b9d2e311335b3e9d555273c78d48a))
+* Hub: show why a waiting item stopped (spietrza/taskcell[#1746](https://github.com/spietrza/taskcell/issues/1746)) ([#1749](https://github.com/spietrza/taskcell/issues/1749)) ([655a247](https://github.com/spietrza/taskcell/commit/655a2473d6adf0471dc7466fd2ccd00beb472d8b))
+* Metrics: revise and PR-review runs write metric lines (incl. no-changes rounds) (spietrza/taskcell[#1756](https://github.com/spietrza/taskcell/issues/1756)) ([#1759](https://github.com/spietrza/taskcell/issues/1759)) ([b7e7a75](https://github.com/spietrza/taskcell/commit/b7e7a755790a75e50e4db16488086d2bad1049c4))
+* Notify the maintainer when a PR is handed to a human (spietrza/taskcell[#1761](https://github.com/spietrza/taskcell/issues/1761)) ([#1765](https://github.com/spietrza/taskcell/issues/1765)) ([dadd34e](https://github.com/spietrza/taskcell/commit/dadd34e281ae5d79a0f07d0908c1e63379037e0b))
+* Re-review blocks only on unresolved blockers and regressions (spietrza/taskcell[#1760](https://github.com/spietrza/taskcell/issues/1760)) ([#1763](https://github.com/spietrza/taskcell/issues/1763)) ([e176486](https://github.com/spietrza/taskcell/commit/e17648668d65417b33bcd19f38d8c584a6d98297))
+* Review comments: readable summary, coloured verdict, hidden findings JSON (spietrza/taskcell[#1751](https://github.com/spietrza/taskcell/issues/1751)) ([#1758](https://github.com/spietrza/taskcell/issues/1758)) ([9d8e790](https://github.com/spietrza/taskcell/commit/9d8e7903c9d1791f530cf869e4e7999cc25104c3))
+* Reviser can answer a blocker as out of scope; re-review accepts it per the acceptance criteria (spietrza/taskcell[#1769](https://github.com/spietrza/taskcell/issues/1769)) ([#1780](https://github.com/spietrza/taskcell/issues/1780)) ([bad17cd](https://github.com/spietrza/taskcell/commit/bad17cde1fbb830f653d5cd0ec980c2891e85ba2))
+* taskcell retro --file: one deduplicated needs-triage issue per recurring pattern (spietrza/taskcell[#1753](https://github.com/spietrza/taskcell/issues/1753)) ([#1784](https://github.com/spietrza/taskcell/issues/1784)) ([57ad600](https://github.com/spietrza/taskcell/commit/57ad600fba31fcf4ce06e2d1515fdc2c60035b08))
+* taskcell retro: detect recurring factory failures from the metrics branch (print only) (spietrza/taskcell[#1752](https://github.com/spietrza/taskcell/issues/1752)) ([#1757](https://github.com/spietrza/taskcell/issues/1757)) ([1080c5c](https://github.com/spietrza/taskcell/commit/1080c5ce6da5c80fe71cf419a54a1b89d1974693))
+* Waiting for you: non-blocking follow-ups from [#1749](https://github.com/spietrza/taskcell/issues/1749) (spietrza/taskcell[#1768](https://github.com/spietrza/taskcell/issues/1768)) ([#1782](https://github.com/spietrza/taskcell/issues/1782)) ([c8f354c](https://github.com/spietrza/taskcell/commit/c8f354c709e2d5560b9e2414d453226c30a850c9))
+
+
+### Bug Fixes
+
+* **revise:** targeted checks, no simplifier, recover answers, fail fast ([#1772](https://github.com/spietrza/taskcell/issues/1772)) ([5f34527](https://github.com/spietrza/taskcell/commit/5f34527d23f518c0d0bf43839401a9c96932ac81))
+* **sandbox:** bump agent CLIs (@anthropic-ai/claude-code 2.1.346, @openai/codex 0.177.4) ([#1745](https://github.com/spietrza/taskcell/issues/1745)) ([44e0df8](https://github.com/spietrza/taskcell/commit/44e0df808f938cf0e8aabca510f186969c5a22d3))
+
+
+### Miscellaneous
+
+* pin next release to 1.17.15 ([#1773](https://github.com/spietrza/taskcell/issues/1773)) ([3ca2f62](https://github.com/spietrza/taskcell/commit/3ca2f629ce1da202acf15543d58846e65ca3a271))
+
 ## [1.17.14](https://github.com/spietrza/taskcell/compare/v1.17.13...v1.17.14) (2026-12-16)
 
 
