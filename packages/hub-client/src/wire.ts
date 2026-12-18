@@ -1721,7 +1721,7 @@ export interface Commands {
   /** HUB_ONLY: rename the repo's old `vanguard:*` labels to `taskcell:*` (as `taskcell migrate-labels`). Dry-run unless `apply`. */
   migrate_labels: { args: { repoPath: string; apply?: boolean }; result: MigrateLabelsReport };
   /** HUB_ONLY: the hub "Needs you" read model (src/hub/needs-you.ts) — `gh` and labels only, no model call. */
-  list_needs_you: { args: { repoPath: string }; result: { items: NeedsYouItem[]; unchecked?: true } };
+  list_needs_you: { args: { repoPath: string }; result: { items: NeedsYouItem[]; unchecked?: true; cardsUnread?: true } };
   /** HUB_ONLY: the factory's last comment on one waiting issue or PR (the lists carry none), for the view of the item that is opened. */
   needs_you_comment: { args: { repoPath: string; id: string; kind: 'issue' | 'pr' }; result: { lastComment?: { author: string; body: string }; ask?: 'question' | 'too-vague'; stop?: NeedsYouStop } };
   /** HUB_ONLY: `list_needs_you` across every hub repository, each item stamped with its repository. */

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { NeedsYouItem } from '../../ipc';
 import { hub } from '../../transport';
 import { taskRefKey } from '../board/taskref';
@@ -20,6 +20,8 @@ export function CardAnswer({ project, taskId, onReplied, showQuestion = false }:
   const [item, setItem] = useState<NeedsYouItem | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+  const shown = useRef('');
+  shown.current = `${project}\0${taskId}`;
   useEffect(() => {
     let alive = true;
     setItem(null);
@@ -50,9 +52,17 @@ export function CardAnswer({ project, taskId, onReplied, showQuestion = false }:
           setNonce((n) => n + 1);
           onReplied?.();
         }}
-        // A refusal is not an answer: keep the box and its alert. A card re-read here cannot tell "no longer waits" from a
-        // failed read, and it could land after the selection moved to another card.
-        onRefused={() => {}}
+        // A refusal is not an answer: re-read, and drop the box only when this same card is confirmed no longer waiting.
+        // A failed or partial read, or a reply landing after the selection moved, keeps the box, its alert and the draft.
+        onRefused={() => {
+          const asked = shown.current;
+          hub().call('list_needs_you', { repoPath: project })
+            .then((r) => {
+              if (shown.current !== asked || r.cardsUnread) return;
+              if (!r.items.some((i) => i.kind === 'card' && i.id === item.id)) setItem(null);
+            })
+            .catch(() => {});
+        }}
       />
       <p className="text-xs text-muted-foreground">{answerEffect(item)}</p>
     </div>

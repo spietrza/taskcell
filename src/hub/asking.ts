@@ -73,8 +73,11 @@ async function issueAwaitsAnswer(target: GithubAnswerTarget, number: number): Pr
  * in the list on its own), the issue number is known, and, with a `github` target, the issue is open and not
  * already answered (it carries the trigger label again). A `gh` failure keeps the card listed. `id` is the card id.
  */
-export async function askingCards(configDir: string, repoPath: string, github?: GithubAnswerTarget): Promise<NeedsYouItem[]> {
-  const summaries = await listRunSummaries(defaultRunsRoot(repoPath)).catch(() => []);
+export async function askingCards(configDir: string, repoPath: string, github?: GithubAnswerTarget, onUnread?: () => void): Promise<NeedsYouItem[]> {
+  const summaries = await listRunSummaries(defaultRunsRoot(repoPath)).catch(() => {
+    onUnread?.();
+    return [];
+  });
   const runs = newestRuns(summaries);
   const hub = (await readAppConfig(repoPath)).taskSource === 'hub';
   const tasks = hub ? new Map((await listHubTasks(configDir, repoPath)).map((t) => [t.id, t])) : undefined;
@@ -120,6 +123,8 @@ export interface NeedsYouRead {
   unchecked?: true;
   /** A soft GitHub search failed: the list may miss rows. */
   incomplete?: true;
+  /** The run summaries could not be read: a card missing from `items` may still wait. */
+  cardsUnread?: true;
 }
 
 interface GithubRead {
@@ -226,7 +231,9 @@ export async function cachedNeedsYou(
       }),
     });
   }
-  return { items: [...waiting, ...(withCards ? await askingCards(configDir, repoPath, target) : [])], ...(unchecked ? { unchecked: true as const } : {}), ...(incomplete ? { incomplete: true as const } : {}) };
+  let cardsUnread = false;
+  const cards = withCards ? await askingCards(configDir, repoPath, target, () => { cardsUnread = true; }) : [];
+  return { items: [...waiting, ...cards], ...(cardsUnread ? { cardsUnread: true as const } : {}), ...(unchecked ? { unchecked: true as const } : {}), ...(incomplete ? { incomplete: true as const } : {}) };
 }
 
 /**
