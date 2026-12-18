@@ -1742,6 +1742,11 @@ describe('out-of-scope checklist answers', () => {
     expect(a?.outOfScope).toEqual({ criterion: 'prints the version', followUp: 'Handle empty names' });
   });
 
+  it('keeps quoted text inside the criterion', () => {
+    const [a] = parseChecklistAnswers('1. DISPUTED: OUT OF SCOPE — criterion: "Print "ready" on success." — follow-up: Handle empty names', 1);
+    expect(a?.outOfScope).toEqual({ criterion: 'Print "ready" on success.', followUp: 'Handle empty names' });
+  });
+
   it('a plain dispute or an answer without a follow-up is not out of scope', () => {
     const [a, b] = parseChecklistAnswers('1. DISPUTED: the code is right\n2. DISPUTED: OUT OF SCOPE — criterion: "x y z"', 2);
     expect(a?.outOfScope).toBeUndefined();

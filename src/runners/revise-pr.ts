@@ -51,7 +51,7 @@ import type { RunContext } from '../core/taskcell.js';
 import { isFactoryBranch } from '../worktree/manager.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
 import { loadLessonsForTask } from '../core/lessons.js';
-import { changedFilesOf } from './re-review.js';
+import { acceptanceCriteria, changedFilesOf, followUpRecord } from './re-review.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { seedPrDiff } from '../context/diff-summary.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
@@ -268,7 +268,8 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
     defaultBranch: () => githubDefaultBranch(repoSlug, gh),
     fetch: async (l) => {
       const [pr, fb] = await Promise.all([
-        fetchPullRequestForReview(target, gh, undefined, undefined, { linkedIssue: false }),
+        // The linked issue is resolved (trusted authors only) so an out-of-scope answer can quote its acceptance criteria.
+        fetchPullRequestForReview(target, gh),
         fetchPullRequestFeedback(target, gh, l),
       ]);
       // The hub App's login, when one is configured: the CI watch may have posted as it. GraphQL gives a Bot author's bare slug (no `[bot]`).
@@ -638,6 +639,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   // below from what it changed, never from the wording of the feedback. Only the agent skip on a clean merge
   // needs the strict isBaseMergeAsk (never a code ask that merely says "conflict").
   const checklist = buildRevisionChecklist(fb, actionable, deps.botLogins, ownLogin, isFactoryAuthored(pr) ? openerAppSlugs(pr.author) : []);
+  // Out-of-scope answers are offered from round 2, only with the linked issue's acceptance criteria to quote.
+  const scopeCriteria = rounds >= 1 && pr.linkedIssue !== undefined ? [...acceptanceCriteria(pr.linkedIssue.body)] : [];
   const requestPoints = splitRequestPoints(actionable, pr.baseRefName);
   const askedPoints = requestPoints.filter((p) => p.judged);
   const mergeOnlyAsk = checklist.length === 0 && actionable.every(isConflictItem);
@@ -901,7 +904,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const promptVerifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
         // The prompt carries only the diff stat; the diff itself is seeded in the sandbox where the prompt points.
         await seedPrDiff(ctx.sandbox, pr.diff);
-        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText), rounds >= 1));
+        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText), scopeCriteria));
         // The answers-only resume runs only when answers are missing: a stalled attempt that answered everything goes to the gates as is.
         // Checklist answers only: a missing one fails the round, an unanswered request point only counts as not done.
         const answersMissing = (r: RunResult): boolean =>
@@ -1018,11 +1021,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       }
       if (implementerStop === 'maxTurns') log(`revise-pr ${id}: the implementer hit the turn cap${capLabel}; the revision may be partial`);
       const pointAnswers = parsePointAnswers(answerText, askedPoints.length);
-      // An out-of-scope answer counts only from round 2 and never for a security finding or a regression: it is then kept as a plain dispute.
+      // An out-of-scope answer counts only when it was offered (round 2 on, with criteria) and never for a security finding or a regression: it is then kept as a plain dispute.
       const checklistAnswers = checklist.map((text, i) => {
         const answer = answers[i]!;
-        if (answer?.outOfScope === undefined || (rounds >= 1 && canScopeOut(text))) return { text, answer };
-        return { text, answer: { status: answer.status, detail: `not accepted as out of scope (${rounds < 1 ? 'first round' : 'security or regression'}): ${answer.detail}` } };
+        if (answer?.outOfScope === undefined || (scopeCriteria.length > 0 && canScopeOut(text))) return { text, answer };
+        return { text, answer: { status: answer.status, detail: `not accepted as out of scope (${scopeCriteria.length === 0 ? 'not offered this round' : 'security or regression'}): ${answer.detail}` } };
       });
 
       // The follow-up issue of each out-of-scope answer (no trigger label), linked from the summary comment. An answer whose
@@ -1034,7 +1037,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const { criterion, followUp } = answer.outOfScope;
         const url = forge.createFollowUp === undefined
           ? undefined
-          : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`Follow-up from ${pr.url}\nReviewed head: ${pr.headRefOid}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: "${criterion}"\n\nDraft: ${followUp}`))
+          : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`${followUpRecord({ pr: pr.url, head: pr.headRefOid, finding: text, criterion })}\nFollow-up from ${pr.url}\nReviewed head: ${pr.headRefOid}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: "${criterion}"\n\nDraft: ${followUp}`))
             .catch((err: unknown) => { log(`revise-pr ${id}: follow-up issue not created (${err instanceof Error ? err.message : String(err)})`); return undefined; });
         return url !== undefined && ISSUE_URL_RE.test(url)
           ? { text, answer: { status: answer.status, detail: `${detail} (follow-up issue: ${url})`, outOfScope: answer.outOfScope } }

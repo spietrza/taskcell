@@ -25,10 +25,11 @@ export interface ReReviewContext {
   /** Body of the linked issue: the acceptance criteria an out-of-scope answer must quote. Absent: no such answer is accepted. */
   issueBody?: string;
   /**
-   * Follow-up issues the host itself read from the forge (URL -> issue body): linked from a Revision Summary of the factory's own
-   * identity, created by that same identity after the previous review, and bound to this PR and the reviewed head. Only these count.
+   * Follow-up issues the host itself read from the forge (URL -> the record on the issue's first line): linked from a Revision
+   * Summary of the factory's own identity, created by that same identity after the previous review, and whose record names
+   * exactly this PR and the reviewed head. Only these count.
    */
-  followUps?: Record<string, string>;
+  followUps?: Record<string, FollowUpRecord>;
 }
 
 const PREVIOUS_STATUSES = ['resolved', 'not resolved', 'no longer applies'] as const;
@@ -279,10 +280,39 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
 /** A finding about security or a regression can never be scoped out, whatever the issue says. */
 export const UNSCOPABLE_RE = /\b(?:security|insecure|vulnerab\w*|exploit\w*|secrets?|credentials?|tokens?|injection|xss|csrf|auth(?:entication|orization|orisation)?|leak\w*|cve-\d+|regress\w*|privat\w*|privacy|guests?|permissions?|access|expos\w*|sensitive|pii|remov\w*|breaks?|broke\w*|no longer|backwards?|compat\w*|deprecat\w*)\b/i;
 
-/** The reviser's `OUT OF SCOPE — criterion: "<quote>" — follow-up: <draft>` answer to a checklist item. */
+/**
+ * The reviser's `OUT OF SCOPE — criterion: "<quote>" — follow-up: <draft>` answer to a checklist item. The quote runs to the
+ * `" — follow-up:` separator, not to its first closing quote, so a criterion that itself holds quoted text round-trips.
+ */
 export function parseOutOfScope(detail: string): { criterion: string; followUp: string } | undefined {
-  const m = /^out of scope\b[^"“]*["“]([^"”]+)["”][^]*?follow-up:\s*(\S.*)$/i.exec(detail.trim());
+  const m = /^out of scope\b[^"“]*["“](.+?)["”]\s*[—–-]+\s*follow-up:\s*(\S.*)$/i.exec(detail.trim());
   return m?.[1] !== undefined && m[2] !== undefined ? { criterion: m[1].trim(), followUp: m[2].trim() } : undefined;
+}
+
+/** A finding as the revise checklist lists it (reviewBlockingFindings): the text a follow-up record binds to. */
+export const findingItemText = (f: Pick<Finding, 'severity' | 'title' | 'evidence'>): string => `[${f.severity}] ${f.title} — ${f.evidence}`.replace(/\s+/g, ' ').trim();
+
+/**
+ * The host-written record on the first line of a follow-up issue: the PR, the head the answered review was made at, the
+ * checklist finding and the quoted criterion. The re-review clears a blocker only on an exact match of every field.
+ */
+const followUpRecordSchema = z.object({ pr: z.string(), head: z.string(), finding: z.string(), criterion: z.string() });
+export type FollowUpRecord = z.infer<typeof followUpRecordSchema>;
+const FOLLOW_UP_RECORD_RE = /^<!-- taskcell-follow-up: (\{.*\}) -->$/;
+
+/** `<`/`>` escaped, so no field can close the comment early. */
+export const followUpRecord = (r: FollowUpRecord): string =>
+  `<!-- taskcell-follow-up: ${JSON.stringify({ pr: r.pr, head: r.head, finding: r.finding, criterion: r.criterion }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')} -->`;
+
+/** The record on an issue body's first line only, so text later in the body (the model's draft) can never pose as one. */
+export function parseFollowUpRecord(body: string): FollowUpRecord | undefined {
+  const m = FOLLOW_UP_RECORD_RE.exec((body.split('\n')[0] ?? '').trim());
+  if (m?.[1] === undefined) return undefined;
+  try {
+    return followUpRecordSchema.parse(JSON.parse(m[1]));
+  } catch {
+    return undefined;
+  }
 }
 
 const norm = (s: string): string => s.replace(/[*`_>]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -295,7 +325,7 @@ const HEADING_RE = /^#{1,6}\s/;
 const LIST_MARK_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
 
 /** The literal lines (list marks dropped) under the issue's "Acceptance criteria" heading; none when it has no such section. */
-function acceptanceCriteria(issueBody: string): Set<string> {
+export function acceptanceCriteria(issueBody: string): Set<string> {
   const lines = issueBody.split(/\r?\n/);
   const start = lines.findIndex((l) => CRITERIA_HEADING_RE.test(l.trim()));
   const out = new Set<string>();
@@ -318,22 +348,23 @@ const claimMatchesTitle = (claimText: string, title: string): boolean => {
 /**
  * The previous blocking findings the revision answered as out of scope, keyed by id (value: the follow-up issue URL).
  * Positive eligibility only: the quote is verbatim one of the issue's acceptance criteria, the answer names exactly one open
- * blocker, that blocker is a finding the previous review recorded (by its `F` id) with a non-security kind, the re-reviewer
- * confirmed it as out of scope and not a regression, and the linked follow-up issue is one the host verified on the forge
- * and names this finding and criterion.
+ * blocker, that blocker is a finding the previous review recorded (by its `F` id) with a non-security kind and an explicit
+ * `regression: false`, the re-reviewer confirmed it as out of scope and not a regression, and the linked follow-up issue is
+ * one the host verified on the forge whose record names exactly this finding (its checklist text resolves to this id alone)
+ * and this criterion.
  */
 export function acceptedOutOfScope(
   previous: ReadonlyArray<{ id: string; title: string; blocking: boolean; status: string; evidence: string; outOfScope?: boolean | undefined; regression?: boolean | undefined }>,
   summaries: readonly string[],
   issueBody: string | undefined,
   previousBody = '',
-  followUps: Readonly<Record<string, string>> = {},
+  followUps: Readonly<Record<string, FollowUpRecord>> = {},
 ): Map<string, string> {
   const accepted = new Map<string, string>();
   if (issueBody === undefined) return accepted;
   const criteria = acceptanceCriteria(issueBody);
   // What the previous review recorded about each finding, by rendered id: no record, no dismissal.
-  const recorded = new Map<string, { title: string; kind: string; evidence: string }>();
+  const recorded = new Map<string, Finding>();
   try {
     for (const { id, finding } of numberedFindings(extractFindings(previousBody).findings)) recorded.set(id, finding);
   } catch {
@@ -349,11 +380,14 @@ export function acceptedOutOfScope(
       const p = hits[0];
       // `N1`-style rows (new blockers accepted as a regression or a broken criterion) are never recorded findings.
       const finding = p !== undefined ? recorded.get(p.id) : undefined;
-      if (hits.length !== 1 || p === undefined || finding === undefined || finding.kind === 'security') continue;
+      // The previous review's own regression classification must say no: a missing one never counts as non-regression.
+      if (hits.length !== 1 || p === undefined || finding === undefined || finding.kind === 'security' || finding.regression !== false) continue;
       if (p.outOfScope !== true || p.regression !== false) continue;
       if (UNSCOPABLE_RE.test(`${p.title} ${p.evidence} ${finding.title} ${finding.evidence} ${m[1] ?? ''}`)) continue;
-      const issue = followUps[link];
-      if (issue === undefined || !issue.includes(finding.title) || !issue.includes(`"${claim.criterion}"`)) continue;
+      const record = followUps[link];
+      if (record === undefined || record.criterion !== claim.criterion) continue;
+      const ids = [...recorded].filter(([, f]) => findingItemText(f) === record.finding).map(([id]) => id);
+      if (ids.length !== 1 || ids[0] !== p.id) continue;
       accepted.set(p.id, link);
     }
   }

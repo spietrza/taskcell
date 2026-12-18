@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { applyReReviewRules, changedFilesOf, mergeOnlyMarker, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
+import { applyReReviewRules, changedFilesOf, followUpRecord, mergeOnlyMarker, parseFollowUpRecord, parseOutOfScope, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
+import type { FollowUpRecord } from './re-review.js';
 import { extractReviewRisk, extractReviewVerdict } from './review-prompt.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
 import { reviewBlockingFindings } from './pr-feedback.js';
@@ -431,20 +432,22 @@ describe('merge-only re-review scope', () => {
 
 describe('out-of-scope answers', () => {
   const criterion = 'Print help.';
-  const issue = `## Problem\n\nThe CLI never prints the version number.\n\n## Acceptance criteria\n\n- ${criterion}\n- Exit 0\n- Accept a dry_run flag\n`;
+  const quoted = 'Print "ready" on success.';
+  const issue = `## Problem\n\nThe CLI never prints the version number.\n\n## Acceptance criteria\n\n- ${criterion}\n- Exit 0\n- Accept a dry_run flag\n- ${quoted}\n`;
   const url = 'https://github.com/o/r/issues/9';
   const link = ` (follow-up issue: ${url})`;
   const answer = (item: string, quote = criterion, tail = link): string => `## Revision Summary\n\n### Checklist\n\n1. ${item} — **disputed**: OUT OF SCOPE — criterion: "${quote}" — follow-up: Handle empty names${tail}\n`;
   type Row = { id: string; title: string; blocking: boolean; status: string; evidence: string; outOfScope?: boolean; regression?: boolean };
   const prevRow = (id: string, title: string, confirm: Partial<Row> = { outOfScope: true, regression: false }): Row => ({ id, title, blocking: true, status: 'not resolved', evidence: 'e', ...confirm });
   // The previous review's recorded findings, in F-id order (all high, so order is kept).
-  const recorded = (...findings: Array<{ title: string; kind?: string; evidence?: string }>): string =>
-    `<findings>${JSON.stringify({ findings: findings.map((f) => ({ severity: 'high', kind: f.kind ?? 'correctness', title: f.title, evidence: f.evidence ?? 'e' })) })}</findings>`;
-  const issueFor = (title: string, quote = criterion): string => `Follow-up from https://github.com/o/r/pull/1\nReviewed head: abc\n\nFinding left out of scope: [high] ${title} — e\n\nOutside the acceptance criterion: "${quote}"`;
+  // Recorded as non-regressions unless a test says otherwise (`regression: null` leaves it unclassified).
+  const recorded = (...findings: Array<{ title: string; kind?: string; evidence?: string; regression?: boolean | null }>): string =>
+    `<findings>${JSON.stringify({ findings: findings.map((f) => ({ severity: 'high', kind: f.kind ?? 'correctness', title: f.title, evidence: f.evidence ?? 'e', ...(f.regression !== null ? { regression: f.regression ?? false } : {}) })) })}</findings>`;
+  const issueFor = (title: string, quote = criterion): FollowUpRecord => ({ pr: 'https://github.com/o/r/pull/1', head: 'abc', finding: `[high] ${title} — e`, criterion: quote });
   const run = (
     title: string,
     summary: string,
-    o: { issueBody?: string | undefined; previous?: Row[]; previousBody?: string; followUps?: Record<string, string> } = {},
+    o: { issueBody?: string | undefined; previous?: Row[]; previousBody?: string; followUps?: Record<string, FollowUpRecord> } = {},
   ): string => {
     const issueBody = 'issueBody' in o ? o.issueBody : issue;
     return applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: o.previous ?? [prevRow('F1', title)], new: [] })}`, {
@@ -520,5 +523,30 @@ describe('out-of-scope answers', () => {
     const a = answer('[high] Rows shown to others — evidence');
     expect(extractReviewVerdict(run('Rows shown to others', a, { previousBody: recorded({ title: 'Rows shown to others', kind: 'security' }) }))).toBe('blocking');
     expect(extractReviewVerdict(run('Rows shown to others', a, { previousBody: recorded({ title: 'Rows shown to others', evidence: 'worked on main, regressed here' }) }))).toBe('blocking');
+  });
+
+  it('keeps it blocking unless the previous review recorded the finding as no regression', () => {
+    const a = answer('[high] Empty names crash — evidence');
+    expect(extractReviewVerdict(run('Empty names crash', a, { previousBody: recorded({ title: 'Empty names crash', regression: null }) }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', a, { previousBody: recorded({ title: 'Empty names crash', regression: true }) }))).toBe('blocking');
+  });
+
+  it('keeps it blocking unless the follow-up record names exactly this finding and criterion', () => {
+    const a = answer('[high] Empty names crash — evidence');
+    const rec = issueFor('Empty names crash');
+    expect(extractReviewVerdict(run('Empty names crash', a, { followUps: { [url]: { ...rec, criterion: 'Exit 0' } } }))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', a, { followUps: { [url]: { ...rec, finding: `${rec.finding} more` } } }))).toBe('blocking');
+  });
+
+  it('accepts a criterion that itself holds quoted text', () => {
+    const summary = answer('[high] Empty names crash — evidence', quoted);
+    expect(parseOutOfScope(`OUT OF SCOPE — criterion: "${quoted}" — follow-up: Handle empty names`)).toEqual({ criterion: quoted, followUp: 'Handle empty names' });
+    expect(extractReviewVerdict(run('Empty names crash', summary, { followUps: { [url]: issueFor('Empty names crash', quoted) } }))).toBe('clean');
+  });
+
+  it('round-trips the follow-up record from the first line only', () => {
+    const rec: FollowUpRecord = { pr: 'https://github.com/o/r/pull/1', head: 'abc', finding: '[high] x --> <b> — "e"', criterion: quoted };
+    expect(parseFollowUpRecord(`${followUpRecord(rec)}\nFollow-up from …`)).toEqual(rec);
+    expect(parseFollowUpRecord(`Draft\n${followUpRecord(rec)}`)).toBeUndefined();
   });
 });

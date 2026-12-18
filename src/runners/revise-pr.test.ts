@@ -9,6 +9,7 @@ import { revisionStagePick, runRevisePullRequest } from './revise-pr.js';
 import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { StagePick } from './model-pool-routing.js';
 import { ciFailedMarker, conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
+import { parseFollowUpRecord } from './re-review.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import { watchCiFailures } from './ci-watch.js';
 import * as registry from '../agents/registry.js';
@@ -3487,7 +3488,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail' } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3497,7 +3498,8 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       ghEnvs.push(env);
       ghCalls.push(args);
       if (opts.failLabelEdit === true && args[0] === 'pr' && args[1] === 'edit') throw new Error('gh: label edit refused');
-      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: (opts.prLabels ?? ['taskcell:reviewed']).map((name) => ({ name })), state: 'OPEN' });
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: (opts.prLabels ?? ['taskcell:reviewed']).map((name) => ({ name })), state: 'OPEN', ...(opts.linkedIssue === true ? { body: 'Closes #5' } : {}) });
+      if (opts.linkedIssue === true && args[0] === 'api' && args[1] === 'repos/o/r/issues/5') return JSON.stringify({ title: 'Version flag', body: '## Acceptance criteria\n\n- The CLI prints the version\n', user: { login: 'SebaBoler' }, author_association: 'OWNER' });
       if (args[0] === 'issue' && args[1] === 'create') { if (opts.issueCreate === 'fail') throw new Error('gh: issue create refused'); return 'https://github.com/o/r/issues/99\n'; }
       if (args[0] === 'label' && args[1] === 'list' && opts.repoLabels !== undefined) return JSON.stringify(opts.repoLabels.map((name) => ({ name })));
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
@@ -3536,26 +3538,36 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   const oos = '<checklist_answers>\n1. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Handle empty input\n2. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Add an empty-input test\n</checklist_answers>';
 
   it('a dispute-only round files the follow-ups, posts the summary with their links and requests the re-review', async () => {
-    const { ghCalls, pushes, result } = await run(oos, { noChange: true, priorRound: true });
+    const { ghCalls, pushes, prompt, result } = await run(oos, { noChange: true, priorRound: true, linkedIssue: true });
+    expect(prompt).toContain('<acceptance_criteria>\nThe CLI prints the version\n</acceptance_criteria>');
     await expect(result).resolves.toMatchObject({ pushed: false });
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     const create = ghCalls.find((a) => a[0] === 'issue' && a[1] === 'create');
     expect(create).toBeDefined();
     expect(create?.includes('--label')).toBe(false);
+    // The host-written record binds the issue to this PR, the reviewed head, the finding and the criterion.
+    expect(parseFollowUpRecord(create?.[create.indexOf('--body') + 1] ?? '')).toEqual({ pr: 'https://github.com/o/r/pull/7', head: 'deadbeef', finding: '`parse()` drops the last row', criterion: 'The CLI prints the version' });
     expect(summary(ghCalls)).toContain('(follow-up issue: https://github.com/o/r/issues/99)');
     expect(reReview(ghCalls)).toBe(true);
   });
 
   it('keeps a dispute plain when its follow-up issue cannot be created', async () => {
-    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, issueCreate: 'fail' });
+    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, issueCreate: 'fail', linkedIssue: true });
     await result.catch(() => undefined);
     expect(summary(ghCalls)).not.toContain('follow-up issue:');
     expect(summary(ghCalls)).toContain('not accepted as out of scope');
   });
 
   it('refuses an out-of-scope answer in the first round', async () => {
-    const { ghCalls, result } = await run(oos, { noChange: true });
+    const { ghCalls, result } = await run(oos, { noChange: true, linkedIssue: true });
     await expect(result).rejects.toThrow();
+    expect(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'create')).toBe(false);
+  });
+
+  it('refuses an out-of-scope answer when no linked issue gives criteria to quote', async () => {
+    const { ghCalls, prompt, result } = await run(oos, { noChange: true, priorRound: true });
+    await expect(result).rejects.toThrow();
+    expect(prompt).not.toContain('<acceptance_criteria>');
     expect(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'create')).toBe(false);
   });
 
