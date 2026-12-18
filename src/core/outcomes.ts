@@ -1,6 +1,8 @@
 /** `stats --outcomes`: join each task in a window with its last PR and what became of it on GitHub. */
 import type { GhRunner } from '../tasks/github.js';
 import { parsePrUrl } from './lead-time-github.js';
+import { withinWindow } from './skill-stats.js';
+import { oneLine } from './skills.js';
 import type { MetricRecord } from './stats.js';
 
 export type PrOutcome = 'merged' | 'closed' | 'open' | 'no-pr' | 'unknown';
@@ -20,6 +22,9 @@ export interface OutcomeReport {
   rows: OutcomeRow[];
 }
 
+/** GraphQL `Int` is 32-bit signed: a larger PR number would invalidate the whole batch's query. */
+const GRAPHQL_INT_MAX = 2 ** 31 - 1;
+
 /** PRs per GraphQL request: keeps the query small while 500 tasks need ~10 calls. */
 export const OUTCOME_BATCH = 50;
 
@@ -32,7 +37,7 @@ export async function fetchPrOutcomes(prUrls: readonly string[], gh: GhRunner): 
   const out = new Map<string, PrOutcome>();
   const refs = [...new Set(prUrls)].flatMap((url) => {
     const ref = parsePrUrl(url);
-    return ref === undefined || !/^[\w.-]+\/[\w.-]+$/.test(ref.repoSlug) ? [] : [{ url, ...ref }];
+    return ref === undefined || !/^[\w.-]+\/[\w.-]+$/.test(ref.repoSlug) || !Number.isInteger(ref.number) || ref.number < 1 || ref.number > GRAPHQL_INT_MAX ? [] : [{ url, ...ref }];
   });
   for (let i = 0; i < refs.length; i += OUTCOME_BATCH) {
     const batch = refs.slice(i, i + OUTCOME_BATCH);
@@ -59,11 +64,15 @@ function isSyntheticTask(r: MetricRecord): boolean {
   return r.runKind !== undefined || /^(pr-review|revise)-/.test(r.taskId);
 }
 
-/** Group records by task (those in the window), take each task's latest PR url and look its state up. */
-export async function outcomeReport(records: readonly MetricRecord[], window: string, gh: GhRunner): Promise<OutcomeReport> {
+/**
+ * Select the tasks with a run in the window (`windowMs` back from now; all when undefined), take each one's
+ * latest PR url from its full history — a PR delivered before the cutoff still counts — and look its state up.
+ */
+export async function outcomeReport(records: readonly MetricRecord[], window: string, gh: GhRunner, windowMs?: number): Promise<OutcomeReport> {
+  const inWindow = new Set(withinWindow(records, windowMs).map((r) => r.taskId));
   const last = new Map<string, { ts: string; prUrl?: string }>();
   for (const r of records) {
-    if (isSyntheticTask(r)) continue;
+    if (isSyntheticTask(r) || !inWindow.has(r.taskId)) continue;
     const prev = last.get(r.taskId);
     const ts = r.ts ?? '';
     if (prev === undefined) last.set(r.taskId, { ts, ...(r.prUrl !== undefined ? { prUrl: r.prUrl } : {}) });
@@ -91,7 +100,7 @@ export function formatOutcomes(report: OutcomeReport): string {
     line('open', counts.open, "the task's last PR is still open"),
     line('no PR', counts['no-pr'], 'no run of the task recorded a PR url'),
     line('unknown', counts.unknown, "the last PR's state could not be read (not a GitHub PR, deleted, or the query failed)"),
-    ...report.rows.map((r) => `  ${r.taskId}  ${r.outcome}${r.prUrl !== undefined ? `  ${r.prUrl}` : ''}`),
+    ...report.rows.map((r) => `  ${oneLine(r.taskId)}  ${r.outcome}${r.prUrl !== undefined ? `  ${oneLine(r.prUrl)}` : ''}`),
     'A task\'s last PR is the prUrl on its most recent run record that has one.',
   ].join('\n');
 }

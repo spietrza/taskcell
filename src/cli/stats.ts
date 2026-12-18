@@ -37,11 +37,6 @@ async function approverScorecardCommand(cmd: StatsCommand): Promise<void> {
   console.log(formatApproverScorecard(report));
 }
 
-/** `--outcomes --json` on an empty metrics source: the same shape, zero tasks. */
-function emptyOutcomes(cmd: StatsCommand): void {
-  console.log(JSON.stringify({ window: cmd.since !== undefined ? `last ${cmd.since}` : 'all recorded runs', tasks: 0, counts: { merged: 0, closed: 0, open: 0, 'no-pr': 0, unknown: 0 }, rows: [] }, null, 2));
-}
-
 /**
  * Read metrics.jsonl — the local .taskcell/runs copy, or with --branch the durable copy `metrics push`
  * keeps on the metrics branch — and print an aggregated cost/token/time rollup. `--approver` prints the
@@ -55,8 +50,8 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   let text: string;
   if (cmd.branch !== undefined) {
     text = await readBranchMetrics(cmd.repoPath, { branch: cmd.branch });
-    if (text === '') {
-      if (cmd.outcomes && cmd.json) return emptyOutcomes(cmd);
+    // `--outcomes` on an empty source still prints its zero-task report (window, denominator, definitions).
+    if (text === '' && !cmd.outcomes) {
       console.log(`No metrics on branch ${cmd.branch} — has \`taskcell metrics push\` run yet?`);
       return;
     }
@@ -65,9 +60,11 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
     try {
       text = await readFile(file, 'utf8');
     } catch {
-      if (cmd.outcomes && cmd.json) return emptyOutcomes(cmd);
-      console.log(`No metrics found at ${file} — run a task first.`);
-      return;
+      if (!cmd.outcomes) {
+        console.log(`No metrics found at ${file} — run a task first.`);
+        return;
+      }
+      text = '';
     }
   }
   const records = parseMetrics(text);
@@ -79,7 +76,7 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   }
   if (cmd.outcomes) {
     const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
-    const report = await outcomeReport(withinWindow(records, windowMs), windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner);
+    const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs);
     console.log(cmd.json ? JSON.stringify(report, null, 2) : formatOutcomes(report));
     return;
   }

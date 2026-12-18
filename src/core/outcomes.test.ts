@@ -52,6 +52,38 @@ describe('outcomeReport', () => {
     expect(calls).toHaveLength(10);
   });
 
+  it('selects tasks by the window but takes their last PR from the full history', async () => {
+    const day = 86_400_000;
+    const ago = (d: number): string => new Date(Date.now() - d * day).toISOString();
+    const records = [rec('a', ago(10), pr(1)), rec('a', ago(1)), rec('old', ago(10), pr(2))];
+    const r = await outcomeReport(records, 'last 7d', fakeGh({ 1: 'MERGED', 2: 'MERGED' }), 7 * day);
+    expect(r.tasks).toBe(1);
+    expect(r.rows).toEqual([{ taskId: 'a', prUrl: pr(1), outcome: 'merged' }]);
+  });
+
+  it('leaves PR numbers outside the GraphQL Int range unknown without failing their batch', async () => {
+    const calls: string[][] = [];
+    const records = [rec('a', '2026-01-01T00:00:00Z', pr(1)), rec('b', '2026-01-01T00:00:00Z', 'https://github.com/o/r/pull/99999999999')];
+    const r = await outcomeReport(records, 'w', fakeGh({ 1: 'OPEN' }, calls));
+    expect(r.counts).toMatchObject({ open: 1, unknown: 1 });
+    expect(calls[0]?.[3]).not.toContain('99999999999');
+  });
+
+  it('escapes control characters and line breaks in task ids and PR urls', async () => {
+    const r = await outcomeReport([rec('a\n  forged  merged\u001b[2K', '2026-01-01T00:00:00Z', 'x\ny')], 'w', fakeGh({}));
+    const text = formatOutcomes(r);
+    expect(text).not.toContain('\u001b');
+    expect(text).toContain('a?  forged  merged?[2K');
+    expect(text).toContain('x?y');
+  });
+
+  it('reports zero tasks with the window and definitions for an empty source', async () => {
+    const text = formatOutcomes(await outcomeReport([], 'last 30d', fakeGh({})));
+    expect(text).toContain('window: last 30d');
+    expect(text).toContain('denominator: 0');
+    expect(text).toContain('no run of the task recorded a PR url');
+  });
+
   it('marks a batch unknown when the query fails', async () => {
     const r = await outcomeReport([rec('a', '2026-01-01T00:00:00Z', pr(1))], 'w', async () => { throw new Error('boom'); });
     expect(r.counts.unknown).toBe(1);
