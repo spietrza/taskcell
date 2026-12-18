@@ -94,9 +94,10 @@ export interface MergeOnlyPayload {
   to: string;
   files: string[];
 }
-/** An out-of-scope answer's follow-up issue, written by the host in its Revision Summary: the finding ID, issue and PR numbers, the reviewed head and the quoted criterion. */
+/** An out-of-scope answer's follow-up issue, written by the host in its Revision Summary: the finding ID and the digest of the review that issued it, issue and PR numbers, the reviewed head and the quoted criterion. */
 export interface FollowUpPayload {
   finding: string;
+  review: string;
   issue: number;
   pr: number;
   head: string;
@@ -105,7 +106,7 @@ export interface FollowUpPayload {
 export type WaitingKind = 'error' | 'error-repeat';
 
 const mergeOnlySchema = z.object({ from: z.string(), to: z.string(), files: z.array(z.string()) });
-const followUpSchema = z.object({ finding: z.string(), issue: z.number().int().positive(), pr: z.number().int().positive(), head: z.string(), criterion: z.string() });
+const followUpSchema = z.object({ finding: z.string(), review: z.string(), issue: z.number().int().positive(), pr: z.number().int().positive(), head: z.string(), criterion: z.string() });
 
 const DECLARATIONS: MarkerDecl<never>[] = [];
 const registry = new Map<string, MarkerDecl<never>>();
@@ -377,7 +378,7 @@ declareMarker({
   authors: 'self',
   tail: ':[ \\t]*(\\{.*\\})',
   // `<`/`>` escaped, so no field (the criterion is quoted text) can close the comment early.
-  render: (p: FollowUpPayload) => `: ${JSON.stringify({ finding: p.finding, issue: p.issue, pr: p.pr, head: p.head, criterion: p.criterion }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}`,
+  render: (p: FollowUpPayload) => `: ${JSON.stringify({ finding: p.finding, review: p.review, issue: p.issue, pr: p.pr, head: p.head, criterion: p.criterion }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}`,
   parse: (g) => {
     try {
       const parsed = followUpSchema.safeParse(JSON.parse(g[0] ?? ''));

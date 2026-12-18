@@ -12,7 +12,7 @@ import type { PullRequestReviewTarget } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
-import { findingItemText, followUpMarker, mergeOnlyMarker, parseOutOfScope, UNSCOPABLE_RE } from './re-review.js';
+import { findingItemText, findingsDigest, followUpMarker, mergeOnlyMarker, parseOutOfScope, UNSCOPABLE_RE } from './re-review.js';
 import { numberedFindings } from './review-render.js';
 import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
@@ -572,17 +572,20 @@ export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: read
   return out;
 }
 
-/** The rendered `F` id of each checklist item that is exactly one structured finding of the latest review (text -> id). */
-export function checklistFindingIds(fb: PullRequestFeedback, botLogins: readonly string[] = [], ownLogin?: string, appSlugs: readonly string[] = []): Map<string, string> {
-  const latest = latestHeadReview(fb, botLogins, ownLogin, appSlugs);
+/**
+ * The rendered `F` id of each checklist item that is exactly one structured finding of the latest review (text -> id), and
+ * that review's findings digest, which binds the ids to it (findingsDigest).
+ */
+export function checklistFindingIds(fb: PullRequestFeedback, botLogins: readonly string[] = [], ownLogin?: string, appSlugs: readonly string[] = []): { review: string; ids: Map<string, string> } {
+  const body = latestHeadReview(fb, botLogins, ownLogin, appSlugs)?.body ?? '';
   const ids = new Map<string, string | undefined>();
   try {
     // A text two findings share names neither of them.
-    for (const { id, finding } of numberedFindings(extractFindings(latest?.body ?? '').findings)) ids.set(findingItemText(finding), ids.has(findingItemText(finding)) ? undefined : id);
+    for (const { id, finding } of numberedFindings(extractFindings(body).findings)) ids.set(findingItemText(finding), ids.has(findingItemText(finding)) ? undefined : id);
   } catch {
-    return new Map();
+    return { review: '', ids: new Map() };
   }
-  return new Map([...ids].filter((e): e is [string, string] => e[1] !== undefined));
+  return { review: findingsDigest(body), ids: new Map([...ids].filter((e): e is [string, string] => e[1] !== undefined)) };
 }
 
 export type ChecklistStatus = 'fixed' | 'not fixed' | 'disputed';
@@ -599,7 +602,8 @@ export function parseChecklistAnswers(text: string, count: number): Array<Checkl
     if (n < 1 || n > count) continue;
     const status = (m[2] ?? '').toLowerCase() as ChecklistStatus;
     const detail = oneLine(m[3] ?? '');
-    const outOfScope = status === 'disputed' ? parseOutOfScope(detail) : undefined;
+    // From the raw line: folding whitespace would change the quoted criterion.
+    const outOfScope = status === 'disputed' ? parseOutOfScope(m[3] ?? '') : undefined;
     answers[n - 1] = { status, detail, ...(outOfScope !== undefined ? { outOfScope } : {}) };
   }
   return answers;

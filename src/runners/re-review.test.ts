@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyReReviewRules, changedFilesOf, followUpMarker, mergeOnlyMarker, parseFollowUpMarkers, parseOutOfScope, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
+import { applyReReviewRules, changedFilesOf, findingsDigest, followUpMarker, mergeOnlyMarker, parseFollowUpMarkers, parseOutOfScope, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
 import type { FollowUpPayload } from '../core/comment-ledger.js';
 import { extractReviewRisk, extractReviewVerdict } from './review-prompt.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
@@ -442,16 +442,19 @@ describe('out-of-scope answers', () => {
   // Recorded as non-regressions unless a test says otherwise (`regression: null` leaves it unclassified).
   const recorded = (...findings: Array<{ title: string; kind?: string; evidence?: string; regression?: boolean | null }>): string =>
     `<findings>${JSON.stringify({ findings: findings.map((f) => ({ severity: 'high', kind: f.kind ?? 'correctness', title: f.title, evidence: f.evidence ?? 'e', ...(f.regression !== null ? { regression: f.regression ?? false } : {}) })) })}</findings>`;
-  const rec = (finding = 'F1', quote = criterion): FollowUpPayload => ({ finding, issue: 9, pr: 1, head: 'abc', criterion: quote });
+  // `review: ''` stands for the run's previous review (filled in by `run`).
+  const rec = (finding = 'F1', quote = criterion, review = ''): FollowUpPayload => ({ finding, review, issue: 9, pr: 1, head: 'abc', criterion: quote });
   const run = (
     title: string,
     o: { issueBody?: string | undefined; previous?: Row[]; previousBody?: string; followUps?: Record<string, FollowUpPayload> } = {},
   ): string => {
     const issueBody = 'issueBody' in o ? o.issueBody : issue;
+    const previousBody = o.previousBody ?? recorded({ title });
+    const followUps = Object.fromEntries(Object.entries(o.followUps ?? { [url]: rec() }).map(([k, r]) => [k, r.review === '' ? { ...r, review: findingsDigest(previousBody) } : r]));
     return applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: o.previous ?? [prevRow('F1', title)], new: [] })}`, {
       sinceDiff: since,
-      previousBody: o.previousBody ?? recorded({ title }),
-      followUps: o.followUps ?? { [url]: rec() },
+      previousBody,
+      followUps,
       ...(issueBody !== undefined ? { issueBody } : {}),
     }).text;
   };
@@ -467,6 +470,24 @@ describe('out-of-scope answers', () => {
     for (const quote of ['Something the issue never said', 'The CLI never prints the version number', 'Accept a dryrun flag', 'print help.']) {
       expect(extractReviewVerdict(run('Empty names crash', { followUps: { [url]: rec('F1', quote) } }))).toBe('blocking');
     }
+  });
+
+  it('compares the quote verbatim: a whitespace-only difference inside a quoted value keeps it blocking', () => {
+    const issueBody = `## Acceptance criteria\n\n-   Print "a  b"   \n`;
+    expect(extractReviewVerdict(run('Empty names crash', { issueBody, followUps: { [url]: rec('F1', 'Print "a  b"') } }))).toBe('clean');
+    expect(extractReviewVerdict(run('Empty names crash', { issueBody, followUps: { [url]: rec('F1', 'Print "a b"') } }))).toBe('blocking');
+    // The answer's quote survives parsing with its whitespace intact.
+    const [parsed] = parseChecklistAnswers(`1. DISPUTED: OUT OF SCOPE — criterion: ${JSON.stringify('Print "a  b"')} — follow-up: x`, 1);
+    expect(parsed?.outOfScope?.criterion).toBe('Print "a  b"');
+  });
+
+  it('keeps it blocking when the record was issued against another review of the same head that numbered F1 differently', () => {
+    // Review A (the reviser's) has F1 = "Docs typo"; review B (the re-review's previous review) has F1 = "Empty names crash".
+    const reviewA = recorded({ title: 'Docs typo' }, { title: 'Empty names crash' });
+    const reviewB = recorded({ title: 'Empty names crash' }, { title: 'Docs typo' });
+    const previous = [prevRow('F1', 'Empty names crash'), prevRow('F2', 'Docs typo', {})];
+    expect(extractReviewVerdict(run('Empty names crash', { previous, previousBody: reviewB, followUps: { [url]: rec('F1', criterion, findingsDigest(reviewA)) } }))).toBe('blocking');
+    expect(run('Empty names crash', { previous, previousBody: reviewB, followUps: { [url]: rec('F1', criterion, findingsDigest(reviewB)) } })).toContain('| F1: Empty names crash | out of scope');
   });
 
   it('keeps it blocking without a linked issue or without a verified follow-up record', () => {

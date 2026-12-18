@@ -3,6 +3,7 @@
  * review found and what changed since, and the host enforces the convergence rules on the reply
  * (previous-finding table, no new blocking finding on unchanged code, verdict derived from the table).
  */
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
 import type { FollowUpPayload, MergeOnlyPayload } from '../core/comment-ledger.js';
@@ -304,13 +305,20 @@ export const followUpMarker = (p: FollowUpPayload): string => writeMarker('follo
 /** The follow-up records in one (already author-vetted) Revision Summary. */
 export const parseFollowUpMarkers = (body: string): FollowUpPayload[] => parseMarkers<FollowUpPayload>('follow-up', body);
 
-/** Literal comparison: only runs of whitespace are folded, so `dry_run` and `dryrun` stay distinct. */
-export const spaces = (s: string): string => s.replace(/\s+/g, ' ').trim();
+/** The identity of the review whose structured findings an `F` id numbers: a digest of its findings JSON ('' when it has none). */
+export function findingsDigest(reviewBody: string): string {
+  try {
+    const findings = extractFindings(reviewBody).findings;
+    return findings.length > 0 ? createHash('sha256').update(JSON.stringify(findings)).digest('hex') : '';
+  } catch {
+    return '';
+  }
+}
 const CRITERIA_HEADING_RE = /^#{1,6}\s*acceptance criteria\b/i;
 const HEADING_RE = /^#{1,6}\s/;
 const LIST_MARK_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
 
-/** The literal lines (list marks dropped) under the issue's "Acceptance criteria" heading; none when it has no such section. */
+/** The verbatim lines (list marks and surrounding whitespace dropped) under the issue's "Acceptance criteria" heading; none when it has no such section. */
 export function acceptanceCriteria(issueBody: string): Set<string> {
   const lines = issueBody.split(/\r?\n/);
   const start = lines.findIndex((l) => CRITERIA_HEADING_RE.test(l.trim()));
@@ -318,7 +326,7 @@ export function acceptanceCriteria(issueBody: string): Set<string> {
   if (start === -1) return out;
   for (const line of lines.slice(start + 1)) {
     if (HEADING_RE.test(line.trim())) break;
-    const c = spaces(line.replace(LIST_MARK_RE, ''));
+    const c = line.replace(LIST_MARK_RE, '').trim();
     if (c !== '') out.add(c);
   }
   return out;
@@ -326,8 +334,8 @@ export function acceptanceCriteria(issueBody: string): Set<string> {
 
 /**
  * The previous blocking findings answered as out of scope, keyed by id (value: the follow-up issue URL). Positive
- * eligibility only: a host-verified follow-up record (see `ReReviewContext.followUps`) names this finding's exact ID and
- * quotes, verbatim, one of the issue's acceptance criteria; the finding is an open blocker the previous review recorded
+ * eligibility only: a host-verified follow-up record (see `ReReviewContext.followUps`) names this finding's exact ID in this
+ * previous review (by its findings digest) and quotes, verbatim, one of the issue's acceptance criteria; the finding is an open blocker the previous review recorded
  * (by its `F` id) with a non-security kind and an explicit `regression: false`; and the re-reviewer confirmed it as out of
  * scope and not a regression.
  */
@@ -347,8 +355,10 @@ export function acceptedOutOfScope(
   } catch {
     return accepted;
   }
+  // The record's `F` id counts only against the review that issued it.
+  const review = findingsDigest(previousBody);
   for (const [url, record] of Object.entries(followUps)) {
-    if (!criteria.has(spaces(record.criterion))) continue;
+    if (review === '' || record.review !== review || !criteria.has(record.criterion)) continue;
     const hits = previous.filter((p) => p.id === record.finding && p.blocking && p.status === 'not resolved');
     const p = hits[0];
     // `N1`-style rows (new blockers accepted as a regression or a broken criterion) are never recorded findings.

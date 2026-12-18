@@ -993,7 +993,7 @@ describe('incremental re-review', () => {
 
   it('records only follow-ups the factory identity wrote in its summary for this PR and reviewed head, on an open issue it created', async () => {
     const issue = (n: number): string => `https://github.com/o/r/issues/${n}`;
-    const rec = (n: number, o: Partial<{ pr: number; head: string }> = {}): string => followUpMarker({ finding: 'F1', issue: n, pr: 12, head: 'aaa111', criterion: 'c', ...o });
+    const rec = (n: number, o: Partial<{ pr: number; head: string }> = {}): string => followUpMarker({ finding: 'F1', review: 'r', issue: n, pr: 12, head: 'aaa111', criterion: 'c', ...o });
     const ok = { author: { login: 'app/github-actions' }, state: 'OPEN', createdAt: '2024-01-02T09:00:00Z' };
     const { gh, calls } = reGh('bbb222', {
       // A line that only links an issue (14), with no host record, counts for nothing.
@@ -1014,7 +1014,7 @@ describe('incremental re-review', () => {
     await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: () => {} });
     const followUps = (reviewer.mock.calls[0]![0] as PullRequestForReview).reReview?.followUps ?? {};
     expect(Object.keys(followUps)).toEqual([issue(5)]);
-    expect(followUps[issue(5)]).toEqual({ finding: 'F1', issue: 5, pr: 12, head: 'aaa111', criterion: 'c' });
+    expect(followUps[issue(5)]).toEqual({ finding: 'F1', review: 'r', issue: 5, pr: 12, head: 'aaa111', criterion: 'c' });
     // A summary from any other App, a record for another PR or head, and a link with no record are never followed.
     expect(calls.filter((a) => a[0] === 'issue' && a[1] === 'view').map((a) => a[2])).toEqual(['5', '6', '8', '11']);
   });

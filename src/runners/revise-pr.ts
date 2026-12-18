@@ -52,7 +52,7 @@ import type { RunContext } from '../core/taskcell.js';
 import { isFactoryBranch } from '../worktree/manager.js';
 import { baseBranchOrDefault } from '../core/base-branch.js';
 import { loadLessonsForTask } from '../core/lessons.js';
-import { acceptanceCriteria, changedFilesOf, spaces } from './re-review.js';
+import { acceptanceCriteria, changedFilesOf } from './re-review.js';
 import type { FollowUpPayload } from '../core/comment-ledger.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import { seedPrDiff } from '../context/diff-summary.js';
@@ -1032,8 +1032,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         if (answer?.outOfScope === undefined) return { text, answer };
         const refused = scopeCriteria.length === 0 ? 'not offered this round'
           : !canScopeOut(text) ? 'security or regression'
-          : !scopeCriteria.includes(spaces(answer.outOfScope.criterion)) ? 'the quote is not one of the issue\'s acceptance criteria'
-          : !findingIds.has(text) ? 'not a finding of the latest review'
+          : !scopeCriteria.includes(answer.outOfScope.criterion) ? 'the quote is not one of the issue\'s acceptance criteria'
+          : !findingIds.ids.has(text) ? 'not a finding of the latest review'
           : undefined;
         return refused === undefined ? { text, answer } : { text, answer: { status: answer.status, detail: `not accepted as out of scope (${refused}): ${answer.detail}` } };
       });
@@ -1052,11 +1052,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
             : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`Follow-up from ${pr.url}\nReviewed head: ${pr.headRefOid}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: ${JSON.stringify(criterion)}\n\nDraft: ${followUp}`))
               .catch((err: unknown) => { log(`revise-pr ${id}: follow-up issue not created (${err instanceof Error ? err.message : String(err)})`); return undefined; });
           const issue = ISSUE_URL_RE.exec(url ?? '')?.[1];
-          const finding = findingIds.get(text);
+          const finding = findingIds.ids.get(text);
           if (url === undefined || issue === undefined || finding === undefined) {
             return { text, answer: { status: answer.status, detail: `not accepted as out of scope (no follow-up issue was created): ${detail}` } };
           }
-          records.push({ finding, issue: Number(issue), pr: forge.number, head: pr.headRefOid, criterion });
+          records.push({ finding, review: findingIds.review, issue: Number(issue), pr: forge.number, head: pr.headRefOid, criterion });
           return { text, answer: { status: answer.status, detail: `${detail} (follow-up issue: ${url})`, outOfScope: answer.outOfScope } };
         }));
         return { checklist: resolved, records };

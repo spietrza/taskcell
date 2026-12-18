@@ -9,7 +9,7 @@ import { revisionStagePick, runRevisePullRequest } from './revise-pr.js';
 import { beginRun, readRun, runsRoot } from '../core/run-store.js';
 import type { StagePick } from './model-pool-routing.js';
 import { ciFailedMarker, conflictMarker, revisionCapMarker, revisionMarker } from './pr-feedback.js';
-import { parseFollowUpMarkers } from './re-review.js';
+import { findingsDigest, parseFollowUpMarkers } from './re-review.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import { watchCiFailures } from './ci-watch.js';
@@ -3557,7 +3557,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(create?.includes('--label')).toBe(false);
     expect(summary(ghCalls)).toContain('(follow-up issue: https://github.com/o/r/issues/99)');
     // The host's hidden record in its own summary binds each issue to the finding ID, this PR, the reviewed head and the criterion.
-    expect(parseFollowUpMarkers(summary(ghCalls))).toEqual(['F1', 'F2'].map((finding) => ({ finding, issue: 99, pr: 7, head: 'deadbeef', criterion: 'The CLI prints the version' })));
+    expect(parseFollowUpMarkers(summary(ghCalls))).toEqual(['F1', 'F2'].map((finding) => ({ finding, review: findingsDigest(botReview.body), issue: 99, pr: 7, head: 'deadbeef', criterion: 'The CLI prints the version' })));
     expect(reReview(ghCalls)).toBe(true);
   });
 
