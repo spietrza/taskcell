@@ -364,8 +364,8 @@ const index = [
   // hero
   ['<section class="hero wrap" aria-label="Introduction">', '<section class="hero wrap" aria-label="Wstęp">'],
   ['<h1><span class="dim">Cards in.</span> <span>PRs <em>out.</em></span></h1>', '<h1><span class="dim">Karta wchodzi.</span> <span>PR <em>wychodzi.</em></span></h1>'],
-  ['Taskcell is a self-hosted software factory. Every card is built in its own sealed sandbox cell, has to pass your gates and a review, and lands as a pull request. You pick the model for every stage, so the one that reviews can come from a different family than the one that codes. You merge.',
-    'Taskcell to fabryka oprogramowania, którą uruchamiasz u siebie. Każda karta powstaje we własnej, zamkniętej komórce sandbox, musi przejść twoje bramki i recenzję, a potem trafia do ciebie jako pull request. Model wybierasz osobno dla każdego etapu, więc ten, który recenzuje, może pochodzić z innej rodziny niż ten, który pisze kod. Scalasz ty.'],
+  ['Taskcell is a self-hosted software factory. Every card is built in its own sealed sandbox cell, has to pass your gates and a review, and lands as a pull request. You pick a model for each stage: one writes the code, another reviews it. You merge.',
+    'Taskcell to fabryka oprogramowania, którą uruchamiasz u siebie. Każda karta powstaje we własnej, zamkniętej komórce sandbox, musi przejść twoje bramki i recenzję, a potem trafia do ciebie jako pull request. Model wybierasz na każdy etap: jeden pisze kod, inny go recenzuje. Scalasz ty.'],
   ['>Get it on GitHub</a>', '>Pobierz z GitHuba</a>'],
   ['>Check your repository</a>', '>Sprawdź swoje repozytorium</a>'],
   ['Open source, MIT. Your machine, your AI plan. Or let us run it for you: <a href="#pricing">hosting from €14 a month</a>.',
