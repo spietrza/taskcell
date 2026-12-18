@@ -521,6 +521,20 @@ describe('out-of-scope answers', () => {
     expect(text).toContain('| F2: Crash on empty names | out of scope');
   });
 
+  it('downgrades no structured finding when the scoped blocker shares its title with another', () => {
+    const previous = [prevRow('F1', 'Crash', {}), prevRow('F2', 'Crash')];
+    const previousBody = recorded({ title: 'Crash', evidence: 'a' }, { title: 'Crash', evidence: 'b' });
+    const current = `<findings>${JSON.stringify({ findings: [{ severity: 'high', kind: 'correctness', title: 'Crash', evidence: 'a' }, { severity: 'high', kind: 'correctness', title: 'Crash', evidence: 'b' }] })}</findings>`;
+    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous, new: [] })}\n\n${current}`, {
+      sinceDiff: since,
+      previousBody,
+      followUps: { [url]: { ...rec('F2'), review: findingsDigest(previousBody) } },
+      issueBody: issue,
+    });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.text).not.toContain('"severity":"medium"');
+  });
+
   it('never scopes out a security finding or a regression', () => {
     expect(extractReviewVerdict(run('Token leaked in logs'))).toBe('blocking');
     expect(extractReviewVerdict(run('Regression in parser'))).toBe('blocking');
