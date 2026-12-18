@@ -736,7 +736,7 @@ function ledgerItem(item: FeedbackItem, opts: FeedbackTrustOptions): LedgerComme
   return { body: item.body, author: classifyFeedbackAuthor(item, opts) === 'untrusted' ? 'untrusted' : 'trusted', createdAt: item.createdAt };
 }
 
-function classifyFeedbackAuthor(item: FeedbackItem, opts: FeedbackTrustOptions) {
+function classifyFeedbackAuthor(item: Pick<FeedbackItem, 'author' | 'authorAssociation'>, opts: FeedbackTrustOptions) {
   return classifyAuthor(item.author, item.authorAssociation, { allowedAuthors: opts.feedbackAuthors, botLogins: opts.botLogins });
 }
 
@@ -770,6 +770,14 @@ export function revisionCapNoticeAt(fb: PullRequestFeedback, opts: FeedbackTrust
   return lastMarkerAt('revision-cap', fb.items.map((item) => ledgerItem(item, opts)));
 }
 
+/** Whether `item`, posted after a cap notice, resets the round budget: a trusted human's comment, not a CI-failure, conflict or CI-watch-cap notice. */
+export function resetsRevisionBudget(item: Pick<FeedbackItem, 'author' | 'authorAssociation' | 'body'>, opts: FeedbackTrustOptions = {}): boolean {
+  if (isBotLogin(item.author, opts.botLogins)) return false;
+  if (hasCiFailedMarker(item.body) || hasConflictMarker(item.body) || hasCiWatchCapMarker(item.body)) return false;
+  const trust = classifyFeedbackAuthor(item, opts);
+  return trust === 'association' || trust === 'allowed';
+}
+
 export function revisionBudgetResetAt(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}): string | undefined {
   const lastCapNoticeAt = lastMarkerAt('revision-cap', fb.items.map((item) => ledgerItem(item, opts)));
   if (lastCapNoticeAt === undefined) return undefined;
@@ -777,10 +785,7 @@ export function revisionBudgetResetAt(fb: PullRequestFeedback, opts: FeedbackTru
   let resetAt: string | undefined;
   for (const item of fb.items) {
     if (item.createdAt === '' || item.createdAt <= lastCapNoticeAt) continue;
-    if (isBotLogin(item.author, opts.botLogins)) continue;
-    if (hasCiFailedMarker(item.body) || hasConflictMarker(item.body) || hasCiWatchCapMarker(item.body)) continue;
-    const trust = classifyFeedbackAuthor(item, opts);
-    if (trust !== 'association' && trust !== 'allowed') continue;
+    if (!resetsRevisionBudget(item, opts)) continue;
     if (resetAt === undefined || item.createdAt < resetAt) resetAt = item.createdAt;
   }
   return resetAt;
@@ -940,12 +945,6 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     '',
     `- Previous head: \`${input.headRefOid}\``,
     `- Compare: https://github.com/${input.repoSlug}/compare/${input.headRefOid}...${input.commitSha}`,
-    '- To restore the branch to that state (works after a merge or rebase round, unlike `git revert`), run this from the repo root on the PR branch, then commit and push:',
-    '',
-    '```',
-    `git fetch origin ${input.headRefOid}`,
-    `git restore --source=${input.headRefOid} --staged --worktree :/`,
-    '```',
   );
 
   lines.push(

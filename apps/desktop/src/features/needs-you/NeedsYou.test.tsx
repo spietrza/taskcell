@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 /** A hub stub: a reply hands the item back to the factory, so it leaves the next list (issue or PR). */
-function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false, comment: unknown = {}): { cmd: string; body: unknown }[] {
+function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false, comment: unknown = {}, caps: unknown = { project: { canStartTask: { allowed: true } } }): { cmd: string; body: unknown }[] {
   let items = initial;
   const calls: { cmd: string; body: unknown }[] = [];
   window.__TASKCELL_HUB__ = true;
@@ -41,7 +41,7 @@ function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false, 
         return new Response(JSON.stringify({ error: { kind: 'internal', message: 'has failing or pending required checks' } }), { status: 500 });
       }
       if (cmd === 'reply_needs_you' || cmd === 'merge_needs_you') items = items.filter((i) => i.id !== body?.id);
-      const result = cmd === 'list_needs_you_all' ? { items, failures: [] } : cmd === 'needs_you_comment' ? comment : null;
+      const result = cmd === 'list_needs_you_all' ? { items, failures: [] } : cmd === 'needs_you_comment' ? comment : cmd === 'caller_capabilities' ? caps : null;
       return new Response(JSON.stringify({ result }), { status: 200, headers: { 'content-type': 'application/json' } });
     }),
   );
@@ -183,18 +183,58 @@ test('a PR whose verify failed keeps its Merge button, disabled, with the reason
   expect(calls.some((c) => c.cmd === 'merge_needs_you')).toBe(false);
 });
 
-test('Review again shows on a PR only, calls the hub and says "Review requested"', async () => {
-  const [issue, pr] = [needsYouItems[0], needsYouItems[1]];
-  const calls = stubHub([issue, pr]);
+const stopOf = (code: 'human-review' | 'revise-cap' | 'run-failed', actions: ('requeue' | 'revise' | 'rereview' | 'close')[], noteRequired?: true): NeedsYouItem['stop'] => ({ code, caption: 'x', sentence: 'It stopped.', actions, ...(noteRequired ? { noteRequired } : {}) });
+
+test('a PR row offers one button per allowed action; Review again calls unstick_item and says "Requested"', async () => {
+  const pr: NeedsYouItem = { ...needsYouItems[1]!, stop: stopOf('human-review', ['revise', 'rereview', 'close']) };
+  const calls = stubHub([pr]);
   render(<Host />);
   await screen.findByText(pr.title);
-  open(issue);
-  expect(screen.queryByRole('button', { name: 'Review again' })).toBeNull();
-  open(issue);
   open(pr);
-  fireEvent.click(await screen.findByRole('button', { name: 'Review again' }));
-  expect(await screen.findByText('Review requested')).toBeInTheDocument();
-  expect(calls.find((c) => c.cmd === 'rereview_pr')?.body).toEqual({ repoPath: '/repo', id: pr.id });
+  expect(await screen.findByRole('button', { name: 'Send to revise' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Queue again' })).toBeNull();
+  fireEvent.change(screen.getByLabelText(`note for ${pr.id}`), { target: { value: ' look at the tests ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review again' }));
+  expect(await screen.findByText('Requested')).toBeInTheDocument();
+  expect(calls.find((c) => c.cmd === 'unstick_item')?.body).toEqual({ repoPath: '/repo', id: pr.id, kind: 'pr', action: 'rereview', note: 'look at the tests' });
+  expect(calls.some((c) => c.cmd === 'rereview_pr')).toBe(false);
+});
+
+test('an issue row offers Queue again and Close; Close asks for a second click', async () => {
+  const issue: NeedsYouItem = { ...needsYouItems[0]!, stop: stopOf('run-failed', ['requeue', 'close']) };
+  const calls = stubHub([issue]);
+  render(<Host />);
+  await screen.findByText(issue.title);
+  open(issue);
+  const close = await screen.findByRole('button', { name: 'Close' });
+  expect(screen.queryByRole('button', { name: 'Review again' })).toBeNull();
+  fireEvent.click(close);
+  expect(calls.some((c) => c.cmd === 'unstick_item')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm close' }));
+  expect(await screen.findByText('Requested')).toBeInTheDocument();
+  expect(calls.find((c) => c.cmd === 'unstick_item')?.body).toEqual({ repoPath: '/repo', id: issue.id, kind: 'issue', action: 'close' });
+});
+
+test('a revise-cap row needs a note before Send to revise', async () => {
+  const pr: NeedsYouItem = { ...needsYouItems[1]!, stop: stopOf('revise-cap', ['revise', 'rereview', 'close'], true) };
+  stubHub([pr]);
+  render(<Host />);
+  await screen.findByText(pr.title);
+  open(pr);
+  expect(await screen.findByRole('button', { name: 'Send to revise' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(`note for ${pr.id}`), { target: { value: 'try again' } });
+  expect(screen.getByRole('button', { name: 'Send to revise' })).toBeEnabled();
+});
+
+test('the unstick buttons are hidden without canStartTask', async () => {
+  const pr: NeedsYouItem = { ...needsYouItems[1]!, stop: stopOf('human-review', ['revise', 'rereview', 'close']) };
+  stubHub([pr], false, false, {}, { project: { canStartTask: { allowed: false } } });
+  render(<Host />);
+  await screen.findByText(pr.title);
+  open(pr);
+  await screen.findByText('It stopped.');
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Review again' })).toBeNull());
+  expect(screen.queryByLabelText(`note for ${pr.id}`)).toBeNull();
 });
 
 test('boardCardId: a hub card is its id, a tracker issue its Board id, a PR none', () => {
@@ -299,4 +339,37 @@ test('a refresh to a new version of an open row shows its listed stop, not the o
   expect(screen.getByText(next.stop!.sentence)).toBeInTheDocument();
   expect(screen.queryByText(failed.sentence)).toBeNull();
   expect(screen.queryByText('Run failed')).toBeNull();
+});
+
+test('Queue again calls unstick_item with the note', async () => {
+  const issue: NeedsYouItem = { ...needsYouItems[0]!, stop: stopOf('run-failed', ['requeue', 'close']) };
+  const calls = stubHub([issue]);
+  render(<Host />);
+  await screen.findByText(issue.title);
+  open(issue);
+  fireEvent.change(await screen.findByLabelText(`note for ${issue.id}`), { target: { value: 'use the new API' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Queue again' }));
+  expect(await screen.findByText('Requested')).toBeInTheDocument();
+  expect(calls.find((c) => c.cmd === 'unstick_item')?.body).toEqual({ repoPath: '/repo', id: issue.id, kind: 'issue', action: 'requeue', note: 'use the new API' });
+});
+
+test('a PR with no stop reason keeps Review again, through rereview_pr', async () => {
+  const pr: NeedsYouItem = { ...needsYouItems[1]!, stop: undefined };
+  const calls = stubHub([pr]);
+  render(<Host />);
+  await screen.findByText(pr.title);
+  open(pr);
+  fireEvent.click(await screen.findByRole('button', { name: 'Review again' }));
+  expect(await screen.findByText('Requested')).toBeInTheDocument();
+  expect(calls.find((c) => c.cmd === 'rereview_pr')?.body).toEqual({ repoPath: '/repo', id: pr.id });
+});
+
+test('the unstick buttons stay hidden while the capabilities are unresolved', async () => {
+  const pr: NeedsYouItem = { ...needsYouItems[1]!, stop: stopOf('human-review', ['revise', 'rereview', 'close']) };
+  stubHub([pr], false, false, {}, null);
+  render(<Host />);
+  await screen.findByText(pr.title);
+  open(pr);
+  await screen.findByText('It stopped.');
+  expect(screen.queryByRole('button', { name: 'Review again' })).toBeNull();
 });

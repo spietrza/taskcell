@@ -70,6 +70,7 @@ export const RUNNERS: { readonly [K in RunnableKind]: (command: RunnableCommand[
   'doctor-mrs': async (c) => (await import('./doctor-mrs.js')).doctorMrsCommand(c),
   eval: (c) => evalCmd.evalCommand(c),
   metrics: (c) => metrics.metricsCommand(c),
+  digest: async (c) => (await import('./digest.js')).digestCommand(c),
   approve: async (c) => (await import('./approve.js')).approveCommand(c),
   stats: (c) => stats.statsCommand(c),
   lessons: async (c) => (await import('./lessons.js')).lessonsCommand(c),

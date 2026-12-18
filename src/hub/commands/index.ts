@@ -26,6 +26,7 @@ import { commands as setup, type SetupCommands } from './setup.js';
 import { commands as skills, type SkillsCommands } from './skills.js';
 import { commands as tasks, type TasksCommands } from './tasks.js';
 import { commands as teams, type TeamsCommands } from './teams.js';
+import { commands as unstick, type UnstickCommands } from './unstick.js';
 import { commands as watch, type WatchCommands } from './watch.js';
 import type { AuditSpec, CommandHandler, CommandPolicy } from '../command-kit.js';
 
@@ -58,6 +59,7 @@ export interface Commands extends
   SkillsCommands,
   TasksCommands,
   TeamsCommands,
+  UnstickCommands,
   WatchCommands {}
 
 /** Every command name, derived from the modules in src/hub/commands/. TYPE-CHECKED against `Commands`:
@@ -185,6 +187,7 @@ export const COMMAND_NAMES = [
   'start_task',
   'team_role',
   'unregister_push_token',
+  'unstick_item',
   'unwatch_project',
   'update_skill_pr',
   'user_credentials_status',
@@ -228,6 +231,7 @@ export const HUB_COMMANDS: { readonly [K in keyof Commands]: CommandHandler } = 
   ...skills.handlers,
   ...tasks.handlers,
   ...teams.handlers,
+  ...unstick.handlers,
   ...watch.handlers,
 };
 
@@ -260,6 +264,7 @@ export const HUB_POLICY: { readonly [K in keyof Commands]: CommandPolicy } = {
   ...skills.policy,
   ...tasks.policy,
   ...teams.policy,
+  ...unstick.policy,
   ...watch.policy,
 };
 
@@ -292,5 +297,6 @@ export const HUB_AUDITED: { readonly [K in keyof Commands]?: AuditSpec } = {
   ...skills.audit,
   ...tasks.audit,
   ...teams.audit,
+  ...unstick.audit,
   ...watch.audit,
 };
