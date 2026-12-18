@@ -32,7 +32,7 @@ const UNITS: Record<keyof typeof RETRO_PATTERNS, string> = {
 const FOOTER = 'A maintainer decides whether the factory fixes this. Closing the issue as "not planned" mutes the pattern.';
 const WINDOW_RE = /^\d+[dh]$/;
 
-const escRe = (s: string): string => s.replace(/[.]/g, '\\.');
+const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * The body of a retro issue: only the validated key, numbers, ISO timestamps, fixed strings and same-repo URLs.

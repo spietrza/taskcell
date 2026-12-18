@@ -96,7 +96,7 @@ const taskOfRepo = (taskId: string, repo: string): boolean =>
   !taskId.startsWith('gh-') || taskId.slice(0, taskId.lastIndexOf('-')) === `gh-${repo.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
 
 function metricItems(text: string, now: number, windowMs: number, repo: string, after: number): MetricItem[] {
-  const ciRe = new RegExp(`^https://github\\.com/${repo.replace(/[.]/g, '\\.')}/actions/runs/\\d+$`, 'i');
+  const ciRe = new RegExp(`^https://github\\.com/${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/actions/runs/\\d+$`, 'i');
   const out: MetricItem[] = [];
   for (const raw of parseJsonlLines(text)) {
     // The task id first: nothing else of a line with a bad or foreign id is read.
