@@ -43,6 +43,7 @@ jobs:
       allowed-actors: '["YOUR_LOGIN"]'
       number: ${{ github.event.pull_request.number || inputs.pr }}
       llm-proxy: true
+      # persist-metrics: true # opt-in: push run metrics to the taskcell-metrics branch (writes a branch into your repo)
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       VANGUARD_PUSH_TOKEN: ${{ secrets.VANGUARD_PUSH_TOKEN }}

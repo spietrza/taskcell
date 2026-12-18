@@ -200,6 +200,10 @@ export const COMMANDS = [
   command('lessons', 'record: distil 0-3 lessons from a closed factory PR or MR; list | dismiss <id>: show or dismiss live lessons.', ['repo', 'branch', 'json', 'github-repo', 'gitlab-project', 'pr', 'dry-run', 'provider-model', 'feedback-authors'], {
     mr: str('<n>', '(record) GitLab MR number, with --gitlab-project'),
   }, {}, 'record|list|dismiss <id>'),
+  command('retro', 'Detect recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) from the metrics branch and print them (read-only).', ['repo', 'branch', 'json', 'since'], {}, {
+    branch: { help: 'Metrics branch to read (default: taskcell-metrics)' },
+    since: { help: 'Window to look at, e.g. 14d or 12h (default: 14d)' },
+  }),
   command('review-patterns', 'Mine the factory\'s own PR reviews for findings repeated on several PRs and print a Markdown report of proposed rules (read-only).', ['repo', 'github-repo', 'provider-model'], {
     days: str('<n>', 'Look at PRs merged or closed in the last N days (default: 30)'),
     'min-prs': str('<k>', 'Report only patterns seen on at least K different PRs (default: 3)'),
