@@ -202,7 +202,8 @@ async function withRepoLock<T>(repo: string, dir: string, fn: () => Promise<T>):
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       // A holder that died left its file behind; one still writing its pid reads as empty and is waited for.
-      if (deadHolder(await readFile(file, 'utf8').catch(() => '')) && (await reclaim(file))) continue;
+      // reclaim re-reads the holder under its own guard, so there is no separate check here to go stale.
+      if (await reclaim(file)) continue;
       else if (Date.now() - start > LOCK_WAIT_MS) throw new Error(`retro: another retro --file for ${repo} holds ${file}; try again later (delete it and any .reclaim file next to it if no such run is alive).`);
       else await new Promise((r) => setTimeout(r, 100));
     }
@@ -279,8 +280,16 @@ export async function fileRetro(
           actions.push({ key, action: 'unchanged', issue: open.number });
         } else if (next === open.body) actions.push({ key, action: 'unchanged', issue: open.number });
         else {
-          await gh(['issue', 'edit', String(open.number), '--repo', repo, '--body', next]);
-          actions.push({ key, action: 'updated', issue: open.number });
+          // Re-read just before writing: a maintainer's edit since the list keeps its text and waits for the next run.
+          // shortcut: a save landing between this read and the edit can still be overwritten (GitHub has no conditional issue edit).
+          const latest = (JSON.parse(await gh(['issue', 'view', String(open.number), '--repo', repo, '--json', 'body'])) as { body?: string }).body;
+          if (latest !== open.body) {
+            warn(`retro: #${open.number} changed since it was read; its evidence is refreshed on the next run.`);
+            actions.push({ key, action: 'unchanged', issue: open.number });
+          } else {
+            await gh(['issue', 'edit', String(open.number), '--repo', repo, '--body', next]);
+            actions.push({ key, action: 'updated', issue: open.number });
+          }
         }
       }
     }

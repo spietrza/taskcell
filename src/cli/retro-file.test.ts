@@ -25,6 +25,7 @@ const fakeGh = (issues: FakeIssue[], labels: string[] = ['P1', 'P2', 'P3', 'need
     if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(issues);
     if (args[0] === 'label' && args[1] === 'list') return JSON.stringify(labels.map((name) => ({ name })));
     if (args[0] === 'issue' && args[1] === 'create') return 'https://github.com/o/r/issues/900\n';
+    if (args[0] === 'issue' && args[1] === 'view') return JSON.stringify({ body: issues.find((i) => String(i.number) === args[2])?.body ?? '' });
     return '';
   };
   return { gh, calls };
@@ -63,6 +64,7 @@ describe('retro --file', () => {
     expect(body).toContain('Count: 4');
     expect(calls).toEqual([
       ['issue', 'list', '--repo', 'o/r', '--state', 'all', '--search', '"Factory retro:" in:title', '--limit', '1000', '--json', 'number,title,body,state,stateReason,closedAt,author'],
+      ['issue', 'view', '5', '--repo', 'o/r', '--json', 'body'],
       ['issue', 'edit', '5', '--repo', 'o/r', '--body', body],
     ]);
   });
@@ -421,5 +423,17 @@ describe('retro identity', () => {
     const { gh, calls } = withViewer('github-actions[bot] Bot', [actionsIssue]);
     await fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh });
     expect(calls.some((c) => c[0] === 'issue' && c[1] === 'create')).toBe(false);
+  });
+});
+
+describe('retro evidence refresh', () => {
+  it('leaves an issue a maintainer edited after the list untouched', async () => {
+    const stale = existing({ body: buildRetroBody({ ...finding(), count: 99 }, 'o/r', '14d') });
+    const { gh: base, calls } = fakeGh([stale]);
+    const gh: GhRunner = async (args) => (args[0] === 'issue' && args[1] === 'view' ? (calls.push(args), JSON.stringify({ body: `${stale.body}\n\nMaintainer note.` })) : base(args));
+    const warnings: string[] = [];
+    await fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh, login: 'bot', warn: (l) => warnings.push(l) });
+    expect(calls.some((c) => c[0] === 'issue' && c[1] === 'edit')).toBe(false);
+    expect(warnings.join('\n')).toMatch(/changed since it was read/);
   });
 });
