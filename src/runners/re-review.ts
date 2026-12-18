@@ -282,6 +282,10 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
   const listed = [...new Set(previous.filter((p) => p.blocking).map((p) => cell(p.id)))];
   const openIds = [...previousBody.matchAll(OPEN_BLOCKING_ROW_RE)].map((m) => m[1]!);
   if (openIds.some((id) => !listed.includes(id))) return false;
+  // Two open rows sharing an id need two blocking rows under it: one must not stand in for both (fails closed).
+  const count = (ids: string[], id: string): number => ids.filter((x) => x === id).length;
+  const submitted = previous.filter((p) => p.blocking).map((p) => cell(p.id));
+  if (openIds.some((id) => count(submitted, id) < count(openIds, id))) return false;
   const labelled = previousBody.match(BLOCKING_LABEL_RE)?.length ?? 0;
   // A rendered review shows its findings as `F1`-numbered marker bullets, not `[high]` labels: each blocker in its findings JSON needs its row.
   let structuredIds: string[] = [];

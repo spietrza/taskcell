@@ -174,6 +174,10 @@ describe('applyReReviewRules round cap', () => {
     const dup = applyReReviewRules(reply([odd, { ...guard, id: 'N1' }], []), { sinceDiff: '', previousBody: reused, round: 4 });
     expect(extractReviewVerdict(dup.text)).toBe('blocking');
     expect(dup.capped).toEqual([]);
+    // One submitted N1 row does not cover both open N1 rows: the reply is not trusted and the review keeps blocking.
+    const one = applyReReviewRules(reply([odd], []), { sinceDiff: '', previousBody: reused, round: 4 });
+    expect(extractReviewVerdict(one.text)).toBe('blocking');
+    expect(one.capped).toEqual([]);
   });
 
   it('ties a reworded capped finding to the previous review\'s finding under its open row, not a vanished same-title sibling', () => {
