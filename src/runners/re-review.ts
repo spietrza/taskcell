@@ -444,11 +444,25 @@ export function applyReReviewRules(
     }
   }
   const scoped = acceptedOutOfScope(parsed.previous, ctx.issueBody, ctx.previousBody, ctx.followUps);
-  // A scoped finding is downgraded by title only when that title is unique: a shared title could downgrade another blocker.
-  const titleCount = (titles: readonly string[], key: string): number => titles.filter((t) => titleKey(t) === key).length;
-  const scopedKeys = new Set(
-    parsed.previous.filter((p) => scoped.has(p.id) && titleCount(parsed.previous.map((q) => q.title), titleKey(p.title)) === 1).map((p) => titleKey(p.title)),
+  // A scoped finding is downgraded only in a current entry bound to it: the same title and evidence as the previous
+  // review recorded under the verified ID, unique among the current findings, and never a security finding or a regression.
+  const recordedById = new Map<string, Finding>();
+  if (scoped.size > 0) {
+    // Non-empty `scoped` means acceptedOutOfScope already parsed these findings.
+    for (const { id, finding } of numberedFindings(extractFindings(ctx.previousBody ?? '').findings)) recordedById.set(id, finding);
+  }
+  const scopedSigs = new Set(
+    [...scoped.keys()].flatMap((id) => {
+      const f = recordedById.get(id);
+      return f !== undefined ? [`${titleKey(f.title)}\0${f.evidence}`] : [];
+    }),
   );
+  const sig = (f: { title: string; evidence: string }): string => `${titleKey(f.title)}\0${f.evidence}`;
+  const boundToScoped = (i: number): boolean => {
+    const f = findings?.[i - 1];
+    if (f === undefined || f.kind === 'security' || f.regression === true || !scopedSigs.has(sig(f))) return false;
+    return (findings ?? []).filter((g) => sig(g) === sig(f)).length === 1;
+  };
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id)).length;
   const derivedBlocking = unresolvedBlocking + accepted.length > 0;
 
@@ -486,7 +500,7 @@ export function applyReReviewRules(
   const followPositions = positionsOf(parsed.new.filter((f) => !accepted.includes(f)));
   // A clean verdict leaves no blocker; otherwise only tied follow-ups lose their blocking severity, never at a
   // position an accepted blocker holds.
-  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || ((followPositions.has(i) || followOnly.has(i) || (scopedKeys.has(titleKey(findings?.[i - 1]?.title ?? '')) && titleCount((findings ?? []).map((f) => f.title), titleKey(findings?.[i - 1]?.title ?? '')) === 1)) && !acceptedPositions.has(i)));
+  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || ((followPositions.has(i) || followOnly.has(i) || boundToScoped(i)) && !acceptedPositions.has(i)));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.

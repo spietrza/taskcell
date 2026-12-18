@@ -521,18 +521,24 @@ describe('out-of-scope answers', () => {
     expect(text).toContain('| F2: Crash on empty names | out of scope');
   });
 
-  it('downgrades no structured finding when the scoped blocker shares its title with another', () => {
+  it('downgrades only the current finding bound to the scoped record by title and evidence', () => {
     const previous = [prevRow('F1', 'Crash', {}), prevRow('F2', 'Crash')];
     const previousBody = recorded({ title: 'Crash', evidence: 'a' }, { title: 'Crash', evidence: 'b' });
-    const current = `<findings>${JSON.stringify({ findings: [{ severity: 'high', kind: 'correctness', title: 'Crash', evidence: 'a' }, { severity: 'high', kind: 'correctness', title: 'Crash', evidence: 'b' }] })}</findings>`;
-    const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous, new: [] })}\n\n${current}`, {
-      sinceDiff: since,
-      previousBody,
-      followUps: { [url]: { ...rec('F2'), review: findingsDigest(previousBody) } },
-      issueBody: issue,
-    });
-    expect(extractReviewVerdict(r.text)).toBe('blocking');
-    expect(r.text).not.toContain('"severity":"medium"');
+    const current = (kind = 'correctness'): string =>
+      `<findings>${JSON.stringify({ findings: [{ severity: 'high', kind: 'correctness', title: 'Crash', evidence: 'a' }, { severity: 'high', kind, title: 'Crash', evidence: 'b' }] })}</findings>`;
+    const go = (kind?: string): string =>
+      applyReReviewRules(`Verdict: BLOCKING\n${block({ previous, new: [] })}\n\n${current(kind)}`, {
+        sinceDiff: since,
+        previousBody,
+        followUps: { [url]: { ...rec('F2'), review: findingsDigest(previousBody) } },
+        issueBody: issue,
+      }).text;
+    const text = go();
+    expect(extractReviewVerdict(text)).toBe('blocking');
+    expect(text).toContain('{"severity":"high","kind":"correctness","title":"Crash","evidence":"a"}');
+    expect(text).toContain('{"severity":"medium","kind":"correctness","title":"Crash","evidence":"b"}');
+    // A current security finding is never demoted, whatever it matches.
+    expect(go('security')).not.toContain('"severity":"medium"');
   });
 
   it('never scopes out a security finding or a regression', () => {
