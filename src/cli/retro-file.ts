@@ -133,10 +133,11 @@ async function identityOf(gh: GhRunner): Promise<Principal> {
   try {
     const login = (await gh(['api', 'user', '--jq', '.login'])).trim();
     if (login !== '') return principal(login);
-  } catch {
-    // A job token cannot call /user.
+  } catch (e) {
+    // Only a job token's own refusal of /user means the Actions bot. Any other failure (network, 5xx, a maintainer
+    // credential) leaves the identity unknown, so nothing is filed or edited under a guessed owner.
+    if (process.env['GITHUB_ACTIONS'] === 'true' && /Resource not accessible by integration/i.test(String(e))) return { name: 'github-actions', bot: true };
   }
-  if (process.env['GITHUB_ACTIONS'] === 'true') return { name: 'github-actions', bot: true };
   throw new Error('retro: cannot tell which identity the command runs as (gh api user failed).');
 }
 

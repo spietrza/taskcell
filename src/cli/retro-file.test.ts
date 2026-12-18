@@ -389,3 +389,31 @@ describe('retro body signals', () => {
     expect(buildRetroBody({ ...finding(), key: 'pr-review-missing' }, 'o/r', '14d')).toContain('`prNumber` + `headSha` whose every decision in the window has `review.sha` null');
   });
 });
+
+describe('retro identity', () => {
+  const failingUser = (message: string): GhRunner => {
+    const { gh } = fakeGh([]);
+    return async (args) => {
+      if (args[0] === 'api' && args[1] === 'user') throw new Error(message);
+      return gh(args);
+    };
+  };
+  const inActions = async <T>(run: () => Promise<T>): Promise<T> => {
+    const before = process.env['GITHUB_ACTIONS'];
+    process.env['GITHUB_ACTIONS'] = 'true';
+    try {
+      return await run();
+    } finally {
+      if (before === undefined) delete process.env['GITHUB_ACTIONS'];
+      else process.env['GITHUB_ACTIONS'] = before;
+    }
+  };
+
+  it('stops when the identity lookup fails for any reason other than a job token', async () => {
+    await expect(inActions(() => fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh: failingUser('HTTP 502: Bad Gateway') }))).rejects.toThrow(/cannot tell which identity/);
+  });
+
+  it('runs as the Actions bot when a job token is refused /user', async () => {
+    await expect(inActions(() => fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh: failingUser('gh: Resource not accessible by integration (HTTP 403)') }))).resolves.toBeDefined();
+  });
+});
