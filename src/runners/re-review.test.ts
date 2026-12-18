@@ -560,6 +560,10 @@ describe('out-of-scope answers', () => {
     expect(go('security')).not.toContain('"severity":"medium"');
   });
 
+  it('accepts an eligible dispute about a parser token: the word alone is not a security signal', () => {
+    expect(extractReviewVerdict(run('Trailing token crashes the parser'))).toBe('clean');
+  });
+
   it('never scopes out a security finding or a regression', () => {
     expect(extractReviewVerdict(run('Token leaked in logs'))).toBe('blocking');
     expect(extractReviewVerdict(run('Regression in parser'))).toBe('blocking');
