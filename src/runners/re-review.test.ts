@@ -573,4 +573,9 @@ describe('acceptanceCriteria', () => {
     const body = ['## Acceptance criteria', '- Real one', '````md', '```', '- example bullet', '```', '````', '- Last one'].join('\n');
     expect([...acceptanceCriteria(body)]).toEqual(['Real one', 'Last one']);
   });
+
+  it('ignores an acceptance-criteria heading inside a fenced example above the real section', () => {
+    const body = ['Example:', '```md', '## Acceptance criteria', '- example bullet', '```', '', '## Acceptance criteria', '- Real one'].join('\n');
+    expect([...acceptanceCriteria(body)]).toEqual(['Real one']);
+  });
 });

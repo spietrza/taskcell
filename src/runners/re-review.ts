@@ -320,13 +320,12 @@ const LIST_MARK_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
 
 /** The verbatim lines (list marks and surrounding whitespace dropped) under the issue's "Acceptance criteria" heading; none when it has no such section. */
 export function acceptanceCriteria(issueBody: string): Set<string> {
-  const lines = issueBody.split(/\r?\n/);
-  const start = lines.findIndex((l) => CRITERIA_HEADING_RE.test(l.trim()));
   const out = new Set<string>();
-  if (start === -1) return out;
-  // The open fence's delimiter: it closes only on a run of the same character at least as long (CommonMark).
+  // Fences are tracked from the top of the issue: a heading or bullet inside an example is never the real section.
+  // The open fence's delimiter closes only on a run of the same character at least as long (CommonMark).
   let fence = '';
-  for (const line of lines.slice(start + 1)) {
+  let inSection = false;
+  for (const line of issueBody.split(/\r?\n/)) {
     const mark = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence === '' && mark !== null) {
       fence = mark[1]!;
@@ -334,6 +333,10 @@ export function acceptanceCriteria(issueBody: string): Set<string> {
     }
     if (fence !== '') {
       if (mark !== null && mark[1]![0] === fence[0] && mark[1]!.length >= fence.length && mark[2]!.trim() === '') fence = '';
+      continue;
+    }
+    if (!inSection) {
+      inSection = CRITERIA_HEADING_RE.test(line.trim());
       continue;
     }
     if (HEADING_RE.test(line.trim())) break;
