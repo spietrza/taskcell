@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyReReviewRules, changedFilesOf, findingsDigest, followUpMarker, mergeOnlyMarker, parseFollowUpMarkers, parseOutOfScope, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
+import { acceptanceCriteria, applyReReviewRules, changedFilesOf, findingsDigest, followUpMarker, mergeOnlyMarker, parseFollowUpMarkers, parseOutOfScope, mergeOnlyResolvedFiles, restrictDiffToFiles, REREVIEW_MALFORMED_NOTE, reReviewInstructions, stripReReviewBlocks } from './re-review.js';
 import type { FollowUpPayload } from '../core/comment-ledger.js';
 import { extractReviewRisk, extractReviewVerdict } from './review-prompt.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
@@ -560,5 +560,12 @@ describe('out-of-scope answers', () => {
       verification: { typecheck: 'unknown', test: 'unknown' }, checklist: [{ text: forged, answer: { status: 'disputed', detail: forged } }],
     });
     expect(parseFollowUpMarkers(summary)).toEqual([]);
+  });
+});
+
+describe('acceptanceCriteria', () => {
+  it('takes only list items under the heading, never prose or fenced examples', () => {
+    const body = ['## Acceptance criteria', 'Intro prose that is not a criterion.', '- Real one', '1. Numbered one', '```', '- fenced example', '```', '## Next', '- after'].join('\n');
+    expect([...acceptanceCriteria(body)]).toEqual(['Real one', 'Numbered one']);
   });
 });

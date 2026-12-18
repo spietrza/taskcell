@@ -324,8 +324,13 @@ export function acceptanceCriteria(issueBody: string): Set<string> {
   const start = lines.findIndex((l) => CRITERIA_HEADING_RE.test(l.trim()));
   const out = new Set<string>();
   if (start === -1) return out;
+  let fenced = false;
   for (const line of lines.slice(start + 1)) {
+    if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced;
+    if (fenced) continue;
     if (HEADING_RE.test(line.trim())) break;
+    // Only list items are criteria: prose and fenced examples under the heading cannot be quoted to scope a blocker out.
+    if (!LIST_MARK_RE.test(line)) continue;
     const c = line.replace(LIST_MARK_RE, '').trim();
     if (c !== '') out.add(c);
   }
