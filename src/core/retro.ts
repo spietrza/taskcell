@@ -31,6 +31,8 @@ export interface RetroEvidence {
   taskId?: string;
   issue?: number;
   prUrl?: string;
+  /** The CI run of the line, only when it is a run of this repo. */
+  ciUrl?: string;
 }
 
 export interface RetroFinding {
@@ -52,11 +54,13 @@ export interface RetroInput {
   since?: string;
   /** `owner/repo` of the selected checkout: only rows of this repo count. */
   repo: string;
+  /** Only rows strictly after this instant count (a refile after a pattern was closed as completed). */
+  after?: Date;
 }
 
 const EXIT_REASONS: ReadonlySet<string> = new Set(['completed', 'incomplete', 'maxTurns', 'timeout', 'idle', 'error', 'needs_human', 'budget_exceeded']);
 const TASK_ID_RE = /^(gh|spec)-[a-z0-9-]+-\d+$/;
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const PR_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)$/;
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
@@ -69,6 +73,7 @@ interface Item {
 interface MetricItem extends Item {
   rec: MetricRecord;
   prUrl?: string;
+  ciUrl?: string;
 }
 interface DecisionItem extends Item {
   pr: number;
@@ -90,7 +95,8 @@ const validExit = (v: unknown): boolean => v === undefined || (typeof v === 'str
 const taskOfRepo = (taskId: string, repo: string): boolean =>
   !taskId.startsWith('gh-') || taskId.slice(0, taskId.lastIndexOf('-')) === `gh-${repo.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
 
-function metricItems(text: string, now: number, windowMs: number, repo: string): MetricItem[] {
+function metricItems(text: string, now: number, windowMs: number, repo: string, after: number): MetricItem[] {
+  const ciRe = new RegExp(`^https://github\\.com/${repo.replace(/[.]/g, '\\.')}/actions/runs/\\d+$`, 'i');
   const out: MetricItem[] = [];
   for (const raw of parseJsonlLines(text)) {
     // The task id first: nothing else of a line with a bad or foreign id is read.
@@ -103,18 +109,18 @@ function metricItems(text: string, now: number, windowMs: number, repo: string):
     const rec = normalizeMetric(raw);
     if (rec === undefined || rec.ts === undefined) continue;
     const at = Date.parse(rec.ts);
-    if (!Number.isFinite(at) || at < now - windowMs || at > now) continue;
-    out.push({ ts: new Date(at).toISOString(), at, rec, ...(m ? { repo: m[1]!, prUrl: m[0] } : {}) });
+    if (!Number.isFinite(at) || at < now - windowMs || at > now || at <= after) continue;
+    out.push({ ts: new Date(at).toISOString(), at, rec, ...(m ? { repo: m[1]!, prUrl: m[0] } : {}), ...(rec.ciUrl !== undefined && ciRe.test(rec.ciUrl) ? { ciUrl: rec.ciUrl } : {}) });
   }
   return out;
 }
 
-function decisionItems(text: string, now: number, windowMs: number): DecisionItem[] {
+function decisionItems(text: string, now: number, windowMs: number, after: number): DecisionItem[] {
   const out: DecisionItem[] = [];
   for (const d of parseJsonlLines(text)) {
     const at = typeof d.timestamp === 'string' ? Date.parse(d.timestamp) : NaN;
     const review = d.review as { verdict?: unknown; sha?: unknown } | null | undefined;
-    if (!Number.isFinite(at) || at < now - windowMs || at > now) continue;
+    if (!Number.isFinite(at) || at < now - windowMs || at > now || at <= after) continue;
     if (!Number.isInteger(d.prNumber) || (d.prNumber as number) < 1) continue;
     if (typeof d.repo !== 'string' || !REPO_RE.test(d.repo)) continue;
     if (review === null || typeof review !== 'object' || (review.sha !== null && typeof review.sha !== 'string')) continue;
@@ -153,8 +159,9 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
   const windowMs = parseSince(input.since ?? RETRO_WINDOW_DEFAULT);
   if (windowMs === undefined) throw new Error(`retro: bad window '${input.since}'.`);
   const repo = input.repo;
-  const metrics = metricItems(input.metrics, now, windowMs, repo).filter((m) => m.repo === undefined || m.repo === repo);
-  const decisions = decisionItems(input.decisions, now, windowMs).filter((d) => d.repo === repo);
+  const after = input.after?.getTime() ?? -Infinity;
+  const metrics = metricItems(input.metrics, now, windowMs, repo, after).filter((m) => m.repo === undefined || m.repo === repo);
+  const decisions = decisionItems(input.decisions, now, windowMs, after).filter((d) => d.repo === repo);
 
   // One unit (task or PR) keeps its newest evidence row, so retries and several stage lines count once;
   // its earliest qualifying timestamp is kept apart so a retry never moves firstSeen forward.
@@ -164,7 +171,7 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
     for (const m of metrics) {
       if (m.rec.stage !== stage || !pick(m.rec)) continue;
       const prev = units.get(m.rec.taskId);
-      const next: Unit = { at: m.at, ts: m.ts, first: m.at, firstTs: m.ts, taskId: m.rec.taskId, issue: issueOf(m.rec.taskId), ...(m.prUrl !== undefined ? { prUrl: m.prUrl } : {}) };
+      const next: Unit = { at: m.at, ts: m.ts, first: m.at, firstTs: m.ts, taskId: m.rec.taskId, issue: issueOf(m.rec.taskId), ...(m.prUrl !== undefined ? { prUrl: m.prUrl } : {}), ...(m.ciUrl !== undefined ? { ciUrl: m.ciUrl } : {}) };
       const newer = prev === undefined || m.at > prev.at || (m.at === prev.at && m.prUrl !== undefined);
       units.set(m.rec.taskId, newer ? withFirst(next, prev) : withFirst(prev!, next));
     }

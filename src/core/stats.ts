@@ -1,5 +1,6 @@
 import { cacheEfficiency } from '../agents/provider.js';
 import { alignTable } from './table.js';
+import { httpsUrl } from './links.js';
 import { DIFFICULTY_LEVELS } from './decision-probe.js';
 import { sanitizeSkillIds } from './skills-used.js';
 import { medianVerifySteps, sanitizeVerifySteps, type VerifyStepMs } from './verify-steps.js';
@@ -36,6 +37,8 @@ export interface MetricRecord extends StageTiming {
   /** The PR this run delivered to, when known (see run-store.ts's `opts.prUrl`) — the join key for
    * the lead-time rollup (lead-time-github.ts), which needs the PR number, not the taskId. */
   prUrl?: string;
+  /** The CI run that wrote the line (an https URL); absent outside CI and on older lines. */
+  ciUrl?: string;
   /** Lessons the run loaded (implement/revise runs); absent on records from before the field. */
   lessonsLoaded?: number;
   lessonIds?: string[];
@@ -174,6 +177,7 @@ export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord |
     ...(typeof parsed.primaryFailed === 'string' && PROVIDER_NAME_RE.test(parsed.primaryFailed) ? { primaryFailed: parsed.primaryFailed } : {}),
     ...(typeof parsed.primaryAuthRefused === 'string' && PROVIDER_NAME_RE.test(parsed.primaryAuthRefused) ? { primaryAuthRefused: parsed.primaryAuthRefused } : {}),
     ...(typeof parsed.prUrl === 'string' ? { prUrl: parsed.prUrl } : {}),
+    ...(typeof parsed.ciUrl === 'string' && parsed.ciUrl.startsWith('https://') && httpsUrl(parsed.ciUrl) !== undefined ? { ciUrl: parsed.ciUrl } : {}),
     ...(typeof parsed.lessonsLoaded === 'number' ? { lessonsLoaded: parsed.lessonsLoaded } : {}),
     ...(Array.isArray(parsed.lessonIds) ? { lessonIds: parsed.lessonIds.filter((x): x is string => typeof x === 'string') } : {}),
     ...(Array.isArray(parsed.skillsUsed) ? { skillsUsed: sanitizeSkillIds(parsed.skillsUsed) } : {}),

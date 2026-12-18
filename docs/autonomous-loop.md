@@ -512,7 +512,15 @@ TASKCELL_VISUAL_PROOF_CMD="pnpm exec playwright test --project=chromium" taskcel
 
 Each finding has a priority (`P1`–`P3`, one level higher when the count is at least 3 times the threshold), count, threshold, first and last seen, and up to 10 evidence rows, newest first (timestamp, task id, issue number, PR URL where known).
 
-To run it on your own repo, set `persist-metrics: true` in your implement caller so the metrics branch is filled, then run `taskcell retro --repo .`.
+To run it on your own repo, set `persist-metrics: true` in your implement caller so the metrics branch is filled, then run `taskcell retro --repo .`. The `run_complete` line records `ciUrl` (the run's CI URL, when in CI); `parseMetrics` keeps it only as an https URL, and the evidence table links it when it is a run of the same repo.
+
+**Filing issues: `--file --github-repo <o/r> [--max-new <n>]`.** One issue per finding:
+
+- **Format.** Title `Factory retro: <pattern title>`; labels `needs triage` (created if missing) and the priority label (`P1`–`P3`; they must exist in the repo, or the command stops before creating the issue). The body is a hidden marker `<!-- taskcell-retro: <key> -->`, a fixed Problem sentence, the signal and threshold, and an evidence block between `<!-- taskcell-retro:evidence:start -->` and `<!-- taskcell-retro:evidence:end -->` (count, first seen, last seen, a table linking the issue, PR and CI run), then a fixed line that a maintainer decides whether the factory fixes it and that closing as "not planned" mutes the pattern. The body is built only from validated ids, numbers, fixed strings and same-repo URLs: nothing a run, review, comment or model wrote is copied into it, because a retro issue may later become an agent prompt. The label set is a constant and shares nothing with the routing labels, so a retro issue never starts the factory.
+- **Dedupe.** Issues are found by the title prefix in all states, then matched by the marker; only issues authored by the identity the command runs as (`gh api user`, or the `github-actions` app in Actions) count; a user and an app of the same name are different identities. The list is read again just before each create, so an overlapping run does not file a second issue; schedule the job with a `concurrency` group to be safe. An open match gets only its evidence block rewritten (text outside it is kept); no second issue, no comment.
+- **Mute.** A match closed as "not planned" mutes the pattern. A match closed as completed makes the command count only occurrences after the close; if the threshold is met again, a new issue is filed that links the closed one, and later updates of that issue keep counting only after the close. Only a close as "completed" does this.
+- **Cap.** At most `--max-new` new issues per run (default 3, highest priority first, then by key); the rest are listed as skipped. Updates are not capped.
+- **Write boundary.** The only mutating calls are `gh issue create`, `gh issue edit` on its own retro issues and `gh label create` for `needs triage`: no git write, no comment, no label change on any other issue or PR. The job needs `contents: read` and `issues: write` only.
 
 ### Repeated review findings
 
