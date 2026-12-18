@@ -49,8 +49,8 @@ export function roundCapState(earlierBodies: readonly string[]): RoundCapState {
 const normTitle = (title: string): string => title.replace(/\s+/g, ' ').trim().toLowerCase();
 
 /**
- * Same finding across rounds: its title, case and spacing aside, and which of the round's findings with that title it is
- * (`occurrence`, 0 for the first). Never the evidence, which a later review may reword.
+ * A follow-up key: the finding title, case and spacing aside, and an `occurrence` (0 for the first) that keeps it apart from
+ * keys of earlier same-title findings. Never the evidence, which a later review may reword.
  */
 export const roundCapKey = (f: { title: string }, occurrence = 0): string =>
   createHash('sha256').update(`${normTitle(f.title)}${occurrence > 0 ? `#${occurrence}` : ''}`).digest('hex').slice(0, 16);
@@ -67,10 +67,8 @@ const findingSig = (f: { title: string; evidence: string }): string =>
  * record (retried by later rounds, see roundCapState) per issue that could not be filed; `unfiled` counts those.
  * `capped` are this round's distinct findings; `pending` the earlier unfiled ones, skipped when a capped one has their key.
  * A capped finding takes the key of the earlier record (filed, by `filedSigs`, or pending) with its exact title and evidence,
- * or one of its `aliases` (the wordings earlier reviews recorded it under); otherwise its title and occurrence among the rest,
- * so reworded evidence keeps the key. When more follow-ups of that title are on file than findings left to match them, which
- * one it is cannot be told: it gets a key of its own rather than a sibling's issue. `authors` are the identities the
- * factory files issues as (default `github-actions`).
+ * or one of its `aliases` (the wordings earlier reviews recorded it under, see applyReReviewRules); otherwise a key no
+ * earlier record holds. `authors` are the identities the factory files issues as (default `github-actions`).
  */
 export async function fileRoundCapFollowUps(
   input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string; aliases?: ReadonlyArray<{ title: string; evidence: string }> }>; pending?: readonly RoundCapPending[]; filed: Readonly<Record<string, string>>; filedSigs?: Readonly<Record<string, string>>; authors?: readonly string[]; publish: boolean },
@@ -86,18 +84,14 @@ export async function fileRoundCapFollowUps(
     if (key !== undefined) taken.add(key);
     return key;
   });
-  // Per title: earlier keys (filed or pending) no signature claimed, against this round's findings left to take them.
+  // A finding no earlier wording identifies gets a key no earlier record holds: a same-title finding that replaced a filed
+  // one is filed, never credited with the other's issue. A reworded one is identified by its `aliases`.
   const recordedKeys = new Set([...Object.keys(input.filed), ...(input.pending ?? []).map((p) => p.key)]);
-  const openOf = (f: { title: string }): number => Array.from({ length: recordedKeys.size + 1 }, (_, n) => roundCapKey(f, n)).filter((k) => recordedKeys.has(k) && !taken.has(k)).length;
-  const missing = (f: { title: string }): number => input.capped.filter((g, i) => bySig[i] === undefined && normTitle(g.title) === normTitle(f.title)).length;
-  const ambiguous = new Set(input.capped.filter((f) => openOf(f) > missing(f)).map((f) => normTitle(f.title)));
-  const occurrences = new Map<string, number>();
   const keyed = input.capped.map((f, i) => {
     let key = bySig[i];
     if (key === undefined) {
-      let n = occurrences.get(normTitle(f.title)) ?? 0;
-      while (taken.has(roundCapKey(f, n)) || (ambiguous.has(normTitle(f.title)) && recordedKeys.has(roundCapKey(f, n)))) n += 1;
-      occurrences.set(normTitle(f.title), n + 1);
+      let n = 0;
+      while (taken.has(roundCapKey(f, n)) || recordedKeys.has(roundCapKey(f, n))) n += 1;
       key = roundCapKey(f, n);
       taken.add(key);
     }
@@ -171,11 +165,12 @@ const issueAuthorLogins = (login: string): string[] =>
  */
 async function existingIssue(repoSlug: string, tag: string, authors: readonly string[], gh: GhRunner): Promise<string | undefined> {
   try {
-    type Listed = { url?: string; body?: string; author?: { login?: string } | null; labels?: Array<{ name?: string }> | null };
+    type Listed = { url?: string; body?: string; author?: { login?: string; is_bot?: boolean } | null; labels?: Array<{ name?: string }> | null };
     const issues = JSON.parse(await gh(['issue', 'list', '--repo', repoSlug, '--state', 'all', '--search', `"${tag}" in:body`, '--json', 'url,body,author,labels', '--limit', '20'])) as Listed[];
     const ours = (i: Listed): boolean => {
       const labels = (i.labels ?? []).map((l) => l.name ?? '');
-      return issueAuthorLogins(i.author?.login ?? '').some((l) => authors.includes(l)) && ROUND_CAP_LABELS.every((l) => labels.includes(l)) && !labels.includes('ready for agent');
+      // A user can register an App's bare login (see verifiedFollowUps in pr-review.ts): only a bot author counts.
+      return i.author?.is_bot === true && issueAuthorLogins(i.author.login ?? '').some((l) => authors.includes(l)) && ROUND_CAP_LABELS.every((l) => labels.includes(l)) && !labels.includes('ready for agent');
     };
     return issues.find((i) => (i.body ?? '').includes(tag) && ours(i))?.url;
   } catch {

@@ -54,6 +54,8 @@ const reReviewSchema = z.object({
       // The re-reviewer's own confirmation that an out-of-scope answer holds: both must be stated for the host to accept it.
       outOfScope: z.boolean().nullish().transform((b) => b ?? undefined),
       regression: z.boolean().nullish().transform((b) => b ?? undefined),
+      // 1-based position of the same finding, still reported, in the <findings> array: its identity across rounds.
+      finding: z.number().int().positive().nullish().transform((n) => n ?? undefined),
     }),
   ),
   // Required, and a blocking entry must name its basis: an omission is a malformed block (verdict stays as
@@ -117,10 +119,11 @@ export function changedFilesOf(diff: string): string[] {
 export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; untrusted: string[] } {
   const rules = [
     `This is a RE-REVIEW: the PR was already reviewed at head ${ctx.previousSha.slice(0, 7)}. Reviews must converge, so:`,
-    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"regression"|"broken-build-test-or-criterion","finding":n}]}, where "finding" is the 1-based position of the same finding in your <findings> array (always give it when two findings share a title). List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
+    '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line","finding":n}],"new":[{"title","file","blocking":bool,"basis":"regression"|"broken-build-test-or-criterion","finding":n}]}, where "finding" is the 1-based position of the same finding in your <findings> array (always give it when two findings share a title). List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
     '- A finding the previous review rated non-blocking keeps that rating on code that did not change since. Never re-rate unchanged code.',
     '- A NEW blocking finding is allowed only as a regression the revision introduced (basis `regression`, per the repository review guidelines: it removes or weakens something that worked on the base branch, wherever the broken code lives), or as a broken build, typecheck, test or acceptance criterion (basis `broken-build-test-or-criterion`). Every other new finding, however severe, is non-blocking: list it as a follow-up, still visible in the comment. The host downgrades a new blocking finding that does not meet this.',
     '- A revision summary may answer a blocker as `disputed: OUT OF SCOPE` with a quoted criterion. Still rate that finding as the previous review did (blocking, not resolved unless the code fixes it): the host accepts the answer only when the quoted criterion is, verbatim, one acceptance-criteria line of the issue, and never for a security finding or a regression. On that finding\'s "previous" entry add "outOfScope": true only when you confirm independently that the finding does not show that criterion or any other acceptance criterion broken, and "regression": false only when you confirm it does not remove or weaken anything that worked on the base branch; otherwise omit them.',
+    '- On a "previous" entry whose finding you still report, give "finding": its 1-based position in your <findings> array. On an `N` row whose Evidence cell names no basis (an older host wrote only a file there), add "regression": false only when you confirm it does not remove or weaken anything that worked on the base branch.',
     '- The verdict is BLOCKING only if at least one blocking finding is not resolved; the host recomputes it from the <rereview> block.',
   ];
   const tag = (name: string, body: string): string[] => ['', `<${name}>`, neutralizePromptTags(body), `</${name}>`];
@@ -421,31 +424,29 @@ const exemptFromCap = (f: { title: string; evidence?: string; kind?: string; reg
 
 const BASIS_CELL_RE = new RegExp(` \\| (?:new \\| (${NEW_BASES.join('|')})(?: — | \\|)|[a-z ]+ \\| basis: (${NEW_BASES.join('|')});)`);
 
+/** The basis of an `N` row an older host accepted without recording it (only a file in its `new` cell). */
+const UNKNOWN_BASIS = 'unknown';
+
 /**
  * The basis of a previous review's `N` row: the `| new | <basis> — <file> |` cell it was accepted with, or the
- * `basis: <basis>;` prefix the host keeps on the row while it stays unresolved. A row an older host wrote (a file in
- * its `new` cell, plain evidence once carried) is judged by the finding it was accepted from, in the latest earlier
- * review that accepted it: `regression` when that finding is exempt from the cap, the other basis when it is not. Undefined
- * (the row keeps blocking) when no review accepted it or no finding it was accepted from is left to tell its basis.
+ * `basis: <basis>;` prefix the host keeps on the row while it stays unresolved. Rows sharing its id (an older host
+ * numbered new rows from `N1` again) are told apart by title; when still more than one, the rows that accepted it decide.
+ * A row an older host wrote (a file in its `new` cell, never a finding's metadata, which the basis it was accepted on did not
+ * depend on) is `regression` when its own words say so (UNSCOPABLE_RE), else UNKNOWN_BASIS: it keeps blocking past the cap
+ * until a re-reviewer confirms it is no regression (see applyReReviewRules). Undefined when no review accepted it.
  */
 const rowBasis = (bodies: readonly string[], id: string, title: string): string | undefined => {
-  const line = bodies.at(-1)?.split('\n').find((l) => l.startsWith(`| ${id}: `));
-  const m = line === undefined ? null : BASIS_CELL_RE.exec(line);
+  const lines = bodies.at(-1)?.split('\n').filter((l) => l.startsWith(`| ${id}: `)) ?? [];
+  const own = lines.length > 1 ? lines.filter((l) => l.startsWith(`| ${id}: ${cell(title)} `)) : lines;
+  const m = own.length === 1 ? BASIS_CELL_RE.exec(own[0]!) : null;
   if (m !== null) return m[1] ?? m[2];
   for (const body of [...bodies].reverse()) {
-    const accepted = body.split('\n').find((l) => l.startsWith(`| ${id}: ${cell(title)} (blocking) | new | `));
-    if (accepted === undefined) continue;
-    const own = BASIS_CELL_RE.exec(accepted);
-    if (own !== null) return own[1];
-    try {
-      const same = extractFindings(body).findings.filter((f) => titleKey(f.title) === titleKey(title));
-      if (same.length > 0) return same.some(exemptFromCap) ? 'regression' : 'broken-build-test-or-criterion';
-    } catch {
-      // No readable findings in that review: the row alone classifies it.
-    }
-    // No finding it was accepted from: the basis it was accepted on is unknown (an older host accepted regressions this
-    // way too), so the row keeps blocking; recorded as a regression when its own words say so (UNSCOPABLE_RE).
-    return exemptFromCap({ title, evidence: accepted }) ? 'regression' : undefined;
+    const accepted = body.split('\n').filter((l) => l.startsWith(`| ${id}: ${cell(title)} (blocking) | new | `));
+    if (accepted.length === 0) continue;
+    const bases = new Set(accepted.map((l) => BASIS_CELL_RE.exec(l)?.[1]));
+    const [basis] = bases;
+    if (bases.size === 1 && basis !== undefined) return basis;
+    return bases.has('regression') || accepted.some((l) => exemptFromCap({ title, evidence: l })) ? 'regression' : UNKNOWN_BASIS;
   }
   return undefined;
 };
@@ -573,18 +574,22 @@ export function applyReReviewRules(
   const capCleared = new Set<string>();
   // What each cleared row stands for (a recorded finding, or the row itself): the identity its follow-up is filed and deduped
   // under. One entry per row, so two rows sharing a title each keep their own.
-  const cleared: Array<{ rowTitle: string; info: { title: string; evidence: string } }> = [];
+  const cleared: Array<{ id: string; rowTitle: string; info: { title: string; evidence: string } }> = [];
   if (capActive) {
     for (const p of parsed.previous) {
-      // A row whose title a current exempt finding carries may be that finding, reclassified: it stays open.
+      // A row whose title a current exempt finding carries may be that finding, reclassified: it stays open. So does a row
+      // whose id another row shares: what clears one by id would clear both.
       if (!p.blocking || p.status !== 'not resolved' || p.regression === true || exemptFromCap(p) || exemptTitles.has(titleKey(p.title))) continue;
+      if (parsed.previous.filter((q) => q.id === p.id).length > 1) continue;
       const rec = recorded.get(p.id);
-      // An `N` row (a new blocker accepted earlier) is judged by the basis the host wrote in its own row.
+      // An `N` row (a new blocker accepted earlier) is judged by the basis the host wrote in its own row; one an older host
+      // accepted without recording it, by the re-reviewer's explicit confirmation that it is no regression.
       const own = rec !== undefined ? undefined : rowBasis(reviewBodies, p.id, p.title);
-      if (rec === undefined ? own !== 'broken-build-test-or-criterion' : exemptFromCap(rec)) continue;
+      const ordinary = own === 'broken-build-test-or-criterion' || (own === UNKNOWN_BASIS && p.regression === false);
+      if (rec === undefined ? !ordinary : exemptFromCap(rec)) continue;
       capCleared.add(p.id);
       const info = rec !== undefined ? { title: rec.title, evidence: rec.evidence } : { title: p.title, evidence: p.evidence };
-      cleared.push({ rowTitle: p.title, info });
+      cleared.push({ id: p.id, rowTitle: p.title, info });
     }
   }
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id) && !capCleared.has(p.id)).length;
@@ -640,12 +645,18 @@ export function applyReReviewRules(
   const priorClaimed = new Set<string>();
   for (const [i, f] of (findings ?? []).entries()) {
     if (!cappedAt(i + 1)) continue;
-    const exact = unclaimed.findIndex((c) => identity(c.info) === identity(f));
+    // The rows the re-reviewer tied to this finding by its position ("finding"): its identity across rounds.
+    const linked = parsed.previous.filter((p) => p.finding === i + 1);
+    const tied = unclaimed.findIndex((c) => linked.some((p) => p.id === c.id));
+    const exact = tied >= 0 ? tied : unclaimed.findIndex((c) => identity(c.info) === identity(f));
     const at = exact >= 0 ? exact : unclaimed.findIndex((c) => [c.rowTitle, c.info.title].some((t) => titleKey(t) === titleKey(f.title)));
     const info = at >= 0 ? unclaimed.splice(at, 1)[0]!.info : { title: f.title, evidence: f.evidence };
-    // Its stable identity: the finding the previous review recorded under the one open row with its title (the reviewer
-    // reuses row ids). Its follow-up is looked up by that wording too, so reworded evidence finds its own issue, never a sibling's.
-    const rows = at >= 0 ? [] : parsed.previous.filter((p) => p.status === 'not resolved' && titleKey(p.title) === titleKey(f.title) && recorded.has(p.id) && !priorClaimed.has(p.id));
+    // Its stable identity: the finding the previous review recorded under the row tied to it, else under the one open row
+    // with its title (the reviewer reuses row ids). Its follow-up is looked up by that wording too, so reworded evidence
+    // finds its own issue, never a sibling's.
+    const candidates = (rs: typeof parsed.previous): typeof parsed.previous => rs.filter((p) => recorded.has(p.id) && !priorClaimed.has(p.id));
+    const tiedRows = at >= 0 ? [] : candidates(linked);
+    const rows = at >= 0 ? [] : tiedRows.length === 1 ? tiedRows : candidates(parsed.previous.filter((p) => p.status === 'not resolved' && titleKey(p.title) === titleKey(f.title)));
     const prior = rows.length === 1 ? recorded.get(rows[0]!.id) : undefined;
     if (prior !== undefined) priorClaimed.add(rows[0]!.id);
     const aliases = [...(identity(info) !== identity(f) ? [f] : []), ...(prior !== undefined && identity(prior) !== identity(info) ? [prior] : [])].map((a) => ({ title: a.title, evidence: a.evidence }));
@@ -662,15 +673,17 @@ export function applyReReviewRules(
   // `N` row keeps the basis it was accepted with, so the round cap can still tell a regression from the rest.
   const carriedBasis = (id: string, title: string): string => {
     const basis = /^N\d+$/.test(id) ? rowBasis(reviewBodies, id, title) : undefined;
-    return basis !== undefined ? `basis: ${basis}; ` : '';
+    return basis !== undefined && basis !== UNKNOWN_BASIS ? `basis: ${basis}; ` : '';
   };
+  // New rows are numbered past every `N` id a review used so far: a reused one would share its basis and clearing.
+  const lastN = Math.max(0, ...[...parsed.previous.map((p) => p.id), ...reviewBodies.flatMap((b) => b.split('\n').map((l) => /^\| (N\d+): /.exec(l)?.[1] ?? ''))].map((id) => Number(/^N(\d+)$/.exec(id)?.[1] ?? 0)));
   const rows = [
     ...parsed.previous.map((p) => scoped.has(p.id)
       ? `| ${cell(p.id)}: ${cell(p.title)} | out of scope | Answered as outside the issue's acceptance criteria${scoped.get(p.id) !== '' ? `; follow-up: ${cell(scoped.get(p.id) ?? '')}` : ''}. |`
       : capCleared.has(p.id)
         ? `| ${cell(p.id)}: ${cell(p.title)} | ${p.status} | Past the review round cap: no longer blocking (see the round cap note). ${cell(p.evidence)} |`
         : `| ${cell(p.id)}: ${cell(p.title)}${p.blocking ? ' (blocking)' : ''} | ${p.status} | ${carriedBasis(p.id, p.title)}${cell(p.evidence)} |`),
-    ...kept.map((f, i) => `| N${i + 1}: ${cell(f.title)} (blocking) | new | ${cell(f.basis ?? '')}${f.file !== undefined ? ` — ${cell(f.file)}` : ''} |`),
+    ...kept.map((f, i) => `| N${lastN + i + 1}: ${cell(f.title)} (blocking) | new | ${cell(f.basis ?? '')}${f.file !== undefined ? ` — ${cell(f.file)}` : ''} |`),
   ];
   const table = [
     '| Previous finding | Status | Evidence |',

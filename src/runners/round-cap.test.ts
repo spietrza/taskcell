@@ -124,26 +124,28 @@ describe('applyReReviewRules round cap', () => {
     expect(extractReviewVerdict(rows('regression').text)).toBe('blocking');
   });
 
-  it('caps an ordinary N row rendered by an older host (file in its new cell, plain evidence carried); a regression one still blocks', () => {
+  it('caps an older host\'s N row (file in its new cell) only once the re-reviewer confirms it is no regression, whatever its finding says', () => {
     const odd = (o: object = {}): object => finding({ title: 'Odd bug', evidence: 'off by one', ...o });
-    const legacy = (f: object): ReturnType<typeof applyReReviewRules> => {
+    const legacy = (f: object, confirm: object = { regression: false }): ReturnType<typeof applyReReviewRules> => {
       const r2 = buildPullRequestReviewComment(`Verdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: Odd bug (blocking) | new | a.ts |\n\n${findingsBlock(f)}`, HEAD);
       const r3 = buildPullRequestReviewComment(`Verdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: Odd bug (blocking) | not resolved | still there |\n\n${findingsBlock({ ...f, severity: 'medium' })}`, HEAD);
-      const carried = reply([{ id: 'N1', title: 'Odd bug', blocking: true, status: 'not resolved', evidence: 'still there' }], []);
+      const carried = reply([{ id: 'N1', title: 'Odd bug', blocking: true, status: 'not resolved', evidence: 'still there', ...confirm }], []);
       return applyReReviewRules(carried, { sinceDiff: '', previousBody: r3, earlier: [r2, r3].map((body) => ({ body, changedFiles: [] })), round: 4 });
     };
     const r4 = legacy(odd());
     expect(extractReviewVerdict(r4.text)).toBe('clean');
     expect(r4.capped).toEqual([{ title: 'Odd bug', evidence: 'still there' }]);
-    expect(extractReviewVerdict(legacy(odd({ regression: true })).text)).toBe('blocking');
+    // The older host may have accepted it as a regression whatever its finding's metadata: unconfirmed, it still blocks.
+    expect(extractReviewVerdict(legacy(odd(), {}).text)).toBe('blocking');
+    expect(extractReviewVerdict(legacy(odd({ regression: true }), {}).text)).toBe('blocking');
   });
 
-  it('keeps a legacy N row with no matching structured finding blocking, whatever its title', () => {
-    const legacy = (title: string): ReturnType<typeof applyReReviewRules> => {
+  it('keeps a legacy N row with no matching structured finding blocking until the re-reviewer confirms it is no regression', () => {
+    const legacy = (title: string, confirm: object = {}): ReturnType<typeof applyReReviewRules> => {
       const other = finding({ title: 'Unrelated', severity: 'medium' });
       const r2 = buildPullRequestReviewComment(`Verdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: ${title} (blocking) | new | a.ts |\n\n${findingsBlock(other)}`, HEAD);
       const r3 = buildPullRequestReviewComment(`Verdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: ${title} (blocking) | not resolved | still there |\n\n${findingsBlock(other)}`, HEAD);
-      const carried = reply([{ id: 'N1', title, blocking: true, status: 'not resolved', evidence: 'still there' }], []);
+      const carried = reply([{ id: 'N1', title, blocking: true, status: 'not resolved', evidence: 'still there', ...confirm }], []);
       return applyReReviewRules(carried, { sinceDiff: '', previousBody: r3, earlier: [r2, r3].map((body) => ({ body, changedFiles: [] })), round: 4 });
     };
     // The older host accepted a regression this way too: with no finding to tell its basis, a neutral title still blocks.
@@ -151,6 +153,27 @@ describe('applyReReviewRules round cap', () => {
     expect(extractReviewVerdict(r4.text)).toBe('blocking');
     expect(r4.capped).toEqual([]);
     expect(extractReviewVerdict(legacy('Removes the empty-name guard').text)).toBe('blocking');
+    // Confirmed no regression, it is capped; a row whose own words name a regression never is.
+    const confirmed = legacy('Odd bug', { regression: false });
+    expect(extractReviewVerdict(confirmed.text)).toBe('clean');
+    expect(confirmed.capped).toEqual([{ title: 'Odd bug', evidence: 'still there' }]);
+    expect(extractReviewVerdict(legacy('Removes the empty-name guard', { regression: false }).text)).toBe('blocking');
+  });
+
+  it('numbers a new row past the carried N ids, so a new regression keeps blocking; rows sharing an id are never cleared', () => {
+    const r2 = applyReReviewRules(reply([], [{ title: 'Odd bug', blocking: true, basis: 'broken-build-test-or-criterion' }]), { sinceDiff: '', previousBody: cleanBody(), round: 2 });
+    const odd = { id: 'N1', title: 'Odd bug', blocking: true, status: 'not resolved', evidence: 'still there' };
+    const r3 = applyReReviewRules(reply([odd], [{ title: 'Guard dropped', blocking: true, basis: 'regression' }]), { sinceDiff: '', previousBody: buildPullRequestReviewComment(r2.text, HEAD), round: 3 });
+    expect(r3.text).toContain('| N2: Guard dropped (blocking) | new | regression |');
+    const guard = { ...odd, id: 'N2', title: 'Guard dropped' };
+    const r4 = applyReReviewRules(reply([odd, guard], []), { sinceDiff: '', previousBody: buildPullRequestReviewComment(r3.text, HEAD), round: 4 });
+    expect(extractReviewVerdict(r4.text)).toBe('blocking');
+    expect(r4.capped).toEqual([{ title: 'Odd bug', evidence: 'still there' }]);
+    // An older host reused N1 for the regression: neither row is cleared by that id.
+    const reused = buildPullRequestReviewComment(`Verdict: BLOCKING\n\n| Previous finding | Status | Evidence |\n| --- | --- | --- |\n| N1: Odd bug (blocking) | not resolved | basis: broken-build-test-or-criterion; still there |\n| N1: Guard dropped (blocking) | new | regression |\n\n${findingsBlock()}`, HEAD);
+    const dup = applyReReviewRules(reply([odd, { ...guard, id: 'N1' }], []), { sinceDiff: '', previousBody: reused, round: 4 });
+    expect(extractReviewVerdict(dup.text)).toBe('blocking');
+    expect(dup.capped).toEqual([]);
   });
 
   it('ties a reworded capped finding to the previous review\'s finding under its open row, not a vanished same-title sibling', () => {
@@ -159,6 +182,10 @@ describe('applyReReviewRules round cap', () => {
     const rows = [prevRow('Odd bug', { blocking: false, status: 'resolved' }), prevRow('Odd bug', { id: 'F2', blocking: false })];
     const r5 = applyReReviewRules(reply(rows, [], reworded), { sinceDiff: 'diff --git a/a.ts b/a.ts\n+x\n', changedFiles: ['a.ts'], previousBody: cleanBody(a, b), round: 5 });
     expect(r5.capped).toEqual([{ title: 'Odd bug', evidence: 'second defect, reworded', aliases: [{ title: 'Odd bug', evidence: 'second defect' }] }]);
+    // Both siblings still open: the row the re-reviewer ties to the finding by its position says which one it is.
+    const open = [prevRow('Odd bug', { blocking: false }), prevRow('Odd bug', { id: 'F2', blocking: false, finding: 1 })];
+    const tied = applyReReviewRules(reply(open, [], reworded), { sinceDiff: 'diff --git a/a.ts b/a.ts\n+x\n', changedFiles: ['a.ts'], previousBody: cleanBody(a, b), round: 5 });
+    expect(tied.capped).toEqual([{ title: 'Odd bug', evidence: 'second defect, reworded', aliases: [{ title: 'Odd bug', evidence: 'second defect' }] }]);
   });
 
   it('an earlier non-blocking rating does not hold for a finding on the source path of a rename since', () => {
@@ -213,10 +240,15 @@ describe('fileRoundCapFollowUps', () => {
     expect(created).toHaveLength(2);
     expect(created.map((a) => a.join(' '))).toEqual([expect.stringContaining('first defect'), expect.stringContaining('second defect')]);
     expect(out.unfiled).toBe(0);
-    const filed = roundCapState([out.note]).filed;
+    const { filed, filedSigs } = roundCapState([out.note]);
     created.length = 0;
-    await fileRoundCapFollowUps({ ...input, round: 5, capped: [{ title: 'Odd bug', evidence: 'reworded' }, capped[1]!], filed }, gh);
+    await fileRoundCapFollowUps({ ...input, round: 5, capped: [{ title: 'Odd bug', evidence: 'reworded', aliases: [capped[0]!] }, capped[1]!], filed, filedSigs }, gh);
     expect(created).toHaveLength(0);
+    // A distinct same-title finding in place of the first, with no earlier wording: filed, not credited with its issue.
+    const out6 = await fileRoundCapFollowUps({ ...input, round: 6, capped: [{ title: 'Odd bug', evidence: 'a third defect' }, capped[1]!], filed, filedSigs }, gh);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.join(' ')).toContain('a third defect');
+    expect(out6.note).toContain('- Odd bug: follow-up filed,');
   });
 
   it('retries a pending same-title finding under its own key when its filed sibling is no longer reported', async () => {
@@ -291,9 +323,11 @@ describe('fileRoundCapFollowUps', () => {
       return created;
     };
     const labels = [{ name: 'needs triage' }, { name: 'P3' }];
-    expect(await run({ author: { login: 'app/github-actions' }, labels })).toHaveLength(0);
-    expect(await run({ author: { login: 'mallory' }, labels })).toHaveLength(1);
-    expect(await run({ author: { login: 'app/github-actions' }, labels: [{ name: 'P3' }] })).toHaveLength(1);
+    expect(await run({ author: { login: 'app/github-actions', is_bot: true }, labels })).toHaveLength(0);
+    expect(await run({ author: { login: 'mallory', is_bot: false }, labels })).toHaveLength(1);
+    expect(await run({ author: { login: 'app/github-actions', is_bot: true }, labels: [{ name: 'P3' }] })).toHaveLength(1);
+    // A user account registered under the bare login of the App.
+    expect(await run({ author: { login: 'github-actions', is_bot: false }, labels })).toHaveLength(1);
   });
 });
 
