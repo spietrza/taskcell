@@ -633,6 +633,11 @@ describe('acceptanceCriteria', () => {
     expect([...acceptanceCriteria(body)]).toEqual(['Real one']);
   });
 
+  it('matches the heading exactly: an examples section before the real one is not the criteria', () => {
+    const body = ['## Acceptance criteria examples', '- example bullet', '## Acceptance criteria', '- Real one'].join('\n');
+    expect([...acceptanceCriteria(body)]).toEqual(['Real one']);
+  });
+
   it('does not open a fence on a tab-indented delimiter (indented code)', () => {
     const body = ['\t```', '## Acceptance criteria', '- Real one'].join('\n');
     expect([...acceptanceCriteria(body)]).toEqual(['Real one']);

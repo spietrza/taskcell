@@ -314,7 +314,7 @@ export function findingsDigest(reviewBody: string): string {
     return '';
   }
 }
-const CRITERIA_HEADING_RE = /^#{1,6}\s*acceptance criteria\b/i;
+const CRITERIA_HEADING_RE = /^#{1,6}\s*acceptance criteria\s*:?\s*#*\s*$/i;
 const HEADING_RE = /^#{1,6}\s/;
 const LIST_MARK_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
 
