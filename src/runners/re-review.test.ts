@@ -583,4 +583,9 @@ describe('acceptanceCriteria', () => {
     const body = ['```example `inline`', '## Acceptance criteria', '- Real one'].join('\n');
     expect([...acceptanceCriteria(body)]).toEqual(['Real one']);
   });
+
+  it('does not open a fence on a tab-indented delimiter (indented code)', () => {
+    const body = ['\t```', '## Acceptance criteria', '- Real one'].join('\n');
+    expect([...acceptanceCriteria(body)]).toEqual(['Real one']);
+  });
 });

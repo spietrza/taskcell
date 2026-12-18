@@ -326,7 +326,7 @@ export function acceptanceCriteria(issueBody: string): Set<string> {
   let fence = '';
   let inSection = false;
   for (const line of issueBody.split(/\r?\n/)) {
-    const mark = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     // A backtick opener whose info string holds a backtick is ordinary text (CommonMark), not a fence.
     if (fence === '' && mark !== null && !(mark[1]![0] === '`' && mark[2]!.includes('`'))) {
       fence = mark[1]!;
