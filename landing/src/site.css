@@ -469,7 +469,7 @@ p { max-width: 62ch; }
 .end-cta { grid-column: 1 / -1; justify-self: center; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 32px; }
 .end .small { grid-column: 1 / -1; justify-self: center; margin-top: 16px; color: var(--muted); font-size: 16px; }
 .foot { border-top: 1px solid var(--line); padding: 48px var(--edge) 32px; display: grid; gap: 24px; }
-.foot .name { display: flex; align-items: center; gap: 0.12em; font-family: var(--font-display); font-weight: 800; font-size: clamp(3rem, 1rem + 11vw, 12rem); letter-spacing: -0.05em; line-height: 0.85; }
+.foot .name { display: flex; align-items: center; gap: 0.12em; font-family: var(--font-display); font-weight: 800; font-size: clamp(2.25rem, 1rem + 3vw, 3.5rem); letter-spacing: -0.05em; line-height: 0.85; }
 .foot .name .mark { width: 0.72em; height: 0.72em; }
 .foot nav { display: flex; flex-wrap: wrap; gap: 12px 28px; font-size: 16px; }
 .foot nav a { text-decoration: none; }
