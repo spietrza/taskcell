@@ -55,6 +55,7 @@ export const commands = defineCommands<NeedsYouCommands>({
     // Named as registered (the path the UI knows the project by), not as resolved.
     const registered = new Map<string, string>();
     const unchecked: string[] = [];
+    const incomplete: string[] = [];
     // One comment-fetch budget for every repository, not MAX_COMMENT_FETCHES each.
     const commentBudget = { remaining: MAX_COMMENT_FETCHES };
     const { items, failures } = await projects.listAcrossProjects(
@@ -67,12 +68,14 @@ export const commands = defineCommands<NeedsYouCommands>({
       async (real) => {
         const read = await cachedNeedsYou(ctx.configDir, real, ctx.gh, commentBudget);
         if (read.unchecked) unchecked.push(registered.get(real) ?? real);
+        else if (read.incomplete) incomplete.push(registered.get(real) ?? real);
         return read.items;
       },
       await scope(),
     );
     // A repository whose read failed still lists its last good items; the failure says they may be stale.
     for (const repoPath of unchecked) failures.push({ repoPath, repoName: projects.repoDisplayName(repoPath), error: 'Could not check GitHub; showing the last known items' });
+    for (const repoPath of incomplete) failures.push({ repoPath, repoName: projects.repoDisplayName(repoPath), error: 'Some GitHub searches failed; this list may be incomplete' });
     return { items, failures };
   },
   reply_needs_you: async ({ ctx, caller, args, allow }) => {

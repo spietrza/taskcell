@@ -4,12 +4,13 @@ import { BadRequestError } from '../sidecar/sidecar.js';
 import { githubSlug } from './command-kit.js';
 import { commentGithubIssue, defaultGhRunner, type GhRunner } from '../tasks/github.js';
 import { readAppConfig, type AppConfig } from './app-config.js';
+import { isRunLocation } from './projects.js';
 import { readLocalWorker } from './local-worker.js';
 import { factoryState } from './factory-checklist.js';
 import { editHubTask, listHubTasks, MAX_BODY_LENGTH, type HubTaskOwner } from './hub-tasks.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { newestRuns } from './card-view.js';
-import { ensureLabel, listNeedsYou, withLastComments, type CommentMemo } from './needs-you.js';
+import { ensureLabel, listNeedsYou, withLastComments, type CommentMemo, type NeedsYouList } from './needs-you.js';
 import { DEFAULT_GITHUB_AGENT_LABEL } from '../core/labels.js';
 import { isReviewStage, primaryFailureReason } from '../core/primary-failure.js';
 import { withCiRuns } from './ci-metrics.js';
@@ -117,12 +118,14 @@ const NEEDS_YOU_TTL_MS = 60_000;
 export interface NeedsYouRead {
   items: NeedsYouItem[];
   unchecked?: true;
+  /** A soft GitHub search failed: the list may miss rows. */
+  incomplete?: true;
 }
 
 interface GithubRead {
   at: number;
   /** GitHub's needs-info issues and PRs. */
-  items: Promise<NeedsYouItem[]>;
+  items: Promise<NeedsYouList>;
   /** Last comments fetched for Home's lists, kept per item; carried from a short read to the next one, an item whose `updatedAt` changed is dropped from it. */
   comments: CommentMemo;
   /** The `updatedAt` each memoized comment was fetched for. */
@@ -184,6 +187,9 @@ export async function cachedNeedsYou(
     if (good !== undefined && Date.now() - good.at >= LAST_GOOD_MAX_AGE_MS) lastGood.delete(repoPath);
     return lastGood.get(repoPath)?.items ?? [];
   });
+  // An incomplete read is kept for the short failure TTL only, so the missing rows are looked for again soon.
+  const incomplete = !unchecked && (github as NeedsYouList).incomplete === true;
+  if (incomplete) entry.failed = true;
   // A comment is kept only for the item version it was fetched for; an item without `updatedAt` cannot tell, so it is fetched again.
   for (const id of [...entry.comments.keys()]) {
     const item = github.find((i) => i.id === id);
@@ -219,7 +225,7 @@ export async function cachedNeedsYou(
       }),
     });
   }
-  return { items: [...waiting, ...(withCards ? await askingCards(configDir, repoPath, target) : [])], ...(unchecked ? { unchecked: true as const } : {}) };
+  return { items: [...waiting, ...(withCards ? await askingCards(configDir, repoPath, target) : [])], ...(unchecked ? { unchecked: true as const } : {}), ...(incomplete ? { incomplete: true as const } : {}) };
 }
 
 /**
@@ -231,7 +237,7 @@ export async function runsInCi(configDir: string, repoPath: string): Promise<boo
   const cfg = await readAppConfig(repoPath) as AppConfig | null;
   const hubBoard = cfg?.taskSource === 'hub';
   const factoryReady = !hubBoard && await factoryState(repoPath).then((f) => f.state === 'ready', () => false);
-  const location = cfg?.runLocation ?? (hubBoard ? 'local' : 'github-actions');
+  const location = isRunLocation(cfg?.runLocation) ? cfg.runLocation : (hubBoard ? 'local' : 'github-actions');
   if (!factoryReady && location !== 'github-actions') return false;
   return !(await readLocalWorker(configDir, repoPath).then((r) => r.enabled, () => false));
 }

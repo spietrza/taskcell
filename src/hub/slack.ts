@@ -33,6 +33,8 @@ export interface SlackThread {
 
 const MAX_THREADS = 5000;
 const MAX_TEXT = 3000;
+/** Stop notices posted in one pass; the rest are stored as posted and summarised in one message. */
+export const MAX_NOTICES_PER_PASS = 5;
 const TIMEOUT_MS = 15_000;
 const threadsFile = (configDir: string): string => join(configDir, 'slack-threads.json');
 
@@ -119,10 +121,19 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
       ...(item.ask === 'question' ? [{ item, key: itemKey(item), notice: false }] : []),
       ...(isNotice(item) ? [{ item, key: noticeKey(item), notice: true }] : []),
     ]);
-    const fresh = posts.filter((p) => !(p.key in threads));
+    const unposted = posts.filter((p) => !(p.key in threads));
+    const freshNotices = unposted.filter((p) => p.notice);
+    const over = freshNotices.slice(MAX_NOTICES_PER_PASS);
+    const fresh: { item: WaitingItem; key: string; notice: boolean; text?: string; undo?: string[] }[] = unposted.filter((p) => !over.includes(p));
+    if (over.length > 0) {
+      // Stored as posted, so the next pass does not post them; one message says how many more stopped.
+      for (const { item, key } of over) threads[key] = { channel: cfg.channel, ts: '', repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, notice: true };
+      const link = cfg.hubUrl ? ` Open the hub: ${cfg.hubUrl.replace(/\/+$/, '')}/` : '';
+      fresh.push({ item: over[0]!.item, key: `summary|${randomUUID()}`, notice: true, text: slackEscape(`${over.length} more item(s) stopped.${link}`), undo: over.map((o) => o.key) });
+    }
     let failed = 0;
     const reasons: string[] = [];
-    for (const { item, key, notice } of fresh) {
+    for (const { item, key, notice, text, undo } of fresh) {
       const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(notice ? { notice: true as const } : {}) };
       threads[key] = { channel: cfg.channel, ts: '', ...ref };
       const entries = Object.entries(threads);
@@ -132,12 +143,14 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
         const res = await (cfg.fetchImpl ?? fetch)(`${cfg.apiUrl ?? 'https://slack.com/api'}/chat.postMessage`, {
           method: 'POST',
           headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${cfg.token}` },
-          body: JSON.stringify({ channel: cfg.channel, text: slackText(item, cfg.hubUrl, notice), mrkdwn: false, link_names: false, unfurl_links: false, unfurl_media: false }),
+          body: JSON.stringify({ channel: cfg.channel, text: text ?? slackText(item, cfg.hubUrl, notice), mrkdwn: false, link_names: false, unfurl_links: false, unfurl_media: false }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         const out = (await res.json().catch(() => undefined)) as { ok?: boolean; ts?: string; channel?: string; error?: unknown } | undefined;
         if (out?.ok === false) {
           delete threads[key];
+          // A definitely rejected summary leaves its items eligible: they are summarised on the next pass.
+          for (const k of undo ?? []) delete threads[k];
           await saveThreads(configDir, threads);
           failed += 1;
           reasons.push(typeof out.error === 'string' ? out.error.slice(0, 100) : 'rejected');

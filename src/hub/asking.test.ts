@@ -178,6 +178,37 @@ test('a drop nobody read after for ten minutes is forgotten: the next read is a 
   expect(state.lists).toBe(3);
 });
 
+test('a read with a failed soft search is incomplete and kept only for the failure TTL', async () => {
+  const { gh, state } = await githubRepo();
+  const failing: typeof gh = async (args) => {
+    if (args[0] === 'pr' && args[1] === 'list' && args.join(' ').includes('secret-blocked')) throw new Error('search failed');
+    return gh(args);
+  };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    forgetBoardWaiting(repo);
+    vi.setSystemTime(Date.now() + 11 * 60_000); // forget the drop, so the read is a normal one
+    await cachedNeedsYou(cfg, repo, gh, undefined, false);
+    forgetBoardWaiting(repo);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    const read = await cachedNeedsYou(cfg, repo, failing, undefined, false);
+    expect(read.incomplete).toBe(true);
+    expect(read.unchecked).toBeUndefined();
+    expect(read.items.map((i) => i.id)).toEqual(['o/r#7']);
+    const lists = state.lists;
+    vi.setSystemTime(Date.now() + 5_000);
+    const again = await cachedNeedsYou(cfg, repo, gh, undefined, false);
+    expect(again.incomplete).toBe(true); // kept within the failure TTL
+    expect(state.lists).toBe(lists);
+    vi.setSystemTime(Date.now() + 11_000);
+    expect((await cachedNeedsYou(cfg, repo, gh, undefined, false)).incomplete).toBeUndefined();
+    expect(state.lists).toBe(lists + 1);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 test('withCards=false lists GitHub items only, not the run records asking', async () => {
   const { gh } = await githubRepo();
   await appConfig({ taskSource: 'github' });
@@ -205,6 +236,11 @@ test('the CI stale threshold follows the effective run location, as the desktop 
   expect(await runsInCi(cfg, repo)).toBe(true);
   await appConfig({ taskSource: 'github', runLocation: 'watch' });
   expect(await runsInCi(cfg, repo)).toBe(false);
+  await appConfig({ taskSource: 'github', runLocation: 'bogus' as never });
+  expect(await runsInCi(cfg, repo)).toBe(true); // an unknown location is read as a missing one
+  await appConfig({ taskSource: 'hub', runLocation: 'bogus' as never });
+  expect(await runsInCi(cfg, repo)).toBe(false);
+  await appConfig({ taskSource: 'github', runLocation: 'watch' });
   factory.state = 'ready';
   expect(await runsInCi(cfg, repo)).toBe(true); // a ready CI factory wins over a stored watch
   await appConfig({ taskSource: 'hub' });

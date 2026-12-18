@@ -63,6 +63,7 @@ export function ReplyBox({ project, item, onReplied, placeholder = 'Answer the f
       onReplied();
     } catch (e) {
       setError(String(e));
+      onReplied(); // the item may no longer wait: re-read the list
     } finally {
       setSending(false);
     }
@@ -112,6 +113,7 @@ export function MergeButton({ project, item, onMerged }: { project: string; item
       onMerged();
     } catch (e) {
       setError(String(e));
+      onMerged();
     } finally {
       setMerging(false);
     }
@@ -131,7 +133,7 @@ export function MergeButton({ project, item, onMerged }: { project: string; item
       {refused && blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       {error && (
         <span role="alert" className="text-xs text-destructive-text">
-          Not merged: {error}
+          Not merged: {errorClause(error)}
         </span>
       )}
     </div>
