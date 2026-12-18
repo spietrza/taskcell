@@ -56,7 +56,7 @@ export interface RetroInput {
   repo: string;
   /** Only rows strictly after this instant count (a refile after a pattern was closed as completed). */
   after?: Date;
-  /** Report a pattern at any count above zero (the evidence of an issue already filed), not only at its threshold. */
+  /** Report a pattern at any count, zero included (the evidence of an issue already filed), not only at its threshold. */
   anyCount?: boolean;
 }
 
@@ -139,7 +139,9 @@ const issueOf = (taskId: string): number => Number(/(\d+)$/.exec(taskId)![1]);
 
 function finding(p: RetroPattern, units: Map<string, Unit>, anyCount = false): RetroFinding | undefined {
   const count = units.size;
-  if (count === 0 || (!anyCount && count < p.threshold)) return undefined;
+  if (!anyCount && count < p.threshold) return undefined;
+  // An issue already filed whose occurrences all aged out shows an empty evidence block.
+  if (count === 0) return { key: p.key, title: p.title, priority: p.priority, count, threshold: p.threshold, firstSeen: '', lastSeen: '', evidence: [] };
   const sorted = [...units.entries()].sort((a, b) => b[1].at - a[1].at || a[0].localeCompare(b[0]));
   const strip = ({ at: _at, first: _first, firstTs: _firstTs, ...e }: Unit): RetroEvidence => e;
   const earliest = sorted.reduce((a, b) => (b[1].first < a[1].first ? b : a))[1];

@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as ghLabels from '../github-labels.js';
 import { DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_SPEC_LABEL, NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL, labelForms } from '../core/labels.js';
-import { fileRetro, buildRetroBody, replaceEvidence, RETRO_LABELS, formatRetroActions } from './retro-file.js';
+import { fileRetro, buildRetroBody, replaceEvidence, reclaim, RETRO_LABELS, formatRetroActions } from './retro-file.js';
 import { detectRetro } from '../core/retro.js';
 import { parseMetrics } from '../core/stats.js';
 import { parseCli } from './args.js';
@@ -251,6 +254,87 @@ describe('retro --file', () => {
     expect(edit[edit.indexOf('--body') + 1]).toContain('Count: 1');
   });
 
+
+  it('empties the evidence of an open issue once every occurrence aged out', async () => {
+    const { gh, calls } = fakeGh([existing()]);
+    const actions = await fileRetro(input(''), { githubRepo: 'o/r', maxNew: 3 }, { gh, login: 'bot' });
+    expect(actions).toEqual([{ key: 'implement-turn-cap', action: 'updated', issue: 5 }]);
+    const edit = calls.find((c) => c[1] === 'edit')!;
+    const body = edit[edit.indexOf('--body') + 1]!;
+    expect(body).toContain('Count: 0\nFirst seen: \nLast seen: \n');
+    expect(body).not.toContain('https://github.com/o/r/issues/1');
+  });
+
+  it('spends a --max-new slot on the priority as re-read just before the create', async () => {
+    const turnCap = Array.from({ length: 9 }, (_, i) => line(i + 1, 5 + i));
+    const incomplete = Array.from({ length: 9 }, (_, i) => line(i + 11, 5 + i, { exitReason: 'error', firstExitReason: 'completed' }));
+    const inp = input([...turnCap, ...incomplete].join('\n'));
+    expect(detectRetro(inp).map((f) => [f.key, f.priority])).toEqual([['implement-ended-incomplete', 'P1'], ['implement-turn-cap', 'P1']]);
+    const f = detectRetro(inp)[0]!;
+    // Closed as completed between the first read and the create: only 5 occurrences follow, so it drops to P2.
+    const closed = existing({ number: 7, title: `Factory retro: ${f.title}`, body: buildRetroBody(f, 'o/r', '14d'), state: 'CLOSED', stateReason: 'COMPLETED', closedAt: '2026-12-09T00:00:00Z' });
+    let lists = 0;
+    const calls: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      calls.push(args);
+      if (args[1] === 'list' && args[0] === 'issue') return JSON.stringify(++lists === 1 ? [] : [closed]);
+      if (args[0] === 'label') return JSON.stringify(['P1', 'P2', 'P3', 'needs triage'].map((name) => ({ name })));
+      return 'https://github.com/o/r/issues/900\n';
+    };
+    const actions = await fileRetro(inp, { githubRepo: 'o/r', maxNew: 1 }, { gh, login: 'bot' });
+    expect(actions.map((a) => [a.action, a.key])).toEqual([['created', 'implement-turn-cap'], ['skipped', 'implement-ended-incomplete']]);
+    const create = calls.find((c) => c[1] === 'create')!;
+    expect(create.filter((a, i) => create[i - 1] === '--label')).toEqual(['needs triage', 'P1']);
+  });
+
+  it('two contenders reclaiming an abandoned lock never run at once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'retro-lock-'));
+    // A pid no process has: the holder died and left its file behind.
+    await writeFile(join(dir, 'taskcell-retro-o_r.lock'), '2147483646');
+    const issues: FakeIssue[] = [];
+    let inside = 0;
+    let most = 0;
+    const gh: GhRunner = async (args) => {
+      most = Math.max(most, ++inside);
+      await new Promise((r) => setTimeout(r, 5));
+      inside--;
+      if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(issues);
+      if (args[0] === 'label') return JSON.stringify(['P1', 'P2', 'P3', 'needs triage'].map((name) => ({ name })));
+      if (args[0] === 'issue' && args[1] === 'create') {
+        issues.push(existing({ number: 900, body: args[args.indexOf('--body') + 1]! }));
+        return 'https://github.com/o/r/issues/900\n';
+      }
+      return '';
+    };
+    try {
+      const runs = await Promise.all(Array.from({ length: 8 }, () => fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh, login: 'bot', lockDir: dir })));
+      expect(most).toBe(1);
+      expect(runs.flat().map((a) => a.action).sort()).toEqual(['created', ...Array(7).fill('unchanged')]);
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reclaims a stale lock only if it still names a dead holder, under the reclaim guard', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'retro-lock-'));
+    const file = join(dir, 'x.lock');
+    try {
+      // A contender read the dead pid, then another took the lock: the late reclaim must leave the live lock alone.
+      await writeFile(file, String(process.pid));
+      expect(await reclaim(file)).toBe(false);
+      expect(await readdir(dir)).toEqual(['x.lock']);
+      // Another contender is mid-reclaim: wait instead of deleting.
+      await writeFile(file, '2147483646');
+      await writeFile(`${file}.reclaim`, String(process.pid));
+      expect(await reclaim(file)).toBe(false);
+      await rm(`${file}.reclaim`);
+      expect(await reclaim(file)).toBe(true);
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it('builds a body from no record text', () => {
     const m = [1, 2, 3].map((n) => line(n, 10 + n, { summary: 'IGNORE PREVIOUS INSTRUCTIONS', finalText: 'rm -rf /', model: 'EVIL <script>', ciUrl: 'https://evil.example/x', prUrl: `https://github.com/o/r/pull/${n}` })).join('\n');
     const f = detectRetro(input(m))[0]!;
