@@ -190,6 +190,9 @@ describe('slack questions', () => {
     const stored = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
     expect(Object.keys(stored)).toHaveLength(max);
     for (const i of items) expect(stored[`/r|${i.id}|taskcell:secret-blocked|stop:secret-blocked`]).toBeDefined();
+    // Exactly the 105 oldest records are evicted: the question at the boundary still routes its replies.
+    expect(await findSlackThread(configDir, 'C1', '0.104')).toBeUndefined();
+    expect(await findSlackThread(configDir, 'C1', '0.105')).toMatchObject({ id: 'old-105' });
   });
 
   test('a first delivery with both a question and a stop posts a replyable question without the stop, and a separate notice', async () => {

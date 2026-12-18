@@ -139,9 +139,12 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
     };
     for (const { item, key, notice, text, covers } of fresh) {
       const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(notice ? { notice: true as const } : {}) };
-      threads[key] = { channel: cfg.channel, ts: '', ...ref };
-      trim();
-      await saveThreads(configDir, threads);
+      // A summary keeps no record of its own (its thread takes no replies), so it never evicts a replyable thread.
+      if (covers === undefined) {
+        threads[key] = { channel: cfg.channel, ts: '', ...ref };
+        trim();
+        await saveThreads(configDir, threads);
+      }
       try {
         const res = await (cfg.fetchImpl ?? fetch)(`${cfg.apiUrl ?? 'https://slack.com/api'}/chat.postMessage`, {
           method: 'POST',
@@ -158,7 +161,7 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
           continue;
         }
         if (!res.ok || out?.ok !== true || typeof out.ts !== 'string') throw new Error('unexpected response');
-        threads[key] = { channel: typeof out.channel === 'string' ? out.channel : cfg.channel, ts: out.ts, ...ref };
+        if (covers === undefined) threads[key] = { channel: typeof out.channel === 'string' ? out.channel : cfg.channel, ts: out.ts, ...ref };
         // An accepted summary stores its items as posted; until then (rejected, no answer, restart) they stay eligible.
         for (const o of covers ?? []) threads[o.key] = { channel: cfg.channel, ts: '', repoPath: o.item.repoPath ?? '', id: o.item.id, kind: o.item.kind, notice: true };
         trim();
