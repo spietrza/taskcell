@@ -521,6 +521,21 @@ describe('out-of-scope answers', () => {
     expect(text).toContain('| F2: Crash on empty names | out of scope');
   });
 
+  it('keeps a lone scoped blocker open when the current review reclassifies it as security or a regression', () => {
+    const previousBody = recorded({ title: 'Crash' });
+    for (const extra of [{ kind: 'security' }, { kind: 'correctness', regression: true }]) {
+      const current = `<findings>${JSON.stringify({ findings: [{ severity: 'high', title: 'Crash', evidence: 'e', ...extra }] })}</findings>`;
+      const text = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [prevRow('F1', 'Crash')], new: [] })}\n\n${current}`, {
+        sinceDiff: since,
+        previousBody,
+        followUps: { [url]: { ...rec('F1'), review: findingsDigest(previousBody) } },
+        issueBody: issue,
+      }).text;
+      expect(extractReviewVerdict(text)).toBe('blocking');
+      expect(text).not.toContain('"severity":"medium"');
+    }
+  });
+
   it('downgrades only the current finding bound to the scoped record by title and evidence', () => {
     const previous = [prevRow('F1', 'Crash', {}), prevRow('F2', 'Crash')];
     const previousBody = recorded({ title: 'Crash', evidence: 'a' }, { title: 'Crash', evidence: 'b' });

@@ -463,15 +463,20 @@ export function applyReReviewRules(
     if (f === undefined || f.kind === 'security' || f.regression === true || !scopedSigs.has(sig(f))) return false;
     return (findings ?? []).filter((g) => sig(g) === sig(f)).length === 1;
   };
-  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id)).length;
-  const derivedBlocking = unresolvedBlocking + accepted.length > 0;
-
   let findings: Finding[] | undefined;
   try {
     findings = extractFindings(peeled.rest).findings;
   } catch {
     findings = undefined;
   }
+  // A scoped blocker the current review now rates as security or a regression stays open: neither is ever scoped out.
+  const reclassified = (id: string): boolean => {
+    const f = recordedById.get(id);
+    return f !== undefined && (findings ?? []).some((g) => titleKey(g.title) === titleKey(f.title) && (g.kind === 'security' || g.regression === true));
+  };
+  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && (!scoped.has(p.id) || reclassified(p.id))).length;
+  const derivedBlocking = unresolvedBlocking + accepted.length > 0;
+
   // Tie each entry to its <findings> position. A given position is authoritative; an entry without one is tied by
   // title only when it is the single such entry and one unclaimed finding has that title. Never by order: swapped
   // entries would downgrade a regression. When no accepted entry has the title, all its findings are follow-ups.
