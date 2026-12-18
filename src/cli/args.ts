@@ -309,6 +309,8 @@ type CommandKind =
       approver: boolean;
       /** Per-skill usage vs outcome table (`stats --skills`); `since` (e.g. 30d) limits the window. */
       skills?: boolean;
+      /** Merged / closed / open / no-PR per task in the `since` window (`stats --outcomes`; needs gh). */
+      outcomes?: boolean;
       since?: string;
       /** Also print the label->merge lead-time rollup for every PR url recorded in metrics.jsonl that belongs to this repo (needs `gh`). */
       githubRepo?: string;

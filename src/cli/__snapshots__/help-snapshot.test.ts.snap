@@ -517,8 +517,9 @@ exports[`--help output > stats help is unchanged 1`] = `
     --json                    Machine-readable JSON output
     --github-repo <o/r>       Also read each recorded PR of this repo from GitHub: lead times and the LESSONS first-pass rate (needs gh)
     --feedback-authors <a,b>  Extra trusted logins whose review verdicts count for the first-pass rate (as on lessons record)
-    --since <date>            With --skills: only runs from the last window, e.g. 30d or 12h
+    --since <date>            With --skills or --outcomes: only runs from the last window, e.g. 30d or 12h
     --skills                  Per-skill rollup: review pass rate, repair rounds and cost with vs without each skill
+    --outcomes                Per task: what became of its last PR (merged, closed unmerged, open, no PR); reads GitHub in GraphQL batches (needs gh)
     --approver                Shadow approver scorecard instead of the cost/token rollup (verdict vs human outcome; needs gh)
     --help                    Print help for this command"
 `;
@@ -924,8 +925,9 @@ taskcell stats [options]
     --json                    Machine-readable JSON output
     --github-repo <o/r>       Also read each recorded PR of this repo from GitHub: lead times and the LESSONS first-pass rate (needs gh)
     --feedback-authors <a,b>  Extra trusted logins whose review verdicts count for the first-pass rate (as on lessons record)
-    --since <date>            With --skills: only runs from the last window, e.g. 30d or 12h
+    --since <date>            With --skills or --outcomes: only runs from the last window, e.g. 30d or 12h
     --skills                  Per-skill rollup: review pass rate, repair rounds and cost with vs without each skill
+    --outcomes                Per task: what became of its last PR (merged, closed unmerged, open, no PR); reads GitHub in GraphQL batches (needs gh)
     --approver                Shadow approver scorecard instead of the cost/token rollup (verdict vs human outcome; needs gh)
     --help                    Print help for this command
 
