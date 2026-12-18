@@ -17,6 +17,7 @@ import {
   partitionActionableFeedback,
   selectActionableFeedback,
   buildRevisionPrompt,
+  canScopeOut,
   replyAndResolveThread,
   countRevisionRoundsFromFeedback,
   revisionBudgetResetAt,
@@ -70,7 +71,7 @@ import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, 
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
 import { loadGateConfig } from '../context/gate-config.js';
-import { renderSecretBlockComment } from '../core/secret-scan.js';
+import { redactForPublish, renderSecretBlockComment } from '../core/secret-scan.js';
 import { credentialLabel, releaseToken, tokenProviderFor } from '../core/push-token.js';
 import { resolveToken } from '../pipeline/remote-branch.js';
 import { deliverChange, scanOutgoingForSecrets } from './deliver-change.js';
@@ -244,6 +245,8 @@ export interface ReviseForge {
   markDraft(log: (line: string) => void): Promise<void>;
   requestReReview(log: (line: string) => void): Promise<void>;
   setBody(body: string): Promise<void>;
+  /** Create the follow-up issue for a finding answered as out of scope (no trigger label, so no agent picks it up); its URL, when the forge can. */
+  createFollowUp?(title: string, body: string): Promise<string | undefined>;
   replyAndResolve(threadId: string, body: string): Promise<void>;
   fetchTask(taskId: string): Promise<Task>;
   tokenProvider(repoPath: string): () => Promise<string | undefined>;
@@ -317,6 +320,7 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
       await gh(['pr', 'ready', String(number), '--repo', repoSlug, '--undo']);
     },
     requestReReview: (l) => requestReReview(gh, repoSlug, number, l),
+    createFollowUp: async (title, body) => (await gh(['issue', 'create', '--repo', repoSlug, '--title', redactForPublish(title), '--body', redactForPublish(body)])).trim().split('\n').pop(),
     setBody: async (body) => { await gh(['pr', 'edit', String(number), '--repo', repoSlug, '--body', body]); },
     replyAndResolve: (threadId, body) => replyAndResolveThread(threadId, body, gh),
     fetchTask: (taskId) => new GitHubTaskFetcher(repoSlug, gh).fetch(taskId),
@@ -508,6 +512,11 @@ export function revisionStagePick(
   return poolPicks.reviewer ?? ((reviewerName ?? primaryName) === primaryName ? poolPicks.implementer : undefined);
 }
 
+
+const oneLineTitle = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 100);
+
+// Only a URL the forge returned counts as a created follow-up issue.
+const ISSUE_URL_RE = /^https?:\/\/\S+$/;
 
 /** The implementer stage's final text across a round's outcomes. */
 const implementerTextOf = (outs: readonly StageOutcome[]): string =>
@@ -892,7 +901,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const promptVerifyCmd = await resolveVerifyCommand(ctx.worktreePath, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
         // The prompt carries only the diff stat; the diff itself is seeded in the sandbox where the prompt points.
         await seedPrDiff(ctx.sandbox, pr.diff);
-        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText)));
+        const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText), rounds >= 1));
         // The answers-only resume runs only when answers are missing: a stalled attempt that answered everything goes to the gates as is.
         // Checklist answers only: a missing one fails the round, an unanswered request point only counts as not done.
         const answersMissing = (r: RunResult): boolean =>
@@ -1009,7 +1018,28 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       }
       if (implementerStop === 'maxTurns') log(`revise-pr ${id}: the implementer hit the turn cap${capLabel}; the revision may be partial`);
       const pointAnswers = parsePointAnswers(answerText, askedPoints.length);
-      const checklistAnswers = checklist.map((text, i) => ({ text, answer: answers[i]! }));
+      // An out-of-scope answer counts only from round 2 and never for a security finding or a regression: it is then kept as a plain dispute.
+      const checklistAnswers = checklist.map((text, i) => {
+        const answer = answers[i]!;
+        if (answer?.outOfScope === undefined || (rounds >= 1 && canScopeOut(text))) return { text, answer };
+        return { text, answer: { status: answer.status, detail: `not accepted as out of scope (${rounds < 1 ? 'first round' : 'security or regression'}): ${answer.detail}` } };
+      });
+
+      // The follow-up issue of each out-of-scope answer (no trigger label), linked from the summary comment. An answer whose
+      // issue could not be created is kept as a plain dispute, so the re-review does not clear the blocker.
+      const resolveFollowUps = (): Promise<typeof checklistAnswers> => Promise.all(checklistAnswers.map(async ({ text, answer }) => {
+        if (answer.outOfScope === undefined) return { text, answer };
+        // Never lets the model's own text pose as the host's link.
+        const detail = answer.detail.replace(/follow-up issue:/gi, 'follow-up ref:');
+        const { criterion, followUp } = answer.outOfScope;
+        const url = forge.createFollowUp === undefined
+          ? undefined
+          : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`Follow-up from ${pr.url}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: "${criterion}"\n\nDraft: ${followUp}`))
+            .catch((err: unknown) => { log(`revise-pr ${id}: follow-up issue not created (${err instanceof Error ? err.message : String(err)})`); return undefined; });
+        return url !== undefined && ISSUE_URL_RE.test(url)
+          ? { text, answer: { status: answer.status, detail: `${detail} (follow-up issue: ${url})`, outOfScope: answer.outOfScope } }
+          : { text, answer: { status: answer.status, detail: `not accepted as out of scope (no follow-up issue was created): ${detail}` } };
+      }));
 
       // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
       if (!gated && !gateSecretBlocked) await runVerifyGate(outcomes);
@@ -1151,6 +1181,28 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           // A conflict finding that changed nothing, with no way to tell whether the branch still conflicts
           // (the base check was skipped), is a failure, not a quiet success.
           if (baseMerge.status === 'skipped' && actionable.some((item) => /\bconflict/i.test(item.body))) return await holdForConflict([]);
+          // Every blocker answered as out of scope: no code change is the expected result. Follow-ups are filed, the summary posted and the re-review requested.
+          if (checklist.length > 0 && checklistAnswers.every(({ answer }) => answer.outOfScope !== undefined)) {
+            if (deps.out === undefined) {
+              const summaryChecklist = await resolveFollowUps();
+              await forge.comment(buildRevisionSummary({
+                repoSlug: forge.repoSlug,
+                number: forge.number,
+                headRefOid: pr.headRefOid,
+                commitSha: pr.headRefOid,
+                addressed: [],
+                deferred: [],
+                verification: { typecheck: 'unknown', test: 'unknown' },
+                whiteLabel,
+                checklist: summaryChecklist,
+              }));
+              await handBackLabels(forge, log);
+              await forge.requestReReview(log);
+            }
+            log(`revise-pr ${id}: every blocking item answered as out of scope -> no changes`);
+            await stepSummary('no-changes');
+            return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
+          }
           if (checklist.length > 0) {
             return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
           }
@@ -1251,6 +1303,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
 
       // Post the single final round summary.
       const verificationStatus = verification === undefined ? 'unknown' : verification.passed ? 'pass' : 'fail';
+      const summaryChecklist = await resolveFollowUps();
       const summaryText = buildRevisionSummary({
         repoSlug: forge.repoSlug,
         number: forge.number,
@@ -1259,7 +1312,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         ...classifyPoints(requestPoints, pointAnswers, diffFiles.map((f) => f.path)),
         verification: { typecheck: verificationStatus, test: verificationStatus },
         whiteLabel,
-        ...(checklistAnswers.length > 0 ? { checklist: checklistAnswers } : {}),
+        ...(summaryChecklist.length > 0 ? { checklist: summaryChecklist } : {}),
         ...(mergedBase !== undefined ? { mergedBase } : cleanMerged ? { mergedBase: { base: baseName, files: [], ...(rebased ? { rebased: true } : {}) } } : {}),
         ...(mergeOnly ? { mergeOnly } : {}),
         ...(baseMerge.status === 'skipped' ? { baseCheckSkipped: { base: baseName, reason: baseMerge.reason } } : {}),

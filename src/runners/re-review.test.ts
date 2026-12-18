@@ -428,3 +428,54 @@ describe('merge-only re-review scope', () => {
     expect(restrictDiffToFiles(diff, ['a.ts'])).toBe('diff --git a/a.ts b/a.ts\n+a\n');
   });
 });
+
+describe('out-of-scope answers', () => {
+  const criterion = 'Print help.';
+  const issue = `## Problem\n\nThe CLI never prints the version number.\n\n## Acceptance criteria\n\n- ${criterion}\n- Exit 0\n`;
+  const link = ' (follow-up issue: https://x/issues/9)';
+  const answer = (item: string, quote = criterion, tail = link): string => `## Revision Summary\n\n### Checklist\n\n1. ${item} — **disputed**: OUT OF SCOPE — criterion: "${quote}" — follow-up: Handle empty names${tail}\n`;
+  const prevRow = (id: string, title: string): object => ({ id, title, blocking: true, status: 'not resolved', evidence: 'e' });
+  const run = (title: string, summary: string, issueBody: string | undefined = issue, previous: object[] = [prevRow('1', title)], previousBody?: string): string =>
+    applyReReviewRules(`Verdict: BLOCKING\n${block({ previous, new: [] })}`, {
+      sinceDiff: since,
+      revisionSummaries: [summary],
+      ...(issueBody !== undefined ? { issueBody } : {}),
+      ...(previousBody !== undefined ? { previousBody } : {}),
+    }).text;
+
+  it('accepts a quoted acceptance criterion: not blocking, linked', () => {
+    const text = run('Empty names crash', answer('[high] Empty names crash — evidence'));
+    expect(extractReviewVerdict(text)).toBe('clean');
+    expect(text).toContain('out of scope');
+    expect(text).toContain('https://x/issues/9');
+  });
+
+  it('keeps it blocking when the quote is not an acceptance criterion', () => {
+    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', 'Something the issue never said')))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', 'The CLI never prints the version number')))).toBe('blocking');
+  });
+
+  it('keeps it blocking without a linked issue or without a created follow-up', () => {
+    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence'), ''))).toBe('blocking');
+    expect(extractReviewVerdict(run('Empty names crash', answer('[high] Empty names crash — evidence', criterion, '')))).toBe('blocking');
+  });
+
+  it('applies a dispute to one blocker only, never to overlapping titles', () => {
+    const text = run('Crash', answer('[high] Crash on empty names — evidence'), issue, [prevRow('1', 'Crash'), prevRow('2', 'Crash on empty names')]);
+    expect(extractReviewVerdict(text)).toBe('blocking');
+    const other = run('Crash', answer('[high] Crash on empty names — evidence'), issue, [prevRow('1', 'Crash'), prevRow('2', 'Crash on empty names'), prevRow('3', 'Other')]);
+    expect(other).toContain('| 1: Crash (blocking) | not resolved');
+    expect(other).toContain('| 2: Crash on empty names | out of scope');
+  });
+
+  it('never scopes out a security finding or a regression', () => {
+    expect(extractReviewVerdict(run('Token leaked in logs', answer('[high] Token leaked in logs — evidence')))).toBe('blocking');
+    expect(extractReviewVerdict(run('Regression in parser', answer('[high] Regression in parser — evidence')))).toBe('blocking');
+    expect(extractReviewVerdict(run('Existing --json flag removed', answer('[high] Existing --json flag removed — evidence')))).toBe('blocking');
+  });
+
+  it('never scopes out a finding the previous review recorded as security', () => {
+    const previousBody = `<findings>${JSON.stringify({ findings: [{ severity: 'high', kind: 'security', title: 'Private exports visible to guests', evidence: 'e' }] })}</findings>`;
+    expect(extractReviewVerdict(run('Rows shown to others', answer('[high] Rows shown to others — evidence'), issue, [prevRow('F1', 'Rows shown to others')], previousBody.replace('Private exports visible to guests', 'Rows shown to others')))).toBe('blocking');
+  });
+});

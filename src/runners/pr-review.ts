@@ -641,7 +641,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
     deps.log?.(`review-pr ${id}: verdict stated without completion signal -> accepting (findings may be truncated)`);
   }
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
-  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff) }) : { text: outcome.text, downgraded: 0 };
+  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}) }) : { text: outcome.text, downgraded: 0 };
   const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: [linkedIssueNote(pr), checksNote(pr)].filter((l) => l !== '').join('\n'), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
   const verdict = extractReviewVerdict(reviewed.text);
   await deps.onReviewed?.({ pr, ...(verdict !== undefined ? { verdict } : {}) });

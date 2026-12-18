@@ -23,7 +23,7 @@ import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput } from '..
 
 // The rate-limit hand-off branches on Actions; default to off so tests do not depend on the host CI env.
 beforeEach(() => { vi.stubEnv('GITHUB_ACTIONS', ''); });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
 const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
@@ -1401,8 +1401,6 @@ describe('runRevisePullRequest — round cap', () => {
 
     const gh: GhRunner = async (args) => {
       ghCalls.push(args);
-      if (args[0] === 'pr' && args[1] === 'view' && args.at(-1) === 'state') return JSON.stringify({ state: 'OPEN' });
-      if (args[0] === 'api' && String(args[1]).endsWith('/reviews')) return '';
       if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
       if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJsonWithRevisions();
@@ -1434,50 +1432,11 @@ describe('runRevisePullRequest — round cap', () => {
     // Cap notice was posted
     const reviewPost = ghCalls.find((a) => a[0] === 'pr' && a[1] === 'review' && a.includes('--comment'));
     expect(reviewPost).toBeDefined();
-    // The maintainer (repo owner) is pinged in the notice, once.
-    expect(reviewPost?.join(' ')).toContain('@o');
-    expect(reviewPost?.join(' ')).toContain('<!-- taskcell:handoff cap ');
 
     // Labels were still flipped
     const editCall = ghCalls.find((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('taskcell:needs-human-review'));
     expect(editCall).toBeDefined();
     expect(ghCalls.filter((a) => a[0] === 'api' && a[1] === 'graphql')).toHaveLength(1);
-  });
-
-  it.each([
-    { name: 'first hand-off', reviews: '', state: 'OPEN', pings: 1 },
-    { name: 'a trusted earlier notice carries the marker', reviews: '12\n', state: 'OPEN', pings: 0 },
-    { name: 'the PR is closed', reviews: '', state: 'CLOSED', pings: 0 },
-    { name: 'the PR state is missing', reviews: '', state: undefined, pings: 0 },
-    { name: 'the PR state is unreadable', reviews: '', state: 'throw', pings: 0 },
-    { name: 'the review history is unreadable', reviews: 'throw', state: 'OPEN', pings: 0 },
-  ])('cap hand-off pings once: $name', async ({ reviews, state, pings }) => {
-    vi.stubEnv('TASKCELL_MAINTAINER', 'boss');
-    const ghCalls: string[][] = [];
-    const gh: GhRunner = async (args) => {
-      ghCalls.push(args);
-      if (args[0] === 'pr' && args[1] === 'view' && args.includes('state')) {
-        if (state === 'throw') throw new Error('HTTP 502');
-        return JSON.stringify({ state });
-      }
-      if (args[0] === 'pr' && args[1] === 'view' && args.some((a) => a.includes('headRefName'))) return makePrViewJson();
-      if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
-      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJsonWithRevisions();
-      // The dedupe lookup must read every page and only trusted authors.
-      if (args[0] === 'api' && String(args[1]).endsWith('/reviews')) {
-        expect(args).toContain('--paginate');
-        expect(args.at(-1)).toContain('"OWNER", "MEMBER", "COLLABORATOR"');
-        if (reviews === 'throw') throw new Error('HTTP 502');
-        return reviews;
-      }
-      return '';
-    };
-    await runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _worktrees: new WorktreeManager(repo),
-      _pushRunner: async () => '', _baseBranch: 'feature-branch', maxRounds: 2, provider: 'claude',
-    });
-    const post = ghCalls.find((a) => a[0] === 'pr' && a[1] === 'review' && a.includes('--comment'));
-    expect(post?.join(' ').includes('@boss') ?? false).toBe(pings === 1);
   });
 
   it('does not fail the cap path when label hand-back fails', async () => {
@@ -3487,7 +3446,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail' } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3497,12 +3456,13 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       ghEnvs.push(env);
       ghCalls.push(args);
       if (opts.failLabelEdit === true && args[0] === 'pr' && args[1] === 'edit') throw new Error('gh: label edit refused');
-      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: (opts.prLabels ?? ['taskcell:reviewed']).map((name) => ({ name })), state: 'OPEN' });
+      if (args[0] === 'issue' && args[1] === 'create') { if (opts.issueCreate === 'fail') throw new Error('gh: issue create refused'); return 'https://github.com/o/r/issues/99\n'; }
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: (opts.prLabels ?? ['taskcell:reviewed']).map((name) => ({ name })) });
       if (args[0] === 'label' && args[1] === 'list' && opts.repoLabels !== undefined) return JSON.stringify(opts.repoLabels.map((name) => ({ name })));
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
       if (args[0] === 'api' && args[1] === 'graphql') {
         const query = args.find((a) => a.startsWith('query=')) ?? '';
-        if (query.includes('reviewThreads')) return makeFeedbackJson({ comments: { nodes: opts.noChecklist === true ? [{ ...findingsComment, body: 'Please rename the helper.' }] : [findingsComment] } });
+        if (query.includes('reviewThreads')) return makeFeedbackJson({ comments: { nodes: [...(opts.priorRound === true ? [{ author: { login: 'github-actions' }, body: revisionMarker('deadbeef'), createdAt: '2024-01-09T00:00:00Z' }] : []), ...(opts.noChecklist === true ? [{ ...findingsComment, body: 'Please rename the helper.' }] : [findingsComment])] } });
         return JSON.stringify({ data: {} });
       }
       return '';
@@ -3531,6 +3491,32 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     calls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('--add-label') && a.includes(name));
   const summary = (calls: string[][]): string =>
     calls.filter((a) => a[0] === 'pr' && a[1] === 'comment').map((a) => a[a.indexOf('--body') + 1] ?? '').find((b) => b.includes('Revision Summary')) ?? '';
+
+  const oos = '<checklist_answers>\n1. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Handle empty input\n2. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Add an empty-input test\n</checklist_answers>';
+
+  it('a dispute-only round files the follow-ups, posts the summary with their links and requests the re-review', async () => {
+    const { ghCalls, pushes, result } = await run(oos, { noChange: true, priorRound: true });
+    await expect(result).resolves.toMatchObject({ pushed: false });
+    expect(pushes.some((a) => a[0] === 'push')).toBe(false);
+    const create = ghCalls.find((a) => a[0] === 'issue' && a[1] === 'create');
+    expect(create).toBeDefined();
+    expect(create?.includes('--label')).toBe(false);
+    expect(summary(ghCalls)).toContain('(follow-up issue: https://github.com/o/r/issues/99)');
+    expect(reReview(ghCalls)).toBe(true);
+  });
+
+  it('keeps a dispute plain when its follow-up issue cannot be created', async () => {
+    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, issueCreate: 'fail' });
+    await result.catch(() => undefined);
+    expect(summary(ghCalls)).not.toContain('follow-up issue:');
+    expect(summary(ghCalls)).toContain('not accepted as out of scope');
+  });
+
+  it('refuses an out-of-scope answer in the first round', async () => {
+    const { ghCalls, result } = await run(oos, { noChange: true });
+    await expect(result).rejects.toThrow();
+    expect(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'create')).toBe(false);
+  });
 
   it('lists the items as a numbered checklist, records all fixed, and re-requests review after the push', async () => {
     const { ghCalls, pushes, prompt, result } = await run('<checklist_answers>\n1. FIXED: parse() in src/a.ts — keeps the last row\n2. FIXED: src/a.test.ts — empty-input case\n</checklist_answers>');
@@ -3599,8 +3585,6 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   it('fails the revision when an item has no answer, pushing and re-reviewing nothing', async () => {
     const { ghCalls, pushes, result } = await run('1. FIXED: src/a.ts — done');
     await expect(result).rejects.toThrow(/no answer/);
-    expect(JSON.stringify(ghCalls)).toContain('cc @o');
-    expect(JSON.stringify(ghCalls)).toContain('taskcell:handoff revise-failed');
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(summary(ghCalls)).toBe('');
     expect(reReview(ghCalls)).toBe(false);

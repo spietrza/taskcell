@@ -12,7 +12,7 @@ import type { PullRequestReviewTarget } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
-import { mergeOnlyMarker } from './re-review.js';
+import { mergeOnlyMarker, parseOutOfScope, UNSCOPABLE_RE } from './re-review.js';
 import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
@@ -292,6 +292,7 @@ export function buildRevisionPrompt(
   lessons = '',
   verifyCmd?: string,
   points: readonly string[] = [],
+  allowOutOfScope = false,
 ): string {
   const feedbackSection =
     actionable.length === 0
@@ -317,6 +318,9 @@ export function buildRevisionPrompt(
       ? [
           `<review_feedback> is followed by a numbered <blocking_checklist> of ${checklist.length} open item(s). In your final message, before <promise>COMPLETE</promise>, answer EVERY item in one <checklist_answers> block, one line per item, in this exact form:`,
           '`N. FIXED: <file/function and how>`, `N. NOT FIXED: <why>` or `N. DISPUTED: <evidence>`. An item with no answer fails the revision.',
+          ...(allowOutOfScope
+            ? ['A blocker that lies outside the linked issue\'s acceptance criteria may instead be answered `N. DISPUTED: OUT OF SCOPE — criterion: "<exact quote from the issue>" — follow-up: <one-line title and what to do>`, with no code change. The quote must be one acceptance-criteria line of the issue, verbatim; the re-review accepts the answer only then, and only once the follow-up issue exists. Never for a security finding or a regression: those must be fixed.']
+            : []),
         ]
       : []),
     LIBRARY_DOCS_CLAUSE,
@@ -564,7 +568,8 @@ export function buildRevisionChecklist(fb: PullRequestFeedback, actionable: read
 }
 
 export type ChecklistStatus = 'fixed' | 'not fixed' | 'disputed';
-export interface ChecklistAnswer { status: ChecklistStatus; detail: string }
+/** `outOfScope`: a `disputed` answer that quotes an acceptance criterion and drafts a follow-up issue. */
+export interface ChecklistAnswer { status: ChecklistStatus; detail: string; outOfScope?: { criterion: string; followUp: string } }
 
 const ANSWER_RE = /^\s*(\d+)[.)]\s*(FIXED|NOT FIXED|DISPUTED)\s*[:—-]\s*(\S.*)$/gim;
 
@@ -573,10 +578,17 @@ export function parseChecklistAnswers(text: string, count: number): Array<Checkl
   const answers: Array<ChecklistAnswer | undefined> = Array.from({ length: count }, () => undefined);
   for (const m of text.matchAll(ANSWER_RE)) {
     const n = Number(m[1]);
-    if (n >= 1 && n <= count) answers[n - 1] = { status: (m[2] ?? '').toLowerCase() as ChecklistStatus, detail: oneLine(m[3] ?? '') };
+    if (n < 1 || n > count) continue;
+    const status = (m[2] ?? '').toLowerCase() as ChecklistStatus;
+    const detail = oneLine(m[3] ?? '');
+    const outOfScope = status === 'disputed' ? parseOutOfScope(detail) : undefined;
+    answers[n - 1] = { status, detail, ...(outOfScope !== undefined ? { outOfScope } : {}) };
   }
   return answers;
 }
+
+/** An out-of-scope answer is honoured only for an item that is not about security or a regression. */
+export const canScopeOut = (itemText: string): boolean => !UNSCOPABLE_RE.test(itemText);
 
 /** One request of a feedback item; `text` is set when the item was split from a numbered/bulleted list. */
 export interface RequestPoint {
