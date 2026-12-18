@@ -71,6 +71,8 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   round?: number;
   /** Follow-ups earlier rounds filed for capped findings: finding key -> issue URL. */
   roundCapFiled?: Record<string, string>;
+  /** Follow-ups earlier rounds could not file and no later round filed: retried by this review. */
+  roundCapPending?: Array<{ title: string; evidence: string }>;
 }
 
 export interface HeadCheck {
@@ -248,7 +250,7 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
   // The checks are read for the same pinned head the diff came from.
   const checks = head !== '' ? await fetchHeadChecks(target, head, gh, log) : 'unreadable';
   const checksReadAt = new Date().toISOString();
-  const { round, filed } = roundCapState(factoryReviews(view, opts.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR]).map((r) => r.body));
+  const { round, filed, pending } = roundCapState(factoryReviews(view, opts.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR]).map((r) => r.body));
   return {
     repoSlug: target.repoSlug,
     number: view.number ?? target.number,
@@ -269,6 +271,7 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
     checksReadAt,
     round,
     roundCapFiled: filed,
+    roundCapPending: pending,
   };
 }
 
@@ -321,9 +324,8 @@ function factoryReviews(view: GhPullRequestView, reviewAuthors: readonly string[
 
 /** The previous factory review (last one with a head-SHA marker), the Revision Summaries since, and the diff since its head. */
 async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPullRequestView, gh: GhRunner, log?: (line: string) => void, reviewAuthors: readonly string[] = [FACTORY_REVIEW_AUTHOR]): Promise<ReReviewContext | undefined> {
-  const previous = factoryReviews(view, reviewAuthors)
-    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))
-    .at(-1);
+  const earlier = factoryReviews(view, reviewAuthors).sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+  const previous = earlier.at(-1);
   if (previous === undefined) return undefined;
   const previousBody = previous.body;
   const previousSha = pullRequestReviewMarkerShas(previousBody).at(-1)!;
@@ -351,7 +353,7 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
     }
   }
   const followUps = await verifiedFollowUps(target, view, gh, since, previousSha, log);
-  return { previousBody, previousSha, revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
+  return { previousBody, previousSha, earlierBodies: earlier.map((r) => r.body), revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
 }
 
 const bareLogin = (login: string): string => login.toLowerCase().replace(/^app\//, '').replace(/\[bot\]$/, '');
@@ -708,8 +710,9 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
   const roundCap = deps.roundCap ?? DEFAULT_ROUND_CAP;
   const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}) }) : { text: outcome.text, downgraded: 0, capped: [] };
-  const roundCapNote = reviewed.capped.length > 0 && pr.round !== undefined
-    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, filed: pr.roundCapFiled ?? {}, publish: deps.publish !== false }, gh, deps.log)
+  const toFile = [...reviewed.capped, ...(pr.roundCapPending ?? [])];
+  const roundCapNote = toFile.length > 0 && pr.round !== undefined
+    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: toFile, filed: pr.roundCapFiled ?? {}, publish: deps.publish !== false }, gh, deps.log)
     : '';
   const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: [[linkedIssueNote(pr), checksNote(pr)].filter((l) => l !== '').join('\n'), roundCapNote].filter((l) => l !== '').join('\n\n'), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
   const verdict = extractReviewVerdict(reviewed.text);

@@ -5,34 +5,46 @@
  */
 import { createHash } from 'node:crypto';
 import { parseMarkers, stripAllMarkers, writeMarker } from '../core/comment-ledger.js';
-import type { RoundCapPayload } from '../core/comment-ledger.js';
+import type { RoundCapPayload, RoundCapPendingPayload } from '../core/comment-ledger.js';
 import { readStateFileNoSymlink } from '../core/state-path.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import type { GhRunner } from '../tasks/github.js';
 
 export const ROUND_CAP_LABELS = ['needs triage', 'P3'] as const;
 
-/** The round of the review being made (earlier factory reviews + 1) and the follow-ups those reviews already filed (key -> issue URL). */
+/**
+ * The round of the review being made (earlier factory reviews + 1), the follow-ups those reviews already filed
+ * (key -> issue URL) and the ones they could not file and no later review filed (retried this round).
+ */
 export interface RoundCapState {
   round: number;
   filed: Record<string, string>;
+  pending: Array<{ title: string; evidence: string }>;
 }
 
 /** From the PR's earlier factory reviews (see factoryReviews in pr-review.ts): the round and the follow-ups they recorded. */
 export function roundCapState(earlierBodies: readonly string[]): RoundCapState {
   const filed: Record<string, string> = {};
-  for (const body of earlierBodies) for (const m of parseMarkers<RoundCapPayload>('round-cap', body)) filed[m.key] ??= m.url;
-  return { round: earlierBodies.length + 1, filed };
+  const pending = new Map<string, { title: string; evidence: string }>();
+  for (const body of earlierBodies) {
+    for (const m of parseMarkers<RoundCapPayload>('round-cap', body)) filed[m.key] ??= m.url;
+    for (const m of parseMarkers<RoundCapPendingPayload>('round-cap-pending', body)) if (!pending.has(m.key)) pending.set(m.key, { title: m.title, evidence: m.evidence });
+  }
+  return { round: earlierBodies.length + 1, filed, pending: [...pending].filter(([key]) => filed[key] === undefined).map(([, f]) => f) };
 }
 
-/** Same finding across rounds: its title (case and spacing aside) and evidence, so distinct findings that share a title stay apart. */
-export const roundCapKey = (f: { title: string; evidence: string }): string => createHash('sha256').update(`${f.title.replace(/\s+/g, ' ').trim().toLowerCase()}\0${f.evidence.replace(/\s+/g, ' ').trim()}`).digest('hex').slice(0, 16);
+/**
+ * Same finding across rounds: its title, case and spacing aside. Never the evidence, which a later review may reword;
+ * so findings that share a title share one follow-up.
+ */
+export const roundCapKey = (f: { title: string }): string => createHash('sha256').update(f.title.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex').slice(0, 16);
 
 const oneLine = (s: string): string => stripAllMarkers(s).replace(/\s+/g, ' ').trim();
 
 /**
  * File a follow-up issue (`needs triage`, `P3`, never `ready for agent`) per downgraded finding not filed in an earlier
- * round, and return the review note: that the cap applied and the follow-ups, with a hidden record per new issue.
+ * round, and return the review note: that the cap applied and the follow-ups, with a hidden record per issue, or a pending
+ * record (retried by later rounds, see roundCapState) per issue that could not be filed.
  */
 export async function fileRoundCapFollowUps(
   input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string }>; filed: Readonly<Record<string, string>>; publish: boolean },
@@ -78,7 +90,9 @@ export async function fileRoundCapFollowUps(
       records.push(writeMarker('round-cap', { key, url }));
     } catch (error) {
       log?.(`review-pr ${input.repoSlug}#${input.prNumber}: follow-up for "${title}" not filed (${error instanceof Error ? error.message : String(error)})`);
-      lines.push(`- ${title}: follow-up could not be filed`);
+      lines.push(`- ${title}: follow-up could not be filed; the next review retries it`);
+      // Redacted here: the record is encoded, so the publish-time secret scan cannot see into it.
+      records.push(writeMarker('round-cap-pending', { key, title: redactForPublish(title), evidence: redactForPublish(oneLine(f.evidence)) }));
     }
   }
   return [...lines, ...(records.length > 0 ? [''] : []), ...records].join('\n');
