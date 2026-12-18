@@ -560,6 +560,12 @@ describe('out-of-scope answers', () => {
     expect(go('security')).not.toContain('"severity":"medium"');
   });
 
+  it('keeps a credential disclosure misclassified as correctness ineligible', () => {
+    for (const title of ['Bearer [REDACTED] printed to stdout', 'Access token printed to stdout', 'API key written to the debug log']) {
+      expect(extractReviewVerdict(run(title))).toBe('blocking');
+    }
+  });
+
   it('accepts an eligible dispute about a parser token: the word alone is not a security signal', () => {
     expect(extractReviewVerdict(run('Trailing token crashes the parser'))).toBe('clean');
   });

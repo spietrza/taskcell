@@ -279,7 +279,7 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
 }
 
 /** A finding about security or a regression can never be scoped out, whatever the issue says. */
-export const UNSCOPABLE_RE = /\b(?:security|insecure|vulnerab\w*|exploit\w*|secrets?|credentials?|injection|xss|csrf|auth(?:entication|orization|orisation)?|leak\w*|cve-\d+|regress\w*|privat\w*|privacy|guests?|permissions?|access|expos\w*|sensitive|pii|remov\w*|breaks?|broke\w*|no longer|backwards?|compat\w*|deprecat\w*)\b/i;
+export const UNSCOPABLE_RE = /\b(?:security|insecure|vulnerab\w*|exploit\w*|secrets?|credentials?|(?:bearer|access|api|auth|session|refresh|oauth|id|jwt|github|personal)[ _-]?tokens?|bearer|jwt|passwords?|passphrases?|api[ _-]?keys?|private[ _-]?keys?|\[redacted\]|redact\w*|injection|xss|csrf|auth(?:entication|orization|orisation)?|leak\w*|cve-\d+|regress\w*|privat\w*|privacy|guests?|permissions?|access|expos\w*|sensitive|pii|remov\w*|breaks?|broke\w*|no longer|backwards?|compat\w*|deprecat\w*)\b/i;
 
 /**
  * The reviser's `OUT OF SCOPE — criterion: <JSON string> — follow-up: <draft>` answer to a checklist item. The criterion is a
