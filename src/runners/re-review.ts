@@ -324,10 +324,18 @@ export function acceptanceCriteria(issueBody: string): Set<string> {
   const start = lines.findIndex((l) => CRITERIA_HEADING_RE.test(l.trim()));
   const out = new Set<string>();
   if (start === -1) return out;
-  let fenced = false;
+  // The open fence's delimiter: it closes only on a run of the same character at least as long (CommonMark).
+  let fence = '';
   for (const line of lines.slice(start + 1)) {
-    if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced;
-    if (fenced) continue;
+    const mark = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence === '' && mark !== null) {
+      fence = mark[1]!;
+      continue;
+    }
+    if (fence !== '') {
+      if (mark !== null && mark[1]![0] === fence[0] && mark[1]!.length >= fence.length && mark[2]!.trim() === '') fence = '';
+      continue;
+    }
     if (HEADING_RE.test(line.trim())) break;
     // Only list items are criteria: prose and fenced examples under the heading cannot be quoted to scope a blocker out.
     if (!LIST_MARK_RE.test(line)) continue;

@@ -568,4 +568,9 @@ describe('acceptanceCriteria', () => {
     const body = ['## Acceptance criteria', 'Intro prose that is not a criterion.', '- Real one', '1. Numbered one', '```', '- fenced example', '```', '## Next', '- after'].join('\n');
     expect([...acceptanceCriteria(body)]).toEqual(['Real one', 'Numbered one']);
   });
+
+  it('keeps a four-backtick example closed across an inner three-backtick line', () => {
+    const body = ['## Acceptance criteria', '- Real one', '````md', '```', '- example bullet', '```', '````', '- Last one'].join('\n');
+    expect([...acceptanceCriteria(body)]).toEqual(['Real one', 'Last one']);
+  });
 });
