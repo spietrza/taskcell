@@ -1,3 +1,6 @@
+import { open, readFile, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { REPO_RE, RETRO_PATTERNS, RETRO_WINDOW_DEFAULT, detectRetro } from '../core/retro.js';
 import { defaultGhRunner, type GhRunner } from '../tasks/github.js';
 import type { RetroFinding, RetroInput, RetroPriority } from '../core/retro.js';
@@ -116,6 +119,8 @@ export interface RetroFileDeps {
   /** The login the command runs as; default `gh api user`, else `github-actions` inside Actions. */
   login?: string;
   warn?: (line: string) => void;
+  /** Where the per-repo lock file lives; default the OS temp dir. */
+  lockDir?: string;
 }
 
 export type RetroFileAction =
@@ -135,6 +140,44 @@ async function identityOf(gh: GhRunner): Promise<Principal> {
   throw new Error('retro: cannot tell which identity the command runs as (gh api user failed).');
 }
 
+const LOCK_WAIT_MS = 120_000;
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+/**
+ * Run `fn` holding this machine's retro lock for `repo`, so two `--file` runs never interleave a read and a create.
+ * Runs on different machines are serialized by the workflow's `concurrency` group (docs/onboarding-another-repo.md).
+ */
+async function withRepoLock<T>(repo: string, dir: string, fn: () => Promise<T>): Promise<T> {
+  const file = join(dir, `taskcell-retro-${repo.toLowerCase().replace(/[^a-z0-9_.-]/g, '_')}.lock`);
+  for (const start = Date.now(); ; ) {
+    try {
+      const fh = await open(file, 'wx');
+      await fh.writeFile(String(process.pid));
+      await fh.close();
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const holder = Number((await readFile(file, 'utf8').catch(() => '')).trim());
+      // A holder that died left its file behind; one still writing its pid reads as empty and is waited for.
+      if (Number.isInteger(holder) && holder > 0 && !alive(holder)) await unlink(file).catch(() => {});
+      else if (Date.now() - start > LOCK_WAIT_MS) throw new Error(`retro: another retro --file for ${repo} holds ${file}; try again later (delete the file if no such run is alive).`);
+      else await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await unlink(file).catch(() => {});
+  }
+}
+
 /**
  * File and keep current one issue per finding. The only writes: `gh issue create`, `gh issue edit` on this
  * identity's own retro issues, and `gh label create` for `needs triage`. Never a comment, a git write or a label on another item.
@@ -148,80 +191,89 @@ export async function fileRetro(
   const warn = deps.warn ?? ((l: string): void => console.error(l));
   const repo = opts.githubRepo;
   const since = input.since ?? RETRO_WINDOW_DEFAULT;
-  const findings = detectRetro(input);
-  if (findings.length === 0) return [];
+  const full = detectRetro(input);
   const me = deps.login !== undefined ? principal(deps.login) : await identityOf(gh);
 
   const list = async (): Promise<GhIssue[]> =>
     (JSON.parse(
       await gh(['issue', 'list', '--repo', repo, '--state', 'all', '--search', `"${RETRO_TITLE_PREFIX.trim()}" in:title`, '--limit', '1000', '--json', 'number,title,body,state,stateReason,closedAt,author']),
     ) as GhIssue[]).filter((i) => typeof i.title === 'string' && i.title.startsWith(RETRO_TITLE_PREFIX) && typeof i.body === 'string' && i.author?.login !== undefined && samePrincipal(principal(i.author.login, i.author.is_bot), me));
-  const mine = await list();
+  const closedAt = (i: GhIssue): Date => new Date(i.closedAt!);
+  const completed = (issues: GhIssue[]): GhIssue[] => issues.filter((i) => isCompleted(i) && Number.isFinite(Date.parse(i.closedAt ?? '')));
 
-  const actions: RetroFileAction[] = [];
-  const toCreate: { f: RetroFinding; followsUp?: number }[] = [];
-  for (const f of findings) {
-    const matches = mine.filter((i) => i.body.includes(marker(f.key)));
+  type Plan =
+    | { kind: 'open'; issue: GhIssue; current?: RetroFinding; followsUp?: number }
+    | { kind: 'muted'; issue: number }
+    | { kind: 'create'; f: RetroFinding; followsUp?: number }
+    | undefined;
+  /** What `key` needs given `mine`: every pattern is judged with its own cutoff, not only the full-window findings. */
+  const plan = (key: string, mine: GhIssue[]): Plan => {
+    const matches = mine.filter((i) => i.body.includes(marker(key)));
     const open = matches.filter((i) => i.state.toUpperCase() === 'OPEN').sort((a, b) => a.number - b.number)[0];
     if (open !== undefined) {
       // A follow-up keeps the cutoff of the issue it follows up: only occurrences after that close count.
+      // Its evidence is current at any count: an open issue below the threshold still shows what is left.
       const followed = FOLLOWS_RE.exec(open.body);
-      const prior = followed === null ? undefined : mine.find((i) => i.number === Number(followed[1]) && isCompleted(i) && Number.isFinite(Date.parse(i.closedAt ?? '')));
-      const current = prior === undefined ? f : detectRetro({ ...input, after: new Date(prior.closedAt!) }).find((x) => x.key === f.key);
-      if (current === undefined) {
-        actions.push({ key: f.key, action: 'unchanged', issue: open.number });
-        continue;
-      }
-      const next = replaceEvidence(open.body, buildRetroBody(current, repo, since, prior?.number));
-      if (next === undefined) {
-        warn(`retro: #${open.number} has no evidence block; left untouched.`);
-        actions.push({ key: f.key, action: 'unchanged', issue: open.number });
-      } else if (next === open.body) actions.push({ key: f.key, action: 'unchanged', issue: open.number });
-      else {
-        await gh(['issue', 'edit', String(open.number), '--repo', repo, '--body', next]);
-        actions.push({ key: f.key, action: 'updated', issue: open.number });
-      }
-      continue;
+      const prior = followed === null ? undefined : completed(mine).find((i) => i.number === Number(followed[1]));
+      const current = detectRetro({ ...input, anyCount: true, ...(prior !== undefined ? { after: closedAt(prior) } : {}) }).find((x) => x.key === key);
+      return { kind: 'open', issue: open, ...(current !== undefined ? { current } : {}), ...(prior !== undefined ? { followsUp: prior.number } : {}) };
     }
     const muted = matches.find((i) => i.stateReason?.toUpperCase().replace(/ /g, '_') === 'NOT_PLANNED');
-    if (muted !== undefined) {
-      actions.push({ key: f.key, action: 'muted', issue: muted.number });
-      continue;
-    }
-    const closed = matches
-      .filter((i) => isCompleted(i) && Number.isFinite(Date.parse(i.closedAt ?? '')))
-      .sort((a, b) => Date.parse(b.closedAt!) - Date.parse(a.closedAt!))[0];
-    if (closed === undefined) {
-      toCreate.push({ f });
-      continue;
-    }
+    if (muted !== undefined) return { kind: 'muted', issue: muted.number };
+    const closed = completed(matches).sort((a, b) => Date.parse(b.closedAt!) - Date.parse(a.closedAt!))[0];
     // Closed as completed: only what happened after the close counts.
-    const again = detectRetro({ ...input, after: new Date(closed.closedAt!) }).find((x) => x.key === f.key);
-    if (again !== undefined) toCreate.push({ f: again, followsUp: closed.number });
-  }
+    const f = closed === undefined ? full.find((x) => x.key === key) : detectRetro({ ...input, after: closedAt(closed) }).find((x) => x.key === key);
+    return f === undefined ? undefined : { kind: 'create', f, ...(closed !== undefined ? { followsUp: closed.number } : {}) };
+  };
 
-  toCreate.sort((a, b) => a.f.priority.localeCompare(b.f.priority) || a.f.key.localeCompare(b.f.key));
-  if (toCreate.some((_, i) => i < opts.maxNew)) {
-    const have = (JSON.parse(await gh(['label', 'list', '--repo', repo, '--limit', '1000', '--json', 'name'])) as { name: string }[]).map((l) => l.name.toLowerCase());
-    if (!have.includes(RETRO_TRIAGE_LABEL)) await gh(['label', 'create', RETRO_TRIAGE_LABEL, '--repo', repo]);
-    const missing = [...new Set(toCreate.slice(0, opts.maxNew).map(({ f }) => RETRO_PRIORITY_LABELS[f.priority]))].filter((l) => !have.includes(l.toLowerCase()));
-    if (missing.length > 0) throw new Error(`retro: label(s) ${missing.join(', ')} do not exist in ${repo}; create them so every retro issue carries its priority.`);
-    for (const { f, followsUp } of toCreate.slice(0, opts.maxNew)) {
-      const labels = [RETRO_TRIAGE_LABEL, RETRO_PRIORITY_LABELS[f.priority]];
-      // Re-read just before creating: a run that overlapped this one may have filed the pattern meanwhile.
-      const taken = (await list()).find((i) => i.state.toUpperCase() === 'OPEN' && i.body.includes(marker(f.key)));
-      if (taken !== undefined) {
-        actions.push({ key: f.key, action: 'unchanged', issue: taken.number });
-        continue;
+  return withRepoLock(repo, deps.lockDir ?? tmpdir(), async () => {
+    const mine = await list();
+    const actions: RetroFileAction[] = [];
+    const toCreate: { f: RetroFinding; followsUp?: number }[] = [];
+    for (const key of Object.keys(RETRO_PATTERNS)) {
+      const p = plan(key, mine);
+      if (p === undefined) continue;
+      if (p.kind === 'muted') actions.push({ key, action: 'muted', issue: p.issue });
+      else if (p.kind === 'create') toCreate.push(p);
+      else {
+        const { issue: open, current } = p;
+        const next = current === undefined ? open.body : replaceEvidence(open.body, buildRetroBody(current, repo, since, p.followsUp));
+        if (next === undefined) {
+          warn(`retro: #${open.number} has no evidence block; left untouched.`);
+          actions.push({ key, action: 'unchanged', issue: open.number });
+        } else if (next === open.body) actions.push({ key, action: 'unchanged', issue: open.number });
+        else {
+          await gh(['issue', 'edit', String(open.number), '--repo', repo, '--body', next]);
+          actions.push({ key, action: 'updated', issue: open.number });
+        }
       }
-      const url = (
-        await gh(['issue', 'create', '--repo', repo, '--title', `${RETRO_TITLE_PREFIX}${f.title}`, '--body', buildRetroBody(f, repo, since, followsUp), ...labels.flatMap((l) => ['--label', l])])
-      ).trim();
-      actions.push({ key: f.key, action: 'created', url });
     }
-  }
-  for (const { f } of toCreate.slice(opts.maxNew)) actions.push({ key: f.key, action: 'skipped' });
-  return actions;
+
+    toCreate.sort((a, b) => a.f.priority.localeCompare(b.f.priority) || a.f.key.localeCompare(b.f.key));
+    if (toCreate.some((_, i) => i < opts.maxNew)) {
+      const have = (JSON.parse(await gh(['label', 'list', '--repo', repo, '--limit', '1000', '--json', 'name'])) as { name: string }[]).map((l) => l.name.toLowerCase());
+      if (!have.includes(RETRO_TRIAGE_LABEL)) await gh(['label', 'create', RETRO_TRIAGE_LABEL, '--repo', repo]);
+      const missing = [...new Set(toCreate.slice(0, opts.maxNew).map(({ f }) => RETRO_PRIORITY_LABELS[f.priority]))].filter((l) => !have.includes(l.toLowerCase()));
+      if (missing.length > 0) throw new Error(`retro: label(s) ${missing.join(', ')} do not exist in ${repo}; create them so every retro issue carries its priority.`);
+      for (const { f: { key } } of toCreate.slice(0, opts.maxNew)) {
+        // Re-read and re-decide just before creating: a maintainer may have muted or closed the pattern meanwhile,
+        // or a run elsewhere filed it.
+        const p = plan(key, await list());
+        if (p === undefined) continue;
+        if (p.kind === 'open') actions.push({ key, action: 'unchanged', issue: p.issue.number });
+        else if (p.kind === 'muted') actions.push({ key, action: 'muted', issue: p.issue });
+        else {
+          const labels = [RETRO_TRIAGE_LABEL, RETRO_PRIORITY_LABELS[p.f.priority]];
+          const url = (
+            await gh(['issue', 'create', '--repo', repo, '--title', `${RETRO_TITLE_PREFIX}${p.f.title}`, '--body', buildRetroBody(p.f, repo, since, p.followsUp), ...labels.flatMap((l) => ['--label', l])])
+          ).trim();
+          actions.push({ key, action: 'created', url });
+        }
+      }
+    }
+    for (const { f } of toCreate.slice(opts.maxNew)) actions.push({ key: f.key, action: 'skipped' });
+    return actions;
+  });
 }
 
 export function formatRetroActions(actions: readonly RetroFileAction[]): string {

@@ -552,25 +552,29 @@ on:
 
 permissions: {}
 
-concurrency: taskcell-retro
+concurrency:
+  group: taskcell-retro
+  cancel-in-progress: false
 
 jobs:
   retro:
+    if: github.event_name == 'schedule' || github.actor == 'YOUR_LOGIN'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: spietrza/taskcell
           ref: v1
           path: .taskcell-src
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: .taskcell-src/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: 24
       - name: Build the CLI
@@ -587,7 +591,7 @@ jobs:
           node .taskcell-src/dist/cli/index.js retro --repo "$GITHUB_WORKSPACE" --github-repo "$GITHUB_REPOSITORY" --since 14d "${args[@]}"
 ```
 
-The checkout's `origin` must be the repo given to `--github-repo`. Create the `P1`, `P2` and `P3` labels first (the command stops rather than file an issue without its priority); `needs triage` is created for you. Closing a retro issue as "not planned" mutes that pattern.
+Replace `YOUR_LOGIN` with the maintainer allowed to start a manual run. Your repo does not carry Taskcell, so the job checks it out beside your code (`.taskcell-src`) and builds it, as the reusable workflows do. The `concurrency` group keeps two runs of this workflow from filing at once (on one machine, `retro --file` also takes a per-repo lock). The checkout's `origin` must be the repo given to `--github-repo`. Create the `P1`, `P2` and `P3` labels first (the command stops rather than file an issue without its priority); `needs triage` is created for you. Closing a retro issue as "not planned" mutes that pattern.
 
 ## GitLab: the CI watch
 

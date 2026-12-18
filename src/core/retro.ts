@@ -56,6 +56,8 @@ export interface RetroInput {
   repo: string;
   /** Only rows strictly after this instant count (a refile after a pattern was closed as completed). */
   after?: Date;
+  /** Report a pattern at any count above zero (the evidence of an issue already filed), not only at its threshold. */
+  anyCount?: boolean;
 }
 
 const EXIT_REASONS: ReadonlySet<string> = new Set(['completed', 'incomplete', 'maxTurns', 'timeout', 'idle', 'error', 'needs_human', 'budget_exceeded']);
@@ -135,9 +137,9 @@ function decisionItems(text: string, now: number, windowMs: number, after: numbe
 
 const issueOf = (taskId: string): number => Number(/(\d+)$/.exec(taskId)![1]);
 
-function finding(p: RetroPattern, units: Map<string, Unit>): RetroFinding | undefined {
+function finding(p: RetroPattern, units: Map<string, Unit>, anyCount = false): RetroFinding | undefined {
   const count = units.size;
-  if (count < p.threshold) return undefined;
+  if (count === 0 || (!anyCount && count < p.threshold)) return undefined;
   const sorted = [...units.entries()].sort((a, b) => b[1].at - a[1].at || a[0].localeCompare(b[0]));
   const strip = ({ at: _at, first: _first, firstTs: _firstTs, ...e }: Unit): RetroEvidence => e;
   const earliest = sorted.reduce((a, b) => (b[1].first < a[1].first ? b : a))[1];
@@ -217,11 +219,11 @@ export function detectRetro(input: RetroInput): RetroFinding[] {
   const turnCap = (r: MetricRecord): boolean => exitReasonsOf(r).includes('maxTurns');
   const P = RETRO_PATTERNS;
   const findings = [
-    finding(P['implement-turn-cap'], taskUnits(turnCap, 'implementer')),
-    finding(P['implement-ended-incomplete'], taskUnits((r) => r.exitReason !== undefined && r.exitReason !== 'completed' && r.stoppedBy === undefined, 'implementer')),
-    finding(P['review-no-verdict'], taskUnits((r) => r.stoppedBy === undefined && (r.verdict === 'incomplete' || (r.exitReason !== undefined && r.exitReason !== 'completed')), 'reviewer')),
-    finding(P['review-verdict-flip'], perPr(flips)),
-    finding(P['pr-review-missing'], perPr(missing)),
+    finding(P['implement-turn-cap'], taskUnits(turnCap, 'implementer'), input.anyCount),
+    finding(P['implement-ended-incomplete'], taskUnits((r) => r.exitReason !== undefined && r.exitReason !== 'completed' && r.stoppedBy === undefined, 'implementer'), input.anyCount),
+    finding(P['review-no-verdict'], taskUnits((r) => r.stoppedBy === undefined && (r.verdict === 'incomplete' || (r.exitReason !== undefined && r.exitReason !== 'completed')), 'reviewer'), input.anyCount),
+    finding(P['review-verdict-flip'], perPr(flips), input.anyCount),
+    finding(P['pr-review-missing'], perPr(missing), input.anyCount),
   ].filter((f): f is RetroFinding => f !== undefined);
   return findings.sort((a, b) => a.priority.localeCompare(b.priority) || b.count - a.count || a.key.localeCompare(b.key));
 }
