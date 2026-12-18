@@ -23,3 +23,25 @@ test('nothing for a card that does not wait on an answer', async () => {
   await vi.waitFor(() => expect(hubCall).toHaveBeenCalledWith('list_needs_you', { repoPath: '/r' }));
   expect(container).toBeEmptyDOMElement();
 });
+
+test('a refused answer keeps the box and its alert while the card still waits', async () => {
+  const hubCall = stubHubCalls({ list_needs_you: async () => ({ items: [asked] }), reply_needs_you: async () => { throw new Error('not waiting'); } });
+  const onReplied = vi.fn();
+  render(<CardAnswer project="/r" taskId="hub-4" onReplied={onReplied} />);
+  fireEvent.change(await screen.findByRole('textbox', { name: 'reply to hub-4' }), { target: { value: 'late' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Reply not sent');
+  await vi.waitFor(() => expect(hubCall.mock.calls.filter(([c]) => c === 'list_needs_you')).toHaveLength(2));
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByRole('alert')).toBeInTheDocument();
+  expect(onReplied).not.toHaveBeenCalled();
+});
+
+test('a refused answer clears the box once the card no longer waits', async () => {
+  let items = [asked];
+  stubHubCalls({ list_needs_you: async () => ({ items }), reply_needs_you: async () => { items = []; throw new Error('not waiting'); } });
+  const { container } = render(<CardAnswer project="/r" taskId="hub-4" />);
+  fireEvent.change(await screen.findByRole('textbox', { name: 'reply to hub-4' }), { target: { value: 'late' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
+  await vi.waitFor(() => expect(container).toBeEmptyDOMElement());
+});

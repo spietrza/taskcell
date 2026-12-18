@@ -50,6 +50,12 @@ export function CardAnswer({ project, taskId, onReplied, showQuestion = false }:
           setNonce((n) => n + 1);
           onReplied?.();
         }}
+        // A refusal is not an answer: keep the box and its alert while the card still waits.
+        onRefused={() => {
+          hub().call('list_needs_you', { repoPath: project })
+            .then((r) => { if (!r.items.some((i) => i.kind === 'card' && i.id === item.id)) setItem(null); })
+            .catch(() => {});
+        }}
       />
       <p className="text-xs text-muted-foreground">{answerEffect(item)}</p>
     </div>
