@@ -83,19 +83,24 @@
     <p class="eyebrow" data-reveal>Built with Taskcell</p>
     <h2 id="itself-h" data-reveal class="d1">The software factory that builds itself</h2>
   </div>
-  <p class="intro d2" data-reveal>We develop Taskcell with Taskcell. The numbers count the pull requests merged into its own repository from 19 November to 18 December 2026. A maintainer reviewed and merged every one, and some needed a fix by hand.</p>
+  <p class="intro d2" data-reveal>Taskcell isn&#39;t just a tool we build. It&#39;s the factory we build Taskcell with. It implements features, finds failures that keep coming back and improves its own pipeline. Every change passes review and your gates before it merges.</p>
   <ul class="stats" data-reveal>
     <li><b>64%</b><span>of merged pull requests opened by the factory</span></li>
     <li><b>205</b><span>factory pull requests merged</span></li>
     <li><b>321</b><span>pull requests merged in 30 days</span></li>
   </ul>
+  <p class="stats-note" data-reveal>Pull requests merged into the Taskcell repository from 19 November to 18 December 2026. Factory pull requests are the ones the Taskcell app opened; some needed a fix by hand before they merged. <a href="https://github.com/spietrza/taskcell/pulls?q=is%3Apr+is%3Amerged+author%3Aapp%2Ftaskcell+merged%3A2026-11-19..2026-12-18">See them on GitHub</a>.</p>
   <ul class="pairs two">
-    <li data-reveal class="d1"><b>It builds itself<small>Features and fixes for its own code go through the same label-to-pull-request pipeline you use.</small></b></li>
-    <li data-reveal class="d2"><b>It diagnoses itself<small><code>taskcell retro</code> reads the run history and points out failures that keep coming back.</small></b></li>
-    <li data-reveal class="d1"><b>It improves itself<small>Those failures become issues, and the factory builds the fixes. The cap that stops its own review loops was written by the factory.</small></b></li>
-    <li data-reveal class="d2"><b>It checks its own work<small>A reviewer from another model family and your gates check every change before a maintainer merges it.</small></b></li>
+    <li data-reveal class="d1"><b>Self-building<small>Builds features and fixes in its own production code, through the same label-to-pull-request pipeline you use.</small></b></li>
+    <li data-reveal class="d2"><b>Self-diagnosing<small><code>taskcell retro</code> reads the run history and points out failures that keep coming back.</small></b></li>
+    <li data-reveal class="d1"><b>Self-improving<small>Recurring failures become issues, and the factory implements the fixes through its own pipeline.</small></b></li>
+    <li data-reveal class="d2"><b>Independent verification<small>A reviewer from another model family checks the code. On Taskcell itself, Claude writes it and Codex reviews it.</small></b></li>
   </ul>
-  <p class="plans-note" data-reveal><a href="https://github.com/spietrza/taskcell/pulls?q=is%3Apr+is%3Amerged+author%3Aapp%2Ftaskcell">See the factory&#39;s pull requests on GitHub</a></p>
+  <div class="example" data-reveal>
+    <p class="eyebrow">Self-improvement in action</p>
+    <p>Review rounds kept looping on narrower and narrower edge cases. We filed it as an issue: after three rounds, only security findings, regressions and failing CI block; the rest becomes follow-up issues. The factory wrote that limit for its own reviewer.</p>
+    <p><a href="https://github.com/spietrza/taskcell/pull/1800">View the pull request on GitHub</a></p>
+  </div>
 </section>
 
 <section class="section wrap" id="how" aria-labelledby="how-h">
