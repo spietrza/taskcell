@@ -583,8 +583,6 @@ jobs:
       - name: Retro
         env:
           GH_TOKEN: ${{ github.token }}
-          # The same job token again: retro files as the Actions bot only when gh writes with it.
-          GITHUB_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           FILE: ${{ inputs.file }}
         run: |

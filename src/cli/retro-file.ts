@@ -116,7 +116,7 @@ const isCompleted = (i: GhIssue): boolean => i.state.toUpperCase() === 'CLOSED' 
 
 export interface RetroFileDeps {
   gh?: GhRunner;
-  /** The login the command runs as; default `gh api user`, else `github-actions` inside Actions. */
+  /** The login the command runs as; default the GraphQL viewer of gh's credential. */
   login?: string;
   warn?: (line: string) => void;
   /** Where the per-repo lock file lives; default the OS temp dir. */
@@ -130,18 +130,16 @@ export type RetroFileAction =
   | { key: string; action: 'skipped' };
 
 async function identityOf(gh: GhRunner): Promise<Principal> {
+  // GraphQL `viewer` names the owner of whatever credential gh writes with, a user or any App's token (the job token is
+  // `github-actions[bot]`). No guess from the environment: an unknown identity files and edits nothing.
   try {
-    const login = (await gh(['api', 'user', '--jq', '.login'])).trim();
-    if (login !== '') return principal(login);
-  } catch (e) {
-    // Only the job token's refusal of /user means the Actions bot: gh writes with GH_TOKEN, and it must be the job's own
-    // GITHUB_TOKEN (another App's installation token is refused the same way). Anything else leaves the identity
-    // unknown, so nothing is filed or edited under a guessed owner.
-    const env = process.env;
-    const jobToken = env['GH_TOKEN'] !== undefined && env['GH_TOKEN'] !== '' && env['GH_TOKEN'] === env['GITHUB_TOKEN'];
-    if (env['GITHUB_ACTIONS'] === 'true' && jobToken && /Resource not accessible by integration/i.test(String(e))) return { name: 'github-actions', bot: true };
+    const out = (await gh(['api', 'graphql', '-f', 'query={viewer{login __typename}}', '--jq', '.data.viewer.login + " " + .data.viewer.__typename'])).trim();
+    const [login, type] = out.split(' ');
+    if (login !== undefined && login !== '') return principal(login, type === 'Bot');
+  } catch {
+    // fall through
   }
-  throw new Error('retro: cannot tell which identity the command runs as (gh api user failed).');
+  throw new Error('retro: cannot tell which identity the command runs as (the GraphQL viewer query failed).');
 }
 
 const LOCK_WAIT_MS = 120_000;

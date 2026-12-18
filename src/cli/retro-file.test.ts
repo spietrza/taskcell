@@ -391,46 +391,35 @@ describe('retro body signals', () => {
 });
 
 describe('retro identity', () => {
-  const failingUser = (message: string): GhRunner => {
-    const { gh } = fakeGh([]);
-    return async (args) => {
-      if (args[0] === 'api' && args[1] === 'user') throw new Error(message);
-      return gh(args);
-    };
-  };
-  const inActions = async <T>(run: () => Promise<T>, tokens: { GH_TOKEN?: string; GITHUB_TOKEN?: string } = { GH_TOKEN: 'job', GITHUB_TOKEN: 'job' }): Promise<T> => {
-    const keys = ['GITHUB_ACTIONS', 'GH_TOKEN', 'GITHUB_TOKEN'] as const;
-    const before = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
-    process.env['GITHUB_ACTIONS'] = 'true';
-    for (const k of ['GH_TOKEN', 'GITHUB_TOKEN'] as const) {
-      if (tokens[k] === undefined) delete process.env[k];
-      else process.env[k] = tokens[k];
-    }
-    try {
-      return await run();
-    } finally {
-      for (const k of keys) {
-        if (before[k] === undefined) delete process.env[k];
-        else process.env[k] = before[k];
-      }
-    }
-  };
-
-  it('stops when the identity lookup fails for any reason other than a job token', async () => {
-    await expect(inActions(() => fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh: failingUser('HTTP 502: Bad Gateway') }))).rejects.toThrow(/cannot tell which identity/);
-  });
-
-  it('stops when another App token is refused /user, even with an Actions-bot issue to edit', async () => {
-    const { gh: base, calls } = fakeGh([existing({ author: { login: 'github-actions', is_bot: true } } as never)]);
+  const withViewer = (viewer: string | Error, issues: FakeIssue[] = []): { gh: GhRunner; calls: string[][] } => {
+    const { gh: base, calls } = fakeGh(issues);
     const gh: GhRunner = async (args) => {
-      if (args[0] === 'api' && args[1] === 'user') throw new Error('gh: Resource not accessible by integration (HTTP 403)');
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        if (viewer instanceof Error) throw viewer;
+        return `${viewer}\n`;
+      }
       return base(args);
     };
-    await expect(inActions(() => fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh }), { GH_TOKEN: 'other-app', GITHUB_TOKEN: 'job' })).rejects.toThrow(/cannot tell which identity/);
-    expect(calls.some((c) => c[0] === 'issue' && c[1] === 'edit')).toBe(false);
+    return { gh, calls };
+  };
+  const actionsIssue = existing({ author: { login: 'app/github-actions', is_bot: true } } as never);
+  const edited = (calls: string[][]): boolean => calls.some((c) => c[0] === 'issue' && c[1] === 'edit');
+
+  it('stops when the identity cannot be read', async () => {
+    const { gh, calls } = withViewer(new Error('HTTP 502: Bad Gateway'), [actionsIssue]);
+    await expect(fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh })).rejects.toThrow(/cannot tell which identity/);
+    expect(edited(calls)).toBe(false);
   });
 
-  it('runs as the Actions bot when a job token is refused /user', async () => {
-    await expect(inActions(() => fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh: failingUser('gh: Resource not accessible by integration (HTTP 403)') }))).resolves.toBeDefined();
+  it("never edits the Actions bot's issue when another App's token writes", async () => {
+    const { gh, calls } = withViewer('other-app[bot] Bot', [actionsIssue]);
+    await fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh });
+    expect(edited(calls)).toBe(false);
+  });
+
+  it("edits its own issue when the job token writes as github-actions[bot]", async () => {
+    const { gh, calls } = withViewer('github-actions[bot] Bot', [actionsIssue]);
+    await fileRetro(input(), { githubRepo: 'o/r', maxNew: 3 }, { gh });
+    expect(calls.some((c) => c[0] === 'issue' && c[1] === 'create')).toBe(false);
   });
 });
