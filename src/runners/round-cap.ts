@@ -14,11 +14,13 @@ export const ROUND_CAP_LABELS = ['needs triage', 'P3'] as const;
 
 /**
  * The round of the review being made (earlier factory reviews + 1), the follow-ups those reviews already filed
- * (key -> issue URL) and the ones they could not file and no later review filed (retried this round).
+ * (key -> issue URL, and the finding signature -> key where recorded) and the ones they could not file and no later
+ * review filed (retried this round).
  */
 export interface RoundCapState {
   round: number;
   filed: Record<string, string>;
+  filedSigs: Record<string, string>;
   pending: RoundCapPending[];
 }
 
@@ -32,12 +34,16 @@ export interface RoundCapPending {
 /** From the PR's earlier factory reviews (see factoryReviews in pr-review.ts): the round and the follow-ups they recorded. */
 export function roundCapState(earlierBodies: readonly string[]): RoundCapState {
   const filed: Record<string, string> = {};
+  const filedSigs: Record<string, string> = {};
   const pending = new Map<string, RoundCapPending>();
   for (const body of earlierBodies) {
-    for (const m of parseMarkers<RoundCapPayload>('round-cap', body)) filed[m.key] ??= m.url;
+    for (const m of parseMarkers<RoundCapPayload>('round-cap', body)) {
+      filed[m.key] ??= m.url;
+      if (m.sig !== undefined) filedSigs[m.sig] ??= m.key;
+    }
     for (const m of parseMarkers<RoundCapPendingPayload>('round-cap-pending', body)) if (!pending.has(m.key)) pending.set(m.key, { key: m.key, title: m.title, evidence: m.evidence });
   }
-  return { round: earlierBodies.length + 1, filed, pending: [...pending.values()].filter((p) => filed[p.key] === undefined) };
+  return { round: earlierBodies.length + 1, filed, filedSigs, pending: [...pending.values()].filter((p) => filed[p.key] === undefined) };
 }
 
 const normTitle = (title: string): string => title.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -51,24 +57,44 @@ export const roundCapKey = (f: { title: string }, occurrence = 0): string =>
 
 const oneLine = (s: string): string => stripAllMarkers(s).replace(/\s+/g, ' ').trim();
 
+/** One finding exactly (title and evidence, as a pending record stores them): ties a finding to its own earlier record when same-title ones shift. */
+const findingSig = (f: { title: string; evidence: string }): string =>
+  createHash('sha256').update(`${normTitle(redactForPublish(oneLine(f.title)))}\0${redactForPublish(oneLine(f.evidence))}`).digest('hex').slice(0, 16);
+
 /**
  * File a follow-up issue (`needs triage`, `P3`, never `ready for agent`) per downgraded finding not filed in an earlier
  * round, and return the review note: that the cap applied and the follow-ups, with a hidden record per issue, or a pending
  * record (retried by later rounds, see roundCapState) per issue that could not be filed; `unfiled` counts those.
  * `capped` are this round's distinct findings; `pending` the earlier unfiled ones, skipped when a capped one has their key.
+ * A capped finding takes the key of the earlier record (filed, by `filedSigs`, or pending) with its exact title and evidence;
+ * otherwise its title and occurrence among the rest, so reworded evidence keeps the key.
  */
 export async function fileRoundCapFollowUps(
-  input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string }>; pending?: readonly RoundCapPending[]; filed: Readonly<Record<string, string>>; publish: boolean },
+  input: { repoSlug: string; prNumber: number; prUrl: string; round: number; cap: number; capped: ReadonlyArray<{ title: string; evidence: string }>; pending?: readonly RoundCapPending[]; filed: Readonly<Record<string, string>>; filedSigs?: Readonly<Record<string, string>>; publish: boolean },
   gh: GhRunner,
   log?: (line: string) => void,
 ): Promise<{ note: string; unfiled: number }> {
   const lines = [`_Review round ${input.round}: past the round cap of ${input.cap}, only security findings, regressions and failing CI block. Other findings are non-blocking follow-ups._`];
   const records: string[] = [];
+  const known = new Map<string, string>([...Object.entries(input.filedSigs ?? {}), ...(input.pending ?? []).map((p): [string, string] => [findingSig(p), p.key])]);
+  const taken = new Set<string>();
+  const bySig = input.capped.map((f) => {
+    const key = known.get(findingSig(f));
+    if (key === undefined || taken.has(key)) return undefined;
+    taken.add(key);
+    return key;
+  });
   const occurrences = new Map<string, number>();
-  const keyed = input.capped.map((f) => {
-    const n = occurrences.get(normTitle(f.title)) ?? 0;
-    occurrences.set(normTitle(f.title), n + 1);
-    return { ...f, key: roundCapKey(f, n) };
+  const keyed = input.capped.map((f, i) => {
+    let key = bySig[i];
+    if (key === undefined) {
+      let n = occurrences.get(normTitle(f.title)) ?? 0;
+      while (taken.has(roundCapKey(f, n))) n += 1;
+      occurrences.set(normTitle(f.title), n + 1);
+      key = roundCapKey(f, n);
+      taken.add(key);
+    }
+    return { ...f, key };
   });
   let labelled = false;
   let unfiled = 0;
@@ -77,7 +103,7 @@ export async function fileRoundCapFollowUps(
     const existing = input.filed[key];
     if (existing !== undefined) {
       lines.push(`- ${title}: follow-up already filed, ${existing}`);
-      records.push(writeMarker('round-cap', { key, url: existing }));
+      records.push(writeMarker('round-cap', { key, url: existing, sig: findingSig(f) }));
       continue;
     }
     if (!input.publish) {
@@ -94,14 +120,14 @@ export async function fileRoundCapFollowUps(
       const found = await existingIssue(input.repoSlug, tag, gh);
       if (found !== undefined) {
         lines.push(`- ${title}: follow-up already filed, ${found}`);
-        records.push(writeMarker('round-cap', { key, url: found }));
+        records.push(writeMarker('round-cap', { key, url: found, sig: findingSig(f) }));
         continue;
       }
       const body = [`Follow-up from the review of ${input.prUrl} (PR #${input.prNumber}), round ${input.round}: a finding past the review round cap, so it did not block the merge.`, '', `**${title}**`, '', oneLine(f.evidence), '', tag].join('\n');
       const url = (await gh(['issue', 'create', '--repo', input.repoSlug, '--title', redactForPublish(title), '--body', redactForPublish(body), ...ROUND_CAP_LABELS.flatMap((l) => ['--label', l])])).trim().split('\n').pop() ?? '';
       if (!/^https:\/\/\S+$/.test(url)) throw new Error(`unexpected gh output: ${url}`);
       lines.push(`- ${title}: follow-up filed, ${url}`);
-      records.push(writeMarker('round-cap', { key, url }));
+      records.push(writeMarker('round-cap', { key, url, sig: findingSig(f) }));
     } catch (error) {
       log?.(`review-pr ${input.repoSlug}#${input.prNumber}: follow-up for "${title}" not filed (${error instanceof Error ? error.message : String(error)})`);
       unfiled += 1;

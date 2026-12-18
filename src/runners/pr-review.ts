@@ -32,7 +32,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import { capDiff } from '../context/diff-summary.js';
 import { fileRoundCapFollowUps, roundCapState } from './round-cap.js';
 import type { RoundCapPending } from './round-cap.js';
-import { applyReReviewRules, DEFAULT_ROUND_CAP, changedFilesOf, mergeOnlyResolvedFiles, parseFollowUpMarkers, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
+import { applyReReviewRules, DEFAULT_ROUND_CAP, changedFilesOf, changedPathsOf, mergeOnlyResolvedFiles, parseFollowUpMarkers, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
 import { isTrustedBotLogin } from '../tasks/comment-trust.js';
 import type { ReReviewContext } from './re-review.js';
 import type { FollowUpPayload } from '../core/comment-ledger.js';
@@ -72,6 +72,8 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   round?: number;
   /** Follow-ups earlier rounds filed for capped findings: finding key -> issue URL. */
   roundCapFiled?: Record<string, string>;
+  /** Signatures of the findings those follow-ups were filed for: signature -> finding key (see fileRoundCapFollowUps). */
+  roundCapFiledSigs?: Record<string, string>;
   /** Follow-ups earlier rounds could not file and no later round filed: retried by this review. */
   roundCapPending?: RoundCapPending[];
 }
@@ -251,7 +253,7 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
   // The checks are read for the same pinned head the diff came from.
   const checks = head !== '' ? await fetchHeadChecks(target, head, gh, log) : 'unreadable';
   const checksReadAt = new Date().toISOString();
-  const { round, filed, pending } = roundCapState(factoryReviews(view, opts.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR]).map((r) => r.body));
+  const { round, filed, filedSigs, pending } = roundCapState(factoryReviews(view, opts.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR]).map((r) => r.body));
   return {
     repoSlug: target.repoSlug,
     number: view.number ?? target.number,
@@ -272,6 +274,7 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
     checksReadAt,
     round,
     roundCapFiled: filed,
+    roundCapFiledSigs: filedSigs,
     roundCapPending: pending,
   };
 }
@@ -346,7 +349,7 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
       // covers the files those merges resolved, not the base's own changes.
       const resolved = mergeOnlyResolvedFiles(revisionSummaries, previousSha, head);
       const scoped = resolved !== undefined ? restrictDiffToFiles(raw, resolved) : raw;
-      changedFiles = changedFilesOf(scoped);
+      changedFiles = changedPathsOf(scoped);
       sinceDiff = scoped.length > MAX_SINCE_DIFF_CHARS ? `${scoped.slice(0, MAX_SINCE_DIFF_CHARS)}\n(since-diff truncated)\n` : scoped;
     } catch (error) {
       // A force-push can drop the old head from the repo; the review then falls back to the full diff.
@@ -359,7 +362,7 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
     const sha = pullRequestReviewMarkerShas(r.body).at(-1)!;
     if (changedSince.has(sha)) continue;
     try {
-      changedSince.set(sha, changedFilesOf(omitGeneratedFiles(await gh(['api', `repos/${target.repoSlug}/compare/${sha}...${head}`, '-H', 'Accept: application/vnd.github.diff']))));
+      changedSince.set(sha, changedPathsOf(omitGeneratedFiles(await gh(['api', `repos/${target.repoSlug}/compare/${sha}...${head}`, '-H', 'Accept: application/vnd.github.diff']))));
     } catch {
       changedSince.set(sha, undefined);
     }
@@ -729,7 +732,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}) }) : { text: outcome.text, downgraded: 0, capped: [] };
   const pending = pr.roundCapPending ?? [];
   const capFiling = (reviewed.capped.length > 0 || pending.length > 0) && pr.round !== undefined
-    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, pending, filed: pr.roundCapFiled ?? {}, publish: deps.publish !== false }, gh, deps.log)
+    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, pending, filed: pr.roundCapFiled ?? {}, filedSigs: pr.roundCapFiledSigs ?? {}, publish: deps.publish !== false }, gh, deps.log)
     : { note: '', unfiled: 0 };
   const roundCapNote = capFiling.note;
   // A follow-up that could not be filed withholds a clean verdict: a clean PR may merge with no later review to retry it.

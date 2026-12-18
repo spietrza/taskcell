@@ -90,6 +90,19 @@ export function unquoteGitPath(quoted: string): string {
   return Buffer.from(bytes, 'latin1').toString('utf8');
 }
 
+/**
+ * Paths a unified diff changed, for the unchanged-code check: changedFilesOf plus the source of each rename, which the
+ * rename removed (a finding may cite the old path).
+ */
+export function changedPathsOf(diff: string): string[] {
+  const sources = diff.split('\n').flatMap((line) => {
+    const from = /^rename from (.+)$/.exec(line)?.[1];
+    if (from === undefined) return [];
+    return [from.startsWith('"') && from.endsWith('"') ? unquoteGitPath(from.slice(1, -1)) : from];
+  });
+  return [...new Set([...changedFilesOf(diff), ...sources])];
+}
+
 /** Paths touched by a unified diff (the `b/` side of each `diff --git` header, git-quoted ones unquoted). Lines split on \n only, like git. */
 export function changedFilesOf(diff: string): string[] {
   return diff.split('\n').flatMap((line) => {
@@ -258,7 +271,8 @@ const BLOCKING_LABEL_RE = /^[ \t]*(?:[-*]|\d+[.)])?[ \t]*\[(?:high|critical)\]/g
  * Does the table account for every blocking finding the previous review left open? Its open blocking rows
  * (when it was itself a re-review) and the `F1`-style ids of the blockers in its `<findings>` JSON must reappear
  * by id as blocking, and there must be at least as many blocking rows as it had labelled blocking findings — at
- * least one when its verdict was BLOCKING.
+ * least one when its verdict was BLOCKING, unless it recorded a round-cap follow-up it could not file: the host then
+ * states BLOCKING for the filing alone (see reviewPullRequest), with no finding behind it.
  */
 function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: boolean }>, previousBody: string): boolean {
   // Distinct IDs: a row repeated for one finding must not stand in for another it omits.
@@ -279,7 +293,8 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
     // No parseable findings JSON: only the labels and the verdict count.
   }
   if (structuredIds.some((id) => !listed.includes(id))) return false;
-  const verdictBlocking = extractReviewVerdict(unwrapSummaryAlert(previousBody.replace(PREVIOUS_PREAMBLE_RE, ''))) === 'blocking';
+  const filingOnly = parseMarkers('round-cap-pending', previousBody).length > 0;
+  const verdictBlocking = !filingOnly && extractReviewVerdict(unwrapSummaryAlert(previousBody.replace(PREVIOUS_PREAMBLE_RE, ''))) === 'blocking';
   return listed.length >= Math.max(labelled, structuredIds.length, verdictBlocking ? 1 : 0);
 }
 
@@ -407,8 +422,8 @@ const BASIS_CELL_RE = new RegExp(` \\| (?:new \\| (${NEW_BASES.join('|')})(?: �
  * The basis of a previous review's `N` row: the `| new | <basis> — <file> |` cell it was accepted with, or the
  * `basis: <basis>;` prefix the host keeps on the row while it stays unresolved. A row an older host wrote (a file in
  * its `new` cell, plain evidence once carried) is judged by the finding it was accepted from, in the latest earlier
- * review that accepted it: `regression` when that finding is exempt from the cap, the other basis when it is not;
- * undefined (the row keeps blocking) when no such review or finding is found.
+ * review that accepted it: `regression` when that finding is exempt from the cap, the other basis when it is not; with
+ * no such finding, by the accepted row's own title and cell. Undefined (the row keeps blocking) when no review accepted it.
  */
 const rowBasis = (bodies: readonly string[], id: string, title: string): string | undefined => {
   const line = bodies.at(-1)?.split('\n').find((l) => l.startsWith(`| ${id}: `));
@@ -423,9 +438,10 @@ const rowBasis = (bodies: readonly string[], id: string, title: string): string 
       const same = extractFindings(body).findings.filter((f) => titleKey(f.title) === titleKey(title));
       if (same.length > 0) return same.some(exemptFromCap) ? 'regression' : 'broken-build-test-or-criterion';
     } catch {
-      // No readable findings in that review: the row cannot be classified.
+      // No readable findings in that review: the row alone classifies it.
     }
-    return undefined;
+    // No finding it was accepted from: the row itself, a regression when its own words say so (UNSCOPABLE_RE).
+    return exemptFromCap({ title, evidence: accepted }) ? 'regression' : 'broken-build-test-or-criterion';
   }
   return undefined;
 };
@@ -551,8 +567,9 @@ export function applyReReviewRules(
   const capActive = roundPast;
   const reviewBodies = [...(ctx.earlier ?? []).map((e) => e.body), ctx.previousBody ?? ''];
   const capCleared = new Set<string>();
-  // What each cleared row stands for (a recorded finding, or the row itself): the identity its follow-up is filed and deduped under.
-  const clearedInfo = new Map<string, { title: string; evidence: string }>();
+  // What each cleared row stands for (a recorded finding, or the row itself): the identity its follow-up is filed and deduped
+  // under. One entry per row, so two rows sharing a title each keep their own.
+  const cleared: Array<{ rowTitle: string; info: { title: string; evidence: string } }> = [];
   if (capActive) {
     for (const p of parsed.previous) {
       // A row whose title a current exempt finding carries may be that finding, reclassified: it stays open.
@@ -563,8 +580,7 @@ export function applyReReviewRules(
       if (rec === undefined ? own !== 'broken-build-test-or-criterion' : exemptFromCap(rec)) continue;
       capCleared.add(p.id);
       const info = rec !== undefined ? { title: rec.title, evidence: rec.evidence } : { title: p.title, evidence: p.evidence };
-      clearedInfo.set(titleKey(p.title), info);
-      clearedInfo.set(titleKey(info.title), info);
+      cleared.push({ rowTitle: p.title, info });
     }
   }
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id) && !capCleared.has(p.id)).length;
@@ -615,12 +631,16 @@ export function applyReReviewRules(
   // Everything the cap downgraded, once each: current findings (under the identity of the row they continue) and cleared rows no current finding matches.
   const cappedByKey = new Map<string, { title: string; evidence: string }>();
   const identity = (f: { title: string; evidence: string }): string => `${titleKey(f.title)}\0${f.evidence.trim()}`;
+  // A current finding continues the cleared row it matches exactly, else the first unclaimed one with its title.
+  const unclaimed = [...cleared];
   for (const [i, f] of (findings ?? []).entries()) {
     if (!cappedAt(i + 1)) continue;
-    const info = clearedInfo.get(titleKey(f.title)) ?? { title: f.title, evidence: f.evidence };
+    const exact = unclaimed.findIndex((c) => identity(c.info) === identity(f));
+    const at = exact >= 0 ? exact : unclaimed.findIndex((c) => [c.rowTitle, c.info.title].some((t) => titleKey(t) === titleKey(f.title)));
+    const info = at >= 0 ? unclaimed.splice(at, 1)[0]!.info : { title: f.title, evidence: f.evidence };
     cappedByKey.set(identity(info), info);
   }
-  for (const info of new Set(clearedInfo.values())) cappedByKey.set(identity(info), info);
+  for (const { info } of unclaimed) cappedByKey.set(identity(info), info);
   const capped = [...cappedByKey.values()];
   // A clean verdict leaves no blocker; otherwise only tied follow-ups lose their blocking severity, never at a
   // position an accepted blocker holds.

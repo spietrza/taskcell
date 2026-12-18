@@ -388,19 +388,24 @@ declareMarker({
     }
   },
 });
-/** A follow-up issue filed for a finding the review round cap downgraded: the finding's key and the issue URL, written into the review that filed it so later rounds do not file it again. */
+/**
+ * A follow-up issue filed for a finding the review round cap downgraded: the finding's key and the issue URL, written into the
+ * review that filed it so later rounds do not file it again, and the signature of the finding's title and evidence (absent in
+ * older records) so a later round can tell same-title findings apart.
+ */
 export interface RoundCapPayload {
   key: string;
   url: string;
+  sig?: string;
 }
 declareMarker({
   kind: 'round-cap',
   ...names('round-cap'),
   anchor: 'line',
   authors: 'anyone',
-  tail: ':[ \\t]*([a-f0-9]{16})[ \\t]+(https://[^\\s<>]+)',
-  render: (p: RoundCapPayload) => `: ${p.key} ${p.url}`,
-  parse: (g) => (g[0] !== undefined && g[1] !== undefined ? { key: g[0], url: g[1] } : undefined),
+  tail: ':[ \\t]*([a-f0-9]{16})[ \\t]+(https://[^\\s<>]+)(?:[ \\t]+([a-f0-9]{16}))?',
+  render: (p: RoundCapPayload) => `: ${p.key} ${p.url}${p.sig !== undefined ? ` ${p.sig}` : ''}`,
+  parse: (g) => (g[0] !== undefined && g[1] !== undefined ? { key: g[0], url: g[1], ...(g[2] !== undefined && g[2] !== '' ? { sig: g[2] } : {}) } : undefined),
 });
 /** A downgraded finding whose follow-up issue could not be filed: kept in the review so a later round retries it, even when no longer reported. */
 export interface RoundCapPendingPayload {
