@@ -19,8 +19,8 @@ const marker = (key: string): string => `<!-- taskcell-retro: ${key} -->`;
 /** The signal of each pattern, fixed text (the same as docs/autonomous-loop.md). */
 const SIGNALS = {
   'implement-turn-cap': 'an `implementer` line where `exitReason`, `firstExitReason` or any `exitReasons` entry is `maxTurns`',
-  'implement-ended-incomplete': 'an `implementer` line whose final `exitReason` is not `completed` and with no `stoppedBy`',
-  'review-no-verdict': 'a `reviewer` line with `verdict` `incomplete` or `exitReason` not `completed`, with no `stoppedBy`',
+  'implement-ended-incomplete': 'an `implementer` line whose final `exitReason` is present and not `completed`, with no `stoppedBy`',
+  'review-no-verdict': 'a `reviewer` line with `verdict` `incomplete` or an `exitReason` present and not `completed`, with no `stoppedBy`',
   'review-verdict-flip': 'decisions with the same `prNumber` and `patchId` whose non-null `review.verdict` values include both `blocking` and `clean`',
   'pr-review-missing': 'a `prNumber` + `headSha` whose every decision in the window has `review.sha` null',
 } as const satisfies Record<keyof typeof RETRO_PATTERNS, string>;
