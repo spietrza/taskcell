@@ -133,11 +133,14 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
     }
     let failed = 0;
     const reasons: string[] = [];
+    const trim = (): void => {
+      const entries = Object.entries(threads);
+      for (const [k] of entries.slice(0, Math.max(0, entries.length - MAX_THREADS))) delete threads[k];
+    };
     for (const { item, key, notice, text, covers } of fresh) {
       const ref = { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, ...(notice ? { notice: true as const } : {}) };
       threads[key] = { channel: cfg.channel, ts: '', ...ref };
-      const entries = Object.entries(threads);
-      for (const [k] of entries.slice(0, Math.max(0, entries.length - MAX_THREADS))) delete threads[k];
+      trim();
       await saveThreads(configDir, threads);
       try {
         const res = await (cfg.fetchImpl ?? fetch)(`${cfg.apiUrl ?? 'https://slack.com/api'}/chat.postMessage`, {
@@ -158,6 +161,7 @@ export async function postQuestions(configDir: string, items: WaitingItem[], cfg
         threads[key] = { channel: typeof out.channel === 'string' ? out.channel : cfg.channel, ts: out.ts, ...ref };
         // An accepted summary stores its items as posted; until then (rejected, no answer, restart) they stay eligible.
         for (const o of covers ?? []) threads[o.key] = { channel: cfg.channel, ts: '', repoPath: o.item.repoPath ?? '', id: o.item.id, kind: o.item.kind, notice: true };
+        trim();
         await saveThreads(configDir, threads);
       } catch {
         failed += 1;

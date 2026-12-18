@@ -177,6 +177,21 @@ describe('slack questions', () => {
     err.mockRestore();
   });
 
+  test('an accepted summary keeps a full thread store within its limit', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
+    const file = join(configDir, 'slack-threads.json');
+    const max = 5000; // pinned apart from the constant
+    const full = Object.fromEntries(Array.from({ length: max }, (_, i) => [`old|${i}`, { channel: 'C1', ts: `0.${i}`, repoPath: '/r', id: `old-${i}`, kind: 'card' }]));
+    await writeFile(file, JSON.stringify(full));
+    const s = numbered();
+    const items = Array.from({ length: 105 }, (_, i) => ({ ...q(i, 'x', { kind: 'issue', id: `o/r#${i}`, reason: 'taskcell:secret-blocked', stop: secret }), ask: undefined }) as unknown as WaitingItem);
+    await notifyNewItems({ configDir, listWaiting: async () => items, callerOf: async () => undefined, slack: { token: 't', channel: 'C1', fetchImpl: s.fetchImpl } });
+    expect(s.calls.at(-1)).toContain('100 more');
+    const stored = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+    expect(Object.keys(stored)).toHaveLength(max);
+    for (const i of items) expect(stored[`/r|${i.id}|taskcell:secret-blocked|stop:secret-blocked`]).toBeDefined();
+  });
+
   test('a first delivery with both a question and a stop posts a replyable question without the stop, and a separate notice', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'slack-'));
     const s = numbered();
