@@ -30,7 +30,7 @@ import type { ReviewRisk, ReviewVerdict } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { capDiff } from '../context/diff-summary.js';
-import { applyReReviewRules, changedFilesOf, mergeOnlyResolvedFiles, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
+import { applyReReviewRules, changedFilesOf, FOLLOW_UP_LINK_RE, mergeOnlyResolvedFiles, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
 import { isTrustedBotLogin } from '../tasks/comment-trust.js';
 import type { ReReviewContext } from './re-review.js';
 import { resolveLinkedIssue } from './linked-issue.js';
@@ -332,7 +332,41 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
       log?.(`review-pr ${target.repoSlug}#${target.number}: since-diff ${previousSha.slice(0, 7)}...${head.slice(0, 7)} unavailable (${error instanceof Error ? error.message : String(error)}); using the full diff`);
     }
   }
-  return { previousBody, previousSha, revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}) };
+  const followUps = await verifiedFollowUps(target, view, gh, since, previousSha, log);
+  return { previousBody, previousSha, revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
+}
+
+const bareLogin = (login: string): string => login.toLowerCase().replace(/^app\//, '').replace(/\[bot\]$/, '');
+
+/**
+ * The follow-up issues an out-of-scope answer may rest on, read by the host itself: linked from a Revision Summary posted
+ * since the previous review by the factory's own identity (the shared workflow login or this factory PR's own App, never
+ * any `[bot]`), in this repo, created by that same identity since the previous review, and whose body names this PR and
+ * the reviewed head. URL -> issue body.
+ */
+async function verifiedFollowUps(target: PullRequestReviewTarget, view: GhPullRequestView, gh: GhRunner, since: string, previousSha: string, log?: (line: string) => void): Promise<Record<string, string>> {
+  const reviser = new Set([FACTORY_REVIEW_AUTHOR, ...ownFactoryBot(target.repoSlug, view)].map(bareLogin));
+  const prUrl = view.url ?? `https://github.com/${target.repoSlug}/pull/${target.number}`;
+  const issuePrefix = `https://github.com/${target.repoSlug}/issues/`;
+  const out: Record<string, string> = {};
+  for (const c of view.comments ?? []) {
+    const author = bareLogin(c.author?.login ?? '');
+    const body = c.body ?? '';
+    if (!reviser.has(author) || !body.includes('## Revision Summary') || (c.createdAt ?? '') < since) continue;
+    for (const line of body.split('\n')) {
+      const url = FOLLOW_UP_LINK_RE.exec(line.trim())?.[1];
+      if (url === undefined || !url.startsWith(issuePrefix) || !/^\d+$/.test(url.slice(issuePrefix.length)) || out[url] !== undefined) continue;
+      try {
+        const issue = JSON.parse(await gh(['issue', 'view', url, '--repo', target.repoSlug, '--json', 'author,body,createdAt'])) as { author?: { login?: string } | null; body?: string | null; createdAt?: string | null };
+        const text = issue.body ?? '';
+        if (bareLogin(issue.author?.login ?? '') !== author || (issue.createdAt ?? '') < since || !text.includes(`Follow-up from ${prUrl}`) || !text.includes(`Reviewed head: ${previousSha}`)) continue;
+        out[url] = text;
+      } catch (error) {
+        log?.(`review-pr ${target.repoSlug}#${target.number}: follow-up ${url} unreadable (${error instanceof Error ? error.message : String(error)})`);
+      }
+    }
+  }
+  return out;
 }
 
 const MAX_ISSUE_BODY_CHARS = 20_000;

@@ -1034,7 +1034,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const { criterion, followUp } = answer.outOfScope;
         const url = forge.createFollowUp === undefined
           ? undefined
-          : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`Follow-up from ${pr.url}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: "${criterion}"\n\nDraft: ${followUp}`))
+          : await forge.createFollowUp(redactForPublish(oneLineTitle(followUp)), redactForPublish(`Follow-up from ${pr.url}\nReviewed head: ${pr.headRefOid}\n\nFinding left out of scope: ${text}\n\nOutside the acceptance criterion: "${criterion}"\n\nDraft: ${followUp}`))
             .catch((err: unknown) => { log(`revise-pr ${id}: follow-up issue not created (${err instanceof Error ? err.message : String(err)})`); return undefined; });
         return url !== undefined && ISSUE_URL_RE.test(url)
           ? { text, answer: { status: answer.status, detail: `${detail} (follow-up issue: ${url})`, outOfScope: answer.outOfScope } }
