@@ -578,4 +578,9 @@ describe('acceptanceCriteria', () => {
     const body = ['Example:', '```md', '## Acceptance criteria', '- example bullet', '```', '', '## Acceptance criteria', '- Real one'].join('\n');
     expect([...acceptanceCriteria(body)]).toEqual(['Real one']);
   });
+
+  it('does not open a fence on a backtick line whose info string holds a backtick', () => {
+    const body = ['```example `inline`', '## Acceptance criteria', '- Real one'].join('\n');
+    expect([...acceptanceCriteria(body)]).toEqual(['Real one']);
+  });
 });
