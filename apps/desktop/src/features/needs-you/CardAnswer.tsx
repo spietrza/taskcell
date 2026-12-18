@@ -20,11 +20,15 @@ export function CardAnswer({ project, taskId, onReplied, showQuestion = false }:
   const [item, setItem] = useState<NeedsYouItem | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
-  const shown = useRef('');
-  shown.current = `${project}\0${taskId}`;
+  const [gone, setGone] = useState(false);
+  // The selection this render shows; a callback made here acts only while it is still the one on screen.
+  const mine = `${project}\0${taskId}`;
+  const shown = useRef(mine);
+  shown.current = mine;
   useEffect(() => {
     let alive = true;
     setItem(null);
+    setGone(false);
     const key = taskRefKey(taskId);
     hub().call('list_needs_you', { repoPath: project })
       .then((r) => alive && setItem(r.items.find((i) => i.kind === 'card' && i.id === key) ?? null))
@@ -44,26 +48,30 @@ export function CardAnswer({ project, taskId, onReplied, showQuestion = false }:
           <div className="break-words"><AgentQuestion>{item.lastComment.body}</AgentQuestion></div>
         </div>
       )}
-      <ReplyBox
-        project={project}
-        item={item}
-        onReplied={() => {
-          setSent(answerEffect(item));
-          setNonce((n) => n + 1);
-          onReplied?.();
-        }}
-        // A refusal is not an answer: re-read, and drop the box only when this same card is confirmed no longer waiting.
-        // A failed or partial read, or a reply landing after the selection moved, keeps the box, its alert and the draft.
-        onRefused={() => {
-          const asked = shown.current;
-          hub().call('list_needs_you', { repoPath: project })
-            .then((r) => {
-              if (shown.current !== asked || r.cardsUnread) return;
-              if (!r.items.some((i) => i.kind === 'card' && i.id === item.id)) setItem(null);
-            })
-            .catch(() => {});
-        }}
-      />
+      {/* A card confirmed no longer waiting keeps its alert and draft, locked: a wrong read never loses what was typed. */}
+      <fieldset disabled={gone} className="contents">
+        <ReplyBox
+          project={project}
+          item={item}
+          onReplied={() => {
+            if (shown.current !== mine) return;
+            setSent(answerEffect(item));
+            setNonce((n) => n + 1);
+            onReplied?.();
+          }}
+          // A refusal is not an answer: re-read, and lock the box only when this same card is confirmed no longer waiting.
+          onRefused={() => {
+            if (shown.current !== mine) return;
+            hub().call('list_needs_you', { repoPath: project })
+              .then((r) => {
+                if (shown.current !== mine || r.cardsUnread) return;
+                if (!r.items.some((i) => i.kind === 'card' && i.id === item.id)) setGone(true);
+              })
+              .catch(() => {});
+          }}
+        />
+      </fieldset>
+      {gone && <p className="text-xs text-muted-foreground">This card no longer waits for an answer.</p>}
       <p className="text-xs text-muted-foreground">{answerEffect(item)}</p>
     </div>
   );

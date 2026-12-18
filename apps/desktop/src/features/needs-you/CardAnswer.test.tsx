@@ -38,13 +38,16 @@ test('a refused answer keeps the box and its alert while the card still waits', 
 });
 
 
-test('a refused answer clears the box once the card no longer waits', async () => {
+test('a refused answer locks the box, keeping its alert and draft, once the card no longer waits', async () => {
   let items = [asked];
   stubHubCalls({ list_needs_you: async () => ({ items }), reply_needs_you: async () => { items = []; throw new Error('not waiting'); } });
-  const { container } = render(<CardAnswer project="/r" taskId="hub-4" />);
+  render(<CardAnswer project="/r" taskId="hub-4" />);
   fireEvent.change(await screen.findByRole('textbox', { name: 'reply to hub-4' }), { target: { value: 'late' } });
   fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
-  await vi.waitFor(() => expect(container).toBeEmptyDOMElement());
+  expect(await screen.findByText('This card no longer waits for an answer.')).toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'reply to hub-4' })).toBeDisabled();
+  expect(screen.getByRole('textbox', { name: 'reply to hub-4' })).toHaveValue('late');
+  expect(screen.getByRole('alert')).toHaveTextContent('Reply not sent');
 });
 
 test('a refused answer keeps the box, alert and draft when the cards could not be read', async () => {
@@ -58,22 +61,22 @@ test('a refused answer keeps the box, alert and draft when the cards could not b
   expect(screen.getByRole('textbox', { name: 'reply to hub-4' })).toHaveValue('late');
 });
 
-test('a refusal re-read that lands after the selection moved leaves the next card alone', async () => {
+test('a reply rejected after the selection moved leaves the next card alone', async () => {
   const other = { ...asked, id: 'hub-5', number: 5 };
-  let release: (v: { items: typeof asked[] }) => void = () => {};
-  let refusing = false;
-  stubHubCalls({
-    list_needs_you: () => (refusing ? new Promise((r) => { release = r; }) : Promise.resolve({ items: [asked, other] })),
-    reply_needs_you: async () => { refusing = true; throw new Error('not waiting'); },
+  let reject: (e: Error) => void = () => {};
+  const hubCall = stubHubCalls({
+    list_needs_you: async () => ({ items: [other] }),
+    reply_needs_you: () => new Promise((_, r) => { reject = r; }),
   });
+  hubCall.mockImplementationOnce(async () => ({ items: [asked, other] }));
   const { rerender } = render(<CardAnswer project="/r" taskId="hub-4" />);
   fireEvent.change(await screen.findByRole('textbox', { name: 'reply to hub-4' }), { target: { value: 'late' } });
   fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
-  await screen.findByRole('alert');
-  refusing = false;
   rerender(<CardAnswer project="/r" taskId="hub-5" />);
-  expect(await screen.findByRole('textbox', { name: 'reply to hub-5' })).toBeInTheDocument();
-  release({ items: [] });
+  expect(await screen.findByRole('textbox', { name: 'reply to hub-5' })).toBeEnabled();
+  reject(new Error('not waiting'));
   await new Promise((r) => setTimeout(r, 20));
-  expect(screen.getByRole('textbox', { name: 'reply to hub-5' })).toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'reply to hub-5' })).toBeEnabled();
+  expect(screen.queryByText('This card no longer waits for an answer.')).toBeNull();
+  expect(hubCall.mock.calls.filter(([c]) => c === 'list_needs_you')).toHaveLength(2);
 });
