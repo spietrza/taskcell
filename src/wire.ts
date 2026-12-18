@@ -888,6 +888,7 @@ export type AuditAction =
   | 'needs-reply'
   | 'needs-merge'
   | 'pr-rereview'
+  | 'item-unstick'
   | 'task-create'
   | 'task-edit'
   | 'task-schedule'
