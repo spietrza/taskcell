@@ -40,6 +40,14 @@ on:
         description: 'Keep the model credential in a sidecar proxy, out of the sandbox (--llm-proxy).'
         type: boolean
         default: false
+      persist-metrics:
+        description: 'Push run metrics to an orphan branch of the caller repo after the run. Off by default (writes a branch into the repo).'
+        type: boolean
+        default: false
+      metrics-branch:
+        description: 'Orphan branch for persisted metrics (--branch). Empty = CLI default (taskcell-metrics).'
+        type: string
+        default: ''
       upload-run-records:
         description: 'Upload `.vanguard/runs/` (run records, token-redacted transcripts, diffs, metrics.jsonl; no git bundles) as a `vanguard-runs` workflow artifact after the run. Secret-blocked runs leave no diff. Off by default (artifacts are readable by anyone who can read the repo).'
         type: boolean
@@ -50,6 +58,10 @@ on:
         default: .vanguard-src/skills
       vanguard-ref:
         description: 'Vanguard source ref to build. Empty = the ref this workflow was called at.'
+        type: string
+        default: ''
+      verify-cmd:
+        description: 'Verification command for the gate (TASKCELL_VERIFY_CMD). Empty = auto-detect from package.json.'
         type: string
         default: ''
       max-rounds:
@@ -195,6 +207,7 @@ jobs:
           IN_SANDBOX_MEMORY_MB: ${{ inputs.sandbox-memory-mb }}
           IN_SKILLS: ${{ inputs.skills }}
           IN_MAX_ROUNDS: ${{ inputs.max-rounds }}
+          TASKCELL_VERIFY_CMD: ${{ inputs.verify-cmd }}
           IN_COMMENT_AUTHORS: ${{ inputs.comment-authors }}
         run: |
           [[ "$IN_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::number must be a positive integer, got '$IN_NUMBER'"; exit 1; }
@@ -211,6 +224,16 @@ jobs:
           [ -z "$IN_SANDBOX_MEMORY_MB" ] || [[ "$IN_SANDBOX_MEMORY_MB" =~ ^[1-9][0-9]*$ ]] || { echo "::error::sandbox-memory-mb must be a positive integer, got '$IN_SANDBOX_MEMORY_MB'"; exit 1; }
           # Exported only when set: an empty VANGUARD_SANDBOX_MEMORY_MB would drop the cap entirely.
           if [ -n "$IN_SANDBOX_MEMORY_MB" ]; then export VANGUARD_SANDBOX_MEMORY_MB="$IN_SANDBOX_MEMORY_MB"; fi
+          node .vanguard-src/dist/cli/index.js "${args[@]}"
+
+      - name: Persist run metrics
+        # Only once the revise step ran (success or failure). Before the credentials go: the push uses them.
+        if: ${{ always() && inputs.persist-metrics && contains(fromJSON('["success","failure"]'), steps.revise.conclusion) }}
+        env:
+          IN_METRICS_BRANCH: ${{ inputs.metrics-branch }}
+        run: |
+          args=(metrics push --repo "$GITHUB_WORKSPACE")
+          [ -n "$IN_METRICS_BRANCH" ] && args+=(--branch "$IN_METRICS_BRANCH")
           node .vanguard-src/dist/cli/index.js "${args[@]}"
 
       - name: Remove git credentials

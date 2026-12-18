@@ -8,9 +8,26 @@ import type { VerificationResult } from './verify.js';
  */
 export function verifyInstruction(cmd: string | undefined): string {
   if (cmd === undefined) return '';
+  return `The host verifies your change with this command. Run exactly it to check your work:\n${fencedCommand(cmd)}`;
+}
+
+/**
+ * Revise variant: the full command can outlast the Bash tool's 10-minute cap and the session's idle watchdog, so
+ * the reviser checks only what it touched and leaves the full run to the host gate after it finishes.
+ */
+export function reviseVerifyInstruction(cmd: string | undefined): string {
+  if (cmd === undefined) return '';
+  return [
+    `After you finish, the host runs its full check with this command:\n${fencedCommand(cmd)}`,
+    'Do not run that command or the whole test suite yourself: it takes many minutes and your session ends if a command runs too long.',
+    'Check your change with the narrowest commands that cover it: the type check, and only the test files for the code you changed. Keep each command under 5 minutes.',
+  ].join('\n');
+}
+
+function fencedCommand(cmd: string): string {
   const longestRun = Math.max(0, ...(cmd.match(/`+/g) ?? []).map((run) => run.length));
   const fence = '`'.repeat(Math.max(3, longestRun + 1));
-  return `The host verifies your change with this command. Run exactly it to check your work:\n${fence}\n${cmd.replaceAll('</', '&lt;/')}\n${fence}`;
+  return `${fence}\n${cmd.replaceAll('</', '&lt;/')}\n${fence}`;
 }
 
 /** Reviewer block: the host gate result as data. Empty when no gate ran before the reviewer, so no false "already ran" claim. */

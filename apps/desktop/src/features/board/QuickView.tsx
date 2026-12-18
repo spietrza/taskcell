@@ -16,7 +16,7 @@ import { AgentText } from '../../components/AgentText';
 import { RunSummaryBlock } from '../../components/RunSummaryBlock';
 import { AgentQuestion } from '../../components/AgentQuestion';
 import { ExternalLink, hostName } from '../../components/ExternalLink';
-import { MergeButton, ReplyBox } from '../needs-you/NeedsYou';
+import { MergeButton, ReplyBox, UnstickActions } from '../needs-you/NeedsYou';
 import { PausedPanel } from './paused';
 import { receipt } from './receipt';
 import { SkillPicker } from './SkillPicker';
@@ -335,6 +335,7 @@ export function QuickView({
           </button>
         )}
         {item?.kind === 'pr' && <MergeButton project={repoPath} item={item} onMerged={reload} />}
+        {item != null && <div className="w-full"><UnstickActions key={item.id} project={repoPath} item={item} onDone={reload} /></div>}
         {run?.detail?.summary !== undefined && <div className="w-full"><RunSummaryBlock summary={run.detail.summary} /></div>}
         {prUrl !== undefined && <ExternalLink href={prUrl}>{prLabel(prUrl)}</ExternalLink>}
         {issueCard && (

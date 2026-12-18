@@ -889,6 +889,7 @@ export type AuditAction =
   | 'needs-reply'
   | 'needs-merge'
   | 'pr-rereview'
+  | 'item-unstick'
   | 'task-create'
   | 'task-edit'
   | 'task-schedule'
@@ -1850,6 +1851,10 @@ export interface Commands {
   remove_team_repository: { args: { teamId: string; path: string }; result: Team };
   /** HUB_ONLY, team admin only: the team's default fallback chain (an empty list clears it). */
   set_team_fallback_chain: { args: { teamId: string; chain: FallbackEntry[] }; result: Team };
+  /** HUB_ONLY: unstick a stopped waiting item as the hub's `gh` identity: re-queue an issue, send a PR to revise or review again, or close
+   *  either. Re-reads the item and refuses (400, nothing written) unless its stop reason allows `action`. An optional `note` (≤ 4000
+   *  characters) is posted first as a comment; a failed comment changes no label. GitHub only. */
+  unstick_item: { args: { repoPath: string; id: string; kind: 'issue' | 'pr'; action: NeedsYouStopAction; note?: string }; result: void };
   watch_project: { args: { repoPath: string }; result: void };
   unwatch_project: { args: { repoPath: string }; result: void };
 }
@@ -1979,6 +1984,7 @@ export const COMMAND_NAMES = [
   'start_task',
   'team_role',
   'unregister_push_token',
+  'unstick_item',
   'unwatch_project',
   'update_skill_pr',
   'user_credentials_status',
@@ -2054,6 +2060,7 @@ export const WRITE_COMMAND_NAMES: readonly (typeof COMMAND_NAMES)[number][] = [
   'spawn_run',
   'start_task',
   'unregister_push_token',
+  'unstick_item',
   'unwatch_project',
   'update_skill_pr',
   'watch_project',

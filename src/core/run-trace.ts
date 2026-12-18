@@ -141,7 +141,7 @@ function maskLabel(label: string, secretValues?: readonly string[]): string {
  * nothing while a tool runs, so time between a `tool_use` and its `tool_result` is tool time, and the
  * rest (result → next assistant line, or stream start → first line) is model time. Never throws.
  */
-export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, startTs: number, secretValues?: readonly string[]): TraceResult | undefined {
+export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, startTs: number, secretValues?: readonly string[], endTs?: number): TraceResult | undefined {
   if (lines.length === 0) return undefined;
   const events: TraceEvent[] = [];
   const pending = new Map<string, { tool: string; label: string; ts: number }>();
@@ -217,6 +217,17 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
       }
     }
     prev = ts;
+  }
+  // `endTs`: the stream was cut (idle watchdog) while calls were still open. They ran at least until then, so each
+  // counts as a slow call up to the cut (labels and names follow the usual withheld rules when published).
+  if (endTs !== undefined && pending.size > 0) {
+    toolMs += Math.max(0, endTs - prev);
+    for (const call of pending.values()) {
+      slow.push({ tool: call.tool, label: call.label, ms: Math.max(0, endTs - call.ts) });
+    }
+    slow.sort((a, b) => b.ms - a.ms);
+    slow.splice(SLOWEST_N);
+    prev = Math.max(prev, endTs);
   }
   return {
     trace: { events, totalMs: prev - startTs, truncated },

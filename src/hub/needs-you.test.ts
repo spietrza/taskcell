@@ -600,4 +600,25 @@ describe('listNeedsYou stop reasons', () => {
     }), { now: NOW });
     expect(items.map((i) => i.stop?.code)).toEqual(['revise-cap', 'review-loop', 'human-review']);
   });
+
+  it('a trusted human comment after the cap notice resets the budget, so the PR no longer needs a note; an outsider does not', async () => {
+    const pr = (n: number): Row => row(n, ['taskcell:needs-human-review'], ago(H));
+    const cap = { author: { login: 'bot' }, body: '<!-- taskcell-revision-cap -->', submittedAt: '1' };
+    const after = (authorAssociation: string) => ({ author: { login: 'alice' }, authorAssociation, body: 'go on', createdAt: '2' });
+    const items = await listNeedsYou('o/r', stub({
+      prs: [pr(5), pr(6)],
+      comments: { 'pr#5': { comments: [after('MEMBER')], reviews: [cap] }, 'pr#6': { comments: [after('NONE')], reviews: [cap] } },
+    }), { now: NOW });
+    expect(items.map((i) => [i.stop?.code, i.stop?.noteRequired])).toEqual([['human-review', undefined], ['revise-cap', true]]);
+  });
+
+  it('a trusted account\'s CI-failure notice after the cap notice does not reset the budget (revise\'s own rule)', async () => {
+    const cap = { author: { login: 'bot' }, body: '<!-- taskcell-revision-cap -->', submittedAt: '1' };
+    const notice = { author: { login: 'alice' }, authorAssociation: 'MEMBER', body: '<!-- taskcell-ci-failed: abc123 -->\nCI failed', createdAt: '2' };
+    const items = await listNeedsYou('o/r', stub({
+      prs: [row(5, ['taskcell:needs-human-review'], ago(H))],
+      comments: { 'pr#5': { comments: [notice], reviews: [cap] } },
+    }), { now: NOW });
+    expect(items.map((i) => [i.stop?.code, i.stop?.noteRequired])).toEqual([['revise-cap', true]]);
+  });
 });
