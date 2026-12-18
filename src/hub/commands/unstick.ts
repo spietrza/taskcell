@@ -205,16 +205,18 @@ export const commands = defineCommands<UnstickCommands>({
       await claimStillStale(done);
       await step(`close ${id}`, done, () => gh([noun, 'close', number, '--repo', repoSlug]).then(() => undefined));
       // GitHub has no conditional close, so a claim can still land between that check and the close: one that did gets the item
-      // reopened, so its run goes on against an open item.
+      // reopened, so its run goes on against an open item. Checked again before the label cleanup.
       const closed = `${done}; ${id} was closed`;
-      if (await claimMoved(closed)) {
+      const reopenIfClaimed = async (): Promise<void> => {
+        if (!(await claimMoved(closed))) return;
         await step(`reopen ${id}`, `${closed} while a run claimed it, so reopen it on GitHub`, () => gh([noun, 'reopen', number, '--repo', repoSlug]).then(() => undefined));
         throw new BadRequestError(`${id} was claimed while it was being closed${done}; it was reopened and its claim was left in place.`);
-      }
+      };
+      await reopenIfClaimed();
       const drop = heldLabels(have, remove);
       const retry = `${done}; ${id} is already closed, so remove these labels on GitHub: ${drop.join(', ')}`;
       if (drop.length > 0) {
-        await claimStillStale(retry);
+        await reopenIfClaimed();
         await step('remove labels', retry, () => gh([noun, 'edit', number, '--repo', repoSlug, ...drop.flatMap((l) => ['--remove-label', l])]).then(() => undefined));
       }
     }

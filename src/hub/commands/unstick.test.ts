@@ -308,6 +308,20 @@ test('close reopens an item a run claimed between the last check and the close',
   expect(writes).toEqual([['issue', 'close', '7', '--repo', 'allowed/repo'], ['issue', 'reopen', '7', '--repo', 'allowed/repo']]);
 });
 
+test('close reopens an item whose claim first shows up just before the label cleanup', async () => {
+  const { writes, ctx, repo } = await setup({ labels: ['taskcell:secret-blocked'] });
+  const gh = ctx.gh!;
+  let readsAfterClose = -1;
+  ctx.gh = async (args, ...r) => {
+    if (readsAfterClose >= 0 && args.join(' ').includes('/events') && ++readsAfterClose === 2) return JSON.stringify(['999', 'labeled', 'taskcell:running']);
+    const out = await gh(args, ...r);
+    if (args[1] === 'close') readsAfterClose = 0;
+    return out;
+  };
+  await expect(dispatchRpc(ctx, 'unstick_item', { repoPath: repo, id: ID, kind: 'issue', action: 'close' })).rejects.toThrow('it was reopened and its claim was left in place');
+  expect(writes).toEqual([['issue', 'close', '7', '--repo', 'allowed/repo'], ['issue', 'reopen', '7', '--repo', 'allowed/repo']]);
+});
+
 test.each<[string, 'issue' | 'pr', NonNullable<Item['events']>]>([
   ['an issue someone else closed', 'issue', [{ event: 'closed', actor: 'someone' }]],
   ['a PR closed by hand under the hub\'s own login', 'pr', [{ event: 'closed', actor: 'hub-user' }]],
