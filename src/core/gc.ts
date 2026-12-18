@@ -162,7 +162,7 @@ export type ReapBranchOpts =
 const PR_CHECK_CONCURRENCY = 8;
 
 /** Map with a bounded concurrency so a large branch backlog does not spawn one `gh` per branch at once. */
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   for (let i = 0; i < items.length; i += limit) {
     out.push(...(await Promise.all(items.slice(i, i + limit).map(fn))));

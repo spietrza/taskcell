@@ -315,6 +315,7 @@ type CommandKind =
       /** Extra logins whose review verdicts count for the first-pass rate, beyond OWNER/MEMBER/COLLABORATOR and Taskcell's bot. */
       feedbackAuthors?: string[];
     }
+  | { kind: 'digest'; repoPath: string; githubRepo: string; json: boolean; post: boolean; branch?: string }
   | { kind: 'metrics'; action: 'push'; repoPath: string; branch?: string }
   | { kind: 'approve'; prNumber: number; repoSlug: string; repoPath: string; mode: 'shadow' | 'enforce' | 'act'; json: boolean; dryRun: boolean; branch?: string; rerunOpen?: boolean }
   | { kind: 'memory'; repoPath: string; limit?: number; json: boolean }
