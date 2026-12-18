@@ -191,6 +191,9 @@ export const COMMANDS = [
     'feedback-authors': { help: 'Extra trusted logins whose review verdicts count for the first-pass rate (as on lessons record)' },
     since: { help: 'With --skills: only runs from the last window, e.g. 30d or 12h' },
   }),
+  command('digest', 'Print the last 24 hours of the factory: merged PRs, PRs waiting for a human (with age), PRs in revise, failed runs, cost. Reads the metrics branch and GitHub.', ['repo', 'branch', 'json', 'github-repo'], {
+    post: bool('Also edit the pinned digest issue in place (created and pinned on the first run) and post to TASKCELL_DIGEST_SLACK_WEBHOOK when set'),
+  }),
   command('metrics', 'metrics push: append this checkout\'s metrics.jsonl lines to the orphan metrics branch and push (idempotent).', ['repo', 'branch'], {}, {}, 'push'),
   command('approve', 'Compute a deterministic APPROVE/ESCALATE decision for a factory PR; shadow mode (default) never merges.', ['repo', 'github-repo', 'branch', 'json', 'dry-run', 'pr'], {
     mode: str('<shadow|enforce|act>', 'shadow (default) only records and comments, check neutral; enforce: check success/failure, never merges; act merges (see docs/autonomous-loop.md)'),

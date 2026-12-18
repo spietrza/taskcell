@@ -7,6 +7,7 @@ import type { Command } from './args.js';
 import type { CommandName } from './commands.js';
 import type { ParseCtx } from './flags.js';
 import { parseStatsCommand } from './stats.parse.js';
+import { parseDigestCommand } from './digest.parse.js';
 import { parseApproveCommand } from './approve.parse.js';
 import { parseMetricsCommand } from './metrics.parse.js';
 import { parseLessonsCommand } from './lessons.parse.js';
@@ -43,6 +44,7 @@ const parser = (providerChoice: boolean, parse: (ctx: ParseCtx) => Command): Par
 /** By command word: a command declared in commands.ts without a parser here is a type error. */
 export const PARSERS: Record<CommandName, Parser> = {
   stats: parser(false, parseStatsCommand),
+  digest: parser(false, parseDigestCommand),
   approve: parser(false, parseApproveCommand),
   metrics: parser(false, parseMetricsCommand),
   lessons: parser(false, parseLessonsCommand),
