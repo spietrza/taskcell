@@ -233,6 +233,9 @@ const commandHandlers = {
     waitingNeedsYou = waitingNeedsYou.filter((i) => i.id !== args?.id);
   },
   rereview_pr: () => undefined,
+  unstick_item: (args: { id?: string } | undefined) => {
+    waitingNeedsYou = waitingNeedsYou.filter((i) => i.id !== args?.id);
+  },
   merge_needs_you: (args: { id?: string } | undefined) => {
     waitingNeedsYou = waitingNeedsYou.filter((i) => i.id !== args?.id);
   },

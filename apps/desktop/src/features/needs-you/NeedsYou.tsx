@@ -33,7 +33,7 @@ function OpenedRow({ item: listed, project, onReload, onStop }: { item: NeedsYou
         </div>
       )}
       {item.kind === 'pr' && <MergeButton project={project} item={item} onMerged={onReload} />}
-      {item.kind === 'pr' && <ReReviewButton project={project} item={item} />}
+      <UnstickActions key={item.id} project={project} item={item} onDone={onReload} fallbackRereview />
       {item.kind !== 'credential' && <ReplyBox project={project} item={item} onReplied={onReload} />}
     </div>
   );
@@ -138,20 +138,37 @@ export function MergeButton({ project, item, onMerged }: { project: string; item
   );
 }
 
-/** "Review again" on a PR: the hub puts it back through review as its own `gh` identity. Hidden without `canStartTask`; shows "Review requested" until the next list refresh. */
-export function ReReviewButton({ project, item }: { project: string; item: NeedsYouItem }) {
+const UNSTICK_LABELS = { requeue: 'Queue again', revise: 'Send to revise', rereview: 'Review again', close: 'Close' } as const;
+const UNSTICK_NOTE_MAX = 4000;
+
+/**
+ * One button per action the item's stop allows (queue again, send to revise, review again, close) and one optional note, which the hub
+ * posts first as a comment. The hub acts as its own `gh` identity. Hidden without `canStartTask`; shows "Requested" until the list reloads.
+ */
+export function UnstickActions({ project, item, onDone, fallbackRereview = false }: { project: string; item: NeedsYouItem; onDone: () => void; /** A PR with no stop reason (e.g. changes requested) keeps the plain Review again, via `rereview_pr`. */ fallbackRereview?: boolean }) {
+  const [note, setNote] = useState('');
   const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const [confirmClose, setConfirmClose] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gate = useCallerCapabilities(project)?.project?.canStartTask;
-  if (gate?.allowed === false) return null;
-  if (state === 'done') return <span className="text-xs text-muted-foreground">Review requested</span>;
+  // Hidden until the hub has said this caller may start work: a loading or failed read is not a yes.
+  if (gate?.allowed !== true || (item.kind !== 'issue' && item.kind !== 'pr')) return null;
+  const legacy = item.stop === undefined && fallbackRereview && item.kind === 'pr';
+  const stop = item.stop ?? (legacy ? { code: 'human-review' as const, caption: '', sentence: '', actions: ['rereview' as const] } : undefined);
+  if (stop === undefined || stop.actions.length === 0) return null;
+  if (state === 'done') return <span className="text-xs text-muted-foreground">Requested</span>;
+  const kind = item.kind;
 
-  const request = async (): Promise<void> => {
+  const run = async (action: keyof typeof UNSTICK_LABELS): Promise<void> => {
+    if (action === 'close' && !confirmClose) return setConfirmClose(true);
+    setConfirmClose(false);
     setState('busy');
     setError(null);
     try {
-      await hub().call('rereview_pr', { repoPath: project, id: item.id });
+      if (legacy) await hub().call('rereview_pr', { repoPath: project, id: item.id });
+      else await hub().call('unstick_item', { repoPath: project, id: item.id, kind, action, ...(note.trim() !== '' ? { note: note.trim() } : {}) });
       setState('done');
+      onDone();
     } catch (e) {
       setError(String(e));
       setState('idle');
@@ -159,15 +176,31 @@ export function ReReviewButton({ project, item }: { project: string; item: Needs
   };
 
   return (
-    <div className="flex items-center gap-2">
-      <Button variant="outlined" color="primary" disabled={state === 'busy'} onClick={() => void request()}>
-        {state === 'busy' ? 'Requesting…' : 'Review again'}
-      </Button>
-      {error && (
-        <span role="alert" className="text-xs text-destructive-text">
-          Review not requested: {errorClause(error)}
-        </span>
-      )}
+    <div className="space-y-2">
+      {!legacy && <Textarea aria-label={`note for ${item.id}`} value={note} maxLength={UNSTICK_NOTE_MAX} onChange={(e) => setNote(e.target.value)} placeholder={stop.noteRequired ? 'A note for the factory (required to send to revise)…' : 'A note for the factory (optional)…'} rows={2} />}
+      <div className="flex flex-wrap items-center gap-2">
+        {stop.actions.map((action) => (
+          <Button
+            key={action}
+            variant="outlined"
+            color={action === 'close' ? 'secondary' : 'primary'}
+            disabled={state === 'busy' || (action === 'revise' && stop.noteRequired === true && note.trim() === '')}
+            onClick={() => void run(action)}
+          >
+            {state === 'busy' ? 'Requesting…' : action === 'close' && confirmClose ? 'Confirm close' : UNSTICK_LABELS[action]}
+          </Button>
+        ))}
+        {confirmClose && (
+          <Button variant="text" color="secondary" onClick={() => setConfirmClose(false)}>
+            Cancel
+          </Button>
+        )}
+        {error && (
+          <span role="alert" className="text-xs text-destructive-text">
+            Not requested: {errorClause(error)}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

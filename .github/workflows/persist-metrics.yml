@@ -1,0 +1,90 @@
+name: Taskcell persist metrics (reusable)
+
+# Pushes a metrics.jsonl artifact of the same workflow run to the orphan metrics branch. Its own reusable body, so
+# a caller opts in with a separate job (needs: the job that uploaded the artifact, permissions: contents: write)
+# and the job that runs the model and reads untrusted PR text never holds a write token. Runs no model and no
+# PR code: it checks out the default branch, builds the CLI at this workflow's ref and runs `metrics push`.
+
+on:
+  workflow_call:
+    inputs:
+      allowed-actors:
+        description: 'JSON array of GitHub logins allowed to trigger this workflow, e.g. ["octocat"]. Same list as the calling workflow.'
+        type: string
+        required: true
+      artifact:
+        description: 'Name of the artifact holding <state dir>/runs/metrics.jsonl, uploaded earlier in the same run.'
+        type: string
+        default: taskcell-review-metrics
+      metrics-branch:
+        description: 'Orphan branch for persisted metrics (--branch). Empty = CLI default (taskcell-metrics).'
+        type: string
+        default: ''
+      vanguard-ref:
+        description: 'Vanguard source ref to build. Empty = the ref this workflow was called at.'
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  persist:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      npm_config_manage_package_manager_versions: "false"
+    steps:
+      - name: Enforce allowed-actors
+        if: ${{ !startsWith(inputs.allowed-actors, '[') || !contains(fromJSON(inputs.allowed-actors), github.event.sender.login || github.actor) }}
+        env:
+          ACTOR: ${{ github.event.sender.login || github.actor }}
+        run: echo "::error::actor '$ACTOR' is not in allowed-actors" && exit 1
+
+      # The default branch (pull_request_target and dispatch both check it out), never PR code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Resolve vanguard source ref
+        if: ${{ inputs.vanguard-ref == '' && (job.workflow_sha == '' || job.workflow_repository == '') }}
+        run: echo "::error::inputs.vanguard-ref is empty and job.workflow_sha / job.workflow_repository did not resolve" && exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository || 'spietrza/taskcell' }}
+          ref: ${{ inputs.vanguard-ref || job.workflow_sha }}
+          path: .vanguard-src
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .vanguard-src/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .vanguard-src/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts
+        working-directory: .vanguard-src
+
+      - run: pnpm build
+        working-directory: .vanguard-src
+
+      # No artifact when the run wrote no metrics (nothing reviewed): then there is nothing to push.
+      - name: Download metrics
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+
+      - name: Persist run metrics
+        if: ${{ steps.download.outcome == 'success' }}
+        env:
+          IN_METRICS_BRANCH: ${{ inputs.metrics-branch }}
+        run: |
+          args=(metrics push --repo "$GITHUB_WORKSPACE")
+          [ -n "$IN_METRICS_BRANCH" ] && args+=(--branch "$IN_METRICS_BRANCH")
+          node .vanguard-src/dist/cli/index.js "${args[@]}"

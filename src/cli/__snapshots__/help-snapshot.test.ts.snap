@@ -300,6 +300,19 @@ exports[`--help output > resume-rate-limited help is unchanged 1`] = `
     --help                        Print help for this command"
 `;
 
+exports[`--help output > retro help is unchanged 1`] = `
+"taskcell retro [options]
+
+  Detect recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) from the metrics branch and print them (read-only).
+
+  Options:
+    --repo <path>    Repo checkout to work in (default: cwd)
+    --branch <name>  Metrics branch to read (default: taskcell-metrics)
+    --json           Machine-readable JSON output
+    --since <date>   Window to look at, e.g. 14d or 12h (default: 14d)
+    --help           Print help for this command"
+`;
+
 exports[`--help output > review-mr help is unchanged 1`] = `
 "taskcell review-mr [options]
 
@@ -513,6 +526,7 @@ Commands:
   metrics             metrics push: append this checkout's metrics.jsonl lines to the orphan metrics branch and push (idempotent).
   approve             Compute a deterministic APPROVE/ESCALATE decision for a factory PR; shadow mode (default) never merges.
   lessons             record: distil 0-3 lessons from a closed factory PR or MR; list | dismiss <id>: show or dismiss live lessons.
+  retro               Detect recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) from the metrics branch and print them (read-only).
   review-patterns     Mine the factory's own PR reviews for findings repeated on several PRs and print a Markdown report of proposed rules (read-only).
   skills              list | check | add | remove | update the repo's pinned skills; see docs/skills.md.
   audit               verify | export the hash-chained audit streams (hub, run-events, metrics, decisions, lessons); see docs/audit.md.
@@ -938,6 +952,17 @@ taskcell lessons record|list|dismiss <id> [options]
     --feedback-authors <a,b>  Logins trusted beyond OWNER/MEMBER/COLLABORATOR
     --mr <n>                  (record) GitLab MR number, with --gitlab-project
     --help                    Print help for this command
+
+taskcell retro [options]
+
+  Detect recurring factory failures (turn caps, reviews without a verdict, flipping verdicts) from the metrics branch and print them (read-only).
+
+  Options:
+    --repo <path>    Repo checkout to work in (default: cwd)
+    --branch <name>  Metrics branch to read (default: taskcell-metrics)
+    --json           Machine-readable JSON output
+    --since <date>   Window to look at, e.g. 14d or 12h (default: 14d)
+    --help           Print help for this command
 
 taskcell review-patterns [options]
 

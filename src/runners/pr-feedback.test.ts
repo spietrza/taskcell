@@ -1383,7 +1383,7 @@ describe('revision summary undo section', () => {
     const text = buildRevisionSummary({ ...base, ...extra, whiteLabel: true });
     expect(text).toContain('### Undo');
     expect(text).toContain('compare/a1b2c3d...e4f5a6b');
-    expect(text).toContain('git restore --source=a1b2c3d');
+    expect(text).not.toContain('git restore');
     expect(text.toLowerCase()).not.toContain('vanguard');
     expect(text.toLowerCase()).not.toContain('taskcell');
   });

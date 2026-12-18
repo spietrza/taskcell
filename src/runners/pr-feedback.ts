@@ -13,7 +13,7 @@ import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
 import { mergeOnlyMarker } from './re-review.js';
-import { verifyInstruction } from '../pipeline/verify-prompt.js';
+import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
 export interface FeedbackItem {
@@ -304,7 +304,9 @@ export function buildRevisionPrompt(
     '<task_instructions>',
     'Address the human review feedback in <review_feedback> on the pull request described in <pr_metadata>.',
     'Apply the requested fixes in the repo. Keep changes minimal and scoped to the feedback.',
-    ...(verifyCmd !== undefined ? [verifyInstruction(verifyCmd)] : []),
+    // Replaces the simplifier stage revise no longer runs: the fix is kept small as it is written, not cleaned up after.
+    'If a ponytail skill is available, follow it: the smallest complete change, no new abstraction, option or helper the feedback did not ask for.',
+    ...(verifyCmd !== undefined ? [reviseVerifyInstruction(verifyCmd)] : []),
     ...(merge !== undefined
       ? [
           neutralizePromptTags(`The branch is mid-${merge.rebased === true ? 'rebase onto' : 'merge with'} its base \`${merge.base}\` and these files carry git conflict markers: ${formatConflictFiles(merge.files)}.`),
@@ -734,7 +736,7 @@ function ledgerItem(item: FeedbackItem, opts: FeedbackTrustOptions): LedgerComme
   return { body: item.body, author: classifyFeedbackAuthor(item, opts) === 'untrusted' ? 'untrusted' : 'trusted', createdAt: item.createdAt };
 }
 
-function classifyFeedbackAuthor(item: FeedbackItem, opts: FeedbackTrustOptions) {
+function classifyFeedbackAuthor(item: Pick<FeedbackItem, 'author' | 'authorAssociation'>, opts: FeedbackTrustOptions) {
   return classifyAuthor(item.author, item.authorAssociation, { allowedAuthors: opts.feedbackAuthors, botLogins: opts.botLogins });
 }
 
@@ -768,6 +770,14 @@ export function revisionCapNoticeAt(fb: PullRequestFeedback, opts: FeedbackTrust
   return lastMarkerAt('revision-cap', fb.items.map((item) => ledgerItem(item, opts)));
 }
 
+/** Whether `item`, posted after a cap notice, resets the round budget: a trusted human's comment, not a CI-failure, conflict or CI-watch-cap notice. */
+export function resetsRevisionBudget(item: Pick<FeedbackItem, 'author' | 'authorAssociation' | 'body'>, opts: FeedbackTrustOptions = {}): boolean {
+  if (isBotLogin(item.author, opts.botLogins)) return false;
+  if (hasCiFailedMarker(item.body) || hasConflictMarker(item.body) || hasCiWatchCapMarker(item.body)) return false;
+  const trust = classifyFeedbackAuthor(item, opts);
+  return trust === 'association' || trust === 'allowed';
+}
+
 export function revisionBudgetResetAt(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}): string | undefined {
   const lastCapNoticeAt = lastMarkerAt('revision-cap', fb.items.map((item) => ledgerItem(item, opts)));
   if (lastCapNoticeAt === undefined) return undefined;
@@ -775,10 +785,7 @@ export function revisionBudgetResetAt(fb: PullRequestFeedback, opts: FeedbackTru
   let resetAt: string | undefined;
   for (const item of fb.items) {
     if (item.createdAt === '' || item.createdAt <= lastCapNoticeAt) continue;
-    if (isBotLogin(item.author, opts.botLogins)) continue;
-    if (hasCiFailedMarker(item.body) || hasConflictMarker(item.body) || hasCiWatchCapMarker(item.body)) continue;
-    const trust = classifyFeedbackAuthor(item, opts);
-    if (trust !== 'association' && trust !== 'allowed') continue;
+    if (!resetsRevisionBudget(item, opts)) continue;
     if (resetAt === undefined || item.createdAt < resetAt) resetAt = item.createdAt;
   }
   return resetAt;
@@ -938,12 +945,6 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
     '',
     `- Previous head: \`${input.headRefOid}\``,
     `- Compare: https://github.com/${input.repoSlug}/compare/${input.headRefOid}...${input.commitSha}`,
-    '- To restore the branch to that state (works after a merge or rebase round, unlike `git revert`), run this from the repo root on the PR branch, then commit and push:',
-    '',
-    '```',
-    `git fetch origin ${input.headRefOid}`,
-    `git restore --source=${input.headRefOid} --staged --worktree :/`,
-    '```',
   );
 
   lines.push(
