@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.17.16](https://github.com/spietrza/taskcell/compare/v1.17.15...v1.17.16) (2026-12-18)
+
+
+### Features
+
+* **landing:** the software factory that builds itself ([#1805](https://github.com/spietrza/taskcell/issues/1805)) ([01f2630](https://github.com/spietrza/taskcell/commit/01f26304ac6cc73bfe248a86d2b45f0c34058112))
+* Review round cap: after 3 rounds only security, regressions and red CI block; the rest becomes follow-up issues (spietrza/taskcell[#1785](https://github.com/spietrza/taskcell/issues/1785)) ([#1800](https://github.com/spietrza/taskcell/issues/1800)) ([a7a87fb](https://github.com/spietrza/taskcell/commit/a7a87fb61806740c464f9e2204c8678ec6615eb7))
+* Revise: a code symbol like githubForge.fetch is read as a file and marks the point deferred (spietrza/taskcell[#1781](https://github.com/spietrza/taskcell/issues/1781)) ([#1783](https://github.com/spietrza/taskcell/issues/1783)) ([745f99d](https://github.com/spietrza/taskcell/commit/745f99de24e1d4b008c4089cf0903636de205261))
+
+
+### Bug Fixes
+
+* **landing:** footer wordmark no bigger than the final CTA heading ([#1802](https://github.com/spietrza/taskcell/issues/1802)) ([ec89b01](https://github.com/spietrza/taskcell/commit/ec89b01c91de7fa478bad77f6d03b77a88589330))
+* **landing:** list OpenRouter and z.ai as separate providers ([#1804](https://github.com/spietrza/taskcell/issues/1804)) ([30a0b30](https://github.com/spietrza/taskcell/commit/30a0b3092ab3dcf1394427616efddae342260fe0))
+
+
+### Documentation
+
+* **landing:** per-stage model choice in the hero and meta ([#1799](https://github.com/spietrza/taskcell/issues/1799)) ([dcdc4f5](https://github.com/spietrza/taskcell/commit/dcdc4f55db7c23e277bb0f75b889faec3b939375))
+
+
+### Miscellaneous
+
+* pin release 1.17.16 ([#1806](https://github.com/spietrza/taskcell/issues/1806)) ([67a50a4](https://github.com/spietrza/taskcell/commit/67a50a4c8e3b139926f0195cd57fcdd6d4c3c457))
+
 ## [1.17.15](https://github.com/spietrza/taskcell/compare/v1.17.14...v1.17.15) (2026-12-18)
 
 
