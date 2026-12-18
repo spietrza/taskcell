@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runsRoot } from '../core/run-store.js';
@@ -87,7 +87,12 @@ describe('watch-shared', () => {
       await triageAgentRun('o/r#7', { fetch }, runner, action, undefined, { repoPath: repo });
       const lines = (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
       expect(lines.map((l) => l.evt)).toEqual(['assigned']);
-      expect(runner).toHaveBeenCalledWith('o/r#7');
+      expect(runner).toHaveBeenCalledWith('o/r#7', true);
+      // A failed assigned write is reported to the runner, which then writes the line itself.
+      const notADir = join(repo, 'file');
+      await writeFile(notADir, '');
+      await triageAgentRun('o/r#7', { fetch: async () => ready }, runner, action, undefined, { repoPath: notADir });
+      expect(runner).toHaveBeenLastCalledWith('o/r#7', false);
     } finally {
       await rm(repo, { recursive: true, force: true });
     }

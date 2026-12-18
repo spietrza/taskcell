@@ -374,7 +374,7 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       needsInfoLabel === undefined
         ? (id) => runGithubIssue(id, runDeps, guard)
         : (id) =>
-            triageAgentRun(id, guardedFetcher, (i) => runGithubIssue(i, { ...runDeps, assignmentRecorded: true }, guard), {
+            triageAgentRun(id, guardedFetcher, (i, assignmentRecorded) => runGithubIssue(i, { ...runDeps, assignmentRecorded }, guard), {
               comment: (body) => commentGithubIssue(repo, id, body, opts.gh),
               toNeedsInfo: () => editGithubLabels(repo, id, { remove: [opts.claimedLabel], add: [needsInfoLabel] }, opts.gh, log),
             }, opts.deps.feedbackAuthors, triageMetrics),

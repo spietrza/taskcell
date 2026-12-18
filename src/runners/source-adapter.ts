@@ -294,7 +294,7 @@ export async function runSourcedIssue(
   const taskId = issueRef;
   const assigned =
     configuredDeps.assignmentRecorded === true ||
-    (await persistAssigned(configuredDeps.repoPath, { taskId, issue: issueNumberOf(issueRef), trigger: configuredDeps.triggerLabel }).then(() => true, () => false));
+    (await persistAssigned(configuredDeps.repoPath, { taskId, issue: issueNumberOf(issueRef), trigger: configuredDeps.triggerLabel }).catch(() => false));
   let runStarted = false;
   let implementerStarted = false;
   const stop = async (reason: string): Promise<void> => {

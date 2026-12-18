@@ -333,7 +333,7 @@ export function gitlabWatchPrimitives(opts: WatchGitlabOptions): WatchPrimitives
       needsInfoLabel === undefined
         ? (id) => runGitlabIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runGitlabIssue(i, { ...runDeps, assignmentRecorded: true }), {
+            triageAgentRun(id, fetcher, (i, assignmentRecorded) => runGitlabIssue(i, { ...runDeps, assignmentRecorded }), {
               comment: (body) => commentGitlabIssue(project, id, body, glab),
               toNeedsInfo: () =>
                 editGitlabLabels(project, id, { remove: [opts.claimedLabel], add: [needsInfoLabel] }, glab),

@@ -159,7 +159,8 @@ export async function runSpecCore(
 export async function triageAgentRun(
   id: string,
   fetcher: { fetch: (id: string) => Promise<Task> },
-  runner: (id: string) => Promise<WatchRunOutcome>,
+  /** `assignmentRecorded`: triageAgentRun wrote the `assigned` line, so the runner must not write another. */
+  runner: (id: string, assignmentRecorded: boolean) => Promise<WatchRunOutcome>,
   action: {
     comment: (body: string) => Promise<void>;
     toNeedsInfo: () => Promise<void>;
@@ -167,11 +168,11 @@ export async function triageAgentRun(
   allowedAuthors?: readonly string[],
   /**
    * Where to record the run: its `assigned` line is written on entry, before the fetch, and a triage stop adds
-   * `assignment_stopped`. The `runner` then must not write a second `assigned` line (RunIssueDeps.assignmentRecorded).
+   * `assignment_stopped`. The `runner` is told whether that line was written (RunIssueDeps.assignmentRecorded).
    */
   metrics?: { repoPath: string; trigger?: string },
 ): Promise<WatchRunOutcome> {
-  const assigned = metrics !== undefined && (await persistAssigned(metrics.repoPath, { taskId: id, issue: issueNumberOf(id), trigger: metrics.trigger }).then(() => true, () => false));
+  const assigned = metrics !== undefined && (await persistAssigned(metrics.repoPath, { taskId: id, issue: issueNumberOf(id), trigger: metrics.trigger }).catch(() => false));
   const stopped = (reason: string): Promise<void> =>
     metrics === undefined || !assigned ? Promise.resolve() : persistAssignmentStopped(metrics.repoPath, { taskId: id, reason }).catch(() => undefined);
   let task: Task;
@@ -187,7 +188,7 @@ export async function triageAgentRun(
     await action.toNeedsInfo();
     return { parked: true }; // no PR, already routed -> watchOnce skips onNoChange
   }
-  return runner(id);
+  return runner(id, assigned);
 }
 
 /**

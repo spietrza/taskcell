@@ -152,8 +152,10 @@ export function jiraWatchPrimitives(opts: WatchJiraOptions): WatchPrimitives {
     if (opts.triggerStatus !== undefined) await transitionJiraIssue(request, id, opts.triggerStatus);
   };
   const needsInfoState = opts.needsInfoState;
-  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) };
-  const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
+  // A status-only watch has no label: its trigger is the status.
+  const metricTrigger = opts.label ?? opts.triggerStatus;
+  const runDeps = { ...opts.deps, ...(metricTrigger !== undefined ? { triggerLabel: metricTrigger } : {}) };
+  const triageMetrics = { repoPath: opts.deps.repoPath, ...(metricTrigger !== undefined ? { trigger: metricTrigger } : {}) };
   const reviewMerged = opts.reviewMerged ?? ((url: string) => defaultReviewMerged(url, opts.deps.repoPath));
   return {
     listReady: async () => {
@@ -177,7 +179,7 @@ export function jiraWatchPrimitives(opts: WatchJiraOptions): WatchPrimitives {
       needsInfoState === undefined
         ? (id) => runJiraIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runJiraIssue(i, { ...runDeps, assignmentRecorded: true }), {
+            triageAgentRun(id, fetcher, (i, assignmentRecorded) => runJiraIssue(i, { ...runDeps, assignmentRecorded }), {
               comment: (body) => comment(id, body),
               toNeedsInfo: () => transitionJiraIssue(request, id, needsInfoState),
             }, opts.deps.feedbackAuthors, triageMetrics),

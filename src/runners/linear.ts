@@ -178,6 +178,8 @@ interface LinearReadyOptions {
   linear?: LinearCliRunner;
   graphql?: LinearGraphql;
   moveToNeedsInfo?: (id: string) => Promise<void>;
+  /** Record held issues as assigned runs that stopped (see LinearDependencyGateOptions.metrics). */
+  metrics?: { repoPath: string; trigger?: string };
 }
 
 /** List and dependency-check with one resolved GraphQL sender for the whole poll. */
@@ -186,6 +188,7 @@ async function listLinearReady(opts: LinearReadyOptions): Promise<Task[]> {
   const fetcher = new LinearCliTaskFetcher({
     ...(opts.team !== undefined ? { team: opts.team } : {}),
     ...(opts.linear !== undefined ? { linear: opts.linear } : {}),
+    ...(opts.metrics !== undefined ? { metrics: opts.metrics } : {}),
     graphql,
   });
   return applyLinearDependencyGate(await fetcher.list({ labels: [opts.label], state: opts.state }), {
@@ -213,6 +216,7 @@ export function linearWatchPrimitives(opts: WatchLinearOptions): WatchPrimitives
         state: trigger,
         ...(opts.team !== undefined ? { team: opts.team } : {}),
         ...(needsInfoState !== undefined ? { moveToNeedsInfo: (id: string) => setLinearState(id, needsInfoState, opts.linear) } : {}),
+        metrics: triageMetrics,
         ...(opts.linear !== undefined ? { linear: opts.linear } : {}),
         ...(opts.graphql !== undefined ? { graphql: opts.graphql } : {}),
       }),
@@ -221,7 +225,7 @@ export function linearWatchPrimitives(opts: WatchLinearOptions): WatchPrimitives
       needsInfoState === undefined
         ? (id) => runLinearIssue(id, runDeps)
         : (id) =>
-            triageAgentRun(id, fetcher, (i) => runLinearIssue(i, { ...runDeps, assignmentRecorded: true }), {
+            triageAgentRun(id, fetcher, (i, assignmentRecorded) => runLinearIssue(i, { ...runDeps, assignmentRecorded }), {
               comment: (body) => commentLinearIssue(id, body, opts.linear),
               toNeedsInfo: () => setLinearState(id, needsInfoState, opts.linear),
             }, opts.deps.feedbackAuthors, triageMetrics),
