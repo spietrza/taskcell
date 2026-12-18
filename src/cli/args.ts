@@ -338,6 +338,7 @@ type CommandKind =
   | { kind: 'skills'; action: 'update'; dir: string; repo: string; name?: string; baseBranch?: string; dryRun: boolean; pr: boolean; force: boolean }
   | LessonsCommand
   | ReviewPatternsCommand
+  | { kind: 'retro'; repoPath: string; json: boolean; branch?: string; since?: string }
   | {
       kind: 'eval';
       json: boolean;

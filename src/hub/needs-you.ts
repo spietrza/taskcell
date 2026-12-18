@@ -8,6 +8,7 @@ import { redactForPublish } from '../core/secret-scan.js';
 import { hasLabel, hasReviewHeading, labelForms, sameLabel, NEEDS_REVISION_LABEL, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import { GITHUB_CLAIMED_LABEL, GITHUB_REVIEW_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
 import { hasMarker } from '../core/comment-ledger.js';
+import { resetsRevisionBudget } from '../runners/pr-feedback.js';
 import { ageWords, classifyStop, isInFlight, IN_FLIGHT_LABELS, STALE_IDLE_CI_MS, STALE_MS } from './stop-reason.js';
 import { shownBaseFromLabels } from '../core/base-branch.js';
 import { TaskcellError } from '../core/errors.js';
@@ -67,6 +68,7 @@ interface GhLabelLite {
 
 interface GhCommentLite {
   author?: { login?: string } | null;
+  authorAssociation?: string;
   body?: string;
   createdAt?: string;
   submittedAt?: string;
@@ -101,10 +103,13 @@ const CI_LOGINS = ['github-actions', 'github-actions[bot]'];
  * `isBotLogin`, whose wide `[bot]` match would show Dependabot/Renovate chatter as something the
  * factory is asking. A failed `gh api user` only drops the local identity.
  */
-async function ownLogins(gh: GhRunner, botLogins: readonly string[]): Promise<Set<string>> {
+async function ownLogins(gh: GhRunner, botLogins: readonly string[], strict = false): Promise<Set<string>> {
   const self = await gh(['api', 'user', '--jq', '.login']).then(
     (out) => out.trim(),
-    () => '',
+    (e: unknown) => {
+      if (strict) throw e;
+      return '';
+    },
   );
   return new Set([...CI_LOGINS, ...botLogins, self].filter((login) => login !== '').map((login) => login.toLowerCase()));
 }
@@ -112,7 +117,8 @@ async function ownLogins(gh: GhRunner, botLogins: readonly string[]): Promise<Se
 /** What the factory said on one item: its last comment, and the two facts the stop reason reads from its comments and reviews. */
 export interface OwnActivity {
   lastComment?: { author: string; body: string };
-  /** The factory's newest comment or review carries the revision-cap marker (posted as a PR review, so reviews are read too). */
+  /** The factory's newest comment or review carries the revision-cap marker (posted as a PR review, so reviews are read too),
+   *  and no trusted human (OWNER, MEMBER, COLLABORATOR) commented or reviewed after it, which resets revise's round budget. */
   capNotice: boolean;
   /** Factory comments and reviews that carry the review heading. */
   reviewCount: number;
@@ -136,10 +142,15 @@ async function lastOwnActivity(
   const comments = (view.comments ?? []).filter(mine);
   const reviews = (view.reviews ?? []).filter(mine);
   const last = comments.at(-1);
-  const newest = [...comments, ...reviews].sort((a, b) => (a.createdAt ?? a.submittedAt ?? '').localeCompare(b.createdAt ?? b.submittedAt ?? '')).at(-1);
+  const at = (c: GhCommentLite): string => c.createdAt ?? c.submittedAt ?? '';
+  const newest = [...comments, ...reviews].sort((a, b) => at(a).localeCompare(at(b))).at(-1);
+  // revisionBudgetResetAt's rule: a trusted human's comment after the cap notice starts a fresh round budget.
+  const botLogins = [...own];
+  const resets = (c: GhCommentLite): boolean =>
+    at(c) > at(newest ?? {}) && resetsRevisionBudget({ author: c.author?.login ?? '', authorAssociation: c.authorAssociation ?? '', body: c.body ?? '' }, { botLogins });
   return {
     ...(last !== undefined ? { lastComment: { author: last.author?.login ?? '', body: redactForPublish(last.body ?? '') } } : {}),
-    capNotice: newest !== undefined && hasMarker('revision-cap', newest.body ?? ''),
+    capNotice: newest !== undefined && hasMarker('revision-cap', newest.body ?? '') && ![...(view.comments ?? []), ...(view.reviews ?? [])].some(resets),
     reviewCount: [...comments, ...reviews].filter((c) => hasReviewHeading(c.body ?? '')).length,
   };
 }
@@ -160,6 +171,40 @@ function refineStop<T extends WireNeedsYouItem>(item: T, activity: OwnActivity):
     reviewCount: activity.reviewCount,
   });
   return stop === undefined || (code === 'stale-run' && stop.code === 'stale-run') ? item : { ...item, stop };
+}
+
+/**
+ * Why an item stopped, read fresh from GitHub for an action that must not trust a stale list: the labels and age it
+ * carries now plus the factory's own comments. `inCi` is whether the project runs in Actions (a shorter staleness window).
+ * `stale`: the item's in-flight claim is stale on its own evidence (age, idle Actions), whichever stop wins. Reads are strict
+ * (a failure throws), except the Actions idle check, whose failure reads as "not idle", so the claim counts as live.
+ */
+export async function classifyItemNow(
+  repoSlug: string,
+  kind: 'issue' | 'pr',
+  number: number,
+  labels: readonly string[],
+  updatedAt: string | undefined,
+  gh: GhRunner,
+  inCi: boolean,
+  now: number = Date.now(),
+): Promise<{ stop: NeedsYouStop | undefined; stale: boolean }> {
+  const lower = labels.map((l) => l.toLowerCase());
+  const t = updatedAt === undefined ? NaN : Date.parse(updatedAt);
+  const age = Number.isNaN(t) ? undefined : now - t;
+  const inFlight = isInFlight(lower);
+  const stale = inFlight && age !== undefined && (age > STALE_MS || (inCi && age > STALE_IDLE_CI_MS && (await actionsIdle(repoSlug, gh))));
+  const activity = await lastOwnActivity(repoSlug, kind, number, await ownLogins(gh, [], true), gh);
+  const stop = classifyStop({
+    kind,
+    labels: lower,
+    stale,
+    ...(age !== undefined && inFlight ? { age: ageWords(age) } : {}),
+    ...(activity.lastComment !== undefined ? { lastComment: activity.lastComment.body } : {}),
+    capNotice: activity.capNotice,
+    reviewCount: activity.reviewCount,
+  });
+  return { stop, stale };
 }
 
 /**

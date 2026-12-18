@@ -64,6 +64,7 @@ import { beginRun, persistBaseMerge, replaceRunSummary, type OmitDiff } from '..
 import { appendStepSummary } from '../core/step-summary.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
 import type { StageOutcome } from '../pipeline/pipeline.js';
+import type { RunResult } from '../core/types.js';
 import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
@@ -80,7 +81,7 @@ import { runStages, STAGE } from '../pipeline/pipeline.js';
 import { droppedCiPathsNote, droppedRulePathsNote, pushToExistingBranch, ruleFilesFallbackNote } from '../pipeline/remote-branch.js';
 import { defaultGhRunner, githubDefaultBranch, GitHubTaskFetcher } from '../tasks/github.js';
 import { modelFromLabels } from './source-adapter.js';
-import { planRevision, planRevisionPipeline, REVIEW_TIER, skipSmallReviseSimplify } from './run-plan.js';
+import { planRevision, planRevisionPipeline, REVIEW_TIER } from './run-plan.js';
 import { readCooldowns } from '../core/model-pool.js';
 import { openAgentSession } from './agent-session.js';
 import type { CredentialDeps } from './agent-session.js';
@@ -126,7 +127,7 @@ export interface ReviseGithubPrDeps extends CredentialDeps {
   commitAuthor?: { name: string; email: string };
   /** Dry-run: write the diff + proposed thread replies to this local file and push/comment NOTHING. Set via --out. */
   out?: string;
-  /** Skip the simplifier stage. */
+  /** Skip the simplifier stage (revise never runs it; kept for the shared option shape). */
   noSimplify?: boolean;
   /** Mount the shared pnpm store into the sandbox (`--pnpm-store`; TASKCELL_PNPM_STORE=1 also enables it). */
   pnpmStore?: boolean;
@@ -488,6 +489,10 @@ export function revisionStagePick(
   return poolPicks.reviewer ?? ((reviewerName ?? primaryName) === primaryName ? poolPicks.implementer : undefined);
 }
 
+
+/** The implementer stage's final text across a round's outcomes. */
+const implementerTextOf = (outs: readonly StageOutcome[]): string =>
+  outs.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n');
 export async function runRevisePullRequest(prRef: string, deps: ReviseGithubPrDeps): Promise<ReviseGithubPrResult> {
   return runReviseChange(githubForge(parsePullRequestRef(prRef, deps.repoSlug), deps.gh ?? defaultGhRunner), deps);
 }
@@ -754,6 +759,8 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // pipeline never reaches it (agent skipped) runs it after the stages.
       let verification: VerificationResult | undefined;
       let gated = false;
+      // The implementer's final text as the pre-review gate saw it (before any repair); '' when the gate never ran.
+      let preGateImplementerText = '';
       // The pre-review secret scan hit: verify and repair must not run on the tainted tree; the push-time scan takes the block path.
       let gateSecretBlocked = false;
       let verifyRounds = 0;
@@ -861,8 +868,12 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         // The prompt carries only the diff stat; the diff itself is seeded in the sandbox where the prompt points.
         await seedPrDiff(ctx.sandbox, pr.diff);
         const { promptTemplate, variables } = literalPrompt(buildRevisionPrompt(pr, actionable, mergedBase, checklist, lessons.text, promptVerifyCmd, askedPoints.map(pointText)));
+        // The answers-only resume runs only when answers are missing: a stalled attempt that answered everything goes to the gates as is.
+        // Checklist answers only: a missing one fails the round, an unanswered request point only counts as not done.
+        const answersMissing = (r: RunResult): boolean =>
+          parseChecklistAnswers(r.finalText, checklist.length).some((a) => a === undefined);
         pipeline = pipeline.map((stage) =>
-          stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate } : stage,
+          stage.name === STAGE.IMPLEMENTER ? { ...stage, promptTemplate, resumeIf: answersMissing } : stage,
         );
         log(`revise-pr ${id}: agent -> implementing`);
         if (lessons.ids.length > 0) revisionStageMeta.lessonIds = lessons.ids;
@@ -873,11 +884,19 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
             agent: agents.agent,
             onEvent: (event) => { if (event.type === 'stage-start') activeStage = event.name; },
             variables,
-            skipStage: skipSmallReviseSimplify,
             ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
             // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
             gateBeforeReview: async (outs) => {
               gatedOutcomes = outs;
+              // Answers written before a gate repair: the repair's final text replaces the implementer's, so they are kept here.
+              preGateImplementerText = implementerTextOf(outs);
+              // Unanswered items fail the round below whatever the gate says: skip the verify (minutes) and the reviewer.
+              // The secret scan still runs, so a secret in the tree takes the secret-block path, not the hand-off.
+              if (checklist.length > 0 && parseChecklistAnswers(preGateImplementerText, checklist.length).some((a) => a === undefined)) {
+                log(`revise-pr ${id}: the implementer left blocking items unanswered -> gate and reviewer skipped`);
+                gateSecretBlocked = scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), id, 'pre-review gate', session.credentials.keyEnvNames) !== undefined;
+                return { pass: false };
+              }
               if ((await filesWithConflictMarkers(ctx.worktreePath, conflicted)).length > 0) return { pass: false };
               // Shared with the first delivery: a secret in the tree (before or after a verify repair) ends the
               // round before the reviewer sees the diff; the push-time scan below then takes the block path.
@@ -910,16 +929,15 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       // reporting success. Only the implementer is given the checklist: a reviewer or simplifier line shaped
       // like an answer must not stand in for one. --out is a dry run and never posts.
       // This round's `<pr_notes>`: replaces the notes section; without one the previous section stays.
-      const implementerText = outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n');
+      const implementerText = implementerTextOf(outcomes);
+      // Earlier answers first, so an answer the repair wrote again wins (the parsers keep the last one per item).
+      const answerText = `${preGateImplementerText}\n${implementerText}`;
       const roundNotes = prNotesSection(implementerText);
       // This round's summary always replaces the old one (a placeholder when the agent wrote none), so none goes stale.
       const roundSummary = prSummarySection(implementerText);
       const roundSummaryText = prSummaryText(implementerText);
       if (roundNotes?.withheld) log(`revise-pr ${id}: <pr_notes> withheld from the PR body — it matched the secret scan`);
-      const answers = parseChecklistAnswers(
-        outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
-        checklist.length,
-      );
+      const answers = parseChecklistAnswers(answerText, checklist.length);
       const unanswered = checklist.filter((_, i) => answers[i] === undefined);
       // `handOff`: also swap `needs revision` and the rate-limited hold (it would let the resume sweep re-queue
       // the PR) for the needs-human-review label, so the PR is not picked up for another
@@ -937,7 +955,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         }
         throw new TaskcellError(`revise-pr ${id}: ${notice}`);
       };
-      const implementerStop = outcomes.find((o) => o.name === STAGE.IMPLEMENTER && (o.result.exitReason === 'maxTurns' || o.result.exitReason === 'budget_exceeded'))?.result.exitReason;
+      // Every attempt's exit, not only the last: a turn cap followed by idle resumes still names the cap.
+      const implementerResult = outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result;
+      const implementerExits = implementerResult?.exitReasons ?? (implementerResult !== undefined ? [implementerResult.exitReason] : []);
+      const implementerStop = implementerExits.find((r) => r === 'maxTurns' || r === 'budget_exceeded');
+      const implementerStalled = implementerExits.find((r) => r === 'idle' || r === 'timeout');
       const turnCap = pipeline.find((s) => s.name === STAGE.IMPLEMENTER)?.maxTurns;
       const capLabel = turnCap !== undefined ? ` (${turnCap})` : '';
       // A gate secret block skips the checklist: the round never reached the reviewer, so the push-time scan
@@ -947,6 +969,12 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const list = unanswered.map((t) => `- ${t}`).join('\n');
         // Every blocking item of the latest review is taken each round, so the advice is a hand fix, not a split.
         const handFix = 'Every blocking item of the latest review is taken each round: fix some of them by hand first, then re-apply `needs revision`';
+        // A stall is named first: it is what ended the last attempt (a cap may come before it, then a resume that stalled).
+        if (implementerStalled !== undefined) {
+          const why = implementerStalled === 'idle' ? 'went silent (no output while a command ran)' : 'ran out of time';
+          const alsoCap = implementerStop === 'maxTurns' ? `, after hitting the turn cap${capLabel}` : '';
+          return await failOpenItems(`Revision failed: the implementer ${why}${alsoCap} before answering ${unanswered.length} blocking item(s); nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
+        }
         if (implementerStop !== undefined) {
           const cap = implementerStop === 'maxTurns' ? `the turn cap${capLabel}` : 'its budget cap';
           return await failOpenItems(`Revision failed: the implementer hit ${cap} before answering ${unanswered.length} blocking item(s); nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
@@ -954,10 +982,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         return await failOpenItems(`Revision failed: ${unanswered.length} blocking item(s) have no answer (fixed / not fixed / disputed), nothing was pushed. This PR needs a hand fix; unanswered:\n${list}\n\nAfter fixing it by hand, re-apply \`needs revision\` to start a normal revision round.`, true);
       }
       if (implementerStop === 'maxTurns') log(`revise-pr ${id}: the implementer hit the turn cap${capLabel}; the revision may be partial`);
-      const pointAnswers = parsePointAnswers(
-        outcomes.filter((o) => o.name === STAGE.IMPLEMENTER).map((o) => o.result.finalText).join('\n'),
-        askedPoints.length,
-      );
+      const pointAnswers = parsePointAnswers(answerText, askedPoints.length);
       const checklistAnswers = checklist.map((text, i) => ({ text, answer: answers[i]! }));
 
       // Strict merge-only rounds never reached the gate inside runStages: run it now (no reviewer follows).
