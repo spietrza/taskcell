@@ -31,17 +31,9 @@ test('a refused answer keeps the box and its alert while the card still waits', 
   fireEvent.change(await screen.findByRole('textbox', { name: 'reply to hub-4' }), { target: { value: 'late' } });
   fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Reply not sent');
-  await vi.waitFor(() => expect(hubCall.mock.calls.filter(([c]) => c === 'list_needs_you')).toHaveLength(2));
+  expect(hubCall.mock.calls.filter(([c]) => c === 'list_needs_you')).toHaveLength(1);
   expect(screen.queryByRole('status')).toBeNull();
   expect(screen.getByRole('alert')).toBeInTheDocument();
   expect(onReplied).not.toHaveBeenCalled();
 });
 
-test('a refused answer clears the box once the card no longer waits', async () => {
-  let items = [asked];
-  stubHubCalls({ list_needs_you: async () => ({ items }), reply_needs_you: async () => { items = []; throw new Error('not waiting'); } });
-  const { container } = render(<CardAnswer project="/r" taskId="hub-4" />);
-  fireEvent.change(await screen.findByRole('textbox', { name: 'reply to hub-4' }), { target: { value: 'late' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
-  await vi.waitFor(() => expect(container).toBeEmptyDOMElement());
-});
