@@ -30,6 +30,8 @@ export interface ApproverPolicy {
   dependencyRepos?: string[];
   /** Act mode: the login the approver's own comments come back under, so its markers dedupe. */
   approverLogins?: string[];
+  /** Review round cap (see the policy schema). */
+  reviewRoundCap?: number;
 }
 
 export interface PrFacts {

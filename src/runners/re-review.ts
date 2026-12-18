@@ -389,6 +389,20 @@ export function acceptedOutOfScope(
   return accepted;
 }
 
+/** Review rounds after which only security findings, regressions and failing CI still block (the default `reviewRoundCap`). */
+export const DEFAULT_ROUND_CAP = 3;
+
+/** Past the round cap these still block: a security finding or a regression, also under another kind or title (UNSCOPABLE_RE). */
+const exemptFromCap = (f: { title: string; evidence?: string; kind?: string; regression?: boolean | undefined }): boolean =>
+  f.kind === 'security' || f.regression === true || UNSCOPABLE_RE.test(`${f.title} ${f.evidence ?? ''}`);
+
+/** The evidence cell of a previous review's `| <id>: … | new | <cell> |` row, which the host wrote. */
+const newRowCell = (previousBody: string, id: string): string | undefined => {
+  const prefix = `| ${id}: `;
+  const line = previousBody.split('\n').find((l) => l.startsWith(prefix) && / \| new \| .* \|$/.test(l));
+  return line === undefined ? undefined : / \| new \| (.*) \|$/.exec(line)?.[1];
+};
+
 const titleKey = (title: string): string => title.trim().toLowerCase();
 
 /**
@@ -412,8 +426,8 @@ function downgradeFindings(rest: string, findings: readonly Finding[], follow: (
  */
 export function applyReReviewRules(
   text: string,
-  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[] },
-): { text: string; downgraded: number } {
+  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number },
+): { text: string; downgraded: number; capped: Array<Pick<Finding, 'title' | 'evidence'>> } {
   const peeled = peelVerdict(stripReReviewBlocks(text));
   let parsed: z.infer<typeof reReviewSchema> | undefined;
   try {
@@ -429,6 +443,7 @@ export function applyReReviewRules(
     return {
       text: [...(peeled.verdict !== undefined ? [peeled.verdict] : []), ...(peeled.risk !== undefined ? [peeled.risk] : []), '', peeled.rest, '', REREVIEW_MALFORMED_NOTE].join('\n').trim(),
       downgraded: 0,
+      capped: [],
     };
   }
 
@@ -473,8 +488,41 @@ export function applyReReviewRules(
     if (f === undefined || f.kind === 'security' || f.regression === true || !scopedSigs.has(sig(f))) return false;
     return (findings ?? []).filter((g) => sig(g) === sig(f)).length === 1;
   };
-  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id)).length;
-  const derivedBlocking = unresolvedBlocking + accepted.length > 0;
+  // Past the round cap only a security finding or a regression still blocks (see exemptFromCap).
+  const roundPast = ctx.round !== undefined && ctx.round > (ctx.roundCap ?? DEFAULT_ROUND_CAP) && findings !== undefined;
+  const recorded = new Map<string, Finding>();
+  if (roundPast) {
+    try {
+      for (const { id, finding } of numberedFindings(extractFindings(ctx.previousBody ?? '').findings)) recorded.set(id, finding);
+    } catch {
+      // No readable record of the previous findings: nothing can be tied to one.
+    }
+  }
+  // A finding the previous review rated non-blocking stays non-blocking on unchanged code, whatever the current review says.
+  const prevNonBlocking = new Set([...parsed.previous.filter((p) => !p.blocking).map((p) => titleKey(p.title)), ...[...recorded.values()].filter((f) => !isBlocking(f)).map((f) => titleKey(f.title))]);
+  const sinceUnchanged = ctx.sinceDiff !== undefined && ctx.sinceDiff.trim() === '';
+  const unchanged = (file?: string): boolean => sinceUnchanged || (file !== undefined && ctx.changedFiles !== undefined && !ctx.changedFiles.some((c) => file.includes(c)));
+  const promoted = (title: string, file?: string): boolean => prevNonBlocking.has(titleKey(title)) && unchanged(file);
+  // A current blocking security finding or regression (also under another kind or title) keeps this round as strict as rounds 1 to 3.
+  const exemptBlocking = roundPast && (findings ?? []).some((f) => isBlocking(f) && exemptFromCap(f) && !promoted(f.title));
+  const capActive = roundPast && !exemptBlocking;
+  const capCleared = new Set<string>();
+  // What each cleared row stands for (a recorded finding, or the row itself): the identity its follow-up is filed and deduped under.
+  const clearedInfo = new Map<string, { title: string; evidence: string }>();
+  if (capActive) {
+    for (const p of parsed.previous) {
+      if (!p.blocking || p.status !== 'not resolved' || p.regression === true || exemptFromCap(p)) continue;
+      const rec = recorded.get(p.id);
+      // An `N` row (a new blocker accepted earlier) is judged by the basis the host wrote in its own row.
+      const own = rec !== undefined ? undefined : newRowCell(ctx.previousBody ?? '', p.id);
+      if (rec === undefined ? own === undefined || own.startsWith('regression') : exemptFromCap(rec)) continue;
+      capCleared.add(p.id);
+      const info = rec !== undefined ? { title: rec.title, evidence: rec.evidence } : { title: p.title, evidence: p.evidence };
+      clearedInfo.set(titleKey(p.title), info);
+      clearedInfo.set(titleKey(info.title), info);
+    }
+  }
+  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id) && !capCleared.has(p.id)).length;
 
   // Tie each entry to its <findings> position. A given position is authoritative; an entry without one is tied by
   // title only when it is the single such entry and one unclaimed finding has that title. Never by order: swapped
@@ -500,19 +548,48 @@ export function applyReReviewRules(
     }
   }
   const positionsOf = (fs: typeof parsed.new): Set<number> => new Set(fs.flatMap((f) => { const p = positionOf.get(f); return p !== undefined ? [p] : []; }));
-  const acceptedPositions = positionsOf(accepted);
-  const followPositions = positionsOf(parsed.new.filter((f) => !accepted.includes(f)));
+  // Past the cap a new blocker survives only as a regression, or when it cannot be tied to a non-exempt finding.
+  const capDropped = capActive
+    ? accepted.filter((f) => {
+        const pos = positionOf.get(f);
+        const g = pos !== undefined ? findings?.[pos - 1] : undefined;
+        return promoted(f.title, f.file) || (f.basis !== 'regression' && g !== undefined && !exemptFromCap(g) && !exemptFromCap(f));
+      })
+    : [];
+  const kept = accepted.filter((f) => !capDropped.includes(f));
+  for (const f of capDropped) followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
+  const derivedBlocking = unresolvedBlocking + kept.length > 0 || exemptBlocking;
+  const acceptedPositions = positionsOf(kept);
+  const followPositions = positionsOf(parsed.new.filter((f) => !kept.includes(f)));
+  // Titles of previous blockers that still block: a differently worded current finding may be one of them.
+  const stillBlocking = new Set(parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !capCleared.has(p.id)).map((p) => titleKey(p.title)));
+  const cappedAt = (i: number): boolean => {
+    const f = findings?.[i - 1];
+    return capActive && f !== undefined && isBlocking(f) && !exemptFromCap(f) && !stillBlocking.has(titleKey(f.title)) && !acceptedPositions.has(i);
+  };
+  // Everything the cap downgraded, once each: current findings (under the identity of the row they continue) and cleared rows no current finding matches.
+  const cappedByKey = new Map<string, { title: string; evidence: string }>();
+  const identity = (f: { title: string; evidence: string }): string => `${titleKey(f.title)}\0${f.evidence.trim()}`;
+  for (const [i, f] of (findings ?? []).entries()) {
+    if (!cappedAt(i + 1)) continue;
+    const info = clearedInfo.get(titleKey(f.title)) ?? { title: f.title, evidence: f.evidence };
+    cappedByKey.set(identity(info), info);
+  }
+  for (const info of new Set(clearedInfo.values())) cappedByKey.set(identity(info), info);
+  const capped = [...cappedByKey.values()];
   // A clean verdict leaves no blocker; otherwise only tied follow-ups lose their blocking severity, never at a
   // position an accepted blocker holds.
-  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || ((followPositions.has(i) || followOnly.has(i) || boundToScoped(i)) && !acceptedPositions.has(i)));
+  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || cappedAt(i) || ((followPositions.has(i) || followOnly.has(i) || boundToScoped(i)) && !acceptedPositions.has(i)));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.
   const rows = [
     ...parsed.previous.map((p) => scoped.has(p.id)
       ? `| ${cell(p.id)}: ${cell(p.title)} | out of scope | Answered as outside the issue's acceptance criteria${scoped.get(p.id) !== '' ? `; follow-up: ${cell(scoped.get(p.id) ?? '')}` : ''}. |`
-      : `| ${cell(p.id)}: ${cell(p.title)}${p.blocking ? ' (blocking)' : ''} | ${p.status} | ${cell(p.evidence)} |`),
-    ...accepted.map((f, i) => `| N${i + 1}: ${cell(f.title)} (blocking) | new | ${cell(f.file ?? f.basis ?? '')} |`),
+      : capCleared.has(p.id)
+        ? `| ${cell(p.id)}: ${cell(p.title)} | ${p.status} | Past the review round cap: no longer blocking (see the round cap note). ${cell(p.evidence)} |`
+        : `| ${cell(p.id)}: ${cell(p.title)}${p.blocking ? ' (blocking)' : ''} | ${p.status} | ${cell(p.evidence)} |`),
+    ...kept.map((f, i) => `| N${i + 1}: ${cell(f.title)} (blocking) | new | ${cell(f.basis ?? '')}${f.file !== undefined ? ` — ${cell(f.file)}` : ''} |`),
   ];
   const table = [
     '| Previous finding | Status | Evidence |',
@@ -535,6 +612,7 @@ export function applyReReviewRules(
       rest,
     ].join('\n').trim(),
     downgraded: rejected.length,
+    capped,
   };
 }
 

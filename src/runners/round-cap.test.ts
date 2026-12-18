@@ -1,0 +1,138 @@
+import { describe, it, expect } from 'vitest';
+import { applyReReviewRules } from './re-review.js';
+import { buildPullRequestReviewComment, reviewPullRequest } from './pr-review.js';
+import { extractReviewVerdict } from './review-prompt.js';
+import type { GhRunner } from '../tasks/github.js';
+
+const HEAD = 'abc123';
+const finding = (o: Record<string, unknown> = {}): object => ({ severity: 'high', kind: 'correctness', title: 'Empty names crash', evidence: 'the loop dereferences undefined', regression: false, ...o });
+const findingsBlock = (...fs: object[]): string => `<findings>${JSON.stringify({ findings: fs })}</findings>`;
+const reviewBody = (...fs: object[]): string => buildPullRequestReviewComment(`Verdict: BLOCKING\nRisk: low — x\n\n${findingsBlock(...fs)}`, HEAD);
+const reply = (previous: object[], fresh: object[], ...fs: object[]): string =>
+  `Verdict: BLOCKING\nRisk: low — x\n<rereview>${JSON.stringify({ previous, new: fresh })}</rereview>\n\n${findingsBlock(...fs)}`;
+const cleanBody = (...fs: object[]): string => buildPullRequestReviewComment(`Verdict: NO BLOCKING FINDINGS\n\n${findingsBlock(...fs)}`, HEAD);
+const prevRow = (title: string, o: object = {}): object => ({ id: 'F1', title, blocking: true, status: 'not resolved', evidence: 'e', ...o });
+
+describe('applyReReviewRules round cap', () => {
+  const run = (round: number, f: object): ReturnType<typeof applyReReviewRules> =>
+    applyReReviewRules(reply([prevRow(String((f as { title: string }).title))], [], f), { sinceDiff: '', previousBody: reviewBody(f), round });
+
+  it('round 3 still blocks on a correctness finding', () => {
+    const r = run(3, finding());
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([]);
+  });
+
+  it('round 4 downgrades it and reports it for a follow-up', () => {
+    const r = run(4, finding());
+    expect(extractReviewVerdict(r.text)).toBe('clean');
+    expect(r.capped).toEqual([{ title: 'Empty names crash', evidence: 'the loop dereferences undefined' }]);
+  });
+
+  it('honours a configured cap', () => {
+    const r = applyReReviewRules(reply([prevRow('Empty names crash')], [], finding()), { sinceDiff: '', previousBody: reviewBody(finding()), round: 3, roundCap: 2 });
+    expect(extractReviewVerdict(r.text)).toBe('clean');
+  });
+
+  it.each([
+    ['security kind', { kind: 'security', title: 'Missing check' }],
+    ['regression flag', { regression: true, title: 'Missing check' }],
+    ['security wording under another kind', { title: 'Tokens end up in logs', evidence: 'the api token is leaked' }],
+  ])('round 6 still blocks on %s', (_n, o) => {
+    const f = finding(o);
+    const r = run(6, f);
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([]);
+  });
+
+  it('a newly reported security finding accepted on another basis still blocks in round 6', () => {
+    const f = finding({ kind: 'security', title: 'Missing check' });
+    const r = applyReReviewRules(reply([], [{ title: 'Missing check', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }], f), { sinceDiff: '', previousBody: '', round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([]);
+  });
+
+  it('keeps an open ordinary blocker blocking when the current review reclassifies it as security or a regression', () => {
+    for (const o of [{ kind: 'security' }, { regression: true }]) {
+      const r = applyReReviewRules(reply([prevRow('Empty names crash')], [], finding(o)), { sinceDiff: '', previousBody: reviewBody(finding()), round: 6 });
+      expect(extractReviewVerdict(r.text)).toBe('blocking');
+      expect(r.text).toContain('(blocking) | not resolved');
+    }
+  });
+
+  it('clears a carried-over N row past the cap, and a cleared row with no current finding is still reported', () => {
+    const previousBody = `${cleanBody(finding({ severity: 'medium' }))}\n\n| N1: Odd bug (blocking) | new | broken-build-test-or-criterion — a.ts |\n`;
+    const row = { id: 'N1', title: 'Odd bug', blocking: true, status: 'not resolved', evidence: 'e' };
+    const r = applyReReviewRules(reply([prevRow('Empty names crash', { blocking: false }), row], []), { sinceDiff: '', previousBody, round: 4 });
+    expect(extractReviewVerdict(r.text)).toBe('clean');
+    expect(r.capped).toEqual([{ title: 'Odd bug', evidence: 'e' }]);
+    const regression = previousBody.replace('broken-build-test-or-criterion', 'regression');
+    expect(extractReviewVerdict(applyReReviewRules(reply([prevRow('Empty names crash', { blocking: false }), row], []), { sinceDiff: '', previousBody: regression, round: 4 }).text)).toBe('blocking');
+  });
+
+  it('does not promote a finding rated non-blocking before, on unchanged code', () => {
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'regression', finding: 1 }];
+    const r = applyReReviewRules(reply([prevRow('Empty names crash', { blocking: false })], fresh, finding({ title: 'Empty names crash' })), { sinceDiff: '', previousBody: cleanBody(finding({ severity: 'medium' })), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('clean');
+  });
+
+  it('a new regression blocks past the cap, a new broken criterion does not', () => {
+    const fresh = (basis: string): object => ({ title: 'Empty names crash', blocking: true, basis, finding: 1 });
+    const apply = (basis: string): ReturnType<typeof applyReReviewRules> => applyReReviewRules(reply([], [fresh(basis)], finding()), { sinceDiff: '', previousBody: '', round: 6 });
+    expect(extractReviewVerdict(apply('regression').text)).toBe('blocking');
+    expect(extractReviewVerdict(apply('broken-build-test-or-criterion').text)).toBe('clean');
+  });
+});
+
+describe('reviewPullRequest round cap', () => {
+  const makeGh = (reviews: string[]): { gh: GhRunner; created: string[][] } => {
+    const created: string[][] = [];
+    const view = JSON.stringify({
+      number: 12, title: 'T', body: '', url: 'https://github.com/o/r/pull/12', author: { login: 'alice' }, headRefName: 'x', headRefOid: HEAD,
+      baseRefName: 'main', baseRefOid: 'ba5e000', isCrossRepository: false, headRepositoryOwner: { login: 'o' },
+      reviews: reviews.map((body, i) => ({ body, author: { login: 'github-actions' }, submittedAt: `2025-01-0${i + 1}T00:00:00Z`, state: 'COMMENTED' })),
+    });
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'view') return view;
+      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/a.ts b/a.ts\n+x\n';
+      if (args[0] === 'api') return 'diff --git a/a.ts b/a.ts\n+x\n';
+      if (args[0] === 'issue' && args[1] === 'create') {
+        created.push([...args]);
+        return `https://github.com/o/r/issues/${100 + created.length}\n`;
+      }
+      return '';
+    };
+    return { gh, created };
+  };
+  const review = (previous: object[], fresh: object[], ...fs: object[]): (() => Promise<string>) => async () => reply(previous, fresh, ...fs);
+
+  it('files one follow-up in round 4 and not again in round 5', async () => {
+    const f = finding();
+    const earlier = [reviewBody(f), reviewBody(f), reviewBody(f)];
+    const r4 = makeGh(earlier);
+    const out4 = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r4.gh, force: true, reviewer: review([prevRow('Empty names crash')], [], f) });
+    expect(out4.verdict).toBe('clean');
+    expect(r4.created).toHaveLength(1);
+    expect(r4.created[0]).toEqual(expect.arrayContaining(['--label', 'needs triage', 'P3']));
+    expect(r4.created[0]!.join(' ')).not.toContain('ready for agent');
+    expect(r4.created[0]!.join(' ')).toContain('https://github.com/o/r/pull/12');
+    expect(out4.commentBody).toContain('round cap of 3');
+    expect(out4.commentBody).toContain('https://github.com/o/r/issues/101');
+
+    // Round 5: the reviewer rates the same finding blocking again as a new one; it is neither filed twice nor blocking.
+    const r5 = makeGh([...earlier, out4.commentBody]);
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const out5 = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r5.gh, force: true, reviewer: review([prevRow('Empty names crash', { blocking: false })], fresh, f) });
+    expect(r5.created).toHaveLength(0);
+    expect(out5.verdict).toBe('clean');
+    expect(out5.commentBody).toContain('https://github.com/o/r/issues/101');
+  });
+
+  it('files nothing in round 3', async () => {
+    const f = finding();
+    const r3 = makeGh([reviewBody(f), reviewBody(f)]);
+    const out = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r3.gh, force: true, reviewer: review([prevRow('Empty names crash')], [], f) });
+    expect(out.verdict).toBe('blocking');
+    expect(r3.created).toHaveLength(0);
+  });
+});

@@ -368,7 +368,7 @@ describe('applyReReviewRules previous-blocking coverage', () => {
 
   it('renders an accepted new blocking finding as a tracked row', () => {
     const r = applyReReviewRules(`Verdict: BLOCKING\n${block({ previous: [], new: [newBlocking('src/auth.ts')] })}`, { sinceDiff: since });
-    expect(r.text).toContain('| N1: n (blocking) | new | src/auth.ts |');
+    expect(r.text).toContain('| N1: n (blocking) | new | regression — src/auth.ts |');
   });
 });
 

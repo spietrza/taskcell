@@ -30,7 +30,8 @@ import type { ReviewRisk, ReviewVerdict } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { capDiff } from '../context/diff-summary.js';
-import { applyReReviewRules, changedFilesOf, mergeOnlyResolvedFiles, parseFollowUpMarkers, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
+import { fileRoundCapFollowUps, roundCapState } from './round-cap.js';
+import { applyReReviewRules, DEFAULT_ROUND_CAP, changedFilesOf, mergeOnlyResolvedFiles, parseFollowUpMarkers, restrictDiffToFiles, RE_REVIEW_UNTRUSTED_TAGS, reReviewInstructions } from './re-review.js';
 import { isTrustedBotLogin } from '../tasks/comment-trust.js';
 import type { ReReviewContext } from './re-review.js';
 import type { FollowUpPayload } from '../core/comment-ledger.js';
@@ -66,6 +67,10 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   checks?: HeadCheck[] | 'unreadable';
   /** When the checks were read (ISO time); set with `checks`. */
   checksReadAt?: string;
+  /** Review round of this review: the PR's earlier factory reviews (comments carrying a review marker) + 1. */
+  round?: number;
+  /** Follow-ups earlier rounds filed for capped findings: finding key -> issue URL. */
+  roundCapFiled?: Record<string, string>;
 }
 
 export interface HeadCheck {
@@ -102,6 +107,8 @@ export interface ReviewPullRequestDeps {
   fallbackNote?: string;
   /** Exact logins whose earlier verdicts count as factory reviews (dedupe per head, re-review baseline); default [FACTORY_REVIEW_AUTHOR]. The Local hub adds its own identity. */
   reviewAuthors?: readonly string[];
+  /** Review rounds after which only security findings, regressions and failing CI block (gate policy `reviewRoundCap`); default 3. */
+  roundCap?: number;
   /** Called once the review passes finish, before anything is posted: a failed post still leaves the review recorded. */
   onReviewed?: (result: Pick<ReviewPullRequestResult, 'pr' | 'verdict'>) => Promise<void>;
 }
@@ -241,6 +248,7 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
   // The checks are read for the same pinned head the diff came from.
   const checks = head !== '' ? await fetchHeadChecks(target, head, gh, log) : 'unreadable';
   const checksReadAt = new Date().toISOString();
+  const { round, filed } = roundCapState(factoryReviews(view, opts.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR]).map((r) => r.body));
   return {
     repoSlug: target.repoSlug,
     number: view.number ?? target.number,
@@ -259,6 +267,8 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
     ...(linkedIssue !== undefined ? { linkedIssue } : {}),
     checks,
     checksReadAt,
+    round,
+    roundCapFiled: filed,
   };
 }
 
@@ -298,13 +308,20 @@ const MAX_SINCE_DIFF_CHARS = 100_000;
 // `[bot]` App could plant a "previous review" whose marker picks the since-diff baseline and so downgrades real findings.
 export const FACTORY_REVIEW_AUTHOR = 'github-actions';
 
+/**
+ * The PR's factory reviews: exact author, a plain COMMENTED review, exactly one distinct marker SHA. The same
+ * selection the approver makes (approver/facts.ts) with its default reviewAuthors; the baseline is the latest of them
+ * and the review round is their count.
+ */
+function factoryReviews(view: GhPullRequestView, reviewAuthors: readonly string[]): Array<{ body: string; login: string; submittedAt: string; state: string }> {
+  return (view.reviews ?? [])
+    .map((r) => ({ body: r.body ?? '', login: r.author?.login ?? '', submittedAt: r.submittedAt ?? '', state: r.state ?? '' }))
+    .filter((r) => reviewAuthors.includes(r.login) && r.state === 'COMMENTED' && hasReviewHeading(r.body) && !MAIN_LOOP_REVIEW_RE.test(r.body) && new Set(pullRequestReviewMarkerShas(r.body)).size === 1);
+}
+
 /** The previous factory review (last one with a head-SHA marker), the Revision Summaries since, and the diff since its head. */
 async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPullRequestView, gh: GhRunner, log?: (line: string) => void, reviewAuthors: readonly string[] = [FACTORY_REVIEW_AUTHOR]): Promise<ReReviewContext | undefined> {
-  const previous = (view.reviews ?? [])
-    .map((r) => ({ body: r.body ?? '', login: r.author?.login ?? '', submittedAt: r.submittedAt ?? '', state: r.state ?? '' }))
-    // Exact author, a plain COMMENTED review, exactly one distinct marker SHA, latest submittedAt wins: the same
-    // selection the approver makes (approver/facts.ts) with its default reviewAuthors.
-    .filter((r) => reviewAuthors.includes(r.login) && r.state === 'COMMENTED' && hasReviewHeading(r.body) && !MAIN_LOOP_REVIEW_RE.test(r.body) && new Set(pullRequestReviewMarkerShas(r.body)).size === 1)
+  const previous = factoryReviews(view, reviewAuthors)
     .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))
     .at(-1);
   if (previous === undefined) return undefined;
@@ -689,8 +706,12 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
     deps.log?.(`review-pr ${id}: verdict stated without completion signal -> accepting (findings may be truncated)`);
   }
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
-  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}) }) : { text: outcome.text, downgraded: 0 };
-  const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: [linkedIssueNote(pr), checksNote(pr)].filter((l) => l !== '').join('\n'), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
+  const roundCap = deps.roundCap ?? DEFAULT_ROUND_CAP;
+  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}) }) : { text: outcome.text, downgraded: 0, capped: [] };
+  const roundCapNote = reviewed.capped.length > 0 && pr.round !== undefined
+    ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, filed: pr.roundCapFiled ?? {}, publish: deps.publish !== false }, gh, deps.log)
+    : '';
+  const commentBody = buildPullRequestReviewComment(reviewed.text, pr.headRefOid, { completed: outcome.completed, linkedIssueNote: [[linkedIssueNote(pr), checksNote(pr)].filter((l) => l !== '').join('\n'), roundCapNote].filter((l) => l !== '').join('\n\n'), ...(deps.fallbackNote !== undefined ? { fallbackNote: deps.fallbackNote } : {}) });
   const verdict = extractReviewVerdict(reviewed.text);
   await deps.onReviewed?.({ pr, ...(verdict !== undefined ? { verdict } : {}) });
   if (deps.publish !== false) {

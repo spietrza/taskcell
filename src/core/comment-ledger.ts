@@ -388,6 +388,20 @@ declareMarker({
     }
   },
 });
+/** A follow-up issue filed for a finding the review round cap downgraded: the finding's key and the issue URL, written into the review that filed it so later rounds do not file it again. */
+export interface RoundCapPayload {
+  key: string;
+  url: string;
+}
+declareMarker({
+  kind: 'round-cap',
+  ...names('round-cap'),
+  anchor: 'line',
+  authors: 'anyone',
+  tail: ':[ \\t]*([a-f0-9]{16})[ \\t]+(https://[^\\s<>]+)',
+  render: (p: RoundCapPayload) => `: ${p.key} ${p.url}`,
+  parse: (g) => (g[0] !== undefined && g[1] !== undefined ? { key: g[0], url: g[1] } : undefined),
+});
 declareMarker({
   kind: 'rate-limited',
   ...names('rate-limited'),
