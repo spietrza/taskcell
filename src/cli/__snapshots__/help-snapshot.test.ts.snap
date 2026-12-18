@@ -34,6 +34,20 @@ exports[`--help output > audit help is unchanged 1`] = `
     --help                Print help for this command"
 `;
 
+exports[`--help output > digest help is unchanged 1`] = `
+"taskcell digest [options]
+
+  Print the last 24 hours of the factory: merged PRs, PRs waiting for a human (with age), PRs in revise, failed runs, cost. Reads the metrics branch and GitHub.
+
+  Options:
+    --repo <path>        Repo checkout to work in (default: cwd)
+    --branch <name>      Metrics branch to read or write (default: taskcell-metrics)
+    --json               Machine-readable JSON output
+    --github-repo <o/r>  GitHub repo slug (owner/repo)
+    --post               Also edit the pinned digest issue in place (created and pinned on the first run) and post to TASKCELL_DIGEST_SLACK_WEBHOOK when set
+    --help               Print help for this command"
+`;
+
 exports[`--help output > doctor help is unchanged 1`] = `
 "taskcell doctor [options]
 
@@ -523,6 +537,7 @@ Commands:
   watch-mrs           Poll GitLab MRs by label and run the non-blocking review loop; with --once also revises factory MRs whose pipeline failed or that conflict.
   doctor-mrs          Check whether watch-mrs can run AFK before any MR is claimed.
   stats               Aggregate .taskcell/runs/metrics.jsonl into a cost/token/time rollup (per task, stage, model, probe).
+  digest              Print the last 24 hours of the factory: merged PRs, PRs waiting for a human (with age), PRs in revise, failed runs, cost. Reads the metrics branch and GitHub.
   metrics             metrics push: append this checkout's metrics.jsonl lines to the orphan metrics branch and push (idempotent).
   approve             Compute a deterministic APPROVE/ESCALATE decision for a factory PR; shadow mode (default) never merges.
   lessons             record: distil 0-3 lessons from a closed factory PR or MR; list | dismiss <id>: show or dismiss live lessons.
@@ -910,6 +925,18 @@ taskcell stats [options]
     --skills                  Per-skill rollup: review pass rate, repair rounds and cost with vs without each skill
     --approver                Shadow approver scorecard instead of the cost/token rollup (verdict vs human outcome; needs gh)
     --help                    Print help for this command
+
+taskcell digest [options]
+
+  Print the last 24 hours of the factory: merged PRs, PRs waiting for a human (with age), PRs in revise, failed runs, cost. Reads the metrics branch and GitHub.
+
+  Options:
+    --repo <path>        Repo checkout to work in (default: cwd)
+    --branch <name>      Metrics branch to read or write (default: taskcell-metrics)
+    --json               Machine-readable JSON output
+    --github-repo <o/r>  GitHub repo slug (owner/repo)
+    --post               Also edit the pinned digest issue in place (created and pinned on the first run) and post to TASKCELL_DIGEST_SLACK_WEBHOOK when set
+    --help               Print help for this command
 
 taskcell metrics push [options]
 

@@ -1,0 +1,50 @@
+name: Taskcell Digest
+
+# Daily factory digest (07:00 UTC): PRs merged, PRs waiting for a human (with how long), PRs in revise, failed runs
+# and cost, over the last 24 hours. Read from the taskcell-metrics branch and the GitHub API, then written to ONE
+# pinned issue ("Taskcell factory digest"), edited in place on every run, and to Slack when the secret is set.
+# Self-contained: it builds the CLI from the taskcell repo at the pinned ref, so no reusable workflow is needed.
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+permissions: {} # each job declares what it needs (OpenSSF Scorecard Token-Permissions)
+
+concurrency:
+  group: taskcell-digest-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    permissions:
+      contents: read       # the metrics branch
+      issues: write        # the pinned digest issue
+      pull-requests: read
+    if: github.event_name == 'schedule' || github.actor == 'YOUR_LOGIN'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TASKCELL_DIGEST_SLACK_WEBHOOK: ${{ secrets.TASKCELL_DIGEST_SLACK_WEBHOOK }} # optional
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: spietrza/taskcell
+          ref: v1
+          path: .taskcell-src
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .taskcell-src/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .taskcell-src/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts && pnpm build
+        working-directory: .taskcell-src
+      - run: node .taskcell-src/dist/cli/index.js digest --github-repo "$GITHUB_REPOSITORY" --post
