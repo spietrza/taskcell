@@ -17,9 +17,7 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const [a, b] = args;
     const pr = prs.find((p) => String(p.number) === args[2]);
     // Label history: by default the review label was applied once (a cap marker without it is a human's removal).
-    // The Slack delivery's dismissal check: no removal of the review label.
-    if (a === 'api' && String(args[1]).endsWith('/events') && (args.at(-1) ?? '').includes('"unlabeled"')) return '';
-    // The Slack delivery claim (a reaction on the PR): always won here.
+    // The hand-off lock (a reaction on the PR): always won here.
     if (a === 'api' && args[1] === '-i') return 'HTTP/2.0 201 Created\n\n{"id":1}';
     if (a === 'api' && String(args[1]).endsWith('/reactions')) return '';
     if (a === 'api' && String(args[1]).endsWith('/events')) return prs.find((p) => String(args[1]).includes(`/issues/${p.number}/`))?.labelEvents ?? 'taskcell:needs-human-review 2030-01-01T00:00:00Z\n';
@@ -27,8 +25,6 @@ function fake(prs: Pr[], login = 'alice'): { gh: GhRunner; calls: string[][] } {
     const idOf = (p: Pr, i: number): number => p.number * 100 + i;
     if (a === 'api' && String(args[1]).endsWith('/comments')) {
       const trusted = (onPr?.comments ?? []).map((body, i) => ({ id: idOf(onPr!, i), body }));
-      // The pending-Slack lookup: [id, body] per trusted comment that still owes a message.
-      if (args.at(-1)?.includes('contains("<!-- taskcell:handoff")')) return trusted.filter((c) => c.body.includes('<!-- taskcell:handoff-slack ')).map((c) => JSON.stringify([c.id, c.body])).join('\n');
       // When a trusted cap comment (either cap) landed.
       return trusted.some((c) => c.body.includes('<!-- taskcell-ci-watch-cap: ')) ? '2025-01-01T00:00:00Z\n' : '';
     }
@@ -195,61 +191,31 @@ describe('ci-watch cap escalation', () => {
     expect(report.escalated).toHaveLength(1);
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-  it('pings the maintainer once and sends one Slack message; a second tick is silent', async () => {
+  it('pings the maintainer once; a second tick is silent', async () => {
     vi.stubEnv('TASKCELL_MAINTAINER', 'boss');
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
-    const fetchMock = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', fetchMock);
     const first = await run([{ number: 5, comments: [...two, summary] }]);
     const body = writes(first.calls)[0]?.[writes(first.calls)[0]!.indexOf('--body') + 1] ?? '';
     expect(body).toContain('@boss');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const sent = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body)) as { text: string };
-    expect(sent.text).toContain('https://github.com/o/r/pull/5');
-    expect(sent.text).toContain('CI watch cap');
-    // Later sweep (comment exists, label removed by a human): nothing posted, nothing sent.
+    // Later sweep (comment exists, label removed by a human): nothing posted.
     const next = await run([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }]);
     expect(writes(next.calls)).toEqual([]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  it('a rate-limited Slack delivery is retried without a second mention', async () => {
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
-    const fetchMock = vi.fn(async () => new Response('no', { status: 500 }));
-    fetchMock.mockImplementationOnce(async () => new Response('rate_limited', { status: 429 }));
-    fetchMock.mockImplementationOnce(async () => new Response('ok'));
-    vi.stubGlobal('fetch', fetchMock);
-    const { calls } = await run([{ number: 5, comments: [...two, summary] }]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(writes(calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
-  });
-  it('a PR closed between the list and the hand-off gets no comment, label or Slack message', async () => {
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
-    const fetchMock = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', fetchMock);
+  it('a PR closed between the list and the hand-off gets no comment or label', async () => {
     const { calls, report } = await run([{ number: 5, comments: [...two, summary], state: 'CLOSED' }]);
     expect(writes(calls)).toEqual([]);
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(report.escalated).toEqual([]);
   });
   it('both caps reached and the base-cap hand-off cleared by a human: no CI-cap hand-off, no ping', async () => {
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
-    const fetchMock = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', fetchMock);
     const both = [...two, '<!-- taskcell-base-conflict: a -->', '<!-- taskcell-base-conflict: b -->', '<!-- taskcell-ci-watch-cap: base -->'];
     const { calls, report } = await run([{ number: 5, merge: ['DIRTY'], comments: both }]);
     expect(writes(calls)).toEqual([]);
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(report.escalated).toEqual([]);
     // A later sweep after the conflict cleared (CLEAN, CI cap still reached): still no second hand-off.
     const clean = await run([{ number: 5, merge: ['CLEAN'], comments: both }]);
     expect(writes(clean.calls)).toEqual([]);
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(clean.report.escalated).toEqual([]);
   });
-  it('an unreadable comment history posts no cap comment, mention or Slack message', async () => {
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
-    const fetchMock = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', fetchMock);
+  it('an unreadable comment history posts no cap comment or mention', async () => {
     const { gh: inner, calls } = fake([{ number: 5, comments: [...two, '<!-- taskcell-ci-watch-cap: ci -->'] }]);
     const gh: GhRunner = async (args) => {
       if (args[0] === 'api' && String(args[1]).endsWith('/issues/5/comments')) throw new Error('HTTP 502');
@@ -257,28 +223,7 @@ describe('ci-watch cap escalation', () => {
     };
     const report = await resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
     expect(writes(calls)).toEqual([]);
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(report.failed).toEqual(['o/r#5']);
-  });
-  it('a Slack outage outlasting the in-run retries is delivered by a later sweep, once, without a second mention', async () => {
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
-    const down = vi.fn(async (): Promise<Response> => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); });
-    vi.stubGlobal('fetch', down);
-    const pr: Pr = { number: 5, comments: [...two, summary] };
-    const { gh, calls } = fake([pr]);
-    const sweep = (): Promise<unknown> => resumeRateLimited({ repoSlug: 'o/r', gh, log: () => {}, dryRun: false, sleep: async () => {}, ciWatch: true });
-    await sweep();
-    expect(down).toHaveBeenCalledTimes(3);
-    expect(pr.labels).toEqual(['taskcell:needs-human-review']);
-    expect(pr.comments?.at(-1)).toContain('<!-- taskcell:handoff-slack ');
-    // The outage ends: the next sweep (PR still handed off) sends the owed message; the one after sends nothing.
-    const up = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', up);
-    await sweep();
-    await sweep();
-    expect(up).toHaveBeenCalledTimes(1);
-    expect(pr.comments?.at(-1)).not.toContain('<!-- taskcell:handoff-slack ');
-    expect(writes(calls).filter((c) => c[1] === 'comment')).toHaveLength(1);
   });
   /**
    * Sweeps under `alice` and, with `second`, another writer: PR reactions as on GitHub (one per user and kind, a second add

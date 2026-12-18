@@ -1,6 +1,6 @@
 import { REVIEW_TRIGGER_LABEL, resolveAdds, resolveRemovals } from '../core/labels.js';
 import { readEnv } from '../core/env.js';
-import { deliverHandoffSlack, handoffMarker, handoffPing, slackOwed } from '../core/handoff.js';
+import { handoffMarker, handoffPing } from '../core/handoff.js';
 import { hubIdentity, userGhRunner } from '../hub/hub-gh.js';
 import type { StagePick } from './model-pool-routing.js';
 import { describeIgnoredAuthor, isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
@@ -225,8 +225,6 @@ export interface ReviseForge {
    * False when either can't be read (no ping beats a duplicate or one on a closed PR). Undefined: no pings on this forge.
    */
   handoffPending?(marker: string): Promise<boolean>;
-  /** Sends the Slack message a posted hand-off notice still owes (its pending marker); a failure stays owed for a later CI-watch sweep. */
-  deliverHandoff?(log: (line: string) => void): Promise<void>;
   comment(body: string): Promise<void>;
   editLabels(labels: { add?: string[]; remove?: string[]; ensure?: string[] }, log: (line: string) => void): Promise<void>;
   /**
@@ -287,7 +285,6 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
         return false;
       }
     },
-    deliverHandoff: async (l) => { await deliverHandoffSlack(gh, repoSlug, number, l); },
     comment: (body) => commentPullRequest(target, body, gh),
     editLabels: async (labels, l) => { await editPrLabels(gh, repoSlug, number, labels, l); },
     retrigger: async (label, alsoRemove, l) => {
@@ -563,22 +560,20 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     `revise-pr ${id}: ignored feedback from ${describeIgnoredAuthor(author, association)}`);
   for (const note of notes) log(note);
 
-  /** The maintainer ping for a hand-off on this head, once (a marker in an earlier trusted notice means it was sent). `sent` delivers the Slack message the notice records as owed; call it only after the notice and the labels landed. */
-  const pingOnce = async (kind: string, reason: string): Promise<{ text: string; sent: () => Promise<void> }> => {
-    const none = { text: '', sent: async (): Promise<void> => undefined };
-    if (deps.out !== undefined || forge.handoffPending === undefined || !(await forge.handoffPending(handoffMarker(kind, pr.headRefOid)))) return none;
-    return { text: `\n\n${handoffPing(forge.repoSlug, kind, pr.headRefOid)}${slackOwed(reason)}`, sent: async () => { await forge.deliverHandoff?.(log); } };
-  };
+  /** The maintainer ping for a hand-off on this head, once (a marker in an earlier trusted notice means it was sent). */
+  const pingOnce = async (kind: string): Promise<string> =>
+    deps.out === undefined && forge.handoffPending !== undefined && (await forge.handoffPending(handoffMarker(kind, pr.headRefOid)))
+      ? `\n\n${handoffPing(forge.repoSlug, kind, pr.headRefOid)}`
+      : '';
   /**
    * Explain on the PR why no revision was applied and hand the routing labels back to a human, so the
    * PR never sits in `taskcell:revising` with no trace. Notices stay unbranded: a white-label run must
    * not name the automation (or its flags) in a client repo.
    */
-  const handBackWithNotice = async (reason: string, message: string, ping?: { text: string; sent: () => Promise<void> }): Promise<void> => {
+  const handBackWithNotice = async (reason: string, message: string, ping = ''): Promise<void> => {
     log(`revise-pr ${id}: ${reason}, posting notice`);
-    await forge.notice(message + (ping?.text ?? ''));
+    await forge.notice(message + ping);
     await handBackLabels(forge, log);
-    await ping?.sent();
   };
 
   // CI-watch notes (CI failed / conflict) name the head they evaluated. When nothing else was asked and none names the
@@ -638,7 +633,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   const strictBaseMergeAsk = mergeOnlyAsk && actionable.every((item) => isBaseMergeAsk(item, pr.baseRefName));
   const atCap = rounds >= maxRounds;
   const refuseAtCap = async (): Promise<ReviseGithubPrResult> => {
-    const ping = await pingOnce('cap', `revise cap reached (${rounds}/${maxRounds} rounds)`);
+    const ping = await pingOnce('cap');
     await handBackWithNotice(`cap -> ${rounds} rounds`,
       `Revision cap reached (${rounds}/${maxRounds} rounds). No further automated revisions will be applied.\n\nWhat was tried:\n\n${triedLines(revisionCommitsFromFeedback(fb, deps)).join('\n')}\n\n${revisionCapMarker()}`, ping);
     return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
@@ -973,15 +968,14 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const failOpenItems = async (notice: string, handOff = false): Promise<never> => {
         log(`revise-pr ${id}: ${notice}`);
         if (deps.out === undefined) {
-          const ping = handOff ? await pingOnce('revise-failed', (notice.split('\n')[0] ?? notice).slice(0, 300)) : undefined;
-          const posted = await forge.notice(notice + (ping?.text ?? '')).then(() => true, () => false);
+          const ping = handOff ? await pingOnce('revise-failed') : '';
+          await forge.notice(notice + ping).catch(() => undefined);
           // Not handBackPrLabels: a `taskcell:secret-blocked` marker from an earlier block stays on the PR.
           const labels = handOff
             ? { remove: [L.revising, NEEDS_REVISION_LABEL, L.rateLimited], add: [L.review], ensure: [L.review, L.rateLimited] }
             : { remove: [L.revising] };
           await forge.editLabels(labels, log)
             .catch((err: unknown) => log(`revise-pr ${id}: labels -> manual label check (${err instanceof Error ? err.message : String(err)})`));
-          if (posted) await ping?.sent();
         }
         throw new TaskcellError(`revise-pr ${id}: ${notice}`);
       };

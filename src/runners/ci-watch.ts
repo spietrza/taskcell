@@ -1,4 +1,4 @@
-import { claimPr, deliverHandoffSlack, ESCALATE_LOCK_CONTENT, handoffMention, slackOwed, TRUSTED_AUTHOR_JQ } from '../core/handoff.js';
+import { claimPr, ESCALATE_LOCK_CONTENT, handoffMention, TRUSTED_AUTHOR_JQ } from '../core/handoff.js';
 import { failureReason } from '../core/errors.js';
 import { parseMarkers } from '../core/comment-ledger.js';
 import { hasInFlightLabel, hasLabel, NEEDS_REVISION_LABEL, resolveAdds, sameLabel } from '../core/labels.js';
@@ -136,11 +136,11 @@ async function addRevisionLabel(ctx: CiWatchContext, pr: GhPr, head: string): Pr
 /**
  * The CI watch's cap was reached: one comment per cap (`ci` or `base`) listing what was tried, then `taskcell:needs-human-review`
  * (never `needs revision`). The comment is posted once; later ticks add nothing. The prose avoids the word the reviser reads as a merge-only ask.
- * One hand-off per PR: once either cap's comment exists, the other cap posts nothing either (no second mention or Slack message).
+ * One hand-off per PR: once either cap's comment exists, the other cap posts nothing either (no second mention).
  * `dismissed`: the hand-off happened and a human cleared its label.
  */
 async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 'ci' | 'base', head: string, found: string[]): Promise<boolean | 'dismissed'> {
-  const { repoSlug, dryRun, gh, log, report, sleep = realSleep } = ctx;
+  const { repoSlug, dryRun, gh, log, report } = ctx;
   const id = `${repoSlug}#${pr.number}`;
   const line = `${id}: CI watch gave up on ${head.slice(0, 7)} (${which})`;
   if (dryRun) {
@@ -167,13 +167,13 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
     ciWatchCapMarker(which),
     '',
     handoffMention(repoSlug),
-  ].join('\n') + slackOwed(`CI watch cap reached (${which})`);
+  ].join('\n');
   // Marker first, label second. With the marker already there, the label is added only if it was never applied: a failed
   // write is retried, while a human's removal (a `labeled` event exists) is left alone.
   // Strict read of every page (a failure throws to the sweep, which posts nothing): any trusted cap comment, of either cap, is
   // the PR's hand-off; an outsider's copy of the marker neither suppresses the comment nor moves the cut-off.
   // One hand-off per PR across overlapping sweeps: the cap lookup and the comment run under a per-PR lock, so two sweeps cannot
-  // both find no cap comment and both post the mention. The lock is released before the Slack delivery, which takes its own claim.
+  // both find no cap comment and both post the mention.
   const lock = await claimPr(gh, repoSlug, pr.number, ESCALATE_LOCK_CONTENT);
   if (lock === undefined) {
     log(`resume-rate-limited ${id}: ci-watch skip -> another sweep is handing this PR off`);
@@ -191,7 +191,7 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
       if (applied) return 'dismissed';
     }
     // At the write boundary, after the lookups: the PR must still be open (the list is from the start of the sweep), then the
-    // lease, so a sweep that stalled past it (another may have taken over) or saw the PR close posts no mention and no Slack message.
+    // lease, so a sweep that stalled past it (another may have taken over) or saw the PR close posts no mention.
     const state = await gh(['pr', 'view', String(pr.number), '--repo', repoSlug, '--json', 'state']).then((out) => (JSON.parse(out) as { state?: string }).state, () => undefined);
     if (state !== 'OPEN' || lock.expired()) {
       log(`resume-rate-limited ${id}: ci-watch skip -> ${state === 'OPEN' ? 'hand-off lock expired' : `PR not confirmed open (${state ?? 'unreadable'})`}, no hand-off`);
@@ -205,8 +205,6 @@ async function escalate(ctx: CiWatchContext, pr: GhPr, bodies: string[], which: 
   } finally {
     await lock.release();
   }
-  // After the label: the delivery re-checks that the PR is open and still handed off. A failure stays owed for a later sweep.
-  await deliverHandoffSlack(gh, repoSlug, pr.number, log, process.env, sleep);
   return true;
 }
 
@@ -274,8 +272,6 @@ export async function watchCiFailures(input: CiWatchContext): Promise<void> {
     const say = (line: string): void => log(`resume-rate-limited ${id}: ci-watch ${line}`);
     const labels = (pr.labels ?? []).flatMap((l) => (l.name === undefined ? [] : [l.name]));
     const lower = labels.map((n) => n.toLowerCase());
-    // A PR still handed off: retry a Slack message an earlier sweep or the reviser could not deliver (no-op without a webhook).
-    if (!dryRun && hasLabel(lower, GITHUB_REVIEW_LABEL)) await deliverHandoffSlack(gh, repoSlug, pr.number, log, process.env, sleep);
     if (pr.isDraft || hasInFlightLabel(labels) || SKIP_LABELS.some((l) => hasLabel(lower, l))) continue;
     try {
       const facts = await readMerge(gh, repoSlug, pr.number, sleep, budget).catch((e: unknown) => {

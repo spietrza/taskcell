@@ -28,29 +28,6 @@ afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
 const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
 
-/** Hand-off Slack delivery against the notices posted so far: the pending lookup sees them, edits land on them, and the PR reads open and handed off. */
-function withHandoffReviews(gh: GhRunner): { gh: GhRunner; reviews: { id: number; body: string }[] } {
-  const reviews: { id: number; body: string }[] = [];
-  const wrapped: GhRunner = async (args, env) => {
-    if (args[0] === 'pr' && args[1] === 'review') reviews.push({ id: reviews.length + 1, body: args[args.indexOf('--body') + 1] ?? '' });
-    if (args[0] === 'pr' && args[1] === 'view' && args.at(-1) === 'state,labels') return JSON.stringify({ state: 'OPEN', labels: [{ name: 'taskcell:needs-human-review' }] });
-    if (args[0] === 'api' && String(args[1]).endsWith('/reviews') && (args.at(-1) ?? '').includes('contains("<!-- taskcell:handoff")')) {
-      return reviews.filter((r) => r.body.includes('<!-- taskcell:handoff-slack ')).map((r) => JSON.stringify([r.id, r.body])).join('\n');
-    }
-    // The delivery claim (a reaction on the PR) is always won; no hand-off was dismissed.
-    if (args[0] === 'api' && args[1] === '-i') return 'HTTP/2.0 201 Created\n\n{"id":1}';
-    if (args[0] === 'api' && (String(args[1]).endsWith('/reactions') || String(args[1]).endsWith('/events'))) return '';
-    if (args[0] === 'api' && args[1] === '-X' && args[2] === 'DELETE') return '';
-    if (args[0] === 'api' && args[1] === '-X') {
-      const review = reviews.find((r) => String(args[3]).endsWith(`/reviews/${r.id}`));
-      if (review !== undefined) review.body = String(args[5]).slice('body='.length);
-      return '{}';
-    }
-    return gh(args, env);
-  };
-  return { gh: wrapped, reviews };
-}
-
 // Pass-through spy, so a test can assert the argv of a git call the runner makes on the host.
 vi.mock('execa', async (importActual) => {
   const actual = await importActual<typeof import('execa')>();
@@ -1475,10 +1452,7 @@ describe('runRevisePullRequest — round cap', () => {
     { name: 'the PR state is unreadable', reviews: '', state: 'throw', pings: 0 },
     { name: 'the review history is unreadable', reviews: 'throw', state: 'OPEN', pings: 0 },
   ])('cap hand-off pings once: $name', async ({ reviews, state, pings }) => {
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
     vi.stubEnv('TASKCELL_MAINTAINER', 'boss');
-    const slack = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', slack);
     const ghCalls: string[][] = [];
     const gh: GhRunner = async (args) => {
       ghCalls.push(args);
@@ -1498,16 +1472,12 @@ describe('runRevisePullRequest — round cap', () => {
       }
       return '';
     };
-    const handoff = withHandoffReviews(gh);
     await runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh: handoff.gh, _sandbox: makeSandbox(), _worktrees: new WorktreeManager(repo),
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: makeSandbox(), _worktrees: new WorktreeManager(repo),
       _pushRunner: async () => '', _baseBranch: 'feature-branch', maxRounds: 2, provider: 'claude',
     });
-    // Delivered or never owed: no notice is left owing a message.
-    expect(handoff.reviews.some((r) => r.body.includes('<!-- taskcell:handoff-slack '))).toBe(false);
     const post = ghCalls.find((a) => a[0] === 'pr' && a[1] === 'review' && a.includes('--comment'));
     expect(post?.join(' ').includes('@boss') ?? false).toBe(pings === 1);
-    expect(slack).toHaveBeenCalledTimes(pings);
   });
 
   it('does not fail the cap path when label hand-back fails', async () => {
@@ -3544,7 +3514,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       sandbox.copyFileOut = async (p: string, host: string): Promise<void> => { if (p !== '/workspace') return; await mkdir(host, { recursive: true }); await writeFile(join(host, 'fix.txt'), content); };
     }
     const result = runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh: withHandoffReviews(gh).gh, _sandbox: sandbox, _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt),
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt),
       _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude', log: (line) => logs.push(line),
       _pushRunner: async (file, args) => { if (file === 'git') pushes.push(args); return ''; },
     });
@@ -3627,17 +3597,9 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   });
 
   it('fails the revision when an item has no answer, pushing and re-reviewing nothing', async () => {
-    vi.stubEnv('TASKCELL_SLACK_WEBHOOK_URL', 'https://hooks.example/x');
-    const slack = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', slack);
     const { ghCalls, pushes, result } = await run('1. FIXED: src/a.ts — done');
     await expect(result).rejects.toThrow(/no answer/);
     expect(JSON.stringify(ghCalls)).toContain('cc @o');
-    // One Slack message, after the notice, carrying the PR link and the real reason.
-    expect(slack).toHaveBeenCalledTimes(1);
-    const sent = JSON.parse(String((slack.mock.calls[0] as unknown as [string, { body: string }])[1].body)) as { text: string };
-    expect(sent.text).toContain('https://github.com/o/r/pull/7');
-    expect(sent.text).toContain('have no answer');
     expect(JSON.stringify(ghCalls)).toContain('taskcell:handoff revise-failed');
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(summary(ghCalls)).toBe('');
