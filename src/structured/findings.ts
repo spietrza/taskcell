@@ -8,6 +8,8 @@ const findingItemSchema = z.object({
   kind: z.enum(FINDING_KINDS),
   title: z.string(),
   evidence: z.string(),
+  // The reviewer's own classification, kept in the posted record: an out-of-scope answer needs an explicit `false`.
+  regression: z.boolean().nullish().transform((b) => b ?? undefined),
 });
 
 /** Accepts either a bare findings array or the wrapped-object shape; normalizes to the object shape. */

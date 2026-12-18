@@ -3,9 +3,10 @@
  * review found and what changed since, and the host enforces the convergence rules on the reply
  * (previous-finding table, no new blocking finding on unchanged code, verdict derived from the table).
  */
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { parseMarkers, writeMarker } from '../core/comment-ledger.js';
-import type { MergeOnlyPayload } from '../core/comment-ledger.js';
+import type { FollowUpPayload, MergeOnlyPayload } from '../core/comment-ledger.js';
 import { neutralizePromptTags } from '../context/escape.js';
 import { extractFindings } from '../structured/findings.js';
 import type { Finding } from '../structured/findings.js';
@@ -22,6 +23,14 @@ export interface ReReviewContext {
   sinceDiff?: string;
   /** Files touched since the last reviewed head, from the untruncated since-diff (`sinceDiff` may be cut for the prompt). */
   changedFiles?: string[];
+  /** Body of the linked issue: the acceptance criteria an out-of-scope answer must quote. Absent: no such answer is accepted. */
+  issueBody?: string;
+  /**
+   * Follow-up records the host verified (issue URL -> record): written as a hidden marker in a Revision Summary of the
+   * factory's own identity since the previous review, naming exactly this PR number and the reviewed head, for an issue
+   * that is open and was created by that same identity since the previous review. Only these count.
+   */
+  followUps?: Record<string, FollowUpPayload>;
 }
 
 const PREVIOUS_STATUSES = ['resolved', 'not resolved', 'no longer applies'] as const;
@@ -37,6 +46,9 @@ const reReviewSchema = z.object({
       blocking: z.boolean(),
       status: z.enum(PREVIOUS_STATUSES),
       evidence: z.string(),
+      // The re-reviewer's own confirmation that an out-of-scope answer holds: both must be stated for the host to accept it.
+      outOfScope: z.boolean().nullish().transform((b) => b ?? undefined),
+      regression: z.boolean().nullish().transform((b) => b ?? undefined),
     }),
   ),
   // Required, and a blocking entry must name its basis: an omission is a malformed block (verdict stays as
@@ -90,6 +102,7 @@ export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; u
     '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line"}],"new":[{"title","file","blocking":bool,"basis":"regression"|"broken-build-test-or-criterion","finding":n}]}, where "finding" is the 1-based position of the same finding in your <findings> array (always give it when two findings share a title). List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
     '- A finding the previous review rated non-blocking keeps that rating on code that did not change since. Never re-rate unchanged code.',
     '- A NEW blocking finding is allowed only as a regression the revision introduced (basis `regression`, per the repository review guidelines: it removes or weakens something that worked on the base branch, wherever the broken code lives), or as a broken build, typecheck, test or acceptance criterion (basis `broken-build-test-or-criterion`). Every other new finding, however severe, is non-blocking: list it as a follow-up, still visible in the comment. The host downgrades a new blocking finding that does not meet this.',
+    '- A revision summary may answer a blocker as `disputed: OUT OF SCOPE` with a quoted criterion. Still rate that finding as the previous review did (blocking, not resolved unless the code fixes it): the host accepts the answer only when the quoted criterion is, verbatim, one acceptance-criteria line of the issue, and never for a security finding or a regression. On that finding\'s "previous" entry add "outOfScope": true only when you confirm independently that the finding does not show that criterion or any other acceptance criterion broken, and "regression": false only when you confirm it does not remove or weaken anything that worked on the base branch; otherwise omit them.',
     '- The verdict is BLOCKING only if at least one blocking finding is not resolved; the host recomputes it from the <rereview> block.',
   ];
   const tag = (name: string, body: string): string[] => ['', `<${name}>`, neutralizePromptTags(body), `</${name}>`];
@@ -265,6 +278,117 @@ function coversPreviousBlocking(previous: ReadonlyArray<{ id: string; blocking: 
   return listed.length >= Math.max(labelled, structuredIds.length, verdictBlocking ? 1 : 0);
 }
 
+/** A finding about security or a regression can never be scoped out, whatever the issue says. */
+export const UNSCOPABLE_RE = /\b(?:security|insecure|vulnerab\w*|exploit\w*|secrets?|credentials?|(?:bearer|access|api|auth|session|refresh|oauth|id|jwt|github|personal)[ _-]?tokens?|bearer|jwt|passwords?|passphrases?|api[ _-]?keys?|private[ _-]?keys?|\[redacted\]|redact\w*|injection|xss|csrf|auth(?:entication|orization|orisation)?|leak\w*|cve-\d+|regress\w*|privat\w*|privacy|guests?|permissions?|access|expos\w*|sensitive|pii|remov\w*|breaks?|broke\w*|no longer|backwards?|compat\w*|deprecat\w*)\b/i;
+
+/**
+ * The reviser's `OUT OF SCOPE — criterion: <JSON string> — follow-up: <draft>` answer to a checklist item. The criterion is a
+ * JSON string literal, decoded here, so any text (quotes, backslashes, the ` — follow-up:` delimiter) round-trips.
+ */
+export function parseOutOfScope(detail: string): { criterion: string; followUp: string } | undefined {
+  const m = /^out of scope\s*[—–-]+\s*criterion:\s*("(?:[^"\\]|\\.)*")\s*[—–-]+\s*follow-up:\s*(\S.*)$/i.exec(detail.trim());
+  if (m?.[1] === undefined || m[2] === undefined) return undefined;
+  try {
+    const criterion = JSON.parse(m[1]) as unknown;
+    return typeof criterion === 'string' && criterion.trim() !== '' ? { criterion, followUp: m[2].trim() } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A finding as the revise checklist lists it (reviewBlockingFindings). */
+export const findingItemText = (f: Pick<Finding, 'severity' | 'title' | 'evidence'>): string => `[${f.severity}] ${f.title} — ${f.evidence}`.replace(/\s+/g, ' ').trim();
+
+/** The host's follow-up record for its Revision Summary: one hidden line per follow-up issue it created. */
+export const followUpMarker = (p: FollowUpPayload): string => writeMarker('follow-up', p);
+
+/** The follow-up records in one (already author-vetted) Revision Summary. */
+export const parseFollowUpMarkers = (body: string): FollowUpPayload[] => parseMarkers<FollowUpPayload>('follow-up', body);
+
+/** The identity of the review whose structured findings an `F` id numbers: a digest of its findings JSON ('' when it has none). */
+export function findingsDigest(reviewBody: string): string {
+  try {
+    const findings = extractFindings(reviewBody).findings;
+    return findings.length > 0 ? createHash('sha256').update(JSON.stringify(findings)).digest('hex') : '';
+  } catch {
+    return '';
+  }
+}
+const CRITERIA_HEADING_RE = /^#{1,6}\s*acceptance criteria\s*:?\s*#*\s*$/i;
+const HEADING_RE = /^#{1,6}\s/;
+const LIST_MARK_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/;
+
+/** The verbatim lines (list marks and surrounding whitespace dropped) under the issue's "Acceptance criteria" heading; none when it has no such section. */
+export function acceptanceCriteria(issueBody: string): Set<string> {
+  const out = new Set<string>();
+  // Fences are tracked from the top of the issue: a heading or bullet inside an example is never the real section.
+  // The open fence's delimiter closes only on a run of the same character at least as long (CommonMark).
+  let fence = '';
+  let inSection = false;
+  for (const line of issueBody.split(/\r?\n/)) {
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    // A backtick opener whose info string holds a backtick is ordinary text (CommonMark), not a fence.
+    if (fence === '' && mark !== null && !(mark[1]![0] === '`' && mark[2]!.includes('`'))) {
+      fence = mark[1]!;
+      continue;
+    }
+    if (fence !== '') {
+      if (mark !== null && mark[1]![0] === fence[0] && mark[1]!.length >= fence.length && mark[2]!.trim() === '') fence = '';
+      continue;
+    }
+    if (!inSection) {
+      inSection = CRITERIA_HEADING_RE.test(line.trim());
+      continue;
+    }
+    if (HEADING_RE.test(line.trim())) break;
+    // Only list items are criteria: prose and fenced examples under the heading cannot be quoted to scope a blocker out.
+    if (!LIST_MARK_RE.test(line)) continue;
+    const c = line.replace(LIST_MARK_RE, '').trim();
+    if (c !== '') out.add(c);
+  }
+  return out;
+}
+
+/**
+ * The previous blocking findings answered as out of scope, keyed by id (value: the follow-up issue URL). Positive
+ * eligibility only: a host-verified follow-up record (see `ReReviewContext.followUps`) names this finding's exact ID in this
+ * previous review (by its findings digest) and quotes, verbatim, one of the issue's acceptance criteria; the finding is an open blocker the previous review recorded
+ * (by its `F` id) with a non-security kind and an explicit `regression: false`; and the re-reviewer confirmed it as out of
+ * scope and not a regression.
+ */
+export function acceptedOutOfScope(
+  previous: ReadonlyArray<{ id: string; title: string; blocking: boolean; status: string; evidence: string; outOfScope?: boolean | undefined; regression?: boolean | undefined }>,
+  issueBody: string | undefined,
+  previousBody = '',
+  followUps: Readonly<Record<string, FollowUpPayload>> = {},
+): Map<string, string> {
+  const accepted = new Map<string, string>();
+  if (issueBody === undefined) return accepted;
+  const criteria = acceptanceCriteria(issueBody);
+  // What the previous review recorded about each finding, by rendered id: no record, no dismissal.
+  const recorded = new Map<string, Finding>();
+  try {
+    for (const { id, finding } of numberedFindings(extractFindings(previousBody).findings)) recorded.set(id, finding);
+  } catch {
+    return accepted;
+  }
+  // The record's `F` id counts only against the review that issued it.
+  const review = findingsDigest(previousBody);
+  for (const [url, record] of Object.entries(followUps)) {
+    if (review === '' || record.review !== review || !criteria.has(record.criterion)) continue;
+    const hits = previous.filter((p) => p.id === record.finding && p.blocking && p.status === 'not resolved');
+    const p = hits[0];
+    // `N1`-style rows (new blockers accepted as a regression or a broken criterion) are never recorded findings.
+    const finding = recorded.get(record.finding);
+    // The previous review's own regression classification must say no: a missing one never counts as non-regression.
+    if (hits.length !== 1 || p === undefined || finding === undefined || finding.kind === 'security' || finding.regression !== false) continue;
+    if (p.outOfScope !== true || p.regression !== false) continue;
+    if (UNSCOPABLE_RE.test(`${p.title} ${p.evidence} ${finding.title} ${finding.evidence}`)) continue;
+    accepted.set(p.id, url);
+  }
+  return accepted;
+}
+
 const titleKey = (title: string): string => title.trim().toLowerCase();
 
 /**
@@ -288,7 +412,7 @@ function downgradeFindings(rest: string, findings: readonly Finding[], follow: (
  */
 export function applyReReviewRules(
   text: string,
-  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'changedFiles'>> & { prFiles?: readonly string[] },
+  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[] },
 ): { text: string; downgraded: number } {
   const peeled = peelVerdict(stripReReviewBlocks(text));
   let parsed: z.infer<typeof reReviewSchema> | undefined;
@@ -319,15 +443,39 @@ export function applyReReviewRules(
       followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
     }
   }
-  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved').length;
-  const derivedBlocking = unresolvedBlocking + accepted.length > 0;
-
   let findings: Finding[] | undefined;
   try {
     findings = extractFindings(peeled.rest).findings;
   } catch {
     findings = undefined;
   }
+  // Any security or regression finding in the current review, or findings that cannot be read, suspends every
+  // dispute this round: a reclassified blocker cannot slip through under another title. Verdict, severity and rows
+  // all read the same `scoped`.
+  const veto = findings === undefined || findings.some((g) => g.kind === 'security' || g.regression === true);
+  const scoped = veto ? new Map<string, string>() : acceptedOutOfScope(parsed.previous, ctx.issueBody, ctx.previousBody, ctx.followUps);
+  // A scoped finding is downgraded only in a current entry bound to it: the same title and evidence as the previous
+  // review recorded under the verified ID, unique among the current findings, and never a security finding or a regression.
+  const recordedById = new Map<string, Finding>();
+  if (scoped.size > 0) {
+    // Non-empty `scoped` means acceptedOutOfScope already parsed these findings.
+    for (const { id, finding } of numberedFindings(extractFindings(ctx.previousBody ?? '').findings)) recordedById.set(id, finding);
+  }
+  const scopedSigs = new Set(
+    [...scoped.keys()].flatMap((id) => {
+      const f = recordedById.get(id);
+      return f !== undefined ? [`${titleKey(f.title)}\0${f.evidence}`] : [];
+    }),
+  );
+  const sig = (f: { title: string; evidence: string }): string => `${titleKey(f.title)}\0${f.evidence}`;
+  const boundToScoped = (i: number): boolean => {
+    const f = findings?.[i - 1];
+    if (f === undefined || f.kind === 'security' || f.regression === true || !scopedSigs.has(sig(f))) return false;
+    return (findings ?? []).filter((g) => sig(g) === sig(f)).length === 1;
+  };
+  const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id)).length;
+  const derivedBlocking = unresolvedBlocking + accepted.length > 0;
+
   // Tie each entry to its <findings> position. A given position is authoritative; an entry without one is tied by
   // title only when it is the single such entry and one unclaimed finding has that title. Never by order: swapped
   // entries would downgrade a regression. When no accepted entry has the title, all its findings are follow-ups.
@@ -356,12 +504,14 @@ export function applyReReviewRules(
   const followPositions = positionsOf(parsed.new.filter((f) => !accepted.includes(f)));
   // A clean verdict leaves no blocker; otherwise only tied follow-ups lose their blocking severity, never at a
   // position an accepted blocker holds.
-  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || ((followPositions.has(i) || followOnly.has(i)) && !acceptedPositions.has(i)));
+  const rest = findings === undefined ? peeled.rest : downgradeFindings(peeled.rest, findings, (i) => !derivedBlocking || ((followPositions.has(i) || followOnly.has(i) || boundToScoped(i)) && !acceptedPositions.has(i)));
   const verdictLine = derivedBlocking ? 'Verdict: BLOCKING' : 'Verdict: NO BLOCKING FINDINGS';
 
   // Accepted new blocking findings are rows too, so the next round must track them like any previous finding.
   const rows = [
-    ...parsed.previous.map((p) => `| ${cell(p.id)}: ${cell(p.title)}${p.blocking ? ' (blocking)' : ''} | ${p.status} | ${cell(p.evidence)} |`),
+    ...parsed.previous.map((p) => scoped.has(p.id)
+      ? `| ${cell(p.id)}: ${cell(p.title)} | out of scope | Answered as outside the issue's acceptance criteria${scoped.get(p.id) !== '' ? `; follow-up: ${cell(scoped.get(p.id) ?? '')}` : ''}. |`
+      : `| ${cell(p.id)}: ${cell(p.title)}${p.blocking ? ' (blocking)' : ''} | ${p.status} | ${cell(p.evidence)} |`),
     ...accepted.map((f, i) => `| N${i + 1}: ${cell(f.title)} (blocking) | new | ${cell(f.file ?? f.basis ?? '')} |`),
   ];
   const table = [
