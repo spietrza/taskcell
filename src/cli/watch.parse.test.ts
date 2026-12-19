@@ -153,6 +153,7 @@ describe('parseCli watch', () => {
       once: false,
       egress: false,
       specLabel: 'ready for spec',
+      specLabelDefaulted: true,
       agentLabel: 'ready for agent',
       needsInfoLabel: 'needs info',
     });

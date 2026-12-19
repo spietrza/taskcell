@@ -24,6 +24,7 @@ vi.mock('./preflight.js', () => ({
   formatPreflightReport: vi.fn(() => []),
 }));
 vi.mock('./provider-choice.js', () => ({ loadProviderChoice: vi.fn(async () => ({})) }));
+vi.mock('../hub/app-config.js', async (importOriginal) => ({ ...(await importOriginal<object>()), readAppConfig: vi.fn(async () => ({})) }));
 vi.mock('../core/run-store.js', async (importOriginal) => ({ ...(await importOriginal<object>()), setRunTrigger: vi.fn() }));
 // The real run environment by default; one test swaps in a sandbox context with fake per-run egress hooks.
 vi.mock('../runners/run-environment.js', async (importOriginal) => {
@@ -35,6 +36,7 @@ import { watchLinear, watchGithub, watchGithubProject, watchGitlab, watchLinearL
 import {
   buildGithubDeps,
   specOnlyReviewNote,
+  withConfiguredSpecLabel,
   watchCommand as runWatchCommand,
   watchLinearSource,
   watchGithubSource,
@@ -43,6 +45,8 @@ import {
 } from './watch.js';
 import { RUN_OPTIONS } from './run-options.fixture.js';
 import { setRunTrigger } from '../core/run-store.js';
+import { readAppConfig } from '../hub/app-config.js';
+import { parseCli } from './args.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
 import type { Command } from './args.js';
 import type { SandboxContext } from '../sandbox/sandbox-context.js';
@@ -149,6 +153,36 @@ describe('loop-v1 sources pass --spec-only to the loop', () => {
     expect(watchGithub).not.toHaveBeenCalled();
     expect(watchGitlab).not.toHaveBeenCalled();
     expect(watchGithubProject).not.toHaveBeenCalled();
+  });
+});
+
+describe('withConfiguredSpecLabel', () => {
+  const parsed = (argv: string[]): WatchCommand => {
+    const command = parseCli(['watch', '--source', 'github', '--github-repo', 'o/r', ...argv], '/repo');
+    if (command.kind !== 'watch') throw new Error(`expected a watch command, got ${command.kind}`);
+    return command;
+  };
+
+  it('uses the configured spec label (app.json specLabel, shared with stats) when --spec-label is not given', async () => {
+    vi.mocked(readAppConfig).mockResolvedValueOnce({ specLabel: ' go-spec ' });
+    expect((await withConfiguredSpecLabel(parsed([]))).specLabel).toBe('go-spec');
+  });
+
+  it('keeps the --spec-label flag over the configured label, even when the flag names the default', async () => {
+    vi.mocked(readAppConfig).mockResolvedValue({ specLabel: 'go-spec' });
+    expect((await withConfiguredSpecLabel(parsed(['--spec-label', 's']))).specLabel).toBe('s');
+    expect((await withConfiguredSpecLabel(parsed(['--spec-label', 'ready for spec']))).specLabel).toBe('ready for spec');
+    vi.mocked(readAppConfig).mockResolvedValue({});
+  });
+
+  it.each([null, {}, { specLabel: 42 }, { specLabel: ' ' }])('keeps the default when app.json is %j', async (config) => {
+    vi.mocked(readAppConfig).mockResolvedValueOnce(config as never);
+    expect((await withConfiguredSpecLabel(parsed([]))).specLabel).toBe('ready for spec');
+  });
+
+  it('refuses a configured spec label equal to the --spec-only agent label', async () => {
+    vi.mocked(readAppConfig).mockResolvedValueOnce({ specLabel: 'review me' });
+    await expect(withConfiguredSpecLabel(parsed(['--spec-only', '--agent-label', 'review me']))).rejects.toThrow('cannot advance specced issues');
   });
 });
 
