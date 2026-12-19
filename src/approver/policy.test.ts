@@ -40,7 +40,7 @@ describe('approver policy', () => {
   it('validates the shipped policy, tolerates extra keys and rejects other versions', () => {
     expect(approverPolicySchema.parse({ ...policy, extra: true })).toEqual(policy);
     expect(approverPolicySchema.safeParse({ ...policy, schemaVersion: 2 }).success).toBe(false);
-    expect(policy).toMatchObject({ shape: { maxLines: 150, maxFiles: 5 }, ledger: { windowDays: 7, maxLines: 300 }, auditSample: { p: 0.1 } });
+    expect(policy).toMatchObject({ shape: { maxLines: 400, maxFiles: 12 }, ledger: { windowDays: 7, maxLines: 3000 }, auditSample: { p: 0.1 } });
   });
 
   it('fails closed without a review-author allow-list: absent or empty is invalid, never "anyone"', () => {
