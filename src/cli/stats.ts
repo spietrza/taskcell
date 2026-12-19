@@ -13,6 +13,7 @@ import { aggregateLessons, fetchFirstPass, formatLessonsStats } from '../core/le
 import { formatLeadTime } from '../core/lead-time.js';
 import { outcomeReport, formatOutcomes } from '../core/outcomes.js';
 import { aggregateSkills, formatSkillStats, parseSince, withinWindow } from '../core/skill-stats.js';
+import { interventionReportForPrUrls, formatInterventions } from '../core/intervention-stats.js';
 import type { Command } from './args.js';
 import { stateDir } from '../core/state-path.js';
 
@@ -86,10 +87,11 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const leadTime = cmd.githubRepo !== undefined ? await leadTimeRollupForPrUrls(cmd.githubRepo, prUrls, {}, gh) : undefined;
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
+  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh) : undefined;
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;
   if (cmd.json) {
-    console.log(JSON.stringify({ ...report, assignments: assignmentReport(text, cmd.since !== undefined ? parseSince(cmd.since) : undefined), modelPicks: modelPickReport(text), credentials: credentialReport(text), verifySteps: verifyStepReport(text), lessons, ...(leadTime !== undefined ? { leadTime } : {}), ...(conflicts !== undefined ? { conflicts } : {}) }, null, 2));
+    console.log(JSON.stringify({ ...report, assignments: assignmentReport(text, cmd.since !== undefined ? parseSince(cmd.since) : undefined), modelPicks: modelPickReport(text), credentials: credentialReport(text), verifySteps: verifyStepReport(text), lessons, ...(leadTime !== undefined ? { leadTime } : {}), ...(interventions !== undefined ? { interventions } : {}), ...(conflicts !== undefined ? { conflicts } : {}) }, null, 2));
     return;
   }
   if (records.length === 0) {
@@ -107,4 +109,5 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   console.log(`\n${formatLessonsStats(lessons)}`);
   if (conflicts !== undefined) console.log(`\n${formatConflictStats(conflicts)}`);
   if (leadTime !== undefined) console.log(`\n${formatLeadTime(leadTime)}`);
+  if (interventions !== undefined) console.log(`\n${formatInterventions(interventions)}`);
 }
