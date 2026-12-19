@@ -485,13 +485,20 @@ export async function runBudgetedStages(
         { taskId: ctx.taskId, stage: stage.name, exitReason: result.exitReason, resumesLeft },
         'stage incomplete — resuming session',
       );
-      const resumed = await runAgent(ctx, stageInput(stage, effectiveAgent, {
-        ...stageOverrides,
-        model: attempt.model,
-        ...followUpOverrides(effectiveAgent, result.prompt, result.sessionId, stage.resumeNudge ?? RESUME_NUDGE),
-        ...(isFiniteCap ? { maxBudgetUsd: effectiveCap - stageCost } : {}),
-        ...(isFiniteGlobal ? { remainingBudgetUsd: roundUsd(remainingGlobal - stageCost) } : {}),
-      }));
+      let resumed: RunResult;
+      try {
+        resumed = await runAgent(ctx, stageInput(stage, effectiveAgent, {
+          ...stageOverrides,
+          model: attempt.model,
+          ...followUpOverrides(effectiveAgent, result.prompt, result.sessionId, stage.resumeNudge ?? RESUME_NUDGE),
+          ...(isFiniteCap ? { maxBudgetUsd: effectiveCap - stageCost } : {}),
+          ...(isFiniteGlobal ? { remainingBudgetUsd: roundUsd(remainingGlobal - stageCost) } : {}),
+        }));
+      } catch (err) {
+        // A failed resume must not lose the first attempt's outcome (its stall reason, edits and cost).
+        ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, err: err instanceof Error ? err.message : String(err) }, 'stage resume failed — keeping the earlier result');
+        break;
+      }
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
       // the loop's cap check reads the same figure.
       const earlierText = result.finalText;
