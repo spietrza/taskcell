@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ApproverSettings } from '../../src/ApproverMode';
 import { deniedNote, disablePush, enablePush, pushShown, setPushWanted } from '../../src/push';
 import { useSession } from '../../src/session';
 import { useTheme } from '../../src/useTheme';
@@ -83,6 +84,7 @@ export default function Settings(): ReactNode {
         ) : null}
       </View>
       {note ? <Text style={[styles.footer, { color: theme.caption }]}>{note}</Text> : null}
+      <ApproverSettings />
       <View style={[group, styles.gap]}>
         <Pressable accessibilityRole="button" onPress={() => void confirmDisconnect()} style={styles.row}>
           <Text style={{ color: theme.destructive, textAlign: 'center', fontWeight: '600' }}>Disconnect</Text>

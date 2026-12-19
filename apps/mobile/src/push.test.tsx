@@ -63,11 +63,11 @@ beforeEach(() => {
 test('after connecting, the token is registered with the hub; Disconnect unregisters it', async () => {
   await renderSettings();
   await waitFor(() => expect(pushCalls()).toEqual(['register_push_token']));
-  expect(calls[0]!.args).toEqual({ token: 'ExponentPushToken[abc]', platform: 'ios' });
+  expect(calls.find((c) => c.cmd === 'register_push_token')!.args).toEqual({ token: 'ExponentPushToken[abc]', platform: 'ios' });
   await fireEvent.press(screen.getByText('Disconnect'));
   await waitFor(() => expect(screen.getByText('disconnected')).toBeTruthy());
   expect(pushCalls()).toEqual(['register_push_token', 'unregister_push_token']);
-  expect(calls[1]!.args).toEqual({ token: 'ExponentPushToken[abc]' });
+  expect(calls.find((c) => c.cmd === 'unregister_push_token')!.args).toEqual({ token: 'ExponentPushToken[abc]' });
   expect(mockStore.has('taskcell.push.token')).toBe(false);
 });
 
