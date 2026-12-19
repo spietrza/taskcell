@@ -182,15 +182,18 @@ export const COMMANDS = [
     'no-ci-watch': bool('Do not revise factory MRs whose pipeline failed or that conflict with their target (default: on with --once)'),
   }, { 'dry-run': { help: 'Report what the CI watch would comment on and change nothing there' } }),
   command('doctor-mrs', 'Check whether watch-mrs can run AFK before any MR is claimed.', ['repo', 'gitlab-project', 'label', 'reviewing-label', 'reviewed-label', 'author', 'provider', 'review-model', 'llm-proxy']),
-  command('stats', 'Aggregate .taskcell/runs/metrics.jsonl into a cost/token/time rollup (per task, stage, model, probe).', ['repo', 'branch', 'json', 'github-repo', 'feedback-authors', 'since'], {
+  command('stats', 'Aggregate .taskcell/runs/metrics.jsonl into a cost/token/time rollup (per task, stage, model, probe).', ['repo', 'branch', 'json', 'github-repo', 'feedback-authors', 'since', 'label'], {
     skills: bool('Per-skill rollup: review pass rate, repair rounds and cost with vs without each skill'),
     outcomes: bool('Per task: what became of its last PR (merged, closed unmerged, open, no PR); reads GitHub in GraphQL batches (needs gh)'),
     approver: bool('Shadow approver scorecard instead of the cost/token rollup (verdict vs human outcome; needs gh)'),
+    'agent-label': str('<l>', 'With --github-repo: the agent trigger label the watcher uses, so human re-adds count as interventions (default: ready for agent)'),
+    'spec-label': str('<l>', 'With --github-repo: the spec trigger label the watcher uses (default: ready for spec)'),
   }, {
     branch: { help: 'Read metrics.jsonl from this remote branch instead (what `metrics push` wrote; default: taskcell-metrics)' },
     'github-repo': { help: 'Also read each recorded PR of this repo from GitHub: lead times and the LESSONS first-pass rate (needs gh)' },
     'feedback-authors': { help: 'Extra trusted logins whose review verdicts count for the first-pass rate (as on lessons record)' },
     since: { help: 'With --skills or --outcomes: only runs from the last window, e.g. 30d or 12h' },
+    label: { help: 'With --github-repo: the single-pass trigger label the watcher uses (counted as the agent label unless --agent-label is set)' },
   }),
   command('digest', 'Print the last 24 hours of the factory: merged PRs, PRs waiting for a human (with age), PRs in revise, failed runs, cost. Reads the metrics branch and GitHub.', ['repo', 'branch', 'json', 'github-repo'], {
     post: bool('Also edit the pinned digest issue in place (created and pinned on the first run) and post to TASKCELL_DIGEST_SLACK_WEBHOOK when set'),

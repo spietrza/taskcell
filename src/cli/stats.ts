@@ -88,7 +88,7 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const leadTime = cmd.githubRepo !== undefined ? await leadTimeRollupForPrUrls(cmd.githubRepo, prUrls, {}, gh) : undefined;
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
-  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh) : undefined;
+  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, { ...(cmd.agentLabel !== undefined ? { agentLabel: cmd.agentLabel } : {}), ...(cmd.specLabel !== undefined ? { specLabel: cmd.specLabel } : {}) }) : undefined;
   const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh) : undefined;
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;

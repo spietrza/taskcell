@@ -316,6 +316,9 @@ type CommandKind =
       githubRepo?: string;
       /** Extra logins whose review verdicts count for the first-pass rate, beyond OWNER/MEMBER/COLLABORATOR and Taskcell's bot. */
       feedbackAuthors?: string[];
+      /** The watcher's configured trigger labels, so human re-adds of custom labels count as interventions. */
+      agentLabel?: string;
+      specLabel?: string;
     }
   | { kind: 'digest'; repoPath: string; githubRepo: string; json: boolean; post: boolean; branch?: string }
   | { kind: 'metrics'; action: 'push'; repoPath: string; branch?: string }
