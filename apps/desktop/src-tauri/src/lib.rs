@@ -1,13 +1,13 @@
 //! The desktop shell: opens the window and starts/stops the local hub (`hub.rs`). Every product
 //! feature runs in the hub; the UI reaches it over the hub API. The only Tauri commands are the server
-//! switcher's (`servers.rs`): which hub, local or a saved remote one, the window shows.
+//! switcher's (`servers.rs`): which hub, local or a saved remote one, the window shows; and What's new's two prefs ones.
 
 mod hub;
 mod servers;
 
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, SubmenuBuilder};
-use tauri::RunEvent;
+use tauri::{Emitter, RunEvent};
 
 /// An update downloaded on consent, installed only after the hub has stopped (see `run`).
 #[cfg(desktop)]
@@ -71,6 +71,41 @@ fn install_pending(pending: &PendingUpdate) {
     }
 }
 
+/// What's new: the last version offered and whether to open it after updates. They live in a file, not the page's
+/// localStorage, because the local hub's port (so the page's origin) changes on every launch. Typed commands, so a
+/// hub page can only read and write this shape, never emit arbitrary events.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhatsNewPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<String>,
+    #[serde(default)]
+    after_update: bool,
+}
+
+fn whats_new_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    servers::config_dir(app).map(|d| d.join("whats-new.json"))
+}
+
+/// The saved prefs, or `None` when there are none (or the file does not parse): the UI uses its defaults.
+#[tauri::command]
+fn whats_new_load(app: tauri::AppHandle) -> Option<WhatsNewPrefs> {
+    let s = std::fs::read_to_string(whats_new_file(&app).ok()?).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+#[tauri::command]
+fn whats_new_save(app: tauri::AppHandle, prefs: WhatsNewPrefs) -> Result<(), String> {
+    if prefs.seen.as_ref().is_some_and(|v| v.len() > 64) {
+        return Err("version too long".into());
+    }
+    let f = whats_new_file(&app)?;
+    if let Some(dir) = f.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(f, serde_json::to_vec(&prefs).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
 /// Builds the main window from `tauri.conf.json` (`create: false` there). WebKit ignores
 /// `target="_blank"`, so every link out of the hub UI asks for a new window: an http(s) one opens in
 /// the system browser, anything else is dropped. The webview never gets a second window.
@@ -108,7 +143,9 @@ pub fn run() {
             servers::servers_list,
             servers::servers_add,
             servers::servers_remove,
-            servers::servers_switch
+            servers::servers_switch,
+            whats_new_load,
+            whats_new_save
         ])
         .setup({
             let hub = Arc::clone(&hub);
@@ -122,11 +159,19 @@ pub fn run() {
                 let local = MenuItem::with_id(app.handle(), "server-local", "Switch to Local Hub", true, Some("CmdOrCtrl+Shift+L"))?;
                 let submenu = SubmenuBuilder::new(app.handle(), "Server").item(&local).build()?;
                 let menu = Menu::default(app.handle())?;
+                // Next to "About Taskcell" in the app menu (the first submenu on macOS); the UI opens the dialog.
+                #[cfg(target_os = "macos")]
+                if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+                    let whats_new = MenuItem::with_id(app.handle(), "whats-new", "What's new", true, None::<&str>)?;
+                    app_menu.insert(&whats_new, 1)?;
+                }
                 menu.append(&submenu)?;
                 app.set_menu(menu)?;
                 let menu_hub = Arc::clone(&hub);
                 app.on_menu_event(move |handle, event| {
-                    if event.id() == "server-local" {
+                    if event.id() == "whats-new" {
+                        let _ = handle.emit("whats-new", ());
+                    } else if event.id() == "server-local" {
                         let _ = menu_hub.switch(handle, None);
                     }
                 });
