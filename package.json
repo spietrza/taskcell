@@ -1,6 +1,6 @@
 {
   "name": "vanguard",
-  "version": "1.17.16",
+  "version": "1.17.17",
   "main": "dist/index.js",
   "bin": {
     "vanguard": "dist/cli/vanguard.js",
