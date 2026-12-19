@@ -71,6 +71,12 @@ describe('pushersBySha', () => {
     expect(Object.fromEntries(m)).toEqual({ c1: 'taskcell[bot]', c2: 'taskcell[bot]', c3: 'alice', c4: 'alice' });
   });
 
+  it('attributes a human fast-forward from the base tip the branch was created at', () => {
+    // The bot creates x at base B; alice fast-forwards it to H: the PR's commits are only [H], whose parent is B.
+    const m = pushersBySha(['H'], [push('alice', 'B', 'H'), push('taskcell[bot]', zero, 'B')], 'x', 'B');
+    expect(Object.fromEntries(m)).toEqual({ H: 'alice' });
+  });
+
   it('leaves the commits of a force push unknown', () => {
     expect(pushersBySha(['n1', 'n2'], [push('alice', 'old', 'n2')], 'x').size).toBe(0);
   });
@@ -115,6 +121,19 @@ describe('interventionReportForPrUrls', () => {
     const r = await interventionReportForPrUrls('o/r', ['https://github.com/o/r/pull/5', 'https://github.com/o/r/pull/6'], new Set(), gh);
     expect(r.prs[0]).toMatchObject({ pr: 5, humanCommits: 2, issueEdits: 1, complete: true, total: 3 });
     expect(calls.filter((c) => c.endsWith('/events'))).toHaveLength(1);
+  });
+
+  it('keeps a merged PR whose details fail to fetch in the merged denominators, and counts unknown merge status apart', async () => {
+    const ok = ghFor(() => JSON.stringify([[{ type: 'PushEvent', actor: { login: 'taskcell[bot]' }, payload: { ref: 'refs/heads/x', before: '0'.repeat(40), head: 'c2' } }]]));
+    const gh = async (args: string[]): Promise<string> => {
+      const p = args.join(' ');
+      if (p.includes('pulls/6/commits')) throw new Error('boom');
+      if (args[0] === 'pr' && args[2] === '7') throw new Error('boom');
+      return ok(args);
+    };
+    const r = await interventionReportForPrUrls('o/r', ['https://github.com/o/r/pull/5', 'https://github.com/o/r/pull/6', 'https://github.com/o/r/pull/7'], new Set(), gh);
+    expect(r.prs.map((p) => [p.pr, p.complete])).toEqual([[5, true], [6, false]]);
+    expect(r).toMatchObject({ mergedPrs: 2, failedPrs: 1 });
   });
 
   it('leaves a PR unclassified when the events feed fails', async () => {

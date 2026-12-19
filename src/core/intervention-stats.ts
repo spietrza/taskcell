@@ -128,8 +128,8 @@ export function formatInterventions(r: InterventionReport): string {
   const unclassified = r.mergedPrs - r.classified;
   return [
     'INTERVENTIONS (merged factory PRs)',
-    `  merged PRs:                  ${r.mergedPrs}${r.failedPrs !== undefined ? ` (${r.failedPrs} failed to fetch)` : ''}`,
-    `  classified:                  ${r.classified}/${r.mergedPrs} (the rest have commits with no known pusher or a truncated history)`,
+    `  merged PRs:                  ${r.mergedPrs}${r.failedPrs !== undefined ? ` (${r.failedPrs} more with unknown merge status, not counted)` : ''}`,
+    `  classified:                  ${r.classified}/${r.mergedPrs} (the rest have commits with no known pusher, a truncated history or failed detail fetches)`,
     `  autonomous merge rate:       ${pct(r.autonomousRate)} (${r.autonomous}/${r.mergedPrs} merged${unclassified > 0 ? `; lower bound, ${unclassified} unclassified` : ''})`,
     `  of classified PRs:           ${pct(r.classifiedAutonomousRate)} (${r.autonomous}/${r.classified})`,
     `  interventions per merged PR: ${r.interventionsPerMergedPr.toFixed(2)} (${r.humanCommits} human commits, ${r.labels} manual labels, ${r.issueEdits} issue edits)`,
@@ -144,7 +144,7 @@ export function formatInterventions(r: InterventionReport): string {
   ].join('\n');
 }
 
-interface GhCommit { sha: string }
+interface GhCommit { sha: string; parents?: Array<{ sha: string }> }
 /** Documented PushEvent payload: the ref and the range `before`..`head` it moved. */
 export interface GhPushEvent { type: string; actor?: { login: string }; payload?: { ref?: string; before?: string; head?: string } }
 const paginate = async <T>(gh: GhRunner, path: string): Promise<T[]> => (JSON.parse(await gh(['api', '--paginate', '--slurp', path])) as T[][]).flat();
@@ -163,11 +163,12 @@ const NULL_SHA = /^0+$/;
 
 /**
  * Pusher per commit sha. `commits` are the PR's commits in branch order; each push (oldest first, the feed is newest first)
- * attributes the commits after `before` up to `head` to its actor, or every commit up to `head` when it created the branch.
+ * attributes the commits after `before` up to `head` to its actor, or every commit up to `head` when it created the branch
+ * or moved it from `baseSha` (the parent of the PR's first commit: the push brought every commit after it).
  * A push whose `before` (force push) or `head` (later rewritten) is not on the final branch attributes nothing: which
  * surviving commits it brought is ambiguous, so they stay unknown. The first push that brought a commit wins.
  */
-export function pushersBySha(commits: readonly string[], events: readonly GhPushEvent[], headRefName: string): Map<string, string> {
+export function pushersBySha(commits: readonly string[], events: readonly GhPushEvent[], headRefName: string, baseSha?: string): Map<string, string> {
   const pushers = new Map<string, string>();
   for (const e of [...events].reverse()) {
     if (e.actor === undefined || e.payload?.ref !== `refs/heads/${headRefName}` || e.payload.head === undefined) continue;
@@ -175,8 +176,9 @@ export function pushersBySha(commits: readonly string[], events: readonly GhPush
     if (head === -1) continue;
     const prev = e.payload.before;
     if (prev === undefined) continue;
-    const before = NULL_SHA.test(prev) ? -1 : commits.indexOf(prev);
-    if (before === -1 && !NULL_SHA.test(prev)) continue;
+    const fromBase = NULL_SHA.test(prev) || prev === baseSha;
+    const before = fromBase ? -1 : commits.indexOf(prev);
+    if (before === -1 && !fromBase) continue;
     for (const sha of commits.slice(before + 1, head + 1)) if (!pushers.has(sha)) pushers.set(sha, e.actor.login);
   }
   return pushers;
@@ -197,10 +199,21 @@ async function fetchIssueEdits(repoSlug: string, issue: number, gh: GhRunner): P
   }
 }
 
-/** Fetch the facts for one PR; `undefined` when it is not merged. `events` is the report's shared push feed. */
+/**
+ * Fetch the facts for one PR; `undefined` when it is not merged. `events` is the report's shared push feed.
+ * A merged PR whose details fail to fetch is kept as an incomplete record, so it stays in the merged denominators.
+ */
 export async function fetchPrInterventions(repoSlug: string, number: number, gh: GhRunner, factoryLogins: ReadonlySet<string>, events: readonly GhPushEvent[] | undefined): Promise<PrInterventions | undefined> {
   const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'mergedAt,body,headRefName'])) as { mergedAt?: string | null; body?: string; headRefName: string };
   if (view.mergedAt === undefined || view.mergedAt === null) return undefined;
+  try {
+    return await fetchMergedPrInterventions(repoSlug, number, view, gh, factoryLogins, events);
+  } catch {
+    return { pr: number, humanCommits: 0, unknownCommits: 0, complete: false, labels: 0, issueEdits: 0, merge: undefined, total: 0 };
+  }
+}
+
+async function fetchMergedPrInterventions(repoSlug: string, number: number, view: { body?: string; headRefName: string }, gh: GhRunner, factoryLogins: ReadonlySet<string>, events: readonly GhPushEvent[] | undefined): Promise<PrInterventions> {
   const issue = linkedIssueNumber({ repoSlug, body: view.body ?? '', headRefName: view.headRefName });
   const [commits, prTimeline, issueTimeline, issueEdits] = await Promise.all([
     paginate<GhCommit>(gh, `repos/${repoSlug}/pulls/${number}/commits`),
@@ -209,7 +222,7 @@ export async function fetchPrInterventions(repoSlug: string, number: number, gh:
     issue === undefined ? Promise.resolve([]) : fetchIssueEdits(repoSlug, issue, gh),
   ]);
   const shas = commits.map((c) => c.sha);
-  const pushers = pushersBySha(shas, events ?? [], view.headRefName);
+  const pushers = pushersBySha(shas, events ?? [], view.headRefName, commits[0]?.parents?.[0]?.sha);
   const record = classifyPr({
     commits: shas.map((sha) => ({ sha, pusherLogin: pushers.get(sha) ?? null })),
     prTimeline, issueTimeline, issueEdits, truncated: commits.length >= PR_COMMITS_CAP,
