@@ -320,7 +320,7 @@ export const FACTORY_REVIEW_AUTHOR = 'github-actions';
  * selection the approver makes (approver/facts.ts) with its default reviewAuthors; the baseline is the latest of them
  * and the review round is their count.
  */
-function factoryReviews(view: GhPullRequestView, reviewAuthors: readonly string[]): Array<{ body: string; login: string; submittedAt: string; state: string }> {
+export function factoryReviews(view: Pick<GhPullRequestView, 'reviews'>, reviewAuthors: readonly string[]): Array<{ body: string; login: string; submittedAt: string; state: string }> {
   return (view.reviews ?? [])
     .map((r) => ({ body: r.body ?? '', login: r.author?.login ?? '', submittedAt: r.submittedAt ?? '', state: r.state ?? '' }))
     .filter((r) => reviewAuthors.includes(r.login) && r.state === 'COMMENTED' && hasReviewHeading(r.body) && !MAIN_LOOP_REVIEW_RE.test(r.body) && new Set(pullRequestReviewMarkerShas(r.body)).size === 1);

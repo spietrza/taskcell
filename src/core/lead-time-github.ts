@@ -11,8 +11,8 @@ export interface LeadTimeOptions {
   reviseLabel?: string;
 }
 
-/** The one field list both the lead-time and the first-pass reads ask `gh pr view` for, so `memoizePrView` serves them from one call. */
-export const PR_VIEW_FIELDS = 'number,createdAt,mergedAt,closingIssuesReferences,reviews,comments';
+/** The one field list the lead-time, first-pass and verified-merge reads ask `gh pr view` for, so `memoizePrView` serves them from one call. */
+export const PR_VIEW_FIELDS = 'number,createdAt,mergedAt,closingIssuesReferences,reviews,comments,state,headRefOid,baseRefName';
 
 /** A runner that runs each identical `gh pr view` once (concurrent callers share the call); anything else passes through. */
 export function memoizePrView(gh: GhRunner): GhRunner {

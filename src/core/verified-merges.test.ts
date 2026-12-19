@@ -1,0 +1,147 @@
+import { describe, it, expect } from 'vitest';
+import { verifiedMergeReport, formatVerifiedMerges } from './verified-merges.js';
+import type { GhRunner } from '../tasks/github.js';
+
+const url = (n: number, repo = 'o/r'): string => `https://github.com/${repo}/pull/${n}`;
+const review = (sha: string, verdict = 'Verdict: NO BLOCKING FINDINGS', at = '2026-01-01T00:00:00Z', heading = '## Taskcell Review'): object => ({
+  author: { login: 'github-actions' }, state: 'COMMENTED', submittedAt: at,
+  body: `${heading}\n\n${verdict}\n\n<!-- taskcell-pr-review: ${sha} -->`,
+});
+const commit = (sha: string, ...parents: string[]): { sha: string; parents: Array<{ sha: string }> } => ({ sha, parents: parents.map((p) => ({ sha: p })) });
+/** `old.ts>new.ts` is a rename. */
+const files = (...names: string[]): { status: string; files: Array<{ filename: string; previous_filename?: string }> } => ({
+  status: 'ahead',
+  files: names.map((n) => {
+    const [from, to] = n.split('>');
+    return to === undefined ? { filename: n } : { filename: to, previous_filename: from! };
+  }),
+});
+
+interface Pr { head: string; reviews: object[]; commits?: unknown[]; commitsFail?: boolean }
+
+/** Fake GitHub: `pr view`, the PR's commit list and `compare` answers keyed `a...b`. */
+function fakeGh(prs: Record<number, Pr>, compares: Record<string, unknown> = {}): GhRunner {
+  return async (args) => {
+    if (args[0] === 'pr') {
+      const pr = prs[Number(args[2])]!;
+      return JSON.stringify({ state: 'MERGED', headRefOid: pr.head, baseRefName: 'main', reviews: pr.reviews, comments: [] });
+    }
+    const path = args.at(-1) ?? '';
+    const commits = /pulls\/(\d+)\/commits$/.exec(path);
+    if (commits !== null) {
+      const pr = prs[Number(commits[1])]!;
+      if (pr.commitsFail === true) throw new Error('boom');
+      return JSON.stringify([pr.commits]);
+    }
+    const key = path.replace(/^repos\/[^/]+\/[^/]+\/compare\//, '');
+    if (!(key in compares)) throw new Error(`no compare ${key}`);
+    return JSON.stringify(compares[key]);
+  };
+}
+
+// The base side changed b.ts (and c.ts), the PR side a.ts (and c.ts); a clean merge takes the base's b.ts and keeps the PR's a.ts.
+const baseMergeCompares = (fromOwn: string[], fromBase: string[] = ['a.ts'], both: string[] = []): Record<string, unknown> => ({
+  'bad1111...main': { status: 'ahead', files: [] },
+  'abc1111...bad1111': files('b.ts', ...both),
+  'bad1111...abc1111': files('a.ts', ...both),
+  'abc1111...fed1111': files(...fromOwn),
+  'bad1111...fed1111': files(...fromBase),
+});
+
+describe('verifiedMergeReport', () => {
+  it('verifies a merge on the reviewed head, an update-branch merge, and not a hand commit', async () => {
+    const gh = fakeGh(
+      {
+        1: { head: 'abc1111', reviews: [review('abc1111')] },
+        2: { head: 'def2222', reviews: [review('abc2222')], commits: [commit('abc2222', 'eee0000'), commit('def2222', 'abc2222')] },
+        3: { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] },
+      },
+      baseMergeCompares(['b.ts']),
+    );
+    const r = await verifiedMergeReport('o/r', [url(1), url(2), url(3)], gh);
+    expect(r.rows.map((x) => x.verified)).toEqual([true, false, true]);
+    expect(r.rows[1]).toMatchObject({ reviewedSha: 'abc2222', mergedHeadSha: 'def2222' });
+    expect(formatVerifiedMerges(r)).toContain('2/3 (66.7%)');
+  });
+
+  it('rejects a base merge that edits code the base does not differ in, or whose second parent is off the base', async () => {
+    const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
+    const edited = await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, baseMergeCompares(['b.ts', 'evil.ts'])));
+    expect(edited.rows[0]?.verified).toBe(false);
+    // c.ts changed on both sides; the merge's c.ts differs from both parents, which filenames alone cannot tell from an extra edit.
+    const both = await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, baseMergeCompares(['b.ts', 'c.ts'], ['a.ts', 'c.ts'], ['c.ts'])));
+    expect(both.rows[0]?.verified).toBe(false);
+    const offBase = await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, { ...baseMergeCompares(['b.ts']), 'bad1111...main': { status: 'diverged' } }));
+    expect(offBase.rows[0]?.verified).toBe(false);
+  });
+
+  it('verifies a base rename of a file the PR left alone, not one of the reviewed file, whether the merge keeps or drops the edit', async () => {
+    const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
+    const verified = async (rename: string, fromOwn: string[], fromBase: string[]): Promise<boolean | undefined> => {
+      const compares = { ...baseMergeCompares(fromOwn, fromBase), 'abc1111...bad1111': files(rename) };
+      return (await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, compares))).rows[0]?.verified;
+    };
+    // The base renamed b0.ts, which the PR never touched; the merge takes the rename and keeps the PR's a.ts.
+    expect(await verified('b0.ts>b.ts', ['b0.ts>b.ts'], ['a.ts'])).toBe(true);
+    // The base renamed the PR's a.ts to n.ts and the merge took the base's n.ts wholesale, dropping the reviewed edit.
+    expect(await verified('a.ts>n.ts', ['a.ts>n.ts'], [])).toBe(false);
+    // The merge carried the reviewed edit into n.ts: a content merge the compare API cannot check, so it stays unverified too.
+    expect(await verified('a.ts>n.ts', ['a.ts>n.ts'], ['n.ts'])).toBe(false);
+  });
+
+  it('leaves a merge unverified when a file comparison reaches the 300-file cap or omits its files', async () => {
+    const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
+    const baseFiles = (n: number): string[] => Array.from({ length: n }, (_, k) => `b${k}.ts`);
+    // The base changed n files and the merge takes them all: every listed path passes the one-sided checks.
+    const verified = async (n: number, patch: Record<string, unknown> = {}): Promise<boolean | undefined> => {
+      const compares = { ...baseMergeCompares(baseFiles(n)), 'abc1111...bad1111': files(...baseFiles(n)), ...patch };
+      return (await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, compares))).rows[0]?.verified;
+    };
+    expect(await verified(299)).toBe(true);
+    // At the cap, a merge-only edit could sit past the listed files in both merge comparisons.
+    expect(await verified(300)).toBe(false);
+    expect(await verified(299, { 'bad1111...fed1111': { status: 'ahead' } })).toBe(false);
+  });
+
+  it('rejects a commit list that does not end at the merged head', async () => {
+    const pr: Pr = { head: 'def3333', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000')] };
+    expect((await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }))).rows[0]?.verified).toBe(false);
+  });
+
+  it('keeps a merged PR in the denominator when its history cannot be read', async () => {
+    const gh = fakeGh({ 1: { head: 'abc1111', reviews: [review('abc1111')] }, 2: { head: 'def4444', reviews: [review('abc2222')], commitsFail: true } });
+    const r = await verifiedMergeReport('o/r', [url(1), url(2)], gh);
+    expect(r).toMatchObject({ merged: 2, verified: 1 });
+    expect(r.rows[1]).toMatchObject({ reviewedSha: 'abc2222', mergedHeadSha: 'def4444', verified: false });
+  });
+
+  it('reads the last published verdict, not a blocking one before a clean one or a missing review', async () => {
+    const gh = fakeGh({
+      1: { head: 'abc2222', reviews: [review('abc1111', 'Verdict: BLOCKING', '2026-01-01T00:00:00Z'), review('abc2222', 'Verdict: NO BLOCKING FINDINGS', '2026-01-02T00:00:00Z')] },
+      2: { head: 'abc2222', reviews: [review('abc2222', 'Verdict: NO BLOCKING FINDINGS', '2026-01-01T00:00:00Z'), review('abc2222', 'Verdict: BLOCKING', '2026-01-02T00:00:00Z')] },
+      3: { head: 'abc3333', reviews: [] },
+    });
+    const r = await verifiedMergeReport('o/r', [url(1), url(2), url(3)], gh);
+    expect(r.rows.map((x) => x.verified)).toEqual([true, false, false]);
+  });
+
+  it('counts only independent reviews: a later main-loop verdict, a comment or another bot cannot supply the reviewed SHA', async () => {
+    const later = '2026-01-02T00:00:00Z';
+    const gh: GhRunner = async () => JSON.stringify({
+      state: 'MERGED', headRefOid: 'def5555', baseRefName: 'main',
+      reviews: [
+        review('abc5555', 'Verdict: BLOCKING'),
+        review('def5555', 'Verdict: NO BLOCKING FINDINGS', later, '## Taskcell Review\n\nReviewed by the main loop'),
+        { ...(review('def5555', 'Verdict: NO BLOCKING FINDINGS', later) as object), author: { login: 'other[bot]' } },
+      ],
+      comments: [{ author: { login: 'github-actions' }, createdAt: later, body: `## Taskcell Review\n\nVerdict: NO BLOCKING FINDINGS\n\n<!-- taskcell-pr-review: def5555 -->` }],
+    });
+    const r = await verifiedMergeReport('o/r', [url(5)], gh);
+    expect(r.rows[0]).toMatchObject({ reviewedSha: 'abc5555', clean: false, verified: false });
+  });
+
+  it('ignores PRs of other repositories', async () => {
+    const r = await verifiedMergeReport('o/r', [url(1), url(2, 'x/y')], fakeGh({ 1: { head: 'abc1111', reviews: [review('abc1111')] } }));
+    expect(r.merged).toBe(1);
+  });
+});
