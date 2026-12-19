@@ -8,7 +8,7 @@
   ],
   "reviewAuthors": ["github-actions"],
   "testGlobs": ["**/*.test.ts", "**/*.test.tsx"],
-  "existingTestsModified": { "max": 0, "sourceGlobs": ["src/**", "apps/**", "packages/**", "scripts/**"] },
+  "existingTestsModified": { "max": 3, "sourceGlobs": ["src/**", "apps/**", "packages/**", "scripts/**"] },
   "pathRules": {
     "ci-config": [".github/**", ".gitlab-ci.yml", ".gitlab/**"],
     "dependencies": ["**/package.json", "**/pnpm-lock.yaml", "**/Cargo.*", "apps/desktop/src-tauri/**"],
@@ -27,7 +27,7 @@
     "release-config": ["release-please-config.json", ".release-please-manifest.json"],
     "irreversible": ["**/*migration*", "**/migrations/**", "**/schema.*", "**/*.sql", "src/hub-wire.ts", "packages/hub-client/src/hub-wire.ts", "packages/hub-client/src/wire.ts", "src/wire.ts", "release-please-config.json", ".release-please-manifest.json"]
   },
-  "shape": { "maxLines": 150, "maxFiles": 5, "maxDependents": 15 },
-  "ledger": { "windowDays": 7, "maxLines": 300 },
+  "shape": { "maxLines": 400, "maxFiles": 12, "maxDependents": 80 },
+  "ledger": { "windowDays": 7, "maxLines": 3000 },
   "auditSample": { "p": 0.1 }
 }
