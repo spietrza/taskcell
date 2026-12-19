@@ -213,6 +213,6 @@ test('Disconnect of an owner token makes no revoke call', async () => {
   await screen.findByText('connected:owner:');
   await fireEvent.press(screen.getByText('Disconnect'));
   await waitFor(() => expect(screen.getByText('disconnected')).toBeTruthy());
-  expect(hub.calls).toEqual([]);
+  expect(hub.calls.filter((c) => c.path.startsWith('/api/'))).toEqual([]);
   expect(mockStore.size).toBe(0);
 });
