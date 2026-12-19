@@ -186,12 +186,13 @@ const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
 /** One well-formed `modelCosts` entry, or none. */
 function modelCostOf(e: unknown): NonNullable<MetricRecord['modelCosts']> {
   if (typeof e !== 'object' || e === null) return [];
-  const c = e as Record<string, unknown>;
-  const api = c.apiEquivalentUsd;
+  const { model, costUsd, apiEquivalentUsd: api } = e as Record<string, unknown>;
+  const amount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (!amount(costUsd) || (model !== undefined && typeof model !== 'string') || (api !== undefined && !amount(api))) return [];
   return [{
-    ...(typeof c.model === 'string' ? { model: c.model } : {}),
-    costUsd: num(c.costUsd),
-    ...(typeof api === 'number' && Number.isFinite(api) && api >= 0 ? { apiEquivalentUsd: api } : {}),
+    ...(typeof model === 'string' ? { model } : {}),
+    costUsd,
+    ...(api !== undefined ? { apiEquivalentUsd: api } : {}),
   }];
 }
 
@@ -385,7 +386,8 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     const parts = record.modelCosts ?? [{ model: record.model, costUsd: record.costKind === 'subscription' ? 0 : record.costUsd, apiEquivalentUsd: record.apiEquivalentUsd ?? record.estCostUsd }];
     for (const part of parts) {
       // Keyed by the served model alone, so a substituted run and a direct one on that model share a row.
-      const model = modelKey(part.model !== undefined ? { model: part.model } : record);
+      // An unlabelled share of a fold gets its own bucket, never the line's (final attempt's) model.
+      const model = part.model ?? (record.modelCosts === undefined ? modelKey(record) : modelKey({}));
       const cost = costByModel.get(model) ?? { model, runs: 0, actualUsd: 0, apiEquivalentUsd: 0, unknownRuns: 0, apiRuns: 0 };
       cost.runs += 1;
       cost.actualUsd += part.costUsd;

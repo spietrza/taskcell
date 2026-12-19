@@ -103,8 +103,9 @@ async function sessionModel(
  */
 const HOME_MARK = '__TASKCELL_CODEX_HOME__';
 const BILLING_MARK = '__TASKCELL_CODEX_BILLING__';
-// A ChatGPT-login credential (CODEX_AUTH_JSON, also under the sidecar proxy) is a subscription; an API key is billed per token.
-const BILLING_PROBE = `; printf '\\n${BILLING_MARK}%s\\n' "$([ -n "\${CODEX_AUTH_JSON:-}" ] && echo subscription || echo api)"`;
+// A ChatGPT-login credential (`auth_mode: chatgpt` in CODEX_AUTH_JSON, also under the sidecar proxy) is a
+// subscription; an API key, including an API-key auth.json, is billed per token.
+const BILLING_PROBE = `; printf '\\n${BILLING_MARK}%s\\n' "$(printf '%s' "\${CODEX_AUTH_JSON:-}" | grep -q '"auth_mode"[[:space:]]*:[[:space:]]*"chatgpt"' && echo subscription || echo api)"`;
 const codexLaunched = new WeakMap<object, string | undefined>();
 export const codexStartedIn = (sandbox: object): boolean => codexLaunched.has(sandbox);
 /** The Codex home captured at the first Codex stage in `sandbox`, so a non-login read finds a profile-only CODEX_HOME. */

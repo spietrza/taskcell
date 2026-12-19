@@ -340,6 +340,17 @@ describe('cost by model', () => {
     ]);
   });
 
+  it('keeps an unlabelled share of a fold out of the named retry model row', () => {
+    const text = line({
+      taskId: 'a', model: 'gpt-5.5', costUsd: 3, costKind: 'actual', apiEquivalentUsd: 4,
+      modelCosts: [{ costUsd: 2 }, { model: 'gpt-5.5', costUsd: 1, apiEquivalentUsd: 4 }],
+    });
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: '(no model recorded)', runs: 1, actualUsd: 2, apiEquivalentUsd: null, unknownRuns: 1 },
+      { model: 'gpt-5.5', runs: 1, actualUsd: 1, apiEquivalentUsd: 4, unknownRuns: 0 },
+    ]);
+  });
+
   it('groups a substituted run with a direct run on the same served model', () => {
     const text = [
       line({ taskId: 'a', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2 }),
@@ -354,9 +365,11 @@ describe('cost by model', () => {
     const text = [
       line({ taskId: 'a', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: [] }),
       line({ taskId: 'b', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: ['bad'] }),
+      line({ taskId: 'c', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: [{}, { model: 'x', costUsd: 1 }] }),
+      line({ taskId: 'd', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: [{ model: 1, costUsd: 1 }, { model: 'x', costUsd: 1, apiEquivalentUsd: 'a' }] }),
     ].join('\n');
     expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
-      { model: 'gpt-5.5', runs: 2, actualUsd: 2, apiEquivalentUsd: 4, unknownRuns: 0 },
+      { model: 'gpt-5.5', runs: 4, actualUsd: 4, apiEquivalentUsd: 8, unknownRuns: 0 },
     ]);
   });
 });
