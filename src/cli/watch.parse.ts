@@ -179,6 +179,7 @@ function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Comman
     // Loop v1 fields (omitted when not supplied, preserving existing behaviour when absent).
     ...(typeof values['spec-model'] === 'string' ? { specModel: values['spec-model'] } : {}),
     ...(specLabel !== undefined ? { specLabel } : {}),
+    ...(specLabel !== undefined && typeof values['spec-label'] !== 'string' ? { specLabelDefaulted: true as const } : {}),
     ...(agentLabel !== undefined ? { agentLabel } : {}),
     ...(needsInfoLabel !== undefined ? { needsInfoLabel } : {}),
     ...(typeof values['spec-claimed-label'] === 'string' ? { specClaimedLabel: values['spec-claimed-label'] } : {}),
@@ -192,7 +193,7 @@ function parseWatchFlags(ctx: ParseCtx, commandKind: 'watch' | 'doctor'): Comman
 
   if (commandKind === 'doctor') {
     // StageOnlyKey: the proof/conformance knobs stay off the doctor command.
-    const { visualProofCmd: _visualProofCmd, conformance: _conformance, conformanceModel: _conformanceModel, ...checks } = common;
+    const { visualProofCmd: _visualProofCmd, conformance: _conformance, conformanceModel: _conformanceModel, specLabelDefaulted: _specLabelDefaulted, ...checks } = common;
     return { kind: 'doctor', ...checks, ...(values.fix === true ? { fix: true } : {}) };
   }
 

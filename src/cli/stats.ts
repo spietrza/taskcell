@@ -18,6 +18,7 @@ import { aggregateSkills, formatSkillStats, parseSince, withinWindow } from '../
 import { interventionReportForPrUrls, formatInterventions } from '../core/intervention-stats.js';
 import type { Command } from './args.js';
 import { stateDir } from '../core/state-path.js';
+import { configuredLabel, readAppConfig } from '../hub/app-config.js';
 
 type StatsCommand = Extract<Command, { kind: 'stats' }>;
 
@@ -97,7 +98,12 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const leadTime = cmd.githubRepo !== undefined ? await leadTimeRollupForPrUrls(cmd.githubRepo, prUrls, {}, gh) : undefined;
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
-  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh) : undefined;
+  // The trigger labels: the flags, else the factory's configured triggers (app.json `label` / `specLabel`, shared with watch); the defaults are always counted too.
+  // readAppConfig returns raw JSON (possibly null): anything but a nonblank string falls back to the default.
+  const cfg = cmd.githubRepo !== undefined && (cmd.agentLabel === undefined || cmd.specLabel === undefined) ? ((await readAppConfig(cmd.repoPath)) as { label?: unknown; specLabel?: unknown } | null) : null;
+  const agentLabel = cmd.agentLabel ?? configuredLabel(cfg?.label);
+  const specLabel = cmd.specLabel ?? configuredLabel(cfg?.specLabel);
+  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, { ...(agentLabel !== undefined ? { agentLabel } : {}), ...(specLabel !== undefined ? { specLabel } : {}) }) : undefined;
   const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh) : undefined;
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;

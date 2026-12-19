@@ -22,6 +22,7 @@ export function parseStatsCommand(ctx: ParseCtx): Command {
   if ((values.skills === true || values.outcomes === true) && typeof values.since === 'string' && parseSince(values.since) === undefined) {
     return fail(`stats --since must look like 30d or 12h, got '${values.since}'.`);
   }
+  const agentLabel = typeof values['agent-label'] === 'string' ? values['agent-label'] : typeof values.label === 'string' ? values.label : undefined;
   return {
     kind: 'stats',
     repoPath,
@@ -34,5 +35,7 @@ export function parseStatsCommand(ctx: ParseCtx): Command {
     ...(typeof values.branch === 'string' ? { branch: values.branch } : {}),
     ...(typeof values['github-repo'] === 'string' ? { githubRepo: values['github-repo'] } : {}),
     ...(statsFeedbackAuthors !== undefined ? { feedbackAuthors: statsFeedbackAuthors } : {}),
+    ...(agentLabel !== undefined ? { agentLabel } : {}),
+    ...(typeof values['spec-label'] === 'string' ? { specLabel: values['spec-label'] } : {}),
   };
 }

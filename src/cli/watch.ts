@@ -1,4 +1,7 @@
-import { DEFAULT_LINEAR_AGENT_STATE } from './flags.js';
+import { DEFAULT_LINEAR_AGENT_STATE, sameName } from './flags.js';
+import { RETRO_LABELS } from './retro-file.js';
+import { configuredLabel, readAppConfig } from '../hub/app-config.js';
+import { CliUsageError } from '../core/errors.js';
 import { DEFAULT_GITHUB_AGENT_LABEL } from '../core/labels.js';
 import { watchLinear, watchGithub, watchGithubProject, watchLinearLoopV1, watchGithubLoopV1, watchGitlab, watchGitlabLoopV1, watchJira, watchJiraLoopV1 } from '../runners/watch.js';
 import { githubDepsFromEnv } from '../runners/github.js';
@@ -25,6 +28,21 @@ type WatchCommand = Extract<Command, { kind: 'watch' }>;
 
 const SPEC_CLAIMED_STATE = 'Speccing'; // Linear default; override with --spec-claimed-state.
 
+/** Without `--spec-label`, the factory's configured spec trigger (app.json `specLabel`, shared with `stats`) replaces the default; the parser's label checks run again on it. */
+export async function withConfiguredSpecLabel(cmd: WatchCommand): Promise<WatchCommand> {
+  if (cmd.specLabelDefaulted !== true) return cmd;
+  // readAppConfig returns raw JSON (possibly null): anything but a nonblank string keeps the default.
+  const specLabel = configuredLabel(((await readAppConfig(cmd.repoPath)) as { specLabel?: unknown } | null)?.specLabel);
+  if (specLabel === undefined) return cmd;
+  if (cmd.source === 'github' && RETRO_LABELS.some((r) => sameName(specLabel, r))) {
+    throw new CliUsageError(`watch cannot route on "${specLabel}" (app.json specLabel): it is a label of factory retro issues (taskcell retro --file).`);
+  }
+  if (cmd.specOnly === true && cmd.agentLabel !== undefined && sameName(cmd.agentLabel, specLabel)) {
+    throw new CliUsageError(`watch --spec-only cannot advance specced issues into the spec trigger label "${specLabel}" (app.json specLabel); set --agent-label to another label.`);
+  }
+  return { ...cmd, specLabel };
+}
+
 /** Run the autonomous watch loop for the chosen source (poll -> claim -> run -> review), with egress. */
 export async function watchCommand(cmd: WatchCommand): Promise<void> {
   // S6: customs load + re-validate FIRST (the sync parser skipped pairing checks for a custom
@@ -32,6 +50,8 @@ export async function watchCommand(cmd: WatchCommand): Promise<void> {
   // watch-start snapshot — restart the watch to pick up app.json edits.
   const choice = await loadProviderChoice(cmd);
   cmd = choice.customProviders !== undefined ? { ...cmd, customProviders: choice.customProviders } : cmd;
+
+  cmd = await withConfiguredSpecLabel(cmd);
 
   // Before preflight, whose llm-auth check would otherwise report a missing Claude key.
   const request = { choice, egress: cmd.egress, llmProxy: cmd.llmProxy === true };

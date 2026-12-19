@@ -14,6 +14,8 @@ export interface AppConfig {
   /** Per-project run location: github-actions | gitlab-ci | watch | local. Unset = github-actions. */
   runLocation?: string;
   label?: string;
+  /** The loop-v1 spec trigger label, shared by `watch` (when `--spec-label` is not given) and `stats`; unset = ready for spec. */
+  specLabel?: string;
   /** Linear team key (e.g. `DEV`) — selects which team's issues the board lists. Linear-only;
    * GitHub/GitLab scope by repo + `label`. */
   team?: string;
@@ -87,6 +89,11 @@ export function runAppSettings(cfg: AppConfig | null): RunAppSettings {
     ...(escalateModel !== undefined && isModelOrPool(escalateModel) ? { escalateModel } : {}),
     ...(cfg.plan === true ? { plan: true as const } : {}),
   };
+}
+
+/** A configured label (app.json is raw JSON): a nonblank string, trimmed; anything else is unset. */
+export function configuredLabel(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined;
 }
 
 function configPath(repoPath: string): string {
