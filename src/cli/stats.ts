@@ -78,6 +78,12 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
     console.log(cmd.json ? JSON.stringify(rows, null, 2) : formatSkillStats(rows));
     return;
   }
+  // The trigger labels: the flags, else the factory's configured triggers (app.json `label` / `specLabel`, shared with watch); the defaults are always counted too.
+  // readAppConfig returns raw JSON (possibly null): anything but a nonblank string falls back to the default.
+  const cfg = cmd.githubRepo !== undefined && (cmd.agentLabel === undefined || cmd.specLabel === undefined) ? ((await readAppConfig(cmd.repoPath)) as { label?: unknown; specLabel?: unknown } | null) : null;
+  const agentLabel = cmd.agentLabel ?? configuredLabel(cfg?.label);
+  const specLabel = cmd.specLabel ?? configuredLabel(cfg?.specLabel);
+  const triggerLabels = { ...(agentLabel !== undefined ? { agentLabel } : {}), ...(specLabel !== undefined ? { specLabel } : {}) };
   if (cmd.outcomes) {
     const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
     // One reference time for both windows, taken before any GitHub request.
@@ -86,7 +92,7 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
     const mergedUrls = report.rows.flatMap((r) => (r.outcome === 'merged' && r.prUrl !== undefined ? [r.prUrl] : []));
     const gh = memoizePrView(defaultGhRunner);
     const verified = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, mergedUrls, gh) : undefined;
-    const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, mergedUrls, new Set(), gh) : undefined;
+    const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, mergedUrls, new Set(), gh, triggerLabels) : undefined;
     const repoMerged = cmd.githubRepo !== undefined ? prNumbersForRepo(mergedUrls, cmd.githubRepo).length : 0;
     const summary = outcomeSummary(report, records, assignmentReport(text, windowMs, now).assigned, verified, interventions, repoMerged);
     console.log(cmd.json ? JSON.stringify({ ...report, summary }, null, 2) : `${formatOutcomeSummary(summary)}\n\n${formatOutcomes(report)}`);
@@ -98,12 +104,7 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const leadTime = cmd.githubRepo !== undefined ? await leadTimeRollupForPrUrls(cmd.githubRepo, prUrls, {}, gh) : undefined;
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
-  // The trigger labels: the flags, else the factory's configured triggers (app.json `label` / `specLabel`, shared with watch); the defaults are always counted too.
-  // readAppConfig returns raw JSON (possibly null): anything but a nonblank string falls back to the default.
-  const cfg = cmd.githubRepo !== undefined && (cmd.agentLabel === undefined || cmd.specLabel === undefined) ? ((await readAppConfig(cmd.repoPath)) as { label?: unknown; specLabel?: unknown } | null) : null;
-  const agentLabel = cmd.agentLabel ?? configuredLabel(cfg?.label);
-  const specLabel = cmd.specLabel ?? configuredLabel(cfg?.specLabel);
-  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, { ...(agentLabel !== undefined ? { agentLabel } : {}), ...(specLabel !== undefined ? { specLabel } : {}) }) : undefined;
+  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, triggerLabels) : undefined;
   const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh) : undefined;
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;
