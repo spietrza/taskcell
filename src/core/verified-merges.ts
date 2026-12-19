@@ -83,9 +83,12 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
 /** Merged head and last published verdict for each merged PR of `repoSlug`; only a PR GitHub cannot confirm as merged is left out. */
 export async function verifiedMergeReport(repoSlug: string, prUrls: readonly string[], gh: GhRunner): Promise<VerifiedMergeReport> {
   const rows: VerifiedMergeRow[] = [];
-  for (const prUrl of new Set(prUrls)) {
+  // By PR number: URL spellings of one PR (e.g. repo casing) count once.
+  const seen = new Set<number>();
+  for (const prUrl of prUrls) {
     const ref = parsePrUrl(prUrl);
-    if (ref === undefined || ref.repoSlug.toLowerCase() !== repoSlug.toLowerCase()) continue;
+    if (ref === undefined || ref.repoSlug.toLowerCase() !== repoSlug.toLowerCase() || seen.has(ref.number)) continue;
+    seen.add(ref.number);
     let view: PrView;
     try {
       view = JSON.parse(await gh(['pr', 'view', String(ref.number), '--repo', repoSlug, '--json', PR_VIEW_FIELDS])) as PrView;

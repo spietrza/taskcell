@@ -19,7 +19,7 @@ describe('outcomeSummary', () => {
       rec({ taskId: 'pr-review-o-r-1', runKind: 'pr-review', ts: 't1', prUrl: pr(1), costUsd: 1 }),
       rec({ taskId: 'b', prUrl: pr(2), costUsd: 100 }),
     ], 4, { merged: 1, verified: 1, rows: [] }, undefined, 1);
-    expect(s.cost).toEqual({ prs: 1, actualUsd: 3, apiEquivalentUsd: 5, apiPricedPrs: 0 });
+    expect(s.cost).toEqual({ prs: 1, actualUsd: 3, apiEquivalentUsd: 5, apiPricedPrs: 0, apiKnown: true });
     expect(s.reviewRuns).toEqual({ prs: 1, runs: 1 });
     expect(s.verified).toEqual({ count: 1, of: 1, read: 1 });
     const text = formatOutcomeSummary(s);
@@ -28,6 +28,17 @@ describe('outcomeSummary', () => {
     expect(text).toContain('n/a (needs --github-repo <owner/repo>)');
     expect(text).toContain('$3.00 actual');
     expect(text).toContain('API equivalent:         $5.00');
+  });
+
+  it('prints a known zero API price as a lower bound, n/a only when no price is known', () => {
+    const zero = outcomeSummary(report, [
+      rec({ taskId: 'a', prUrl: pr(1), apiEquivalentUsd: 0 }),
+      rec({ taskId: 'a', prUrl: pr(1), costUsd: 1 }),
+    ], 0);
+    expect(zero.cost).toMatchObject({ apiEquivalentUsd: 0, apiPricedPrs: 0, apiKnown: true });
+    expect(formatOutcomeSummary(zero)).toContain('API equivalent:         $0.00');
+    const none = outcomeSummary(report, [rec({ taskId: 'a', prUrl: pr(1), costUsd: 1 })], 0);
+    expect(formatOutcomeSummary(none)).toContain('API equivalent:         n/a');
   });
 });
 

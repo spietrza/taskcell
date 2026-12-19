@@ -14,17 +14,18 @@ export interface OutcomeSummary {
   verified?: { count: number; of: number; read: number };
   autonomous?: { count: number; of: number; read: number; classified: number };
   /** Reported cost over every recorded run of the merged PRs; `prs` = merged PRs. `apiEquivalentUsd` sums every known API price. */
-  cost: { prs: number; actualUsd: number; apiEquivalentUsd: number; apiPricedPrs: number };
+  cost: { prs: number; actualUsd: number; apiEquivalentUsd: number; apiPricedPrs: number; apiKnown: boolean };
   reviewRuns: { prs: number; runs: number };
 }
 
 /** A record's actual and known API-priced cost, as `aggregateMetrics` reads them: per-model shares when folded, else the line itself (an estimate stands in for a missing API price). */
-function recordCost(r: MetricRecord): { actual: number; api: number; priced: boolean } {
+function recordCost(r: MetricRecord): { actual: number; api: number; priced: boolean; known: boolean } {
   const parts = r.modelCosts ?? [{ costUsd: r.costKind === 'subscription' ? 0 : r.costUsd, apiEquivalentUsd: r.apiEquivalentUsd ?? r.estCostUsd }];
   return {
     actual: parts.reduce((s, p) => s + p.costUsd, 0),
     api: parts.reduce((s, p) => s + (p.apiEquivalentUsd ?? 0), 0),
     priced: parts.every((p) => p.apiEquivalentUsd !== undefined),
+    known: parts.some((p) => p.apiEquivalentUsd !== undefined),
   };
 }
 
@@ -52,12 +53,14 @@ export function outcomeSummary(
   let actualUsd = 0;
   let apiEquivalentUsd = 0;
   let apiPricedPrs = 0;
+  let apiKnown = false;
   let runs = 0;
   for (const rs of byPr.values()) {
     const costs = rs.map(recordCost);
     actualUsd += costs.reduce((s, c) => s + c.actual, 0);
     apiEquivalentUsd += costs.reduce((s, c) => s + c.api, 0);
     if (costs.every((c) => c.priced)) apiPricedPrs++;
+    if (costs.some((c) => c.known)) apiKnown = true;
     runs += new Set(rs.filter((r) => r.runKind === 'pr-review').map((r) => `${r.taskId}@${r.ts ?? ''}`)).size;
   }
   return {
@@ -66,7 +69,7 @@ export function outcomeSummary(
     merged: urls.size,
     ...(verified !== undefined ? { verified: { count: verified.verified, of: repoMerged, read: verified.merged } } : {}),
     ...(interventions !== undefined ? { autonomous: { count: interventions.autonomous, of: repoMerged, read: interventions.mergedPrs, classified: interventions.classified } } : {}),
-    cost: { prs: urls.size, actualUsd, apiEquivalentUsd, apiPricedPrs },
+    cost: { prs: urls.size, actualUsd, apiEquivalentUsd, apiPricedPrs, apiKnown },
     reviewRuns: { prs: urls.size, runs },
   };
 }
@@ -78,7 +81,7 @@ export function formatOutcomeSummary(s: OutcomeSummary): string {
   const needRepo = 'n/a (needs --github-repo <owner/repo>)';
   const v = s.verified;
   const a = s.autonomous;
-  const apiLine = s.cost.apiPricedPrs === 0 && s.cost.apiEquivalentUsd === 0 ? 'n/a' : `$${per(s.cost.apiEquivalentUsd, s.cost.prs)}`;
+  const apiLine = !s.cost.apiKnown ? 'n/a' : `$${per(s.cost.apiEquivalentUsd, s.cost.prs)}`;
   return [
     `FACTORY OUTCOME SUMMARY — window: ${s.window}`,
     `  assigned tasks:         ${s.assigned}  (n=${s.assigned}; \`assigned\` events in the window)`,

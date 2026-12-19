@@ -64,6 +64,11 @@ describe('verifiedMergeReport', () => {
     expect(formatVerifiedMerges(r)).toContain('2/3 (66.7%)');
   });
 
+  it('counts one PR once across URL spellings', async () => {
+    const r = await verifiedMergeReport('o/r', [url(1), 'https://github.com/O/R/pull/1'], fakeGh({ 1: { head: 'abc1111', reviews: [review('abc1111')] } }, {}));
+    expect([r.merged, r.verified]).toEqual([1, 1]);
+  });
+
   it('rejects a base merge that edits code the base does not differ in, or whose second parent is off the base', async () => {
     const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
     const edited = await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, baseMergeCompares(['b.ts', 'evil.ts'])));
