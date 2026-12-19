@@ -329,6 +329,13 @@ describe('cost by model', () => {
     expect(out).toMatch(/mystery-1\s+1\s+0\.0000\s+unknown/);
   });
 
+  it('a Claude subscription line keeps its CLI list price out of actual cost', () => {
+    const text = line({ taskId: 'a', model: 'claude-sonnet-5-5', costUsd: 2.5, costKind: 'subscription', apiEquivalentUsd: 3 });
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'claude-sonnet-5-5', runs: 1, actualUsd: 0, apiEquivalentUsd: 3, unknownRuns: 0 },
+    ]);
+  });
+
   it('splits a stage folded across models by the model that incurred each share', () => {
     const text = line({
       taskId: 'a', model: 'gpt-5.5', costUsd: 2, costKind: 'actual', apiEquivalentUsd: 10,

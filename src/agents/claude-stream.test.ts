@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { runClaudeCli, IDLE_STOP_REASON } from './claude-stream.js';
+import { runClaudeCli, IDLE_STOP_REASON, setClaudeBilling } from './claude-stream.js';
 import type { IsolatedSandboxProvider, ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentRunOutput } from './provider.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
@@ -88,6 +88,22 @@ describe('runClaudeCli', () => {
     expect(out.finalText).toBe('done');
     expect(out.usage).toEqual({ inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 80 });
     expect(out.costUsd).toBe(0.01);
+  });
+
+  it('reports the billing mode recorded for the sandbox on Claude runs only, keeping the CLI cost', async () => {
+    const sandbox = fakeSandbox(streamJson);
+    setClaudeBilling(sandbox, 'subscription');
+    const run = async (provider?: string): Promise<AgentRunOutput> => {
+      const gen = runClaudeCli(input(sandbox), noArgs, provider);
+      for (;;) {
+        const n = await gen.next();
+        if (n.done) return n.value;
+      }
+    };
+    const claude = await run('claude-code');
+    expect(claude.billing).toBe('subscription');
+    expect(claude.costUsd).toBe(0.01);
+    expect((await run()).billing).toBeUndefined();
   });
 
   // Observed on data-controls-engine#2489: the CLI ended on a thinking-only message and reported

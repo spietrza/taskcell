@@ -55,14 +55,15 @@ export function estimatedCostUsd(result: RunResult): number | undefined {
 }
 
 /**
- * How the line's cost figure was obtained: `actual` when the agent reported a cost, `subscription` when
- * the provider said it does not bill per token, else `api-estimate` (the only figure is the tokens at
+ * How the line's cost figure was obtained: `subscription` when the provider said it does not bill per
+ * token (any reported cost is then a list price), `actual` when the agent reported a cost, else `api-estimate` (the only figure is the tokens at
  * API prices). This names the figure, not a guessed billing mode: a line without a reported cost also
  * carries `costUnknown`.
  */
 export function costKindOf(result: Pick<RunResult, 'costUsd' | 'billing'>): 'actual' | 'api-estimate' | 'subscription' {
-  if (result.costUsd !== undefined) return 'actual';
-  return result.billing === 'subscription' ? 'subscription' : 'api-estimate';
+  // A subscription run's reported cost (Claude CLI on a subscription token) is a list price, never a charge.
+  if (result.billing === 'subscription') return 'subscription';
+  return result.costUsd !== undefined ? 'actual' : 'api-estimate';
 }
 
 /** API-price equivalent of a run's tokens, reported cost or not; undefined when usage or the model's price is unknown. */
@@ -200,7 +201,8 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
 function attemptCosts(r: RunResult): NonNullable<RunResult['modelCosts']> {
   if (r.modelCosts !== undefined) return r.modelCosts;
   const api = r.usage === undefined ? undefined : (apiEquivalentUsd(r) ?? null);
-  return [{ ...(r.model !== undefined ? { model: r.model } : {}), costUsd: r.costUsd ?? 0, ...(api !== undefined ? { apiEquivalentUsd: api } : {}) }];
+  // A subscription attempt adds nothing to the actual cost (its CLI figure is a list price).
+  return [{ ...(r.model !== undefined ? { model: r.model } : {}), costUsd: r.billing === 'subscription' ? 0 : (r.costUsd ?? 0), ...(api !== undefined ? { apiEquivalentUsd: api } : {}) }];
 }
 
 function mergeTraces(a: RunTrace | undefined, b: RunTrace | undefined): RunTrace {

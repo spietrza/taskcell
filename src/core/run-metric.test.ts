@@ -217,6 +217,15 @@ describe('provider-neutral cost accounting', () => {
     expect(stageMetric(r).apiEquivalentUsd).toBe(8);
   });
 
+  it('Claude subscription run: the CLI list price is not actual cost, and stays out of a fold split', () => {
+    const r: RunResult = { ...baseResult, costUsd: 2.5, model: 'claude-sonnet-5-5', usage, billing: 'subscription' };
+    expect(costKindOf(r)).toBe('subscription');
+    expect(stageMetric(r).costUsd).toBe(2.5); // the CLI figure is kept for budget logic
+    expect(stageMetric(r).apiEquivalentUsd).toBe(3);
+    const codex: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true, billing: 'api' };
+    expect(mergeAttempts(r, codex).modelCosts?.find((c) => c.model === 'claude-sonnet-5-5')?.costUsd).toBe(0);
+  });
+
   it('an API-key Codex run is an api-estimate, not a subscription', () => {
     const r: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true, billing: 'api' };
     expect(costKindOf(r)).toBe('api-estimate');

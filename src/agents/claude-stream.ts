@@ -9,6 +9,10 @@ import { isSafeSessionId } from './session-store.js';
 import { buildTrace, type TraceResult } from '../core/run-trace.js';
 import { parseClaudeUtilization, recordUtilization } from '../core/usage-cap.js';
 
+/** How the Anthropic credential of a sandbox's `claude` runs is billed, recorded host-side when the session opens (the sandbox may hold only a proxy nonce). */
+const claudeBilling = new WeakMap<object, 'api' | 'subscription'>();
+export const setClaudeBilling = (sandbox: object, billing: 'api' | 'subscription'): void => void claudeBilling.set(sandbox, billing);
+
 interface StreamContentBlock {
   type?: string;
   text?: string;
@@ -262,6 +266,9 @@ export async function* runClaudeCli(
   if (sessionId !== undefined) output.sessionId = sessionId;
   if (usage !== undefined) output.usage = usage;
   if (costUsd !== undefined) output.costUsd = costUsd;
+  // Only the Claude provider runs on the Anthropic credential; on a subscription its CLI cost is a list price, not a charge.
+  const billing = usageProvider === 'claude-code' ? claudeBilling.get(input.sandbox) : undefined;
+  if (billing !== undefined) output.billing = billing;
   if (stopReason !== undefined) output.stopReason = stopReason;
   // Only worth keeping when the run ended with nothing in finalText: otherwise finalText already is the evidence.
   if (finalText === '' && lastBlock !== undefined) output.lastBlock = lastBlock;

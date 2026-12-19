@@ -14,6 +14,7 @@ import type { RunContext, PrepareOptions, RunDeps } from '../core/taskcell.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import { codexHomeIn, codexStartedIn } from '../agents/codex.js';
 import { shellQuote } from '../agents/shell.js';
+import { setClaudeBilling } from '../agents/claude-stream.js';
 import type { ProviderProxyDeps } from '../sandbox/llm-proxy.js';
 import type { SandboxWiring } from '../sandbox/sandbox-context.js';
 
@@ -161,6 +162,7 @@ export async function openAgentSession(opts: AgentSessionOptions): Promise<Agent
       (opts.sandboxFactory !== undefined
         ? opts.sandboxFactory(secrets)
         : buildSessionSandbox(opts, secrets, providerProxies, agents.injectAnthropicAuth));
+    if (opts.auth !== undefined && agents.injectAnthropicAuth) setClaudeBilling(sandbox, opts.auth.mode);
     return {
       agents,
       credentials,
