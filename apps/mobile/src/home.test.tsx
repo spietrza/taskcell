@@ -334,3 +334,14 @@ test('toRows orders a swapped-in PR copy by its own time', () => {
   expect(toRows([cached, other, fresh], NOW, new Set(['/r'])).map((r) => r.item.id)).toEqual(['i', 'a']);
 });
 
+
+test('a row shows the stop caption, also for the legacy needs-info and changes-requested reasons', () => {
+  const stop = { code: 'run-failed' as const, caption: 'Run failed', sentence: 'The run failed.', actions: ['requeue' as const, 'close' as const] };
+  const rows = toRows([
+    item({ id: 'a', kind: 'issue', reason: 'taskcell:failed', stop }),
+    item({ id: 'b', kind: 'issue', reason: 'needs info', stop }),
+    item({ id: 'c', reason: 'changes requested', stop }),
+  ], NOW);
+  expect(rows.map((r) => r.caption)).toEqual(['Run failed', 'Run failed', 'Run failed']);
+  expect(rows.map((r) => r.kind)).toEqual(['Run failed', 'Question', 'Changes requested']);
+});

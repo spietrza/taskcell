@@ -273,3 +273,92 @@ test('a read-only caller sees no Review again, and a card has none', async () =>
   await waitFor(() => expect(screen.queryByText('Merge')).toBeNull());
   expect(screen.queryByText('Review again')).toBeNull();
 });
+
+const stopOf = (o: object = {}): Partial<WaitingItem> => ({
+  stop: { code: 'run-failed', caption: 'Run failed', sentence: 'The run failed twice.', actions: ['requeue', 'revise', 'rereview', 'close'], ...o },
+});
+
+test('the stop sentence shows and each action calls unstick_item with the note and the item kind', async () => {
+  const cases = [['Queue again', 'requeue', 'issue'], ['Send to revise', 'revise', 'pr'], ['Review again', 'rereview', 'pr']] as const;
+  for (const [label, action, kind] of cases) {
+    const base = kind === 'issue' ? { kind: 'issue' as const, id: 'o/r#1', url: 'https://github.com/o/r/issues/1' } : {};
+    const { fetchImpl, writes } = hub([item({ ...base, ...stopOf() })]);
+    await renderHome(fetchImpl);
+    await open();
+    expect(await screen.findByText('The run failed twice.')).toBeTruthy();
+    await fireEvent.changeText(screen.getByLabelText('Note for the factory'), ' try again ');
+    await fireEvent.press(screen.getByText(label));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes).toEqual([{ cmd: 'unstick_item', args: { repoPath: '/repo', id: 'o/r#1', kind, action, note: 'try again' } }]);
+    await screen.unmount();
+  }
+});
+
+test('Close calls unstick_item only after the confirmation, and Cancel sends nothing', async () => {
+  let buttons: { text?: string; onPress?: () => void }[] = [];
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation((_t, _m, b) => void (buttons = b ?? []));
+  const { fetchImpl, writes } = hub([item(stopOf())]);
+  await renderHome(fetchImpl);
+  await open();
+  await fireEvent.press(await screen.findByText('Close item'));
+  await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+  expect(writes).toEqual([]);
+  buttons.find((b) => b.text === 'Cancel')?.onPress?.();
+  expect(await screen.findByText('Close not confirmed.')).toBeTruthy();
+  expect(writes).toEqual([]);
+  await fireEvent.press(screen.getByText('Close item'));
+  await waitFor(() => expect(alert).toHaveBeenCalledTimes(2));
+  expect(writes).toEqual([]);
+  buttons.find((b) => b.text === 'Close item')?.onPress?.();
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toEqual({ cmd: 'unstick_item', args: { repoPath: '/repo', id: 'o/r#1', kind: 'pr', action: 'close' } });
+});
+
+test('revise-cap needs a note before Send to revise calls the hub', async () => {
+  const { fetchImpl, writes } = hub([item(stopOf({ code: 'revise-cap', actions: ['revise'], noteRequired: true }))]);
+  await renderHome(fetchImpl);
+  await open();
+  await fireEvent.press(await screen.findByText('Send to revise'));
+  expect(await screen.findByText('Write a note for the factory first.')).toBeTruthy();
+  expect(writes).toEqual([]);
+  await fireEvent.changeText(screen.getByLabelText('Note for the factory'), 'smaller change');
+  await fireEvent.press(screen.getByText('Send to revise'));
+  await waitFor(() => expect(writes).toHaveLength(1));
+});
+
+test('a hub refusal of an unstick action shows inline', async () => {
+  const { fetchImpl } = hub([item(stopOf())], 'This item no longer allows that.');
+  await renderHome(fetchImpl);
+  await open();
+  await fireEvent.press(await screen.findByText('Queue again'));
+  expect(await screen.findByText('This item no longer allows that.')).toBeTruthy();
+});
+
+const capsOf = (canStartTask: boolean): unknown => {
+  const c = (allowed: boolean): object => ({ allowed, reason: allowed ? undefined : 'read-only' });
+  return { project: { canReply: c(!canStartTask), canMerge: c(!canStartTask), canStartTask: c(canStartTask) } };
+};
+
+test('the unstick buttons follow canStartTask alone, not canReply or canMerge', async () => {
+  const off = hub([item(stopOf())], undefined, capsOf(false));
+  await renderHome(off.fetchImpl);
+  await open();
+  expect(await screen.findByText('The run failed twice.')).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText('Queue again')).toBeNull());
+  for (const t of ['Send to revise', 'Review again', 'Close item']) expect(screen.queryByText(t)).toBeNull();
+  expect(screen.queryByLabelText('Note for the factory')).toBeNull();
+  await screen.unmount();
+  const on = hub([item(stopOf())], undefined, capsOf(true));
+  await renderHome(on.fetchImpl);
+  await open();
+  for (const t of ['Send to revise', 'Review again', 'Close item']) expect(await screen.findByText(t)).toBeTruthy();
+});
+
+test('a verify-failed PR still offers Review again through rereview_pr', async () => {
+  const { fetchImpl, writes } = hub([item(stopOf({ code: 'verify-failed', caption: 'Verify failed', actions: ['revise', 'close'] }))]);
+  await renderHome(fetchImpl);
+  await open();
+  await fireEvent.press(await screen.findByText('Review again'));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toEqual({ cmd: 'rereview_pr', args: { repoPath: '/repo', id: 'o/r#1' } });
+});
