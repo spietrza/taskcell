@@ -3,6 +3,7 @@ import type { MetricRecord } from './stats.js';
 import type { OutcomeReport } from './outcomes.js';
 import type { VerifiedMergeReport } from './verified-merges.js';
 import type { InterventionReport } from './intervention-stats.js';
+import { parsePrUrl } from './lead-time-github.js';
 
 export interface OutcomeSummary {
   window: string;
@@ -29,6 +30,12 @@ function recordCost(r: MetricRecord): { actual: number; api: number; priced: boo
   };
 }
 
+/** One key per PR across URL spellings (repo casing, trailing path): lowercased `owner/repo#n`; the raw URL when not a GitHub PR URL. */
+function prKey(url: string): string {
+  const ref = parsePrUrl(url);
+  return ref === undefined ? url : `${ref.repoSlug.toLowerCase()}#${ref.number}`;
+}
+
 /** `repoMerged`: merged PRs (of `merged`) in the --github-repo repository, the denominator of both GitHub rates. */
 export function outcomeSummary(
   report: OutcomeReport,
@@ -39,12 +46,13 @@ export function outcomeSummary(
   repoMerged = 0,
 ): OutcomeSummary {
   const merged = report.rows.filter((r) => r.outcome === 'merged');
-  const urls = new Set(merged.flatMap((r) => (r.prUrl !== undefined ? [r.prUrl] : [])));
+  const urls = new Set(merged.flatMap((r) => (r.prUrl !== undefined ? [prKey(r.prUrl)] : [])));
   // A record belongs to a merged PR by its own prUrl; one with no prUrl by its task's merged last PR.
   const taskPr = new Map(merged.flatMap((r) => (r.prUrl !== undefined ? [[r.taskId, r.prUrl] as const] : [])));
   const byPr = new Map<string, MetricRecord[]>();
   for (const r of records) {
-    const url = r.prUrl ?? taskPr.get(r.taskId);
+    const raw = r.prUrl ?? taskPr.get(r.taskId);
+    const url = raw === undefined ? undefined : prKey(raw);
     if (url === undefined || !urls.has(url)) continue;
     const bucket = byPr.get(url);
     if (bucket === undefined) byPr.set(url, [r]);

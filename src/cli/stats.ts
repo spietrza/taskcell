@@ -79,13 +79,15 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   }
   if (cmd.outcomes) {
     const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
-    const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs);
+    // One reference time for both windows, taken before any GitHub request.
+    const now = Date.now();
+    const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs, now);
     const mergedUrls = report.rows.flatMap((r) => (r.outcome === 'merged' && r.prUrl !== undefined ? [r.prUrl] : []));
     const gh = memoizePrView(defaultGhRunner);
     const verified = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, mergedUrls, gh) : undefined;
     const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, mergedUrls, new Set(), gh) : undefined;
     const repoMerged = cmd.githubRepo !== undefined ? prNumbersForRepo(mergedUrls, cmd.githubRepo).length : 0;
-    const summary = outcomeSummary(report, records, assignmentReport(text, windowMs).assigned, verified, interventions, repoMerged);
+    const summary = outcomeSummary(report, records, assignmentReport(text, windowMs, now).assigned, verified, interventions, repoMerged);
     console.log(cmd.json ? JSON.stringify({ ...report, summary }, null, 2) : `${formatOutcomeSummary(summary)}\n\n${formatOutcomes(report)}`);
     return;
   }

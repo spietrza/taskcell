@@ -40,6 +40,24 @@ describe('outcomeSummary', () => {
     const none = outcomeSummary(report, [rec({ taskId: 'a', prUrl: pr(1), costUsd: 1 })], 0);
     expect(formatOutcomeSummary(none)).toContain('API equivalent:         n/a');
   });
+
+  it('counts URL spellings of one PR once and keeps records under any spelling', () => {
+    const alias: OutcomeReport = { ...report, rows: [
+      { taskId: 'a', prUrl: pr(1), outcome: 'merged' },
+      { taskId: 'c', prUrl: 'https://github.com/O/R/pull/1', outcome: 'merged' },
+    ] };
+    const s = outcomeSummary(alias, [
+      rec({ taskId: 'a', costUsd: 2 }),
+      rec({ taskId: 'c', prUrl: 'https://github.com/O/r/pull/1/files', costUsd: 4 }),
+      rec({ taskId: 'pr-review-o-r-1', runKind: 'pr-review', ts: 't1', prUrl: 'https://github.com/o/R/pull/1' }),
+    ], 0);
+    expect(s.merged).toBe(1);
+    expect(s.cost).toMatchObject({ prs: 1, actualUsd: 6 });
+    expect(s.reviewRuns).toEqual({ prs: 1, runs: 1 });
+    const text = formatOutcomeSummary(s);
+    expect(text).toContain('$6.00 actual');
+    expect(text).toContain('review runs per PR:     1.00');
+  });
 });
 
 describe('outcomeSummary GitHub rates', () => {
