@@ -135,3 +135,16 @@ test('a denial after the confirmation opens removes it', async () => {
   await screen.findByText('You cannot change this setting.');
   expect(screen.queryByText('Turn Act on anyway')).toBeNull();
 });
+
+test('a capability error is shown while the scorecard is still loading', async () => {
+  const fetchImpl = (async (input: string) => {
+    if (input.endsWith('/events')) return { ok: false, status: 404, body: null };
+    const cmd = input.split('/rpc/')[1]!;
+    if (cmd === 'list_projects') return { status: 200, json: async () => ({ result: [{ path: '/r', name: 'o/r' }] }) };
+    if (cmd === 'caller_capabilities') return { status: 500, json: async () => ({ error: { message: 'caps failed' } }) };
+    return new Promise(() => undefined);
+  }) as unknown as typeof fetch;
+  await render(<HubProvider credentials={creds} fetchImpl={fetchImpl}><Settings /></HubProvider>);
+  expect(await screen.findByText('caps failed')).toBeTruthy();
+  expect(screen.getByText('Loading…')).toBeTruthy();
+});

@@ -26,6 +26,7 @@ function ProjectMode({ repoPath, name }: { repoPath: string; name: string }): Re
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
   const group = [styles.group, { backgroundColor: theme.card, borderColor: theme.border }];
+  const capsError = capsState.status !== 'loading' && capsState.error ? <Text accessibilityRole="alert" style={[styles.row, { color: theme.destructive }]}>{capsState.error}</Text> : null;
 
   if (state.status !== 'ready') {
     return (
@@ -36,6 +37,7 @@ function ProjectMode({ repoPath, name }: { repoPath: string; name: string }): Re
         ) : (
           <Text style={[styles.row, { color: theme.caption }]}>Loading…</Text>
         )}
+        {capsError}
       </View>
     );
   }
@@ -82,7 +84,7 @@ function ProjectMode({ repoPath, name }: { repoPath: string; name: string }): Re
       {!card.policyFound ? <Text style={[styles.row, { color: theme.caption }]}>The mode cannot be changed yet: this repository has no approver policy (.taskcell/approver.json).</Text> : null}
       {!card.actOffered ? <Text style={[styles.row, { color: theme.caption }]}>Act is not available yet: {card.actHold ? card.actHold : 'this Taskcell version does not offer it.'}</Text> : null}
       {!canChange ? <Text style={[styles.row, { color: theme.caption }]}>You cannot change this setting.</Text> : null}
-      {capsState.status !== 'loading' && capsState.error ? <Text accessibilityRole="alert" style={[styles.row, { color: theme.destructive }]}>{capsState.error}</Text> : null}
+      {capsError}
       {state.error ? <Text accessibilityRole="alert" style={[styles.row, { color: theme.destructive }]}>{state.error}</Text> : null}
       {confirming && canChange && card.actOffered ? (
         <View style={styles.row} accessibilityRole="alert">
