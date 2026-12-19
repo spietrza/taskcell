@@ -72,15 +72,13 @@ export function isFactoryActor(login: string | null | undefined, type?: string, 
 }
 
 const PR_TRIGGERS = [REVIEW_TRIGGER_LABEL, 'ready for vanguard review', NEEDS_REVISION_LABEL];
-/** The factory's configured issue trigger labels (`--agent-label` / `--spec-label`, else app.json); counted on top of the defaults. */
+/** The factory's configured issue trigger labels (`--agent-label` / `--spec-label`, else app.json); each replaces its default. */
 export interface IssueTriggerLabels {
   agentLabel?: string;
   specLabel?: string;
 }
 
-// The defaults stay recognized: a configured label (e.g. the hub's app.json `label`) need not be the one every watcher triggers on.
-const issueTriggers = (labels: IssueTriggerLabels): string[] =>
-  [DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_SPEC_LABEL, ...[labels.agentLabel, labels.specLabel].filter((l): l is string => l !== undefined)];
+const DEFAULT_ISSUE_TRIGGERS = [DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_SPEC_LABEL];
 
 /**
  * Interventions on one merged PR, between the issue assignment and the merge. A commit's actor is who pushed it;
@@ -98,7 +96,12 @@ export function classifyPr(input: InterventionInput, factoryLogins: ReadonlySet<
   const unknownCommits = input.commits.length - pushed.length;
   const prLabels = labeled(input.prTimeline, PR_TRIGGERS).filter((e) => human(e) && beforeMerge(e.created_at)).length;
   // The first trigger label on the issue is the assignment, whoever added it; every later human-added one before the merge is a restart.
-  const issueLabels = labeled(input.issueTimeline, issueTriggers(triggerLabels)).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
+  // The configured labels apply only to an issue their watcher handled: one is on it and no default they replace is (a configured label,
+  // e.g. the hub's app.json `label`, need not be the one every watcher triggers on). Otherwise the defaults, as before.
+  const configured = [triggerLabels.agentLabel ?? DEFAULT_GITHUB_AGENT_LABEL, triggerLabels.specLabel ?? DEFAULT_GITHUB_SPEC_LABEL];
+  const replaced = DEFAULT_ISSUE_TRIGGERS.filter((d) => !configured.some((c) => sameLabel(c, d)));
+  const useConfigured = labeled(input.issueTimeline, configured).length > 0 && labeled(input.issueTimeline, replaced).length === 0;
+  const issueLabels = labeled(input.issueTimeline, useConfigured ? configured : DEFAULT_ISSUE_TRIGGERS).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
   const restarts = issueLabels.slice(1).filter((e) => human(e) && beforeMerge(e.created_at)).length;
   const assignedAt = issueLabels[0]?.created_at;
   const issueEdits = input.issueEdits.filter((e) => assignedAt !== undefined && e.at > assignedAt && beforeMerge(e.at) && e.login !== null && !isFactoryActor(e.login, undefined, factoryLogins)).length;
