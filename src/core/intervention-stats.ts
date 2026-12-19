@@ -72,13 +72,15 @@ export function isFactoryActor(login: string | null | undefined, type?: string, 
 }
 
 const PR_TRIGGERS = [REVIEW_TRIGGER_LABEL, 'ready for vanguard review', NEEDS_REVISION_LABEL];
-/** The factory's configured issue trigger labels (`--agent-label` / `--spec-label`); each falls back to its default. */
+/** The factory's configured issue trigger labels (`--agent-label` / `--spec-label`, else app.json); counted on top of the defaults. */
 export interface IssueTriggerLabels {
   agentLabel?: string;
   specLabel?: string;
 }
 
-const issueTriggers = (labels: IssueTriggerLabels): string[] => [labels.agentLabel ?? DEFAULT_GITHUB_AGENT_LABEL, labels.specLabel ?? DEFAULT_GITHUB_SPEC_LABEL];
+// The defaults stay recognized: a configured label (e.g. the hub's app.json `label`) need not be the one every watcher triggers on.
+const issueTriggers = (labels: IssueTriggerLabels): string[] =>
+  [DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_SPEC_LABEL, ...[labels.agentLabel, labels.specLabel].filter((l): l is string => l !== undefined)];
 
 /**
  * Interventions on one merged PR, between the issue assignment and the merge. A commit's actor is who pushed it;

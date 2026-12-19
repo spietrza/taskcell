@@ -22,6 +22,11 @@ describe('classifyPr', () => {
     expect(classifyPr({ ...base, issueTimeline }).labels).toBe(0);
     expect(classifyPr({ ...base, issueTimeline }, new Set(), { [key]: name }).labels).toBe(1);
   });
+  it('still counts a restart on the default agent label when a custom one is configured (e.g. the hub label)', () => {
+    const at = (actor: typeof bot, created_at: string) => ({ event: 'labeled', actor, label: { name: 'ready for agent' }, created_at });
+    const issueTimeline = [at(bot, '2026-01-01T00:00:00Z'), at(maintainer, '2026-01-02T00:00:00Z')];
+    expect(classifyPr({ ...base, issueTimeline }, new Set(), { agentLabel: 'hub-ready' }).labels).toBe(1);
+  });
   it('counts no intervention, and records the maintainer merge as governance', () => {
     expect(classifyPr(base)).toEqual({ humanCommits: 0, unknownCommits: 0, complete: true, labels: 0, issueEdits: 0, merge: { by: 'alice', byHuman: true }, total: 0 });
   });
