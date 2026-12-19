@@ -43,4 +43,9 @@ describe('stats trigger labels', () => {
     vi.mocked(readAppConfig).mockResolvedValue({ label: ' ' });
     expect(await triggerLabelsFor([])).toEqual({});
   });
+
+  it.each([null, { label: 42 }])('falls back to the defaults when app.json is %j', async (config) => {
+    vi.mocked(readAppConfig).mockResolvedValue(config as never);
+    expect(await triggerLabelsFor([])).toEqual({});
+  });
 });

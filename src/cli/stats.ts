@@ -90,8 +90,9 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
   // The agent label: the flag, else the factory's configured trigger (app.json `label`), else the default.
-  const configuredLabel = cmd.githubRepo !== undefined && cmd.agentLabel === undefined ? (await readAppConfig(cmd.repoPath)).label?.trim() : undefined;
-  const agentLabel = cmd.agentLabel ?? (configuredLabel !== undefined && configuredLabel !== '' ? configuredLabel : undefined);
+  // readAppConfig returns raw JSON: anything but a nonblank string `label` falls back to the default.
+  const configuredLabel: unknown = cmd.githubRepo !== undefined && cmd.agentLabel === undefined ? ((await readAppConfig(cmd.repoPath)) as { label?: unknown } | null)?.label : undefined;
+  const agentLabel = cmd.agentLabel ?? (typeof configuredLabel === 'string' && configuredLabel.trim() !== '' ? configuredLabel.trim() : undefined);
   const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, { ...(agentLabel !== undefined ? { agentLabel } : {}), ...(cmd.specLabel !== undefined ? { specLabel: cmd.specLabel } : {}) }) : undefined;
   const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh) : undefined;
   const merges = parseBaseMerges(text);
