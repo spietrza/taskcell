@@ -66,6 +66,8 @@ export interface AgentRunOutput {
   model?: string;
   /** Set by a provider whose `usage.inputTokens` already includes cache reads (Codex). */
   cachedInInput?: true;
+  /** Set by a provider that knows how the run was billed (Codex: API key vs ChatGPT subscription). */
+  billing?: 'api' | 'subscription';
   /** The CLI's own classification of why the turn ended (e.g. 'success', 'error_max_turns'); the terminal_reason/stop-reason diagnostic for a run that ended with no final text. */
   stopReason?: string;
   /** Truncated summary of the last assistant message's content blocks; set only when finalText ended up empty, so there is still evidence of what the spent tokens went to (thinking/tool_use instead of a reply). */

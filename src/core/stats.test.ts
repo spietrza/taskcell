@@ -124,6 +124,7 @@ describe('estimated cost', () => {
     const report = aggregateMetrics(records);
     expect(report.total).toMatchObject({ costUsd: 1, estCostUsd: 0.5 });
     expect(report.byModel.find((b) => b.key === 'gpt-5')).toMatchObject({ costUsd: 0, estCostUsd: 0.5 });
+    expect(aggregateMetrics(parseMetrics(line({ taskId: 'x', model: 'm', costUsd: 1, estCostUsd: 0.5 }))).costByModel?.[0]?.apiEquivalentUsd).toBe(0.5); // legacy-only file
     const out = formatStats(report);
     expect(out).toContain('$est');
     expect(out).toContain('≈0.5000');
@@ -305,5 +306,26 @@ describe('exit reason breakdown', () => {
     const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', costUsd: 1 })));
     expect(report.byExitReason).toBeUndefined();
     expect(formatStats(report)).not.toContain('BY EXIT REASON');
+  });
+});
+
+describe('cost by model', () => {
+  it('shows actual and API-equivalent side by side; unknown models stay unknown; old lines still parse', () => {
+    const text = [
+      line({ taskId: 'a', model: 'claude-sonnet-5-5', costUsd: 3, costKind: 'actual', apiEquivalentUsd: 3 }),
+      line({ taskId: 'b', model: 'gpt-5.5', costUsd: 0, costKind: 'subscription', costUnknown: true, apiEquivalentUsd: 8 }),
+      line({ taskId: 'c', model: 'mystery-1', costUsd: 0, costKind: 'subscription', costUnknown: true }),
+      line({ taskId: 'd', model: 'old-model', costUsd: 1 }),
+    ].join('\n');
+    const report = aggregateMetrics(parseMetrics(text));
+    expect(report.costByModel).toEqual([
+      { model: 'claude-sonnet-5-5', runs: 1, actualUsd: 3, apiEquivalentUsd: 3, unknownRuns: 0 },
+      { model: 'gpt-5.5', runs: 1, actualUsd: 0, apiEquivalentUsd: 8, unknownRuns: 0 },
+      { model: 'mystery-1', runs: 1, actualUsd: 0, apiEquivalentUsd: null, unknownRuns: 1 },
+      { model: 'old-model', runs: 1, actualUsd: 1, apiEquivalentUsd: null, unknownRuns: 1 },
+    ]);
+    const out = formatStats(report);
+    expect(out).toContain('COST BY MODEL');
+    expect(out).toMatch(/mystery-1\s+1\s+0\.0000\s+unknown/);
   });
 });

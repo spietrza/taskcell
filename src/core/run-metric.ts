@@ -16,6 +16,8 @@ export interface StageMetric extends StageTiming {
   costUsd: number;
   /** API-price estimate (OpenRouter rates) for a run that reported no cost; never mixed into `costUsd`. */
   estCostUsd?: number;
+  /** Token usage priced at the model's API rates, whatever was billed; absent when no usage or the model is not in the price table (unknown, never 0). */
+  apiEquivalentUsd?: number;
   cacheEfficiency: number;
   inputTokens: number;
   outputTokens: number;
@@ -51,11 +53,28 @@ export function estimatedCostUsd(result: RunResult): number | undefined {
 }
 
 /**
+ * `actual`: the agent reported a cost. Otherwise `api-estimate` when the provider billed per token
+ * (an API key) but reported no figure, and `subscription` when it did not (or billing is unknown).
+ */
+export function costKindOf(result: Pick<RunResult, 'costUsd' | 'billing'>): 'actual' | 'api-estimate' | 'subscription' {
+  return result.costUsd !== undefined ? 'actual' : result.billing === 'api' ? 'api-estimate' : 'subscription';
+}
+
+/** API-price equivalent of a run's tokens, reported cost or not; undefined when usage or the model's price is unknown. */
+export function apiEquivalentUsd(result: RunResult): number | undefined {
+  if (result.mergedApiEquivUsd !== undefined) return result.mergedApiEquivUsd ?? undefined;
+  if (result.usage === undefined) return undefined;
+  const est = estimateOpenRouterCost(result.usage, result.model, result.cachedInInput === true);
+  return est === undefined ? undefined : roundUsd(est);
+}
+
+/**
  * Build the canonical flat metric for a run result. Numeric fields default to 0 when absent so the
  * metric shape is stable. `stage` is included only when `stageName` is provided.
  */
 export function stageMetric(result: RunResult, stageName?: string, extras?: StageMetricExtras): StageMetric {
   const est = estimatedCostUsd(result);
+  const apiEquivalent = result.costUsd === undefined ? est : apiEquivalentUsd(result);
   return {
     taskId: result.taskId,
     ...(stageName !== undefined ? { stage: stageName } : {}),
@@ -64,6 +83,7 @@ export function stageMetric(result: RunResult, stageName?: string, extras?: Stag
     turns: result.turns,
     costUsd: result.costUsd ?? 0,
     ...(est !== undefined ? { estCostUsd: est } : {}),
+    ...(apiEquivalent !== undefined ? { apiEquivalentUsd: apiEquivalent } : {}),
     cacheEfficiency: result.cacheEfficiency ?? 0,
     inputTokens: result.usage?.inputTokens ?? 0,
     outputTokens: result.usage?.outputTokens ?? 0,
@@ -126,6 +146,12 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
   const priorEst = attemptEst(prior);
   const nextEst = attemptEst(next);
   const estCostUsd = costUsd !== undefined || !mixedModels ? undefined : priorEst !== undefined && nextEst !== undefined ? roundUsd(priorEst + nextEst) : null;
+  // Same per-attempt pricing for the API equivalent, which exists whether or not a cost was reported.
+  const attemptApi = (r: RunResult): number | undefined => (r.usage === undefined ? 0 : apiEquivalentUsd(r));
+  const priorApi = attemptApi(prior);
+  const nextApi = attemptApi(next);
+  const apiMixed = mixedModels || prior.mergedApiEquivUsd !== undefined || next.mergedApiEquivUsd !== undefined;
+  const mergedApi = !apiMixed ? undefined : priorApi !== undefined && nextApi !== undefined ? roundUsd(priorApi + nextApi) : null;
   const skillsUsed = sanitizeSkillIds([
     ...(prior.skillsUsed ?? parseSkillsUsed(prior.transcript)),
     ...(next.skillsUsed ?? parseSkillsUsed(next.transcript)),
@@ -134,6 +160,7 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
     ...next,
     ...(prior.prompt !== undefined ? { prompt: prior.prompt } : {}),
     ...(estCostUsd !== undefined ? { mergedEstCostUsd: estCostUsd } : {}),
+    ...(mergedApi !== undefined ? { mergedApiEquivUsd: mergedApi } : {}),
     turns: prior.turns + next.turns,
     attempts: (prior.attempts ?? 1) + (next.attempts ?? 1),
     firstExitReason: prior.firstExitReason ?? prior.exitReason,

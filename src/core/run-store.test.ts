@@ -417,9 +417,17 @@ describe('beginRun — writing', () => {
       inputTokens: 100,
       model: 'actual-model',
       prUrl: 'https://pr/1',
-      costKind: 'estimated',
+      costKind: 'actual',
     });
     expect(line.costUnknown).toBeUndefined();
+  });
+
+  it('persists costKind and apiEquivalentUsd for a priced Codex subscription run', async () => {
+    const { costUsd: _omit, ...unpriced } = result;
+    const codex = { ...unpriced, model: 'gpt-5.5', cachedInInput: true as const, usage: { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadInputTokens: 0 } };
+    await beginRun(repo, 'TES-1', TS).writeStages([{ name: 'implementer', result: codex }]);
+    const line = JSON.parse((await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim());
+    expect(line).toMatchObject({ costKind: 'subscription', apiEquivalentUsd: 8, model: 'gpt-5.5' });
   });
 
   it('marks a stage whose agent reported no cost as costUnknown on the metric line (not a $0 cost)', async () => {
@@ -427,7 +435,7 @@ describe('beginRun — writing', () => {
     await beginRun(repo, 'TES-1', TS).writeStages([{ name: 'implementer', result: unpriced }]);
     const line = JSON.parse((await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim());
     expect(line).toMatchObject({ costUsd: 0, costUnknown: true });
-    expect(line.costKind).toBeUndefined();
+    expect(line.costKind).toBe('subscription');
   });
 
   it('writes a sibling transcript.log and keeps the transcript out of the JSON', async () => {

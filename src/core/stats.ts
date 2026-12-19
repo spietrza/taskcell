@@ -10,6 +10,10 @@ import { parseTiming, type StageTiming } from './run-trace.js';
 /** The non-implement run kinds a metric line can carry. */
 export type RunKind = 'revise' | 'pr-review';
 
+/** `actual`: a reported cost; `api-estimate`: priced from tokens at API rates; `subscription`: not billed per token. */
+export type CostKind = 'actual' | 'api-estimate' | 'subscription';
+const COST_KINDS: readonly string[] = ['actual', 'api-estimate', 'subscription'];
+
 export interface MetricRecord extends StageTiming {
   taskId: string;
   /** ISO timestamp of the line; used to join probes to the run they preceded. */
@@ -30,6 +34,10 @@ export interface MetricRecord extends StageTiming {
   costUsd: number;
   /** API-price estimate for a run without a reported cost; kept apart from `costUsd`. */
   estCostUsd?: number;
+  /** How the line's cost was obtained; absent on older lines. */
+  costKind?: CostKind;
+  /** Tokens priced at the model's API rates; absent = unknown (no usage, or model not in the price table). */
+  apiEquivalentUsd?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadInputTokens: number;
@@ -99,7 +107,20 @@ export interface ProbeBucket {
   observedFirstTry: number;
 }
 
+/** Per-model cost side by side: what was reported vs. the tokens at API prices. */
+export interface CostModelRow {
+  model: string;
+  runs: number;
+  /** Sum of reported costs (`actual`). */
+  actualUsd: number;
+  /** Sum of API-equivalent costs over the runs that have one; null when none has (unknown, not 0). */
+  apiEquivalentUsd: number | null;
+  /** Runs with no API-equivalent (model not in the price table, or no usage): unknown, not $0. */
+  unknownRuns: number;
+}
+
 export interface StatsReport {
+  costByModel?: CostModelRow[];
   byTask: Array<{ key: string } & Bucket>;
   byStage: Array<{ key: string } & Bucket>;
   /** Keyed by the model actually served (see modelKey), so a model swap can be priced against its predecessor. */
@@ -192,6 +213,8 @@ export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord |
     ...(typeof parsed.reviewTier === 'string' ? { reviewTier: parsed.reviewTier } : {}),
     costUsd: num(parsed.costUsd),
     ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
+    ...(typeof parsed.costKind === 'string' && COST_KINDS.includes(parsed.costKind) ? { costKind: parsed.costKind as CostKind } : {}),
+    ...(typeof parsed.apiEquivalentUsd === 'number' && Number.isFinite(parsed.apiEquivalentUsd) && parsed.apiEquivalentUsd >= 0 ? { apiEquivalentUsd: parsed.apiEquivalentUsd } : {}),
     inputTokens: num(parsed.inputTokens),
     outputTokens: num(parsed.outputTokens),
     cacheReadInputTokens: num(parsed.cacheReadInputTokens),
@@ -309,6 +332,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
   const runTier = new Map<string, string>();
   const exitRuns = new Map<string, { stage: string; exitReason: string; runs: number }>();
   const total = emptyBucket();
+  const costByModel = new Map<string, CostModelRow & { apiRuns: number }>();
   const addTo = (map: Map<string, Bucket>, key: string, record: MetricRecord): void => {
     const bucket = map.get(key) ?? emptyBucket();
     add(bucket, record);
@@ -335,6 +359,16 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
       exitRuns.set(key, exit);
     }
     add(total, record);
+    const model = modelKey(record);
+    const cost = costByModel.get(model) ?? { model, runs: 0, actualUsd: 0, apiEquivalentUsd: 0, unknownRuns: 0, apiRuns: 0 };
+    const api = record.apiEquivalentUsd ?? record.estCostUsd;
+    cost.runs += 1;
+    if (record.costKind !== 'subscription') cost.actualUsd += record.costUsd;
+    if (api !== undefined) {
+      cost.apiEquivalentUsd = (cost.apiEquivalentUsd ?? 0) + api;
+      cost.apiRuns += 1;
+    } else cost.unknownRuns += 1;
+    costByModel.set(model, cost);
   }
   const entries = (map: Map<string, Bucket>): Array<{ key: string } & Bucket> =>
     [...map.entries()].map(([key, bucket]) => ({ key, ...bucket }));
@@ -342,6 +376,7 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     byTask: entries(byTask),
     byStage: entries(byStage),
     byModel: entries(byModel),
+    ...(records.length > 0 ? { costByModel: [...costByModel.values()].map(({ apiRuns, ...c }) => ({ ...c, apiEquivalentUsd: apiRuns > 0 ? c.apiEquivalentUsd : null })) } : {}),
     ...(byTier.size > 0 ? { byTier: entries(byTier), byRunTier: entries(byRun).map((b) => ({ ...b, tier: runTier.get(b.key) ?? '' })) } : {}),
     ...(exitRuns.size > 0 ? { byExitReason: [...exitRuns.values()] } : {}),
     total,
@@ -410,6 +445,12 @@ export function formatStats(report: StatsReport): string {
       : undefined;
   const totalLine = alignTable([row('TOTAL', report.total, withEst)]);
   const sections = [taskTable, '', stageTable, '', ...(exitTable !== undefined ? [exitTable, ''] : []), modelTable, '', ...(tierTable !== undefined ? [tierTable, ''] : []), ...(runTierTable !== undefined ? [runTierTable, ''] : []), totalLine, ...(withEst ? [EST_NOTE] : [])];
+  if (report.costByModel !== undefined) {
+    sections.push('', alignTable([
+      ['COST BY MODEL', 'runs', '$actual', '$api-equiv'],
+      ...report.costByModel.map((c) => [c.model, String(c.runs), c.actualUsd.toFixed(4), c.apiEquivalentUsd === null ? 'unknown' : `${c.apiEquivalentUsd.toFixed(4)}${c.unknownRuns > 0 ? ` (+${c.unknownRuns} unknown)` : ''}`]),
+    ]));
+  }
   if (report.probes !== undefined && report.probes.length > 0) {
     // Predicted vs observed clean-first-attempt rate per predicted difficulty: if the probe is any
     // good, "predicted" tracks "observed" and both fall as the level rises.

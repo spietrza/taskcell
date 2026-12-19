@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { stageMetric, mergeAttempts } from './run-metric.js';
+import { stageMetric, mergeAttempts, costKindOf } from './run-metric.js';
 import type { RunResult } from './types.js';
 
 const baseResult: RunResult = {
@@ -197,5 +197,42 @@ describe('estCostUsd cache and merge semantics', () => {
     expect(stageMetric(mergeAttempts(priced, { ...base, model: 'gpt-5.5', cachedInInput: true, usage })).estCostUsd).toBe(11.25);
     expect(stageMetric(mergeAttempts({ ...base, model: 'gpt-5', cachedInInput: true, usage }, { ...base, model: 'mystery', usage })).estCostUsd).toBeUndefined();
     expect(stageMetric(mergeAttempts({ ...base, model: 'gpt-5', cachedInInput: true, usage }, { ...base, model: 'gpt-5', cachedInInput: true, usage })).estCostUsd).toBe(2.5);
+  });
+});
+
+describe('provider-neutral cost accounting', () => {
+  const usage = { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadInputTokens: 0 };
+
+  it('Claude actual cost: costKind actual, plus the API equivalent from the price table', () => {
+    const m = stageMetric({ ...baseResult, costUsd: 2.5, model: 'claude-sonnet-5-5', usage });
+    expect(costKindOf({ costUsd: 2.5 })).toBe('actual');
+    expect(m.costUsd).toBe(2.5);
+    expect(m.apiEquivalentUsd).toBe(3);
+    expect(m.estCostUsd).toBeUndefined();
+  });
+
+  it('Codex subscription run: no reported cost, API equivalent from tokens', () => {
+    const r: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true };
+    expect(costKindOf(r)).toBe('subscription');
+    expect(stageMetric(r).apiEquivalentUsd).toBe(8);
+  });
+
+  it('an API-key Codex run is an api-estimate, not a subscription', () => {
+    const r: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true, billing: 'api' };
+    expect(costKindOf(r)).toBe('api-estimate');
+    expect(stageMetric(r).apiEquivalentUsd).toBe(8);
+  });
+
+  it('mergeAttempts prices each attempt at its own model even when a cost was reported', () => {
+    const prior: RunResult = { ...baseResult, model: 'mystery-1', usage };
+    const next: RunResult = { ...baseResult, costUsd: 1, model: 'claude-sonnet-5-5', usage };
+    expect(stageMetric(mergeAttempts(prior, next)).apiEquivalentUsd).toBeUndefined();
+    const known = mergeAttempts({ ...baseResult, model: 'claude-haiku-5-5', usage }, next);
+    expect(stageMetric(known).apiEquivalentUsd).toBeCloseTo(3.15, 6);
+  });
+
+  it('unknown model: apiEquivalentUsd is absent, never 0', () => {
+    const m = stageMetric({ ...baseResult, model: 'mystery-1', usage, cachedInInput: true });
+    expect('apiEquivalentUsd' in m).toBe(false);
   });
 });

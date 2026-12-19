@@ -102,6 +102,9 @@ async function sessionModel(
  * absolute Codex home the first stage's login shell resolved (undefined when it could not be read).
  */
 const HOME_MARK = '__TASKCELL_CODEX_HOME__';
+const BILLING_MARK = '__TASKCELL_CODEX_BILLING__';
+// A ChatGPT-login credential (CODEX_AUTH_JSON, also under the sidecar proxy) is a subscription; an API key is billed per token.
+const BILLING_PROBE = `; printf '\\n${BILLING_MARK}%s\\n' "$([ -n "\${CODEX_AUTH_JSON:-}" ] && echo subscription || echo api)"`;
 const codexLaunched = new WeakMap<object, string | undefined>();
 export const codexStartedIn = (sandbox: object): boolean => codexLaunched.has(sandbox);
 /** The Codex home captured at the first Codex stage in `sandbox`, so a non-login read finds a profile-only CODEX_HOME. */
@@ -143,7 +146,9 @@ export class CodexProvider implements AgentProvider {
     // An identical value is left alone, and a read-only conflicting one (the subshell assignment fails) is kept so the launch still runs.
     const q = home !== undefined ? shellQuote(home) : undefined;
     const pin = q !== undefined ? `if [ "\${CODEX_HOME:-}" != ${q} ] && (CODEX_HOME=${q}) 2>/dev/null; then export CODEX_HOME=${q}; fi; ` : '';
-    await sh(pin + (first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH), execOpts);
+    const setup = await sh(pin + (first ? CODEX_SETUP : CODEX_SETUP_KEEP_AUTH) + BILLING_PROBE, execOpts);
+    const billingMark = setup.stdout?.split('\n').filter((l) => l.startsWith(BILLING_MARK)).at(-1)?.slice(BILLING_MARK.length);
+    const billing = billingMark === 'api' || billingMark === 'subscription' ? billingMark : undefined;
 
     // Feed the prompt on stdin (`-` as the PROMPT arg), never on argv: the command runs through
     // `sh -lc "<command>"`, so the whole prompt lands in ONE argv string, which Linux caps at
@@ -207,7 +212,7 @@ export class CodexProvider implements AgentProvider {
       throw new AgentError(`Agent ${reason} (exit ${res.exitCode}): ${detail()}`);
     }
 
-    const output: AgentRunOutput = { finalText, turns, transcript: res.stdout, cachedInInput: true };
+    const output: AgentRunOutput = { finalText, turns, transcript: res.stdout, cachedInInput: true, ...(billing !== undefined ? { billing } : {}) };
     // `exec --json` names no model in its events or on stderr; with no `-m`, read it from the session
     // rollout codex writes (the `turn_context` line), so the run can be priced.
     if (input.model === undefined && sessionId !== undefined) {
