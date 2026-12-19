@@ -597,7 +597,7 @@ commit, else rebase). It refuses a PR that is not in the list and one whose requ
 all green, with a message the UI shows; the item leaves the list once merged. The UI's Merge button
 names the PR's base branch (`baseRef`) and asks for a second click to confirm. The merge is pinned to the checked head commit (`--match-head-commit`). A PR with no required checks passes the check gate. The button sits in the opened Waiting for you row and in the Board card's quick view (a side panel; a bottom drawer on phones). "Ask for changes" stays `reply_needs_you`.
 
-`rereview_pr` ("Review again" on the phone's item sheet when its stop does not offer it (any PR can be reviewed again), and on a desktop row whose PR has no stop reason; otherwise the row uses `unstick_item`, shown with `canStartTask`) puts an open
+`rereview_pr` ("Review again" on a phone sheet or desktop row whose PR has no stop reason; otherwise the row uses `unstick_item`, shown with `canStartTask`) puts an open
 PR back through review: it removes `taskcell:reviewed` and the review trigger and re-adds the trigger, in the spelling the repo has. It
 refuses (no label change) a PR that is closed, from a fork, not on a factory branch, or carrying `taskcell:reviewing` or
 `taskcell:revising`. The label is added as the hub's `gh` identity, not the person's, and the review starts only if that user is an allowed actor of the

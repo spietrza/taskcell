@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { Credentials } from './credentials';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { Alert } from 'react-native';
+import { Alert, type AlertButton } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { HomeScreen as Home } from './HomeScreen';
@@ -295,7 +295,7 @@ test('the stop sentence shows and each action calls unstick_item with the note a
 });
 
 test('Close calls unstick_item only after the confirmation, and Cancel sends nothing', async () => {
-  let buttons: { text?: string; onPress?: () => void }[] = [];
+  let buttons: AlertButton[] = [];
   const alert = jest.spyOn(Alert, 'alert').mockImplementation((_t, _m, b) => void (buttons = b ?? []));
   const { fetchImpl, writes } = hub([item(stopOf())]);
   await renderHome(fetchImpl);
@@ -354,11 +354,12 @@ test('the unstick buttons follow canStartTask alone, not canReply or canMerge', 
   for (const t of ['Send to revise', 'Review again', 'Close item']) expect(await screen.findByText(t)).toBeTruthy();
 });
 
-test('a verify-failed PR still offers Review again through rereview_pr', async () => {
+test('a stopped PR offers only the actions its stop lists', async () => {
   const { fetchImpl, writes } = hub([item(stopOf({ code: 'verify-failed', caption: 'Verify failed', actions: ['revise', 'close'] }))]);
   await renderHome(fetchImpl);
   await open();
-  await fireEvent.press(await screen.findByText('Review again'));
-  await waitFor(() => expect(writes).toHaveLength(1));
-  expect(writes[0]).toEqual({ cmd: 'rereview_pr', args: { repoPath: '/repo', id: 'o/r#1' } });
+  expect(await screen.findByText('Send to revise')).toBeTruthy();
+  expect(screen.getByText('Close item')).toBeTruthy();
+  expect(screen.queryByText('Review again')).toBeNull();
+  expect(writes).toEqual([]);
 });

@@ -99,15 +99,13 @@ export async function rereviewItem(client: HubClient, item: WaitingItem): Promis
   await client.call('rereview_pr', { repoPath: item.repoPath ?? '', id: item.id });
 }
 
-/** The unstick actions an item offers: its stop's, plus Review again for any PR (the phone always offered it; `rereview_pr` accepts, for example, a verify-failed PR). */
-export const unstickActions = (item: WaitingItem): NeedsYouStopAction[] => {
-  const actions = item.stop?.actions ?? [];
-  return item.kind === 'pr' && !actions.includes('rereview') ? [...actions, 'rereview'] : actions;
-};
+/** The unstick actions an item offers: exactly its stop's, as on the desktop; a PR with no stop keeps the plain Review again. */
+export const unstickActions = (item: WaitingItem): NeedsYouStopAction[] =>
+  item.stop?.actions ?? (item.kind === 'pr' ? ['rereview'] : []);
 
-/** The hub's `unstick_item` (re-queue, send to revise, review again, close), with an optional note posted first. A Review again its stop does not list goes through `rereview_pr`. Rejects with the hub's message. */
+/** The hub's `unstick_item` (re-queue, send to revise, review again, close), with an optional note posted first. A PR with no stop (which shows no note field) reviews again through `rereview_pr`. Rejects with the hub's message. */
 export async function unstickItem(client: HubClient, item: WaitingItem, action: NeedsYouStopAction, note?: string): Promise<void> {
-  if (action === 'rereview' && !item.stop?.actions.includes('rereview')) return rereviewItem(client, item);
+  if (action === 'rereview' && item.stop === undefined) return rereviewItem(client, item);
   if (item.kind !== 'issue' && item.kind !== 'pr') throw new Error('Nothing to unstick here.');
   const text = note?.trim();
   await client.call('unstick_item', { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, action, ...(text ? { note: text } : {}) });
