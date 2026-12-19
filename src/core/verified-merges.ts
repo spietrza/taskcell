@@ -29,7 +29,7 @@ interface PrView {
   reviews?: Array<{ author?: { login?: string } | null; body?: string | null; state?: string; submittedAt?: string }> | null;
 }
 interface PrCommit { sha: string; parents?: Array<{ sha: string }> }
-interface Compare { status?: string; files?: Array<{ filename: string }> }
+interface Compare { status?: string; files?: Array<{ filename: string; previous_filename?: string }> }
 
 /** The last independent review verdict (the same selection as the re-review baseline and the approver): its marker head SHA and whether it was clean. */
 export function lastPublishedReview(view: PrView): { sha: string; clean: boolean } | undefined {
@@ -51,7 +51,8 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
   const i = commits.findIndex((c) => sameSha(c.sha, reviewedSha));
   if (i < 0 || commits.at(-1)?.sha !== mergedHead) return false;
   const compare = async (a: string, b: string): Promise<Compare> => JSON.parse(await gh(['api', `repos/${slug}/compare/${a}...${b}`])) as Compare;
-  const names = (c: Compare): Set<string> => new Set((c.files ?? []).map((f) => f.filename));
+  // A rename touches both paths: counting only its destination would let a base rename hide dropped edits to the source.
+  const names = (c: Compare): Set<string> => new Set((c.files ?? []).flatMap((f) => (f.previous_filename === undefined ? [f.filename] : [f.filename, f.previous_filename])));
   for (let j = i + 1; j < commits.length; j++) {
     const merge = commits[j]!;
     const [own, other] = merge.parents ?? [];

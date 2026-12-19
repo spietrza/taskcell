@@ -8,7 +8,14 @@ const review = (sha: string, verdict = 'Verdict: NO BLOCKING FINDINGS', at = '20
   body: `${heading}\n\n${verdict}\n\n<!-- taskcell-pr-review: ${sha} -->`,
 });
 const commit = (sha: string, ...parents: string[]): { sha: string; parents: Array<{ sha: string }> } => ({ sha, parents: parents.map((p) => ({ sha: p })) });
-const files = (...names: string[]): { status: string; files: Array<{ filename: string }> } => ({ status: 'ahead', files: names.map((filename) => ({ filename })) });
+/** `old.ts>new.ts` is a rename. */
+const files = (...names: string[]): { status: string; files: Array<{ filename: string; previous_filename?: string }> } => ({
+  status: 'ahead',
+  files: names.map((n) => {
+    const [from, to] = n.split('>');
+    return to === undefined ? { filename: n } : { filename: to, previous_filename: from! };
+  }),
+});
 
 interface Pr { head: string; reviews: object[]; commits?: unknown[]; commitsFail?: boolean }
 
@@ -66,6 +73,20 @@ describe('verifiedMergeReport', () => {
     expect(both.rows[0]?.verified).toBe(false);
     const offBase = await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, { ...baseMergeCompares(['b.ts']), 'bad1111...main': { status: 'diverged' } }));
     expect(offBase.rows[0]?.verified).toBe(false);
+  });
+
+  it('verifies a base rename of a file the PR left alone, not one of the reviewed file, whether the merge keeps or drops the edit', async () => {
+    const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
+    const verified = async (rename: string, fromOwn: string[], fromBase: string[]): Promise<boolean | undefined> => {
+      const compares = { ...baseMergeCompares(fromOwn, fromBase), 'abc1111...bad1111': files(rename) };
+      return (await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, compares))).rows[0]?.verified;
+    };
+    // The base renamed b0.ts, which the PR never touched; the merge takes the rename and keeps the PR's a.ts.
+    expect(await verified('b0.ts>b.ts', ['b0.ts>b.ts'], ['a.ts'])).toBe(true);
+    // The base renamed the PR's a.ts to n.ts and the merge took the base's n.ts wholesale, dropping the reviewed edit.
+    expect(await verified('a.ts>n.ts', ['a.ts>n.ts'], [])).toBe(false);
+    // The merge carried the reviewed edit into n.ts: a content merge the compare API cannot check, so it stays unverified too.
+    expect(await verified('a.ts>n.ts', ['a.ts>n.ts'], ['n.ts'])).toBe(false);
   });
 
   it('rejects a commit list that does not end at the merged head', async () => {
