@@ -1,6 +1,6 @@
 //! The desktop shell: opens the window and starts/stops the local hub (`hub.rs`). Every product
 //! feature runs in the hub; the UI reaches it over the hub API. The only Tauri commands are the server
-//! switcher's (`servers.rs`): which hub, local or a saved remote one, the window shows.
+//! switcher's (`servers.rs`): which hub, local or a saved remote one, the window shows; and What's new's two prefs ones.
 
 mod hub;
 mod servers;
@@ -71,27 +71,39 @@ fn install_pending(pending: &PendingUpdate) {
     }
 }
 
-/// What's new: the last version offered and the opt-out live in a file, not the page's localStorage, because the
-/// local hub's port (so the page's origin) changes on every launch. The UI asks and saves by event, not by command.
-#[cfg(desktop)]
-fn serve_whats_new(app: &tauri::AppHandle) {
-    use tauri::Listener;
-    let file = |a: &tauri::AppHandle| servers::config_dir(a).map(|d| d.join("whats-new.json"));
-    let handle = app.clone();
-    app.listen("whats-new-request", move |_| {
-        let state = file(&handle)
-            .ok()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .unwrap_or(serde_json::Value::Null);
-        let _ = handle.emit("whats-new-state", state);
-    });
-    let handle = app.clone();
-    app.listen("whats-new-save", move |event| {
-        if let Ok(f) = file(&handle) {
-            let _ = std::fs::write(f, event.payload());
-        }
-    });
+/// What's new: the last version offered and whether to open it after updates. They live in a file, not the page's
+/// localStorage, because the local hub's port (so the page's origin) changes on every launch. Typed commands, so a
+/// hub page can only read and write this shape, never emit arbitrary events.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhatsNewPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<String>,
+    #[serde(default)]
+    after_update: bool,
+}
+
+fn whats_new_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    servers::config_dir(app).map(|d| d.join("whats-new.json"))
+}
+
+/// The saved prefs, or `None` when there are none (or the file does not parse): the UI uses its defaults.
+#[tauri::command]
+fn whats_new_load(app: tauri::AppHandle) -> Option<WhatsNewPrefs> {
+    let s = std::fs::read_to_string(whats_new_file(&app).ok()?).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+#[tauri::command]
+fn whats_new_save(app: tauri::AppHandle, prefs: WhatsNewPrefs) -> Result<(), String> {
+    if prefs.seen.as_ref().is_some_and(|v| v.len() > 64) {
+        return Err("version too long".into());
+    }
+    let f = whats_new_file(&app)?;
+    if let Some(dir) = f.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(f, serde_json::to_vec(&prefs).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 /// Builds the main window from `tauri.conf.json` (`create: false` there). WebKit ignores
@@ -131,7 +143,9 @@ pub fn run() {
             servers::servers_list,
             servers::servers_add,
             servers::servers_remove,
-            servers::servers_switch
+            servers::servers_switch,
+            whats_new_load,
+            whats_new_save
         ])
         .setup({
             let hub = Arc::clone(&hub);
@@ -161,8 +175,6 @@ pub fn run() {
                         let _ = menu_hub.switch(handle, None);
                     }
                 });
-                #[cfg(desktop)]
-                serve_whats_new(app.handle());
                 hub.start(app.handle().clone());
                 #[cfg(desktop)]
                 check_for_update(app.handle().clone(), pending);

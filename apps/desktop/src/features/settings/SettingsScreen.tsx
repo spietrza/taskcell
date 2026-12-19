@@ -13,7 +13,7 @@ import { LineEditor } from '../line/LineEditor';
 import { AuditLog } from '../audit/AuditLog';
 import { Lessons } from '../lessons/Lessons';
 import { Skills } from '../skills/Skills';
-import { OPEN_EVENT, versionsDiffer } from '../../whatsNew';
+import { OPEN_EVENT, versionsDiffer } from '../../whatsNewModel';
 import { LocalRunner } from './LocalRunner';
 import { CredentialsPanel } from './CredentialsPanel';
 

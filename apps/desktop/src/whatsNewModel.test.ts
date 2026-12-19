@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanEntry, nextOpen, notesFor, parseChangelog, readPrefs, versionsDiffer } from './whatsNew';
+import { cleanEntry, nextOpen, notesFor, parseChangelog, readPrefs, versionsDiffer } from './whatsNewModel';
 
 const head = (v: string, d: string): string => `## [${v}](https://github.com/o/r/compare/v0...v${v}) (${d})\n\n`;
 const feats = (n: number): string => `### Features\n\n${Array.from({ length: n }, (_, i) => `* feat ${i} ([#${i}](https://x/${i})) ([abc123${i}](https://x/c))`).join('\n')}\n\n`;
@@ -40,8 +40,9 @@ describe('once per version', () => {
     expect(nextOpen({ afterUpdate: false }, '1.0.0')).toEqual({ open: false, prefs: { seen: '1.0.0', afterUpdate: false } });
   });
   it('reads a stored file defensively', () => {
-    expect(readPrefs(null)).toEqual({ afterUpdate: true });
-    expect(readPrefs({ seen: 3, afterUpdate: false })).toEqual({ afterUpdate: false });
+    expect(readPrefs(null)).toEqual({ afterUpdate: false });
+    expect(readPrefs({ seen: 3, afterUpdate: 'yes' })).toEqual({ afterUpdate: false });
+    expect(readPrefs({ seen: '1.0.0', afterUpdate: true })).toEqual({ seen: '1.0.0', afterUpdate: true });
   });
 });
 

@@ -1,29 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
-import { emit, listen } from '@tauri-apps/api/event';
+import { listen } from '@tauri-apps/api/event';
 import { Button, useFocusTrap } from '@/ui';
 import { ExternalLink } from './components/ExternalLink';
 import changelog from '../../../CHANGELOG.md?raw';
-import { DEFAULT_PREFS, OPEN_EVENT, nextOpen, notesFor, parseChangelog, readPrefs, type Prefs, type ReleaseNotes } from './whatsNew';
+import { DEFAULT_PREFS, OPEN_EVENT, nextOpen, notesFor, parseChangelog, readPrefs, type Prefs, type ReleaseNotes } from './whatsNewModel';
 
-/** Asks the desktop shell for the saved prefs (events, not a command); rejects if it does not answer. */
-function loadPrefs(): Promise<Prefs> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      void un.then((f) => f());
-      reject(new Error('no answer'));
-    }, 3000);
-    const un = listen('whats-new-state', (e) => {
-      clearTimeout(timer);
-      void un.then((f) => f());
-      resolve(readPrefs(e.payload));
-    });
-    void un.then(() => emit('whats-new-request'));
-  });
-}
+/** The prefs the desktop shell keeps (src-tauri/src/lib.rs); rejects if the IPC call is denied or fails. */
+const loadPrefs = async (): Promise<Prefs> => readPrefs(await invoke('whats_new_load'));
 
-const savePrefs = (p: Prefs): void => void emit('whats-new-save', p);
+/** Best effort: a failed save only means the dialog may open again on the next launch. */
+const savePrefs = (p: Prefs): void => void invoke('whats_new_save', { prefs: p }).catch(() => undefined);
 
 /**
  * Owns the "What's new" dialog: opened from the app menu (Tauri event), from Settings (window event, which is
@@ -43,10 +31,12 @@ export function WhatsNewHost() {
       void (async () => {
         // The installed app's version (what About shows), not the one this UI bundle was built with.
         const v = await getVersion().catch(() => __APP_VERSION__);
+        if (!alive) return;
+        setVersion(v);
+        // Unreadable prefs: no automatic opening and nothing saved over them; the menu still opens the dialog.
         const saved = await loadPrefs();
         if (!alive) return;
         const next = nextOpen(saved, v);
-        setVersion(v);
         setPrefs(next.prefs);
         if (next.prefs !== saved) savePrefs(next.prefs);
         if (next.open) setOpen(true);
@@ -73,7 +63,7 @@ export function WhatsNewHost() {
   );
 }
 
-/** The current version's changes and the two before it, from the bundled CHANGELOG.md. `afterUpdate` is the opt-out checkbox (app only). */
+/** The current version's changes and the two before it, from the bundled CHANGELOG.md. `afterUpdate` backs the "Don't show after updates" checkbox, inverted (app only). */
 export function WhatsNew({ notes, afterUpdate, onAfterUpdate, onClose }: { notes: ReleaseNotes[]; afterUpdate?: boolean; onAfterUpdate?: (on: boolean) => void; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
@@ -104,8 +94,8 @@ export function WhatsNew({ notes, afterUpdate, onAfterUpdate, onClose }: { notes
         ))}
         {afterUpdate !== undefined && (
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <input type="checkbox" checked={afterUpdate} onChange={(e) => onAfterUpdate?.(e.target.checked)} />
-            Show this after updates
+            <input type="checkbox" checked={!afterUpdate} onChange={(e) => onAfterUpdate?.(!e.target.checked)} />
+            Don't show after updates
           </label>
         )}
         <div className="flex justify-end">

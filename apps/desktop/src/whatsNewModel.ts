@@ -62,23 +62,24 @@ export function notesFor(all: ReleaseNotes[], version: string): ReleaseNotes[] {
 export const OPEN_EVENT = 'taskcell:whats-new';
 
 /**
- * What the app remembers: the last version whose notes were offered and the opt-out. The desktop shell keeps it in a
- * file (src-tauri/src/lib.rs) because the local hub's port, hence the page's origin and its localStorage, changes on every launch.
+ * What the app remembers: the last version whose notes were offered and whether to open them after updates. The desktop
+ * shell keeps it in a file (src-tauri/src/lib.rs) because the local hub's port, hence the page's origin and its localStorage,
+ * changes on every launch. "Don't show after updates" is on by default, so `afterUpdate` is opt-in.
  */
 export interface Prefs {
   seen?: string;
   afterUpdate: boolean;
 }
 
-export const DEFAULT_PREFS: Prefs = { afterUpdate: true };
+export const DEFAULT_PREFS: Prefs = { afterUpdate: false };
 
 /** The stored value is a hand-editable file: anything unexpected falls back to the default. */
 export function readPrefs(raw: unknown): Prefs {
   const o = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
-  return { ...(typeof o.seen === 'string' ? { seen: o.seen } : {}), afterUpdate: o.afterUpdate !== false };
+  return { ...(typeof o.seen === 'string' ? { seen: o.seen } : {}), afterUpdate: o.afterUpdate === true };
 }
 
-/** Once per version: the first launch of `version` opens the dialog (unless opted out) and records it; later launches do not. */
+/** Once per version: the first launch of `version` opens the dialog (when opted in) and records it; later launches do not. */
 export function nextOpen(prefs: Prefs, version: string): { open: boolean; prefs: Prefs } {
   if (prefs.seen === version) return { open: false, prefs };
   return { open: prefs.afterUpdate, prefs: { ...prefs, seen: version } };

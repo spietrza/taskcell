@@ -104,17 +104,20 @@ fn page_origin(url: tauri::Result<Url>) -> Option<String> {
 
 // `core:app:allow-version`: Settings shows the installed app's version (`getVersion`), the one About shows, which a
 // release can override at bundle time — without it Settings falls back to the build-time version and may disagree.
+// `allow-whats-new-*`: the What's new prefs (lib.rs), a fixed shape in one file, harmless from a remote hub.
 const LOCAL_HUB_PERMISSIONS: &[&str] = &[
     "allow-servers-list", "allow-servers-add", "allow-servers-remove", "allow-servers-switch",
     "core:window:allow-start-dragging", "core:window:allow-destroy",
     "core:event:allow-listen", "core:event:allow-unlisten",
     "core:app:allow-version",
+    "allow-whats-new-load", "allow-whats-new-save",
 ];
 const SERVER_PERMISSIONS: &[&str] = &[
     "allow-servers-list", "allow-servers-switch",
     "core:window:allow-start-dragging", "core:window:allow-destroy",
     "core:event:allow-listen", "core:event:allow-unlisten",
     "core:app:allow-version",
+    "allow-whats-new-load", "allow-whats-new-save",
 ];
 
 fn add_origin_capability(app: &AppHandle, identifier: String, origin: &str, permissions: &[&str]) -> Result<(), String> {
