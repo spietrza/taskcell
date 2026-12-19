@@ -51,8 +51,10 @@ export interface InterventionReport {
   /** Merged PRs with enough evidence to classify: complete, or with at least one intervention found. */
   classified: number;
   autonomous: number;
-  /** Fraction of classified merged PRs with no intervention other than the final merge. */
+  /** Confirmed autonomous merged PRs / all merged PRs: a lower bound while some PRs are unclassified. */
   autonomousRate: number;
+  /** Autonomous / classified merged PRs, reported separately. */
+  classifiedAutonomousRate: number;
   interventionsPerMergedPr: number;
   humanCommits: number;
   labels: number;
@@ -109,7 +111,8 @@ export function rollupInterventions(prs: readonly PrInterventions[], failed = 0)
     mergedPrs: n,
     classified,
     autonomous,
-    autonomousRate: classified === 0 ? 0 : autonomous / classified,
+    autonomousRate: n === 0 ? 0 : autonomous / n,
+    classifiedAutonomousRate: classified === 0 ? 0 : autonomous / classified,
     interventionsPerMergedPr: n === 0 ? 0 : sum((p) => p.total) / n,
     humanCommits: sum((p) => p.humanCommits),
     labels: sum((p) => p.labels),
@@ -121,19 +124,22 @@ export function rollupInterventions(prs: readonly PrInterventions[], failed = 0)
 }
 
 export function formatInterventions(r: InterventionReport): string {
-  const pct = `${(r.autonomousRate * 100).toFixed(0)}%`;
+  const pct = (x: number): string => `${(x * 100).toFixed(0)}%`;
+  const unclassified = r.mergedPrs - r.classified;
   return [
     'INTERVENTIONS (merged factory PRs)',
     `  merged PRs:                  ${r.mergedPrs}${r.failedPrs !== undefined ? ` (${r.failedPrs} failed to fetch)` : ''}`,
     `  classified:                  ${r.classified}/${r.mergedPrs} (the rest have commits with no known pusher or a truncated history)`,
-    `  autonomous merge rate:       ${pct} (${r.autonomous}/${r.classified} classified)`,
+    `  autonomous merge rate:       ${pct(r.autonomousRate)} (${r.autonomous}/${r.mergedPrs} merged${unclassified > 0 ? `; lower bound, ${unclassified} unclassified` : ''})`,
+    `  of classified PRs:           ${pct(r.classifiedAutonomousRate)} (${r.autonomous}/${r.classified})`,
     `  interventions per merged PR: ${r.interventionsPerMergedPr.toFixed(2)} (${r.humanCommits} human commits, ${r.labels} manual labels, ${r.issueEdits} issue edits)`,
     `  merged by a maintainer:      ${r.mergesByHuman} (governance, not an intervention)`,
     '  Definitions: an intervention is a commit pushed by a human account, a trigger label (re-review, revise, restart) added by a human,',
     '  or an issue body edit by a human, between the issue assignment and the merge. Humans are decided from the push/event actor account',
     '  (bots and factory logins excluded), never the commit author; a commit whose push is not in the events feed (30 days/300 events) is',
-    '  unknown and its PR unclassified unless another intervention is found. Autonomous merge rate = classified merged PRs with no',
-    '  intervention / classified merged PRs; interventions per merged PR is a lower bound when some PRs are unclassified.',
+    '  unknown (as is one a force push may have rewritten) and its PR unclassified unless another intervention is found.',
+    '  Autonomous merge rate = merged PRs confirmed to have no intervention / all merged PRs (a lower bound when some are unclassified);',
+    '  the classified rate divides by classified PRs only. Interventions per merged PR is a lower bound when some PRs are unclassified.',
     '  The final merge by a maintainer is governance.',
   ].join('\n');
 }
@@ -152,10 +158,14 @@ export async function fetchPushEvents(repoSlug: string, gh: GhRunner): Promise<G
   try { return (await paginate<GhPushEvent>(gh, `repos/${repoSlug}/events`)).filter((e) => e.type === 'PushEvent'); } catch { return undefined; }
 }
 
+/** The `before` of a push that created the branch. */
+const NULL_SHA = /^0+$/;
+
 /**
  * Pusher per commit sha. `commits` are the PR's commits in branch order; each push (oldest first, the feed is newest first)
- * attributes the commits after `before` up to `head` to its actor, or every commit up to `head` when `before` is not on the
- * branch (branch creation, force push). The first push that brought a commit wins.
+ * attributes the commits after `before` up to `head` to its actor, or every commit up to `head` when it created the branch.
+ * A push whose `before` (force push) or `head` (later rewritten) is not on the final branch attributes nothing: which
+ * surviving commits it brought is ambiguous, so they stay unknown. The first push that brought a commit wins.
  */
 export function pushersBySha(commits: readonly string[], events: readonly GhPushEvent[], headRefName: string): Map<string, string> {
   const pushers = new Map<string, string>();
@@ -163,7 +173,10 @@ export function pushersBySha(commits: readonly string[], events: readonly GhPush
     if (e.actor === undefined || e.payload?.ref !== `refs/heads/${headRefName}` || e.payload.head === undefined) continue;
     const head = commits.indexOf(e.payload.head);
     if (head === -1) continue;
-    const before = e.payload.before === undefined ? -1 : commits.indexOf(e.payload.before);
+    const prev = e.payload.before;
+    if (prev === undefined) continue;
+    const before = NULL_SHA.test(prev) ? -1 : commits.indexOf(prev);
+    if (before === -1 && !NULL_SHA.test(prev)) continue;
     for (const sha of commits.slice(before + 1, head + 1)) if (!pushers.has(sha)) pushers.set(sha, e.actor.login);
   }
   return pushers;
