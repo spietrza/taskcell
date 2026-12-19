@@ -10,6 +10,7 @@ import { collectApproverScorecard } from '../approver/outcome.js';
 import { defaultGhRunner } from '../tasks/github.js';
 import { leadTimeRollupForPrUrls, memoizePrView } from '../core/lead-time-github.js';
 import { aggregateLessons, fetchFirstPass, formatLessonsStats } from '../core/lessons-stats.js';
+import { verifiedMergeReport, formatVerifiedMerges } from '../core/verified-merges.js';
 import { formatLeadTime } from '../core/lead-time.js';
 import { outcomeReport, formatOutcomes } from '../core/outcomes.js';
 import { aggregateSkills, formatSkillStats, parseSince, withinWindow } from '../core/skill-stats.js';
@@ -88,10 +89,11 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
   const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh) : undefined;
+  const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;
   if (cmd.json) {
-    console.log(JSON.stringify({ ...report, assignments: assignmentReport(text, cmd.since !== undefined ? parseSince(cmd.since) : undefined), modelPicks: modelPickReport(text), credentials: credentialReport(text), verifySteps: verifyStepReport(text), lessons, ...(leadTime !== undefined ? { leadTime } : {}), ...(interventions !== undefined ? { interventions } : {}), ...(conflicts !== undefined ? { conflicts } : {}) }, null, 2));
+    console.log(JSON.stringify({ ...report, assignments: assignmentReport(text, cmd.since !== undefined ? parseSince(cmd.since) : undefined), modelPicks: modelPickReport(text), credentials: credentialReport(text), verifySteps: verifyStepReport(text), lessons, ...(leadTime !== undefined ? { leadTime } : {}), ...(interventions !== undefined ? { interventions } : {}), ...(verifiedMerges !== undefined ? { verifiedMerges } : {}), ...(conflicts !== undefined ? { conflicts } : {}) }, null, 2));
     return;
   }
   if (records.length === 0) {
@@ -110,4 +112,5 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   if (conflicts !== undefined) console.log(`\n${formatConflictStats(conflicts)}`);
   if (leadTime !== undefined) console.log(`\n${formatLeadTime(leadTime)}`);
   if (interventions !== undefined) console.log(`\n${formatInterventions(interventions)}`);
+  if (verifiedMerges !== undefined) console.log(`\n${formatVerifiedMerges(verifiedMerges)}`);
 }
