@@ -450,6 +450,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     let traced: TraceResult | undefined;
     let modelUsed = input.model;
     let cachedInInput: true | undefined;
+    let billing: 'api' | 'subscription' | undefined;
     let stopReason: string | undefined;
     let lastBlock: string | undefined;
 
@@ -466,6 +467,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
           traced = next.value.trace;
           if (next.value.model !== undefined) modelUsed = next.value.model;
           cachedInInput = next.value.cachedInInput;
+          billing = next.value.billing;
           stopReason = next.value.stopReason;
           lastBlock = next.value.lastBlock;
           break;
@@ -547,6 +549,7 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
       ...(traced !== undefined ? { trace: traced.trace, ...traced.timing } : {}),
       ...(modelUsed !== undefined ? { model: modelUsed } : {}),
       ...(cachedInInput !== undefined ? { cachedInInput } : {}),
+      ...(billing !== undefined ? { billing } : {}),
       ...(stopReason !== undefined ? { stopReason } : {}),
       ...(lastBlock !== undefined ? { lastBlock } : {}),
     };

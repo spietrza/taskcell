@@ -48,6 +48,12 @@ export interface RunResult extends StageTiming {
   costUsd?: number;
   /** In-memory only (never persisted): API-price estimate carried across merged attempts that ran on different models; null = not priceable. */
   mergedEstCostUsd?: number | null;
+  /** In-memory only (never persisted): API-equivalent cost carried across merged attempts on different models, whatever was billed; null = not priceable. */
+  mergedApiEquivUsd?: number | null;
+  /** In-memory only: per-model amounts of attempts folded across models, so each model keeps its own cost; `apiEquivalentUsd` null = not priceable, absent = no usage. */
+  modelCosts?: Array<{ model?: string; costUsd: number; apiEquivalentUsd?: number | null }>;
+  /** In-memory only: how the provider billed the run (Codex: `api` with an API key, `subscription` with a ChatGPT login); absent = unknown. */
+  billing?: 'api' | 'subscription';
   cacheEfficiency?: number;
   /** Wall-clock duration of the agent run, in milliseconds. */
   durationMs?: number;

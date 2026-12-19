@@ -8,7 +8,7 @@ import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
 import { BadRequestError } from '../sidecar/sidecar.js';
 import type { RunResult } from './types.js';
-import { estimatedCostUsd, mergeAttempts, stageMetric } from './run-metric.js';
+import { costKindOf, estimatedCostUsd, mergeAttempts, stageMetric } from './run-metric.js';
 import { clipLabel, redactTiming } from './run-trace.js';
 import { exportRunTrace } from './otlp-sink.js';
 import { appendAudit, defaultActor, localAdapter, STREAMS } from './audit.js';
@@ -719,7 +719,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   const root = runsRoot(repoPath);
   const taskDir = await ensureStateDir(repoPath, join(root, taskId));
 
-  const { diff, transcript, trace, mergedEstCostUsd: _merged, cachedInInput: _cached, prompt: _prompt, skillsUsed: priorSkillsUsed, ...meta } = result;
+  const { diff, transcript, trace, mergedEstCostUsd: _merged, cachedInInput: _cached, mergedApiEquivUsd: _mergedApi, modelCosts: _modelCosts, billing: _billing, prompt: _prompt, skillsUsed: priorSkillsUsed, ...meta } = result;
   // The skills installed for the run; a transcript's claim of any other id is discarded, so a caller
   // that passes no registry records none.
   const installedSkillIds = opts.skillIds ?? (opts.skills !== undefined ? [...opts.skills.named, ...opts.skills.available] : []);
@@ -837,7 +837,8 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
       : {}),
     // `costUsd` reads 0 when the agent reported no cost: say so, so a reader shows "unknown", not $0.
     // A reported cost is the agent CLI's own figure at list prices, never a provider's invoice.
-    ...(metricResult.costUsd === undefined ? { costUnknown: true } : { costKind: 'estimated' }),
+    costKind: costKindOf(metricResult),
+    ...(metricResult.costUsd === undefined ? { costUnknown: true } : {}),
     ...(opts.prUrl !== undefined ? { prUrl: opts.prUrl } : {}),
     ...(ciUrl !== undefined ? { ciUrl } : {}),
     ...(runTrigger !== undefined ? { trigger: runTrigger } : {}),

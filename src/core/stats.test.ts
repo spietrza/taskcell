@@ -124,6 +124,7 @@ describe('estimated cost', () => {
     const report = aggregateMetrics(records);
     expect(report.total).toMatchObject({ costUsd: 1, estCostUsd: 0.5 });
     expect(report.byModel.find((b) => b.key === 'gpt-5')).toMatchObject({ costUsd: 0, estCostUsd: 0.5 });
+    expect(aggregateMetrics(parseMetrics(line({ taskId: 'x', model: 'm', costUsd: 0, estCostUsd: 0.5 }))).costByModel?.[0]?.apiEquivalentUsd).toBe(0.5); // legacy estimate-only line
     const out = formatStats(report);
     expect(out).toContain('$est');
     expect(out).toContain('≈0.5000');
@@ -305,5 +306,77 @@ describe('exit reason breakdown', () => {
     const report = aggregateMetrics(parseMetrics(line({ taskId: 'a', costUsd: 1 })));
     expect(report.byExitReason).toBeUndefined();
     expect(formatStats(report)).not.toContain('BY EXIT REASON');
+  });
+});
+
+describe('cost by model', () => {
+  it('shows actual and API-equivalent side by side; unknown models stay unknown; old lines still parse', () => {
+    const text = [
+      line({ taskId: 'a', model: 'claude-sonnet-5-5', costUsd: 3, costKind: 'actual', apiEquivalentUsd: 3 }),
+      line({ taskId: 'b', model: 'gpt-5.5', costUsd: 0, costKind: 'subscription', costUnknown: true, apiEquivalentUsd: 8 }),
+      line({ taskId: 'c', model: 'mystery-1', costUsd: 0, costKind: 'subscription', costUnknown: true }),
+      line({ taskId: 'd', model: 'old-model', costUsd: 1 }),
+    ].join('\n');
+    const report = aggregateMetrics(parseMetrics(text));
+    expect(report.costByModel).toEqual([
+      { model: 'claude-sonnet-5-5', runs: 1, actualUsd: 3, apiEquivalentUsd: 3, unknownRuns: 0 },
+      { model: 'gpt-5.5', runs: 1, actualUsd: 0, apiEquivalentUsd: 8, unknownRuns: 0 },
+      { model: 'mystery-1', runs: 1, actualUsd: 0, apiEquivalentUsd: null, unknownRuns: 1 },
+      { model: 'old-model', runs: 1, actualUsd: 1, apiEquivalentUsd: null, unknownRuns: 1 },
+    ]);
+    const out = formatStats(report);
+    expect(out).toContain('COST BY MODEL');
+    expect(out).toMatch(/mystery-1\s+1\s+0\.0000\s+unknown/);
+  });
+
+  it('a Claude subscription line keeps its CLI list price out of actual cost', () => {
+    const text = line({ taskId: 'a', model: 'claude-sonnet-5-5', costUsd: 2.5, costKind: 'subscription', apiEquivalentUsd: 3 });
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'claude-sonnet-5-5', runs: 1, actualUsd: 0, apiEquivalentUsd: 3, unknownRuns: 0 },
+    ]);
+  });
+
+  it('splits a stage folded across models by the model that incurred each share', () => {
+    const text = line({
+      taskId: 'a', model: 'gpt-5.5', costUsd: 2, costKind: 'actual', apiEquivalentUsd: 10,
+      modelCosts: [{ model: 'claude-sonnet-5-5', costUsd: 2, apiEquivalentUsd: 2 }, { model: 'gpt-5.5', costUsd: 0, apiEquivalentUsd: 8 }],
+    });
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'claude-sonnet-5-5', runs: 1, actualUsd: 2, apiEquivalentUsd: 2, unknownRuns: 0 },
+      { model: 'gpt-5.5', runs: 1, actualUsd: 0, apiEquivalentUsd: 8, unknownRuns: 0 },
+    ]);
+  });
+
+  it('keeps an unlabelled share of a fold out of the named retry model row', () => {
+    const text = line({
+      taskId: 'a', model: 'gpt-5.5', costUsd: 3, costKind: 'actual', apiEquivalentUsd: 4,
+      modelCosts: [{ costUsd: 2 }, { model: 'gpt-5.5', costUsd: 1, apiEquivalentUsd: 4 }],
+    });
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: '(no model recorded)', runs: 1, actualUsd: 2, apiEquivalentUsd: null, unknownRuns: 1 },
+      { model: 'gpt-5.5', runs: 1, actualUsd: 1, apiEquivalentUsd: 4, unknownRuns: 0 },
+    ]);
+  });
+
+  it('groups a substituted run with a direct run on the same served model', () => {
+    const text = [
+      line({ taskId: 'a', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2 }),
+      line({ taskId: 'b', model: 'gpt-5.5', requestedModel: 'gpt-5', costUsd: 3, costKind: 'actual', apiEquivalentUsd: 4 }),
+    ].join('\n');
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'gpt-5.5', runs: 2, actualUsd: 4, apiEquivalentUsd: 6, unknownRuns: 0 },
+    ]);
+  });
+
+  it('falls back to the top-level amounts when the per-model split is empty or malformed', () => {
+    const text = [
+      line({ taskId: 'a', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: [] }),
+      line({ taskId: 'b', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: ['bad'] }),
+      line({ taskId: 'c', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: [{}, { model: 'x', costUsd: 1 }] }),
+      line({ taskId: 'd', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: [{ model: 1, costUsd: 1 }, { model: 'x', costUsd: 1, apiEquivalentUsd: 'a' }] }),
+    ].join('\n');
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'gpt-5.5', runs: 4, actualUsd: 4, apiEquivalentUsd: 8, unknownRuns: 0 },
+    ]);
   });
 });
