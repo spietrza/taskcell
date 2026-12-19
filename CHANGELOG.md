@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.17.17](https://github.com/spietrza/taskcell/compare/v1.17.16...v1.17.17) (2026-12-19)
+
+
+### Features
+
+* Desktop: "What's new" in the macOS menu and visible app/hub version (spietrza/taskcell[#1798](https://github.com/spietrza/taskcell/issues/1798)) ([#1822](https://github.com/spietrza/taskcell/issues/1822)) ([2ca31b4](https://github.com/spietrza/taskcell/commit/2ca31b4d061b578e7b61fd4977d661e05ffd3e7a))
+* Metrics: provider-neutral cost accounting (actual, API estimate, subscription) (spietrza/taskcell[#1790](https://github.com/spietrza/taskcell/issues/1790)) ([#1814](https://github.com/spietrza/taskcell/issues/1814)) ([a3d905d](https://github.com/spietrza/taskcell/commit/a3d905d6827b917b626e54bc7b96fad0be783886))
+* Metrics: reconcile factory tasks with their GitHub PR outcome (spietrza/taskcell[#1789](https://github.com/spietrza/taskcell/issues/1789)) ([#1811](https://github.com/spietrza/taskcell/issues/1811)) ([1a13aa8](https://github.com/spietrza/taskcell/commit/1a13aa88728625b7bf13c9e7f461fd9c50ad3f8a))
+* Metrics: record every factory assignment, including runs stopped before implementation (spietrza/taskcell[#1788](https://github.com/spietrza/taskcell/issues/1788)) ([#1808](https://github.com/spietrza/taskcell/issues/1808)) ([51740c6](https://github.com/spietrza/taskcell/commit/51740c6dfa0a165b59ee7205af31f90778eb3ad9))
+* Metrics: record whether the merged commit was the one the review passed (spietrza/taskcell[#1792](https://github.com/spietrza/taskcell/issues/1792)) ([#1818](https://github.com/spietrza/taskcell/issues/1818)) ([5036996](https://github.com/spietrza/taskcell/commit/5036996e90ba9df42b28525cda81beae6f93f069))
+* Metrics: track human vs autonomous interventions on factory PRs (spietrza/taskcell[#1791](https://github.com/spietrza/taskcell/issues/1791)) ([#1816](https://github.com/spietrza/taskcell/issues/1816)) ([6e6dbf6](https://github.com/spietrza/taskcell/commit/6e6dbf6bbc82a08f5842636da626720159ef0619))
+
+
+### Miscellaneous
+
+* pin release 1.17.17 ([#1812](https://github.com/spietrza/taskcell/issues/1812)) ([a7a726f](https://github.com/spietrza/taskcell/commit/a7a726fc6b8af60d691b72bcf1a5e1feacd433b1))
+
 ## [1.17.16](https://github.com/spietrza/taskcell/compare/v1.17.15...v1.17.16) (2026-12-18)
 
 
