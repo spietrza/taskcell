@@ -8,7 +8,7 @@ import { DECISIONS_FILE } from '../approver/ledger.js';
 import { parseDecisions, formatApproverScorecard } from '../approver/scorecard.js';
 import { collectApproverScorecard } from '../approver/outcome.js';
 import { defaultGhRunner } from '../tasks/github.js';
-import { leadTimeRollupForPrUrls, memoizePrView } from '../core/lead-time-github.js';
+import { leadTimeRollupForPrUrls, memoizePrView, prNumbersForRepo } from '../core/lead-time-github.js';
 import { aggregateLessons, fetchFirstPass, formatLessonsStats } from '../core/lessons-stats.js';
 import { verifiedMergeReport, formatVerifiedMerges } from '../core/verified-merges.js';
 import { formatLeadTime } from '../core/lead-time.js';
@@ -84,7 +84,8 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
     const gh = memoizePrView(defaultGhRunner);
     const verified = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, mergedUrls, gh) : undefined;
     const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, mergedUrls, new Set(), gh) : undefined;
-    const summary = outcomeSummary(report, records, assignmentReport(text, windowMs).assigned, verified, interventions);
+    const repoMerged = cmd.githubRepo !== undefined ? prNumbersForRepo(mergedUrls, cmd.githubRepo).length : 0;
+    const summary = outcomeSummary(report, records, assignmentReport(text, windowMs).assigned, verified, interventions, repoMerged);
     console.log(cmd.json ? JSON.stringify({ ...report, summary }, null, 2) : `${formatOutcomeSummary(summary)}\n\n${formatOutcomes(report)}`);
     return;
   }

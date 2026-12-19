@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { outcomeSummary, formatOutcomeSummary } from './outcome-summary.js';
 import type { OutcomeReport } from './outcomes.js';
 import type { MetricRecord } from './stats.js';
+import type { InterventionReport } from './intervention-stats.js';
 
 const pr = (n: number): string => `https://github.com/o/r/pull/${n}`;
 const report: OutcomeReport = {
@@ -17,14 +18,25 @@ describe('outcomeSummary', () => {
       rec({ taskId: 'a', prUrl: pr(1), costUsd: 2, apiEquivalentUsd: 5 }),
       rec({ taskId: 'pr-review-o-r-1', runKind: 'pr-review', ts: 't1', prUrl: pr(1), costUsd: 1 }),
       rec({ taskId: 'b', prUrl: pr(2), costUsd: 100 }),
-    ], 4, { merged: 1, verified: 1, rows: [] });
+    ], 4, { merged: 1, verified: 1, rows: [] }, undefined, 1);
     expect(s.cost).toEqual({ prs: 1, actualUsd: 3, apiEquivalentUsd: 5, apiPricedPrs: 0 });
     expect(s.reviewRuns).toEqual({ prs: 1, runs: 1 });
-    expect(s.verified).toEqual({ count: 1, of: 1 });
+    expect(s.verified).toEqual({ count: 1, of: 1, read: 1 });
     const text = formatOutcomeSummary(s);
     expect(text).toContain('assigned tasks:         4');
-    expect(text).toContain('100.0% (1/1; n=1 merged PRs)');
+    expect(text).toContain('100.0% (1/1; n=1 merged PRs in the repo)');
     expect(text).toContain('n/a (needs --github-repo <owner/repo>)');
     expect(text).toContain('$3.00 actual');
+    expect(text).toContain('API equivalent:         $5.00');
+  });
+});
+
+describe('outcomeSummary GitHub rates', () => {
+  it('keeps confirmed merges GitHub could not read in the denominator', () => {
+    const interventions = { mergedPrs: 1, classified: 1, autonomous: 1 } as InterventionReport;
+    const s = outcomeSummary(report, [], 0, { merged: 1, verified: 1, rows: [] }, interventions, 2);
+    const text = formatOutcomeSummary(s);
+    expect(text).toContain('50.0% (1/2; n=2 merged PRs in the repo; 1 unread on GitHub, counted as not; a lower bound)');
+    expect(text).toContain('50.0% (1/2; n=2 merged PRs in the repo, 1 classified; 1 unread on GitHub, counted as not; a lower bound)');
   });
 });
