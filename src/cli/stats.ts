@@ -11,6 +11,7 @@ import { defaultGhRunner } from '../tasks/github.js';
 import { leadTimeRollupForPrUrls, memoizePrView } from '../core/lead-time-github.js';
 import { aggregateLessons, fetchFirstPass, formatLessonsStats } from '../core/lessons-stats.js';
 import { formatLeadTime } from '../core/lead-time.js';
+import { outcomeReport, formatOutcomes } from '../core/outcomes.js';
 import { aggregateSkills, formatSkillStats, parseSince, withinWindow } from '../core/skill-stats.js';
 import type { Command } from './args.js';
 import { stateDir } from '../core/state-path.js';
@@ -49,7 +50,8 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   let text: string;
   if (cmd.branch !== undefined) {
     text = await readBranchMetrics(cmd.repoPath, { branch: cmd.branch });
-    if (text === '') {
+    // `--outcomes` on an empty source still prints its zero-task report (window, denominator, definitions).
+    if (text === '' && !cmd.outcomes) {
       console.log(`No metrics on branch ${cmd.branch} — has \`taskcell metrics push\` run yet?`);
       return;
     }
@@ -58,8 +60,11 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
     try {
       text = await readFile(file, 'utf8');
     } catch {
-      console.log(`No metrics found at ${file} — run a task first.`);
-      return;
+      if (!cmd.outcomes) {
+        console.log(`No metrics found at ${file} — run a task first.`);
+        return;
+      }
+      text = '';
     }
   }
   const records = parseMetrics(text);
@@ -67,6 +72,12 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
     const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
     const rows = aggregateSkills(withinWindow(records, windowMs));
     console.log(cmd.json ? JSON.stringify(rows, null, 2) : formatSkillStats(rows));
+    return;
+  }
+  if (cmd.outcomes) {
+    const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
+    const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs);
+    console.log(cmd.json ? JSON.stringify(report, null, 2) : formatOutcomes(report));
     return;
   }
   const report = aggregateMetrics(records, parseProbes(text));
