@@ -3,7 +3,7 @@ import { defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
 import { linkedIssueNumber } from '../runners/linked-issue.js';
 import { NEEDS_REVISION_LABEL, REVIEW_TRIGGER_LABEL, sameLabel, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_SPEC_LABEL } from './labels.js';
-import { fetchTimeline, prNumbersForRepo } from './lead-time-github.js';
+import { fetchTimeline, prNumbersForRepo, PR_VIEW_FIELDS } from './lead-time-github.js';
 
 export interface InterventionEvent {
   event: string;
@@ -215,7 +215,7 @@ async function fetchIssueEdits(repoSlug: string, issue: number, gh: GhRunner): P
  * A merged PR whose details fail to fetch is kept as an incomplete record, so it stays in the merged denominators.
  */
 export async function fetchPrInterventions(repoSlug: string, number: number, gh: GhRunner, factoryLogins: ReadonlySet<string>, events: readonly GhPushEvent[] | undefined, triggerLabels: IssueTriggerLabels = {}): Promise<PrInterventions | undefined> {
-  const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'mergedAt,body,headRefName'])) as { mergedAt?: string | null; body?: string; headRefName: string };
+  const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', PR_VIEW_FIELDS])) as { mergedAt?: string | null; body?: string; headRefName: string };
   if (view.mergedAt === undefined || view.mergedAt === null) return undefined;
   try {
     return await fetchMergedPrInterventions(repoSlug, number, view, gh, factoryLogins, events, triggerLabels);

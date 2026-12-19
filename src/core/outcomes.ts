@@ -68,8 +68,8 @@ function isSyntheticTask(r: MetricRecord): boolean {
  * Select the tasks with a run in the window (`windowMs` back from now; all when undefined), take each one's
  * latest PR url from its full history — a PR delivered before the cutoff still counts — and look its state up.
  */
-export async function outcomeReport(records: readonly MetricRecord[], window: string, gh: GhRunner, windowMs?: number): Promise<OutcomeReport> {
-  const inWindow = new Set(withinWindow(records, windowMs).map((r) => r.taskId));
+export async function outcomeReport(records: readonly MetricRecord[], window: string, gh: GhRunner, windowMs?: number, now?: number): Promise<OutcomeReport> {
+  const inWindow = new Set(withinWindow(records, windowMs, now).map((r) => r.taskId));
   const last = new Map<string, { ts: string; prUrl?: string }>();
   for (const r of records) {
     if (isSyntheticTask(r) || !inWindow.has(r.taskId)) continue;
