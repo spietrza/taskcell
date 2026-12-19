@@ -1,6 +1,6 @@
 import type { HubClient } from '../../../packages/hub-client/src/client';
 import { agoWords, needsYouAlert, needsYouCaption } from '../../../packages/hub-client/src/needs-you-caption';
-import type { CallerCapabilities, NeedsYouItem, RepoReadFailure, RepoStamp } from '../../../packages/hub-client/src/wire';
+import type { CallerCapabilities, NeedsYouItem, NeedsYouStopAction, RepoReadFailure, RepoStamp } from '../../../packages/hub-client/src/wire';
 
 export type WaitingItem = NeedsYouItem & Partial<RepoStamp>;
 
@@ -8,6 +8,8 @@ export interface Row {
   id: string;
   /** What the item is, as the desktop Home captions it. */
   kind: string;
+  /** What the list and sheet show: the stop's caption when the item has one, else `kind` (which gates the sheet's reply and merge). */
+  caption: string;
   title: string;
   repo: string;
   /** "3h ago"; '' when the hub gave no time. */
@@ -36,6 +38,7 @@ const rowOf = (item: WaitingItem, prUrl: string | null, now: number, repoNames: 
   // A PR keyed by its URL keeps its row (and an open sheet) when the newest copy switches projects.
   id: prUrl ? `pr|${prUrl}` : `${item.repoPath ?? ''}|${item.id}`,
   kind: needsYouCaption(item),
+  caption: item.stop?.caption ?? needsYouCaption(item),
   title: item.title,
   repo: item.repoSlug || item.repoName || '',
   age: ageOf(item.updatedAt, now),
@@ -94,6 +97,18 @@ export async function replyItem(client: HubClient, item: WaitingItem, body: stri
 /** The hub's `rereview_pr`: puts an open factory PR back through review. Rejects with the hub's message. */
 export async function rereviewItem(client: HubClient, item: WaitingItem): Promise<void> {
   await client.call('rereview_pr', { repoPath: item.repoPath ?? '', id: item.id });
+}
+
+/** The unstick actions an item offers: exactly its stop's, as on the desktop; a PR with no stop keeps the plain Review again. */
+export const unstickActions = (item: WaitingItem): NeedsYouStopAction[] =>
+  item.stop?.actions ?? (item.kind === 'pr' ? ['rereview'] : []);
+
+/** The hub's `unstick_item` (re-queue, send to revise, review again, close), with an optional note posted first. A PR with no stop (which shows no note field) reviews again through `rereview_pr`. Rejects with the hub's message. */
+export async function unstickItem(client: HubClient, item: WaitingItem, action: NeedsYouStopAction, note?: string): Promise<void> {
+  if (action === 'rereview' && item.stop === undefined) return rereviewItem(client, item);
+  if (item.kind !== 'issue' && item.kind !== 'pr') throw new Error('Nothing to unstick here.');
+  const text = note?.trim();
+  await client.call('unstick_item', { repoPath: item.repoPath ?? '', id: item.id, kind: item.kind, action, ...(text ? { note: text } : {}) });
 }
 
 /** What the hub says the caller may do on one project (`caller_capabilities`); null while unread or unreadable, which leaves every action open for the hub to refuse. */

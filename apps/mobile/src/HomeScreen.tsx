@@ -112,7 +112,7 @@ export function HomeScreen({ openItem }: {
               }}
               style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
             >
-              <Text style={[styles.caption, { color: item.alert ? theme.destructive : theme.primary }]}>{item.kind}</Text>
+              <Text style={[styles.caption, { color: item.alert ? theme.destructive : theme.primary }]}>{item.caption}</Text>
               <Text style={[styles.cardTitle, { color: theme.foreground }]}>{item.title}</Text>
               <Text style={{ color: theme.mutedForeground }}>{[item.repo, item.age].filter(Boolean).join(' · ')}</Text>
             </Pressable>

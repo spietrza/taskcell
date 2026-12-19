@@ -2,9 +2,20 @@ import { useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Linking, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { useHub } from './hubContext';
-import { mergeItem, replyItem, rereviewItem, type Row } from './needsYou';
+import { mergeItem, replyItem, unstickActions, unstickItem, type Row } from './needsYou';
 import { RerunButton, RunWithFlowButton, canRerun, useCapabilities } from './Rerun';
 import { useTheme } from './useTheme';
+
+const UNSTICK_LABELS = { requeue: 'Queue again', revise: 'Send to revise', rereview: 'Review again', close: 'Close item' } as const;
+const UNSTICK_DONE = { requeue: 'Queued again.', revise: 'Sent to revise.', rereview: 'Review requested.', close: 'Closed.' } as const;
+
+const confirmClose = (title: string): Promise<boolean> =>
+  new Promise<boolean>((resolve) =>
+    Alert.alert('Close this item?', title, [
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+      { text: 'Close item', style: 'destructive', onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) }),
+  );
 
 const openUrl = (url: string): void => void Linking.openURL(url).catch(() => undefined);
 
@@ -45,7 +56,8 @@ export function ItemSheet({ row, gone = false, onClose, onDone }: {
   const canReply = replyAllowed && (row.kind === 'Question' || row.kind === 'Too vague' || row.kind === 'Changes requested');
   // The desktop's "Ask for changes" is `reply_needs_you` on the PR: the hub comments and sets `needs revision`.
   const canRequest = replyAllowed && row.kind === 'PR ready' && item.kind === 'pr';
-  const canRereview = !gone && item.kind === 'pr' && caps?.canStartTask.allowed !== false;
+  const unstick = !gone && caps?.canStartTask.allowed !== false ? unstickActions(item) : [];
+  const [note, setNote] = useState('');
   // A hub card is listed only while its run failed (src/hub/asking.ts), so it can be retried as well as answered.
   const rerunRepo = !gone && item.kind === 'card' && canRerun(item.id, 'failed') ? item.repoPath : undefined;
 
@@ -73,7 +85,13 @@ export function ItemSheet({ row, gone = false, onClose, onDone }: {
     await run(() => replyItem(client, item, text), done);
   };
   const reply = (): Promise<void> => send(body, 'Write a reply first.', 'Reply sent.');
-  const rereview = (): Promise<void> => run(() => rereviewItem(client, item), 'Review requested.');
+  const unstickWith = (action: keyof typeof UNSTICK_LABELS): Promise<void> => {
+    if (action === 'revise' && item.stop?.noteRequired && !note.trim()) return Promise.resolve(setError('Write a note for the factory first.'));
+    return run(async () => {
+      if (action === 'close' && !(await confirmClose(row.title))) throw new Error('Close not confirmed.');
+      await unstickItem(client, item, action, note);
+    }, UNSTICK_DONE[action]);
+  };
   const requestChanges = (): Promise<void> => send(body.trim(), 'Describe the changes you want first.', 'Changes requested.');
 
   const button = (label: string, onPress: () => Promise<void>): ReactNode => (
@@ -85,9 +103,10 @@ export function ItemSheet({ row, gone = false, onClose, onDone }: {
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <View testID="sheet" style={[styles.root, { backgroundColor: theme.background }]}>
-        <Text style={[styles.caption, { color: row.alert ? theme.destructive : theme.primary }]}>{row.kind}</Text>
+        <Text style={[styles.caption, { color: row.alert ? theme.destructive : theme.primary }]}>{row.caption}</Text>
         <Text style={[styles.title, { color: theme.foreground }]}>{row.title}</Text>
         <Text style={{ color: theme.mutedForeground }}>{[row.repo, row.age].filter(Boolean).join(' · ')}</Text>
+        {item.stop ? <Text style={{ color: theme.foreground }}>{item.stop.sentence}</Text> : null}
         <Text style={{ color: theme.foreground }}>{item.lastComment?.body ?? item.reason}</Text>
         {item.mergeBlocked ? <Text style={{ color: theme.destructive }}>{item.mergeBlocked}</Text> : null}
         {row.url ? (
@@ -105,13 +124,24 @@ export function ItemSheet({ row, gone = false, onClose, onDone }: {
             style={[styles.input, { color: theme.foreground, borderColor: theme.border }]}
           />
         ) : null}
+        {unstick.length > 0 && item.stop ? (
+          <TextInput
+            accessibilityLabel="Note for the factory"
+            placeholder={item.stop.noteRequired ? 'A note for the factory (required to send to revise)' : 'A note for the factory (optional)'}
+            multiline
+            maxLength={4000}
+            value={note}
+            onChangeText={setNote}
+            style={[styles.input, { color: theme.foreground, borderColor: theme.border }]}
+          />
+        ) : null}
         {gone ? <Text style={{ color: theme.destructive }}>This item is no longer waiting for you.</Text> : null}
         {error ? <Text accessibilityRole="alert" style={{ color: theme.destructive }}>{error}</Text> : null}
         {busy ? <ActivityIndicator /> : null}
         {canMerge ? button('Merge', merge) : null}
         {canReply ? button('Send reply', reply) : null}
         {canRequest ? button('Request changes', requestChanges) : null}
-        {canRereview ? button('Review again', rereview) : null}
+        {unstick.map((action) => <View key={action}>{button(UNSTICK_LABELS[action], () => unstickWith(action))}</View>)}
         {rerunRepo !== undefined ? <RerunButton repoPath={rerunRepo} taskId={item.id} title={row.title} /> : null}
         {rerunRepo !== undefined ? <RunWithFlowButton repoPath={rerunRepo} taskId={item.id} /> : null}
         <Pressable accessibilityRole="button" onPress={onClose} style={styles.close}>
