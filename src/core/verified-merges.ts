@@ -38,6 +38,9 @@ export function lastPublishedReview(view: PrView): { sha: string; clean: boolean
   return last === undefined || sha === undefined ? undefined : { sha, clean: extractCommentVerdict(last.body.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')) === 'clean' };
 }
 
+/** GitHub's Compare API lists at most this many changed files per comparison. */
+const COMPARE_FILES_CAP = 300;
+
 const sameSha = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
 
 /**
@@ -52,7 +55,11 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
   if (i < 0 || commits.at(-1)?.sha !== mergedHead) return false;
   const compare = async (a: string, b: string): Promise<Compare> => JSON.parse(await gh(['api', `repos/${slug}/compare/${a}...${b}`])) as Compare;
   // A rename touches both paths: counting only its destination would let a base rename hide dropped edits to the source.
-  const names = (c: Compare): Set<string> => new Set((c.files ?? []).flatMap((f) => (f.previous_filename === undefined ? [f.filename] : [f.filename, f.previous_filename])));
+  // GitHub caps a compare's `files` at 300 for the whole comparison: a capped or missing list may omit an edit, so it reads as unknown.
+  const names = async (a: string, b: string): Promise<Set<string> | undefined> => {
+    const files = (await compare(a, b)).files;
+    return files === undefined || files.length >= COMPARE_FILES_CAP ? undefined : new Set(files.flatMap((f) => (f.previous_filename === undefined ? [f.filename] : [f.filename, f.previous_filename])));
+  };
   for (let j = i + 1; j < commits.length; j++) {
     const merge = commits[j]!;
     const [own, other] = merge.parents ?? [];
@@ -61,10 +68,11 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
     const onBase = (await compare(other.sha, base)).status;
     if (onBase !== 'ahead' && onBase !== 'identical') return false;
     // Three-dot compares: each side's changes since the merge base, and the merge's tree against each parent.
-    const baseSide = names(await compare(own.sha, other.sha));
-    const prSide = names(await compare(other.sha, own.sha));
-    const fromOwn = names(await compare(own.sha, merge.sha));
-    const fromBase = names(await compare(other.sha, merge.sha));
+    const baseSide = await names(own.sha, other.sha);
+    const prSide = await names(other.sha, own.sha);
+    const fromOwn = await names(own.sha, merge.sha);
+    const fromBase = await names(other.sha, merge.sha);
+    if (baseSide === undefined || prSide === undefined || fromOwn === undefined || fromBase === undefined) return false;
     const takesBase = (f: string): boolean => baseSide.has(f) && !prSide.has(f) && !fromBase.has(f);
     const keepsPr = (f: string): boolean => prSide.has(f) && !baseSide.has(f) && !fromOwn.has(f);
     if ([...fromOwn, ...fromBase].some((f) => !takesBase(f) && !keepsPr(f))) return false;

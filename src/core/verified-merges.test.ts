@@ -89,6 +89,20 @@ describe('verifiedMergeReport', () => {
     expect(await verified('a.ts>n.ts', ['a.ts>n.ts'], ['n.ts'])).toBe(false);
   });
 
+  it('leaves a merge unverified when a file comparison reaches the 300-file cap or omits its files', async () => {
+    const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
+    const baseFiles = (n: number): string[] => Array.from({ length: n }, (_, k) => `b${k}.ts`);
+    // The base changed n files and the merge takes them all: every listed path passes the one-sided checks.
+    const verified = async (n: number, patch: Record<string, unknown> = {}): Promise<boolean | undefined> => {
+      const compares = { ...baseMergeCompares(baseFiles(n)), 'abc1111...bad1111': files(...baseFiles(n)), ...patch };
+      return (await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, compares))).rows[0]?.verified;
+    };
+    expect(await verified(299)).toBe(true);
+    // At the cap, a merge-only edit could sit past the listed files in both merge comparisons.
+    expect(await verified(300)).toBe(false);
+    expect(await verified(299, { 'bad1111...fed1111': { status: 'ahead' } })).toBe(false);
+  });
+
   it('rejects a commit list that does not end at the merged head', async () => {
     const pr: Pr = { head: 'def3333', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000')] };
     expect((await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }))).rows[0]?.verified).toBe(false);
