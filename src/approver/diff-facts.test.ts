@@ -297,7 +297,7 @@ describe('collectDiffFacts', () => {
     expect(await collect(changed)).toMatchObject({ existingTestsModified: 1 });
   });
 
-  it('existing-tests-modified: collected under the shipped policy, a changed .test.tsx next to its component escalates', async () => {
+  it('existing-tests-modified: collected under the shipped policy, a changed .test.tsx next to its component counts toward max', async () => {
     const shipped = approverPolicySchema.parse(JSON.parse(readFileSync('.taskcell/approver.json', 'utf8'))) as ApproverPolicy;
     const head = await pushHead(async (cwd) => {
       await write(cwd, 'apps/desktop/src/A.tsx', 'export const A = 2;\n');
@@ -305,8 +305,10 @@ describe('collectDiffFacts', () => {
     });
     const diff = await collectDiffFacts({ repoPath: repo, prNumber: 1, baseRefName: 'main', apiHeadSha: head, reviewedSha: null, policy: shipped });
     expect(diff).toMatchObject({ existingTestsModified: 1 });
-    const d = decide(cleanFacts({ diff }), { ...shipped, auditSample: { p: 0 } }, 's');
-    expect(d.rulesFired).toContain('existing-tests-modified');
+    // The shipped policy allows up to 3 changed existing tests; a stricter max escalates the same diff.
+    expect(decide(cleanFacts({ diff }), { ...shipped, auditSample: { p: 0 } }, 's').rulesFired).not.toContain('existing-tests-modified');
+    const strict = { ...shipped, auditSample: { p: 0 }, existingTestsModified: { ...shipped.existingTestsModified!, max: 0 } };
+    expect(decide(cleanFacts({ diff }), strict, 's').rulesFired).toContain('existing-tests-modified');
   });
 
   it('existingTestsModified: a test file with a tab in its name is still found', async () => {

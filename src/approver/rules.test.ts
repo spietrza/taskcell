@@ -120,13 +120,15 @@ describe('decide — one rule at a time', () => {
   });
   it('existing-tests-modified: the shipped policy escalates a modified existing test next to source', () => {
     const run = (diff: Partial<DiffFacts>): ReturnType<typeof decide> => decide(cleanFacts({ diff: cleanDiff(diff) }), shippedNoAudit, 's');
-    const src = run({ existingTestsModified: 1, paths: ['src/x/a.ts', 'src/x/a.test.ts'] });
+    const src = run({ existingTestsModified: 4, paths: ['src/x/a.ts', 'src/x/a.test.ts'] });
     expect(src.verdict).toBe('ESCALATE');
     expect(src.rulesFired).toContain('existing-tests-modified');
-    expect(run({ existingTestsModified: 1, paths: ['apps/desktop/src/A.tsx', 'apps/desktop/src/A.test.tsx'] }).rulesFired).toContain('existing-tests-modified');
-    expect(run({ existingTestsModified: 1, paths: ['apps/desktop/src/A.test.tsx'] }).rulesFired).not.toContain('existing-tests-modified');
-    expect(run({ existingTestsModified: 1, paths: ['src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
-    expect(run({ existingTestsModified: 1, paths: ['README.md', 'src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 4, paths: ['apps/desktop/src/A.tsx', 'apps/desktop/src/A.test.tsx'] }).rulesFired).toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 4, paths: ['apps/desktop/src/A.test.tsx'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 4, paths: ['src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
+    expect(run({ existingTestsModified: 4, paths: ['README.md', 'src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
+    // Up to `max` (3) changed existing tests is allowed.
+    expect(run({ existingTestsModified: 3, paths: ['src/x/a.ts', 'src/x/a.test.ts'] }).rulesFired).not.toContain('existing-tests-modified');
     expect(run({ existingTestsModified: 0, paths: ['src/x/a.ts'] })).toMatchObject({ verdict: 'APPROVE', rulesFired: [] });
     // Unknown (diff collection failed) fails closed.
     expect(run({ existingTestsModified: null, paths: ['src/x/a.ts'] }).rulesFired).toContain('existing-tests-modified');
