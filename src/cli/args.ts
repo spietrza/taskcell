@@ -54,6 +54,8 @@ type WatchFields = {
   // GitHub loop-v1
   /** (github loop-v1) Label that triggers the spec pass (issues with this label are specced). */
   specLabel?: string;
+  /** (github loop-v1) Set when `specLabel` is the default, not a `--spec-label` flag: app.json `specLabel` replaces it (watch.ts). */
+  specLabelDefaulted?: true;
   /** (github loop-v1) Label the agent pass triggers on (set after spec is generated). */
   agentLabel?: string;
   /** (github loop-v1) Label set when a ticket is too vague (e.g. 'needs info'). */
@@ -316,6 +318,9 @@ type CommandKind =
       githubRepo?: string;
       /** Extra logins whose review verdicts count for the first-pass rate, beyond OWNER/MEMBER/COLLABORATOR and Taskcell's bot. */
       feedbackAuthors?: string[];
+      /** The watcher's configured trigger labels, so human re-adds of custom labels count as interventions. */
+      agentLabel?: string;
+      specLabel?: string;
     }
   | { kind: 'digest'; repoPath: string; githubRepo: string; json: boolean; post: boolean; branch?: string }
   | { kind: 'metrics'; action: 'push'; repoPath: string; branch?: string }

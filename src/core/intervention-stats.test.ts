@@ -16,6 +16,23 @@ const base: InterventionInput = {
 };
 
 describe('classifyPr', () => {
+  it.each([['agentLabel', 'go-agent'], ['specLabel', 'go-spec']])('counts a human re-adding a custom %s as a restart', (key, name) => {
+    const at = (label: string, actor: typeof bot, created_at: string) => ({ event: 'labeled', actor, label: { name: label }, created_at });
+    const issueTimeline = [at(name, bot, '2026-01-01T00:00:00Z'), at(name, maintainer, '2026-01-02T00:00:00Z')];
+    expect(classifyPr({ ...base, issueTimeline }).labels).toBe(0);
+    expect(classifyPr({ ...base, issueTimeline }, new Set(), { [key]: name }).labels).toBe(1);
+  });
+  it('still counts a restart on the default agent label when a custom one is configured (e.g. the hub label)', () => {
+    const at = (actor: typeof bot, created_at: string) => ({ event: 'labeled', actor, label: { name: 'ready for agent' }, created_at });
+    const issueTimeline = [at(bot, '2026-01-01T00:00:00Z'), at(maintainer, '2026-01-02T00:00:00Z')];
+    expect(classifyPr({ ...base, issueTimeline }, new Set(), { agentLabel: 'hub-ready' }).labels).toBe(1);
+  });
+  it('keeps the default assignment when an unused configured label (e.g. the hub label) came first', () => {
+    const at = (label: string, created_at: string) => ({ event: 'labeled', actor: maintainer, label: { name: label }, created_at });
+    const input = { ...base, issueTimeline: [at('hub-ready', '2026-01-01T00:00:00Z'), at('ready for agent', '2026-01-02T00:00:00Z')], issueEdits: [{ login: 'alice', at: '2026-01-01T12:00:00Z' }] };
+    expect(classifyPr(input)).toMatchObject({ labels: 0, issueEdits: 0 });
+    expect(classifyPr(input, new Set(), { agentLabel: 'hub-ready' })).toEqual(classifyPr(input));
+  });
   it('counts no intervention, and records the maintainer merge as governance', () => {
     expect(classifyPr(base)).toEqual({ humanCommits: 0, unknownCommits: 0, complete: true, labels: 0, issueEdits: 0, merge: { by: 'alice', byHuman: true }, total: 0 });
   });

@@ -72,13 +72,19 @@ export function isFactoryActor(login: string | null | undefined, type?: string, 
 }
 
 const PR_TRIGGERS = [REVIEW_TRIGGER_LABEL, 'ready for vanguard review', NEEDS_REVISION_LABEL];
-const ISSUE_TRIGGERS = [DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_SPEC_LABEL];
+/** The factory's configured issue trigger labels (`--agent-label` / `--spec-label`, else app.json); each replaces its default. */
+export interface IssueTriggerLabels {
+  agentLabel?: string;
+  specLabel?: string;
+}
+
+const DEFAULT_ISSUE_TRIGGERS = [DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_SPEC_LABEL];
 
 /**
  * Interventions on one merged PR, between the issue assignment and the merge. A commit's actor is who pushed it;
  * a commit with no known push is unknown (never assumed factory) and leaves the record incomplete.
  */
-export function classifyPr(input: InterventionInput, factoryLogins: ReadonlySet<string> = new Set()): PrInterventions {
+export function classifyPr(input: InterventionInput, factoryLogins: ReadonlySet<string> = new Set(), triggerLabels: IssueTriggerLabels = {}): PrInterventions {
   const human = (e: InterventionEvent): boolean => e.actor !== undefined && e.actor !== null && !isFactoryActor(e.actor.login, e.actor.type, factoryLogins);
   const labeled = (events: readonly InterventionEvent[], names: readonly string[]): InterventionEvent[] =>
     events.filter((e) => e.event === 'labeled' && e.label !== undefined && names.some((n) => sameLabel(n, e.label!.name)));
@@ -90,7 +96,12 @@ export function classifyPr(input: InterventionInput, factoryLogins: ReadonlySet<
   const unknownCommits = input.commits.length - pushed.length;
   const prLabels = labeled(input.prTimeline, PR_TRIGGERS).filter((e) => human(e) && beforeMerge(e.created_at)).length;
   // The first trigger label on the issue is the assignment, whoever added it; every later human-added one before the merge is a restart.
-  const issueLabels = labeled(input.issueTimeline, ISSUE_TRIGGERS).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
+  // The configured labels apply only to an issue their watcher handled: one is on it and no default they replace is (a configured label,
+  // e.g. the hub's app.json `label`, need not be the one every watcher triggers on). Otherwise the defaults, as before.
+  const configured = [triggerLabels.agentLabel ?? DEFAULT_GITHUB_AGENT_LABEL, triggerLabels.specLabel ?? DEFAULT_GITHUB_SPEC_LABEL];
+  const replaced = DEFAULT_ISSUE_TRIGGERS.filter((d) => !configured.some((c) => sameLabel(c, d)));
+  const useConfigured = labeled(input.issueTimeline, configured).length > 0 && labeled(input.issueTimeline, replaced).length === 0;
+  const issueLabels = labeled(input.issueTimeline, useConfigured ? configured : DEFAULT_ISSUE_TRIGGERS).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
   const restarts = issueLabels.slice(1).filter((e) => human(e) && beforeMerge(e.created_at)).length;
   const assignedAt = issueLabels[0]?.created_at;
   const issueEdits = input.issueEdits.filter((e) => assignedAt !== undefined && e.at > assignedAt && beforeMerge(e.at) && e.login !== null && !isFactoryActor(e.login, undefined, factoryLogins)).length;
@@ -203,17 +214,17 @@ async function fetchIssueEdits(repoSlug: string, issue: number, gh: GhRunner): P
  * Fetch the facts for one PR; `undefined` when it is not merged. `events` is the report's shared push feed.
  * A merged PR whose details fail to fetch is kept as an incomplete record, so it stays in the merged denominators.
  */
-export async function fetchPrInterventions(repoSlug: string, number: number, gh: GhRunner, factoryLogins: ReadonlySet<string>, events: readonly GhPushEvent[] | undefined): Promise<PrInterventions | undefined> {
+export async function fetchPrInterventions(repoSlug: string, number: number, gh: GhRunner, factoryLogins: ReadonlySet<string>, events: readonly GhPushEvent[] | undefined, triggerLabels: IssueTriggerLabels = {}): Promise<PrInterventions | undefined> {
   const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'mergedAt,body,headRefName'])) as { mergedAt?: string | null; body?: string; headRefName: string };
   if (view.mergedAt === undefined || view.mergedAt === null) return undefined;
   try {
-    return await fetchMergedPrInterventions(repoSlug, number, view, gh, factoryLogins, events);
+    return await fetchMergedPrInterventions(repoSlug, number, view, gh, factoryLogins, events, triggerLabels);
   } catch {
     return { pr: number, humanCommits: 0, unknownCommits: 0, complete: false, labels: 0, issueEdits: 0, merge: undefined, total: 0 };
   }
 }
 
-async function fetchMergedPrInterventions(repoSlug: string, number: number, view: { body?: string; headRefName: string }, gh: GhRunner, factoryLogins: ReadonlySet<string>, events: readonly GhPushEvent[] | undefined): Promise<PrInterventions> {
+async function fetchMergedPrInterventions(repoSlug: string, number: number, view: { body?: string; headRefName: string }, gh: GhRunner, factoryLogins: ReadonlySet<string>, events: readonly GhPushEvent[] | undefined, triggerLabels: IssueTriggerLabels): Promise<PrInterventions> {
   const issue = linkedIssueNumber({ repoSlug, body: view.body ?? '', headRefName: view.headRefName });
   const [commits, prTimeline, issueTimeline, issueEdits] = await Promise.all([
     paginate<GhCommit>(gh, `repos/${repoSlug}/pulls/${number}/commits`),
@@ -226,13 +237,13 @@ async function fetchMergedPrInterventions(repoSlug: string, number: number, view
   const record = classifyPr({
     commits: shas.map((sha) => ({ sha, pusherLogin: pushers.get(sha) ?? null })),
     prTimeline, issueTimeline, issueEdits, truncated: commits.length >= PR_COMMITS_CAP,
-  }, factoryLogins);
+  }, factoryLogins, triggerLabels);
   return { pr: number, ...record };
 }
 
 const FETCH_CONCURRENCY = 6;
 
-export async function interventionReportForPrUrls(repoSlug: string, prUrls: ReadonlyArray<string>, factoryLogins: ReadonlySet<string> = new Set(), gh: GhRunner = defaultGhRunner): Promise<InterventionReport> {
+export async function interventionReportForPrUrls(repoSlug: string, prUrls: ReadonlyArray<string>, factoryLogins: ReadonlySet<string> = new Set(), gh: GhRunner = defaultGhRunner, triggerLabels: IssueTriggerLabels = {}): Promise<InterventionReport> {
   const numbers = prNumbersForRepo(prUrls, repoSlug);
   const items: PrInterventions[] = [];
   const events = numbers.length === 0 ? undefined : await fetchPushEvents(repoSlug, gh);
@@ -241,7 +252,7 @@ export async function interventionReportForPrUrls(repoSlug: string, prUrls: Read
   const worker = async (): Promise<void> => {
     while (next < numbers.length) {
       try {
-        const item = await fetchPrInterventions(repoSlug, numbers[next++] as number, gh, factoryLogins, events);
+        const item = await fetchPrInterventions(repoSlug, numbers[next++] as number, gh, factoryLogins, events, triggerLabels);
         if (item !== undefined) items.push(item);
       } catch { failed++; }
     }

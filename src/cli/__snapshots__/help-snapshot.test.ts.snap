@@ -518,9 +518,12 @@ exports[`--help output > stats help is unchanged 1`] = `
     --github-repo <o/r>       Also read each recorded PR of this repo from GitHub: lead times and the LESSONS first-pass rate (needs gh)
     --feedback-authors <a,b>  Extra trusted logins whose review verdicts count for the first-pass rate (as on lessons record)
     --since <date>            With --skills or --outcomes: only runs from the last window, e.g. 30d or 12h
+    --label <name>            With --github-repo: the single-pass trigger label the watcher uses (counted as the agent label unless --agent-label is set)
     --skills                  Per-skill rollup: review pass rate, repair rounds and cost with vs without each skill
     --outcomes                Per task: what became of its last PR (merged, closed unmerged, open, no PR); reads GitHub in GraphQL batches (needs gh)
     --approver                Shadow approver scorecard instead of the cost/token rollup (verdict vs human outcome; needs gh)
+    --agent-label <l>         With --github-repo: the agent trigger label the watcher uses, so human re-adds count as interventions (default: ready for agent)
+    --spec-label <l>          With --github-repo: the spec trigger label the watcher uses (default: ready for spec)
     --help                    Print help for this command"
 `;
 
@@ -926,9 +929,12 @@ taskcell stats [options]
     --github-repo <o/r>       Also read each recorded PR of this repo from GitHub: lead times and the LESSONS first-pass rate (needs gh)
     --feedback-authors <a,b>  Extra trusted logins whose review verdicts count for the first-pass rate (as on lessons record)
     --since <date>            With --skills or --outcomes: only runs from the last window, e.g. 30d or 12h
+    --label <name>            With --github-repo: the single-pass trigger label the watcher uses (counted as the agent label unless --agent-label is set)
     --skills                  Per-skill rollup: review pass rate, repair rounds and cost with vs without each skill
     --outcomes                Per task: what became of its last PR (merged, closed unmerged, open, no PR); reads GitHub in GraphQL batches (needs gh)
     --approver                Shadow approver scorecard instead of the cost/token rollup (verdict vs human outcome; needs gh)
+    --agent-label <l>         With --github-repo: the agent trigger label the watcher uses, so human re-adds count as interventions (default: ready for agent)
+    --spec-label <l>          With --github-repo: the spec trigger label the watcher uses (default: ready for spec)
     --help                    Print help for this command
 
 taskcell digest [options]

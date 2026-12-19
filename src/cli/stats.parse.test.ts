@@ -17,6 +17,12 @@ describe('parseCli stats', () => {
     expect(parseCli(['stats', '--approver'], '/work')).toEqual({ kind: 'stats', repoPath: '/work', json: false, approver: true });
   });
 
+  it('parses the watcher trigger labels, --label standing in for the agent label', () => {
+    expect(parseCli(['stats', '--agent-label', 'go-agent', '--spec-label', 'go-spec'], '/work')).toMatchObject({ agentLabel: 'go-agent', specLabel: 'go-spec' });
+    expect(parseCli(['stats', '--label', 'go'], '/work')).toMatchObject({ agentLabel: 'go' });
+    expect(parseCli(['stats', '--label', 'go', '--agent-label', 'a'], '/work')).toMatchObject({ agentLabel: 'a' });
+  });
+
   it('forwards stats --since without --skills, for the assignment window', () => {
     expect(parseCli(['stats', '--json', '--since', '30d'], '/work')).toMatchObject({ kind: 'stats', json: true, since: '30d' });
   });
