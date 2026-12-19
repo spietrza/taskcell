@@ -124,7 +124,7 @@ describe('estimated cost', () => {
     const report = aggregateMetrics(records);
     expect(report.total).toMatchObject({ costUsd: 1, estCostUsd: 0.5 });
     expect(report.byModel.find((b) => b.key === 'gpt-5')).toMatchObject({ costUsd: 0, estCostUsd: 0.5 });
-    expect(aggregateMetrics(parseMetrics(line({ taskId: 'x', model: 'm', costUsd: 1, estCostUsd: 0.5 }))).costByModel?.[0]?.apiEquivalentUsd).toBe(0.5); // legacy-only file
+    expect(aggregateMetrics(parseMetrics(line({ taskId: 'x', model: 'm', costUsd: 0, estCostUsd: 0.5 }))).costByModel?.[0]?.apiEquivalentUsd).toBe(0.5); // legacy estimate-only line
     const out = formatStats(report);
     expect(out).toContain('$est');
     expect(out).toContain('≈0.5000');
@@ -327,5 +327,16 @@ describe('cost by model', () => {
     const out = formatStats(report);
     expect(out).toContain('COST BY MODEL');
     expect(out).toMatch(/mystery-1\s+1\s+0\.0000\s+unknown/);
+  });
+
+  it('splits a stage folded across models by the model that incurred each share', () => {
+    const text = line({
+      taskId: 'a', model: 'gpt-5.5', costUsd: 2, costKind: 'actual', apiEquivalentUsd: 10,
+      modelCosts: [{ model: 'claude-sonnet-5-5', costUsd: 2, apiEquivalentUsd: 2 }, { model: 'gpt-5.5', costUsd: 0, apiEquivalentUsd: 8 }],
+    });
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'claude-sonnet-5-5', runs: 1, actualUsd: 2, apiEquivalentUsd: 2, unknownRuns: 0 },
+      { model: 'gpt-5.5', runs: 1, actualUsd: 0, apiEquivalentUsd: 8, unknownRuns: 0 },
+    ]);
   });
 });

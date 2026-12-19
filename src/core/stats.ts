@@ -10,9 +10,9 @@ import { parseTiming, type StageTiming } from './run-trace.js';
 /** The non-implement run kinds a metric line can carry. */
 export type RunKind = 'revise' | 'pr-review';
 
-/** `actual`: a reported cost; `api-estimate`: priced from tokens at API rates; `subscription`: not billed per token. */
-export type CostKind = 'actual' | 'api-estimate' | 'subscription';
-const COST_KINDS: readonly string[] = ['actual', 'api-estimate', 'subscription'];
+/** `actual`: a reported cost; `api-estimate`: priced from tokens at API rates; `subscription`: not billed per token; `unknown`: billing mode not known. */
+export type CostKind = 'actual' | 'api-estimate' | 'subscription' | 'unknown';
+const COST_KINDS: readonly string[] = ['actual', 'api-estimate', 'subscription', 'unknown'];
 
 export interface MetricRecord extends StageTiming {
   taskId: string;
@@ -38,6 +38,8 @@ export interface MetricRecord extends StageTiming {
   costKind?: CostKind;
   /** Tokens priced at the model's API rates; absent = unknown (no usage, or model not in the price table). */
   apiEquivalentUsd?: number;
+  /** Per-model split of a stage folded across models; absent on single-model lines. */
+  modelCosts?: Array<{ model?: string; costUsd: number; apiEquivalentUsd?: number }>;
   inputTokens: number;
   outputTokens: number;
   cacheReadInputTokens: number;
@@ -181,6 +183,18 @@ export function parseMetrics(text: string): MetricRecord[] {
 // Branch data is untrusted: a provider name is a short identifier, nothing else reaches the UI.
 const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
 
+/** One well-formed `modelCosts` entry, or none. */
+function modelCostOf(e: unknown): NonNullable<MetricRecord['modelCosts']> {
+  if (typeof e !== 'object' || e === null) return [];
+  const c = e as Record<string, unknown>;
+  const api = c.apiEquivalentUsd;
+  return [{
+    ...(typeof c.model === 'string' ? { model: c.model } : {}),
+    costUsd: num(c.costUsd),
+    ...(typeof api === 'number' && Number.isFinite(api) && api >= 0 ? { apiEquivalentUsd: api } : {}),
+  }];
+}
+
 /** One parsed metrics line as a MetricRecord; undefined unless it is a `run_complete` line with a task id. */
 export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord | undefined {
   if (parsed.evt !== 'run_complete' || typeof parsed.taskId !== 'string') return undefined;
@@ -215,6 +229,7 @@ export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord |
     ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
     ...(typeof parsed.costKind === 'string' && COST_KINDS.includes(parsed.costKind) ? { costKind: parsed.costKind as CostKind } : {}),
     ...(typeof parsed.apiEquivalentUsd === 'number' && Number.isFinite(parsed.apiEquivalentUsd) && parsed.apiEquivalentUsd >= 0 ? { apiEquivalentUsd: parsed.apiEquivalentUsd } : {}),
+    ...(Array.isArray(parsed.modelCosts) ? { modelCosts: parsed.modelCosts.flatMap(modelCostOf) } : {}),
     inputTokens: num(parsed.inputTokens),
     outputTokens: num(parsed.outputTokens),
     cacheReadInputTokens: num(parsed.cacheReadInputTokens),
@@ -359,16 +374,19 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
       exitRuns.set(key, exit);
     }
     add(total, record);
-    const model = modelKey(record);
-    const cost = costByModel.get(model) ?? { model, runs: 0, actualUsd: 0, apiEquivalentUsd: 0, unknownRuns: 0, apiRuns: 0 };
-    const api = record.apiEquivalentUsd ?? record.estCostUsd;
-    cost.runs += 1;
-    if (record.costKind !== 'subscription') cost.actualUsd += record.costUsd;
-    if (api !== undefined) {
-      cost.apiEquivalentUsd = (cost.apiEquivalentUsd ?? 0) + api;
-      cost.apiRuns += 1;
-    } else cost.unknownRuns += 1;
-    costByModel.set(model, cost);
+    // A stage folded across models carries each model's own share; any other line is one model's.
+    const parts = record.modelCosts ?? [{ model: record.model, costUsd: record.costKind === 'subscription' ? 0 : record.costUsd, apiEquivalentUsd: record.apiEquivalentUsd ?? record.estCostUsd }];
+    for (const part of parts) {
+      const model = part.model === record.model ? modelKey(record) : modelKey(part.model !== undefined ? { model: part.model } : {});
+      const cost = costByModel.get(model) ?? { model, runs: 0, actualUsd: 0, apiEquivalentUsd: 0, unknownRuns: 0, apiRuns: 0 };
+      cost.runs += 1;
+      cost.actualUsd += part.costUsd;
+      if (part.apiEquivalentUsd !== undefined) {
+        cost.apiEquivalentUsd = (cost.apiEquivalentUsd ?? 0) + part.apiEquivalentUsd;
+        cost.apiRuns += 1;
+      } else cost.unknownRuns += 1;
+      costByModel.set(model, cost);
+    }
   }
   const entries = (map: Map<string, Bucket>): Array<{ key: string } & Bucket> =>
     [...map.entries()].map(([key, bucket]) => ({ key, ...bucket }));

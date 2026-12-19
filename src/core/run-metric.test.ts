@@ -212,7 +212,7 @@ describe('provider-neutral cost accounting', () => {
   });
 
   it('Codex subscription run: no reported cost, API equivalent from tokens', () => {
-    const r: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true };
+    const r: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true, billing: 'subscription' };
     expect(costKindOf(r)).toBe('subscription');
     expect(stageMetric(r).apiEquivalentUsd).toBe(8);
   });
@@ -229,6 +229,28 @@ describe('provider-neutral cost accounting', () => {
     expect(stageMetric(mergeAttempts(prior, next)).apiEquivalentUsd).toBeUndefined();
     const known = mergeAttempts({ ...baseResult, model: 'claude-haiku-5-5', usage }, next);
     expect(stageMetric(known).apiEquivalentUsd).toBeCloseTo(3.15, 6);
+  });
+
+  it('no reported cost and no billing mode: costKind unknown, not subscription', () => {
+    expect(costKindOf({})).toBe('unknown');
+  });
+
+  it('mixed-model attempts with no usage at all keep the API equivalent unknown, not 0', () => {
+    const merged = mergeAttempts({ ...baseResult, model: 'mystery-1' }, { ...baseResult, costUsd: 1, model: 'mystery-2' });
+    expect('apiEquivalentUsd' in stageMetric(merged)).toBe(false);
+  });
+
+  it('a fold across models keeps each model\'s own cost and API equivalent', () => {
+    const claude: RunResult = { ...baseResult, costUsd: 2.5, model: 'claude-sonnet-5-5', usage };
+    const codex: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true, billing: 'subscription' };
+    const unpriced: RunResult = { ...baseResult, model: 'mystery-1', usage };
+    const m = stageMetric(mergeAttempts(mergeAttempts(claude, codex), unpriced));
+    expect(m.modelCosts).toEqual([
+      { model: 'claude-sonnet-5-5', costUsd: 2.5, apiEquivalentUsd: 3 },
+      { model: 'gpt-5.5', costUsd: 0, apiEquivalentUsd: 8 },
+      { model: 'mystery-1', costUsd: 0 },
+    ]);
+    expect(stageMetric(mergeAttempts(claude, { ...claude, costUsd: 1 })).modelCosts).toBeUndefined();
   });
 
   it('unknown model: apiEquivalentUsd is absent, never 0', () => {

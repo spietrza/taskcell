@@ -18,6 +18,8 @@ export interface StageMetric extends StageTiming {
   estCostUsd?: number;
   /** Token usage priced at the model's API rates, whatever was billed; absent when no usage or the model is not in the price table (unknown, never 0). */
   apiEquivalentUsd?: number;
+  /** Per-model split of a stage folded across models (`apiEquivalentUsd` absent = unknown); present only then. */
+  modelCosts?: Array<{ model?: string; costUsd: number; apiEquivalentUsd?: number }>;
   cacheEfficiency: number;
   inputTokens: number;
   outputTokens: number;
@@ -54,10 +56,12 @@ export function estimatedCostUsd(result: RunResult): number | undefined {
 
 /**
  * `actual`: the agent reported a cost. Otherwise `api-estimate` when the provider billed per token
- * (an API key) but reported no figure, and `subscription` when it did not (or billing is unknown).
+ * (an API key) but reported no figure, `subscription` when it did not, and `unknown` when the provider
+ * did not say how it billed.
  */
-export function costKindOf(result: Pick<RunResult, 'costUsd' | 'billing'>): 'actual' | 'api-estimate' | 'subscription' {
-  return result.costUsd !== undefined ? 'actual' : result.billing === 'api' ? 'api-estimate' : 'subscription';
+export function costKindOf(result: Pick<RunResult, 'costUsd' | 'billing'>): 'actual' | 'api-estimate' | 'subscription' | 'unknown' {
+  if (result.costUsd !== undefined) return 'actual';
+  return result.billing === 'api' ? 'api-estimate' : result.billing === 'subscription' ? 'subscription' : 'unknown';
 }
 
 /** API-price equivalent of a run's tokens, reported cost or not; undefined when usage or the model's price is unknown. */
@@ -84,6 +88,9 @@ export function stageMetric(result: RunResult, stageName?: string, extras?: Stag
     costUsd: result.costUsd ?? 0,
     ...(est !== undefined ? { estCostUsd: est } : {}),
     ...(apiEquivalent !== undefined ? { apiEquivalentUsd: apiEquivalent } : {}),
+    ...(result.modelCosts !== undefined
+      ? { modelCosts: result.modelCosts.map(({ apiEquivalentUsd: api, ...c }) => ({ ...c, ...(typeof api === 'number' ? { apiEquivalentUsd: api } : {}) })) }
+      : {}),
     cacheEfficiency: result.cacheEfficiency ?? 0,
     inputTokens: result.usage?.inputTokens ?? 0,
     outputTokens: result.usage?.outputTokens ?? 0,
@@ -151,7 +158,15 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
   const priorApi = attemptApi(prior);
   const nextApi = attemptApi(next);
   const apiMixed = mixedModels || prior.mergedApiEquivUsd !== undefined || next.mergedApiEquivUsd !== undefined;
-  const mergedApi = !apiMixed ? undefined : priorApi !== undefined && nextApi !== undefined ? roundUsd(priorApi + nextApi) : null;
+  // Neither attempt reported usage: the API equivalent stays unknown, not $0.
+  const mergedApi = !apiMixed || usage === undefined ? undefined : priorApi !== undefined && nextApi !== undefined ? roundUsd(priorApi + nextApi) : null;
+  // Each model keeps what its own attempts cost, so stats can attribute a cross-model fold.
+  const modelCosts = [...attemptCosts(prior), ...attemptCosts(next)].reduce<NonNullable<RunResult['modelCosts']>>((acc, c) => {
+    const same = acc.find((a) => a.model === c.model);
+    if (same === undefined) return [...acc, c];
+    const api = same.apiEquivalentUsd === null || c.apiEquivalentUsd === null ? null : sumOpt(same.apiEquivalentUsd, c.apiEquivalentUsd);
+    return acc.map((a) => (a === same ? { ...a, costUsd: roundUsd(a.costUsd + c.costUsd), ...(api !== undefined ? { apiEquivalentUsd: api === null ? null : roundUsd(api) } : {}) } : a));
+  }, []);
   const skillsUsed = sanitizeSkillIds([
     ...(prior.skillsUsed ?? parseSkillsUsed(prior.transcript)),
     ...(next.skillsUsed ?? parseSkillsUsed(next.transcript)),
@@ -161,6 +176,7 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
     ...(prior.prompt !== undefined ? { prompt: prior.prompt } : {}),
     ...(estCostUsd !== undefined ? { mergedEstCostUsd: estCostUsd } : {}),
     ...(mergedApi !== undefined ? { mergedApiEquivUsd: mergedApi } : {}),
+    ...(modelCosts.length > 1 ? { modelCosts } : {}),
     turns: prior.turns + next.turns,
     attempts: (prior.attempts ?? 1) + (next.attempts ?? 1),
     firstExitReason: prior.firstExitReason ?? prior.exitReason,
@@ -172,6 +188,13 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
     ...(prior.modelMs !== undefined || next.modelMs !== undefined ? mergeTiming(timingOf(prior), timingOf(next)) : {}),
     ...(prior.trace !== undefined || next.trace !== undefined ? { trace: mergeTraces(prior.trace, next.trace) } : {}),
   };
+}
+
+/** One attempt's per-model amounts: its own split when it is itself a cross-model fold, else one entry. */
+function attemptCosts(r: RunResult): NonNullable<RunResult['modelCosts']> {
+  if (r.modelCosts !== undefined) return r.modelCosts;
+  const api = r.usage === undefined ? undefined : (apiEquivalentUsd(r) ?? null);
+  return [{ ...(r.model !== undefined ? { model: r.model } : {}), costUsd: r.costUsd ?? 0, ...(api !== undefined ? { apiEquivalentUsd: api } : {}) }];
 }
 
 function mergeTraces(a: RunTrace | undefined, b: RunTrace | undefined): RunTrace {
