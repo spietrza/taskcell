@@ -55,13 +55,14 @@ export function estimatedCostUsd(result: RunResult): number | undefined {
 }
 
 /**
- * `actual`: the agent reported a cost. Otherwise `api-estimate` when the provider billed per token
- * (an API key) but reported no figure, `subscription` when it did not, and `unknown` when the provider
- * did not say how it billed.
+ * How the line's cost figure was obtained: `actual` when the agent reported a cost, `subscription` when
+ * the provider said it does not bill per token, else `api-estimate` (the only figure is the tokens at
+ * API prices). This names the figure, not a guessed billing mode: a line without a reported cost also
+ * carries `costUnknown`.
  */
-export function costKindOf(result: Pick<RunResult, 'costUsd' | 'billing'>): 'actual' | 'api-estimate' | 'subscription' | 'unknown' {
+export function costKindOf(result: Pick<RunResult, 'costUsd' | 'billing'>): 'actual' | 'api-estimate' | 'subscription' {
   if (result.costUsd !== undefined) return 'actual';
-  return result.billing === 'api' ? 'api-estimate' : result.billing === 'subscription' ? 'subscription' : 'unknown';
+  return result.billing === 'subscription' ? 'subscription' : 'api-estimate';
 }
 
 /** API-price equivalent of a run's tokens, reported cost or not; undefined when usage or the model's price is unknown. */
@@ -161,12 +162,17 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
   // Neither attempt reported usage: the API equivalent stays unknown, not $0.
   const mergedApi = !apiMixed || usage === undefined ? undefined : priorApi !== undefined && nextApi !== undefined ? roundUsd(priorApi + nextApi) : null;
   // Each model keeps what its own attempts cost, so stats can attribute a cross-model fold.
-  const modelCosts = [...attemptCosts(prior), ...attemptCosts(next)].reduce<NonNullable<RunResult['modelCosts']>>((acc, c) => {
-    const same = acc.find((a) => a.model === c.model);
-    if (same === undefined) return [...acc, c];
+  const byModel = new Map<string | undefined, NonNullable<RunResult['modelCosts']>[number]>();
+  for (const c of [...attemptCosts(prior), ...attemptCosts(next)]) {
+    const same = byModel.get(c.model);
+    if (same === undefined) {
+      byModel.set(c.model, c);
+      continue;
+    }
     const api = same.apiEquivalentUsd === null || c.apiEquivalentUsd === null ? null : sumOpt(same.apiEquivalentUsd, c.apiEquivalentUsd);
-    return acc.map((a) => (a === same ? { ...a, costUsd: roundUsd(a.costUsd + c.costUsd), ...(api !== undefined ? { apiEquivalentUsd: api === null ? null : roundUsd(api) } : {}) } : a));
-  }, []);
+    byModel.set(c.model, { ...same, costUsd: roundUsd(same.costUsd + c.costUsd), ...(api !== undefined ? { apiEquivalentUsd: api === null ? null : roundUsd(api) } : {}) });
+  }
+  const modelCosts = [...byModel.values()];
   const skillsUsed = sanitizeSkillIds([
     ...(prior.skillsUsed ?? parseSkillsUsed(prior.transcript)),
     ...(next.skillsUsed ?? parseSkillsUsed(next.transcript)),

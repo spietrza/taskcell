@@ -231,8 +231,8 @@ describe('provider-neutral cost accounting', () => {
     expect(stageMetric(known).apiEquivalentUsd).toBeCloseTo(3.15, 6);
   });
 
-  it('no reported cost and no billing mode: costKind unknown, not subscription', () => {
-    expect(costKindOf({})).toBe('unknown');
+  it('no reported cost and no billing mode: costKind api-estimate, not subscription', () => {
+    expect(costKindOf({})).toBe('api-estimate');
   });
 
   it('mixed-model attempts with no usage at all keep the API equivalent unknown, not 0', () => {

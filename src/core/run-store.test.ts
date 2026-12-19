@@ -435,7 +435,7 @@ describe('beginRun — writing', () => {
     await beginRun(repo, 'TES-1', TS).writeStages([{ name: 'implementer', result: unpriced }]);
     const line = JSON.parse((await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim());
     expect(line).toMatchObject({ costUsd: 0, costUnknown: true });
-    expect(line.costKind).toBe('unknown');
+    expect(line.costKind).toBe('api-estimate');
   });
 
   it('writes a sibling transcript.log and keeps the transcript out of the JSON', async () => {

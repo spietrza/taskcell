@@ -339,4 +339,24 @@ describe('cost by model', () => {
       { model: 'gpt-5.5', runs: 1, actualUsd: 0, apiEquivalentUsd: 8, unknownRuns: 0 },
     ]);
   });
+
+  it('groups a substituted run with a direct run on the same served model', () => {
+    const text = [
+      line({ taskId: 'a', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2 }),
+      line({ taskId: 'b', model: 'gpt-5.5', requestedModel: 'gpt-5', costUsd: 3, costKind: 'actual', apiEquivalentUsd: 4 }),
+    ].join('\n');
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'gpt-5.5', runs: 2, actualUsd: 4, apiEquivalentUsd: 6, unknownRuns: 0 },
+    ]);
+  });
+
+  it('falls back to the top-level amounts when the per-model split is empty or malformed', () => {
+    const text = [
+      line({ taskId: 'a', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: [] }),
+      line({ taskId: 'b', model: 'gpt-5.5', costUsd: 1, costKind: 'actual', apiEquivalentUsd: 2, modelCosts: ['bad'] }),
+    ].join('\n');
+    expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
+      { model: 'gpt-5.5', runs: 2, actualUsd: 2, apiEquivalentUsd: 4, unknownRuns: 0 },
+    ]);
+  });
 });

@@ -10,9 +10,9 @@ import { parseTiming, type StageTiming } from './run-trace.js';
 /** The non-implement run kinds a metric line can carry. */
 export type RunKind = 'revise' | 'pr-review';
 
-/** `actual`: a reported cost; `api-estimate`: priced from tokens at API rates; `subscription`: not billed per token; `unknown`: billing mode not known. */
-export type CostKind = 'actual' | 'api-estimate' | 'subscription' | 'unknown';
-const COST_KINDS: readonly string[] = ['actual', 'api-estimate', 'subscription', 'unknown'];
+/** `actual`: a reported cost; `api-estimate`: priced from tokens at API rates; `subscription`: not billed per token. */
+export type CostKind = 'actual' | 'api-estimate' | 'subscription';
+const COST_KINDS: readonly string[] = ['actual', 'api-estimate', 'subscription'];
 
 export interface MetricRecord extends StageTiming {
   taskId: string;
@@ -195,6 +195,13 @@ function modelCostOf(e: unknown): NonNullable<MetricRecord['modelCosts']> {
   }];
 }
 
+/** A well-formed per-model split; none (the top-level amounts stand) when it is empty or any entry is malformed. */
+function modelCostsOf(v: unknown): Pick<MetricRecord, 'modelCosts'> {
+  if (!Array.isArray(v) || v.length === 0) return {};
+  const modelCosts = v.flatMap(modelCostOf);
+  return modelCosts.length === v.length ? { modelCosts } : {};
+}
+
 /** One parsed metrics line as a MetricRecord; undefined unless it is a `run_complete` line with a task id. */
 export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord | undefined {
   if (parsed.evt !== 'run_complete' || typeof parsed.taskId !== 'string') return undefined;
@@ -229,7 +236,7 @@ export function normalizeMetric(parsed: Record<string, unknown>): MetricRecord |
     ...(typeof parsed.estCostUsd === 'number' && Number.isFinite(parsed.estCostUsd) && parsed.estCostUsd >= 0 && !costReported(parsed) ? { estCostUsd: parsed.estCostUsd } : {}),
     ...(typeof parsed.costKind === 'string' && COST_KINDS.includes(parsed.costKind) ? { costKind: parsed.costKind as CostKind } : {}),
     ...(typeof parsed.apiEquivalentUsd === 'number' && Number.isFinite(parsed.apiEquivalentUsd) && parsed.apiEquivalentUsd >= 0 ? { apiEquivalentUsd: parsed.apiEquivalentUsd } : {}),
-    ...(Array.isArray(parsed.modelCosts) ? { modelCosts: parsed.modelCosts.flatMap(modelCostOf) } : {}),
+    ...modelCostsOf(parsed.modelCosts),
     inputTokens: num(parsed.inputTokens),
     outputTokens: num(parsed.outputTokens),
     cacheReadInputTokens: num(parsed.cacheReadInputTokens),
@@ -377,7 +384,8 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
     // A stage folded across models carries each model's own share; any other line is one model's.
     const parts = record.modelCosts ?? [{ model: record.model, costUsd: record.costKind === 'subscription' ? 0 : record.costUsd, apiEquivalentUsd: record.apiEquivalentUsd ?? record.estCostUsd }];
     for (const part of parts) {
-      const model = part.model === record.model ? modelKey(record) : modelKey(part.model !== undefined ? { model: part.model } : {});
+      // Keyed by the served model alone, so a substituted run and a direct one on that model share a row.
+      const model = modelKey(part.model !== undefined ? { model: part.model } : record);
       const cost = costByModel.get(model) ?? { model, runs: 0, actualUsd: 0, apiEquivalentUsd: 0, unknownRuns: 0, apiRuns: 0 };
       cost.runs += 1;
       cost.actualUsd += part.costUsd;
