@@ -41,6 +41,8 @@ test('shows the mode from the scorecard with explanations', async () => {
 test('Act is hidden when not offered', async () => {
   await renderIt(hub(card({ actOffered: false })).fetchImpl);
   expect(screen.queryByLabelText('o/r: set Act')).toBeNull();
+  expect(screen.getByText('Act')).toBeTruthy();
+  expect(screen.getByText(/Merges the factory pull requests it approves/)).toBeTruthy();
 });
 
 test('a change opens a PR and shows its link; mode stays', async () => {
@@ -97,4 +99,39 @@ test('no edit controls before capabilities are known', async () => {
     input.endsWith('/rpc/caller_capabilities') ? new Promise(() => undefined) : (base as any)(input, init)) as unknown as typeof fetch;
   await renderIt(fetchImpl);
   expect(screen.queryByLabelText('o/r: set Off')).toBeNull();
+});
+
+function liveHub(caps: () => unknown): { fetchImpl: typeof fetch; changed: () => void } {
+  const base = hub(card({ barMet: false })).fetchImpl;
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const fetchImpl = (async (input: string, init?: unknown) => {
+    if (input.endsWith('/events')) return { ok: true, status: 200, body: new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) }) };
+    if (input.endsWith('/rpc/caller_capabilities')) return caps();
+    return (base as any)(input, init);
+  }) as unknown as typeof fetch;
+  return { fetchImpl, changed: () => controller.enqueue(new TextEncoder().encode('event: vanguard:changed\ndata: "/r"\n\n')) };
+}
+const capsReply = (allowed: boolean) => ({ status: 200, json: async () => ({ result: { project: { canChangeSettings: { allowed } } } }) });
+
+test('a failed capability refresh turns the controls off', async () => {
+  let fail = false;
+  const { fetchImpl, changed } = liveHub(() => (fail ? { status: 500, json: async () => ({ error: { message: 'caps down' } }) } : capsReply(true)));
+  await renderIt(fetchImpl);
+  await screen.findByLabelText('o/r: set Off');
+  fail = true;
+  changed();
+  expect(await screen.findByText('caps down')).toBeTruthy();
+  expect(screen.queryByLabelText('o/r: set Off')).toBeNull();
+});
+
+test('a denial after the confirmation opens removes it', async () => {
+  let allowed = true;
+  const { fetchImpl, changed } = liveHub(() => capsReply(allowed));
+  await renderIt(fetchImpl);
+  await fireEvent.press(await screen.findByLabelText('o/r: set Act'));
+  await screen.findByText('Turn Act on anyway');
+  allowed = false;
+  changed();
+  await screen.findByText('You cannot change this setting.');
+  expect(screen.queryByText('Turn Act on anyway')).toBeNull();
 });

@@ -40,8 +40,8 @@ function ProjectMode({ repoPath, name }: { repoPath: string; name: string }): Re
     );
   }
   const { card } = state;
-  // Read-only until the hub has said the caller may write; a failed capability read stays read-only and shows its error.
-  const canChange = capsState.status === 'ready' && capsState.caps?.canChangeSettings.allowed === true;
+  // Read-only until the hub has said the caller may write; a failed capability read or refresh stays read-only and shows its error.
+  const canChange = capsState.status === 'ready' && !capsState.error && capsState.caps?.canChangeSettings.allowed === true;
   const send = async (mode: Mode, confirmBelowBar = false): Promise<void> => {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -64,13 +64,12 @@ function ProjectMode({ repoPath, name }: { repoPath: string; name: string }): Re
     if (mode === 'act' && !card.barMet) setConfirming(true);
     else void send(mode);
   };
-  const offered = MODES.filter((m) => m.mode !== 'act' || card.actOffered || card.mode === 'act');
   return (
     <View style={group}>
       <Text style={[styles.row, { color: theme.foreground, fontWeight: '600' }]}>{name}</Text>
-      {offered.map(({ mode, label, does }) => (
+      {MODES.map(({ mode, label, does }) => (
         <View key={mode} style={[styles.row, { borderTopColor: theme.border, borderTopWidth: StyleSheet.hairlineWidth }]}>
-          {canChange && card.policyFound && mode !== card.mode ? (
+          {canChange && card.policyFound && mode !== card.mode && (mode !== 'act' || card.actOffered) ? (
             <Pressable accessibilityRole="button" accessibilityLabel={`${name}: set ${label}`} disabled={busy} onPress={() => choose(mode)}>
               <Text style={{ color: theme.primary, fontWeight: '600' }}>{label}</Text>
             </Pressable>
@@ -85,7 +84,7 @@ function ProjectMode({ repoPath, name }: { repoPath: string; name: string }): Re
       {!canChange ? <Text style={[styles.row, { color: theme.caption }]}>You cannot change this setting.</Text> : null}
       {capsState.status !== 'loading' && capsState.error ? <Text accessibilityRole="alert" style={[styles.row, { color: theme.destructive }]}>{capsState.error}</Text> : null}
       {state.error ? <Text accessibilityRole="alert" style={[styles.row, { color: theme.destructive }]}>{state.error}</Text> : null}
-      {confirming && card.actOffered ? (
+      {confirming && canChange && card.actOffered ? (
         <View style={styles.row} accessibilityRole="alert">
           <Text style={{ color: theme.destructive }}>The bar is not met: {barWords(card)}</Text>
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => void send('act', true)}>
