@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { classifyPr, formatInterventions, interventionReportForPrUrls, rollupInterventions } from './intervention-stats.js';
+import { classifyPr, formatInterventions, interventionReportForPrUrls, pushersBySha, rollupInterventions } from './intervention-stats.js';
 import type { InterventionInput } from './intervention-stats.js';
 
 const bot = { login: 'taskcell[bot]', type: 'Bot' };
 const maintainer = { login: 'alice', type: 'User' };
-const botCommit = { sha: 'a1', pusherLogin: 'taskcell[bot]', authorLogin: 'taskcell[bot]', committerLogin: 'taskcell[bot]' };
+const botCommit = { sha: 'a1', pusherLogin: 'taskcell[bot]' };
 const base: InterventionInput = {
   commits: [botCommit],
   prTimeline: [
@@ -13,23 +13,21 @@ const base: InterventionInput = {
   ],
   issueTimeline: [{ event: 'labeled', actor: bot, label: { name: 'ready for agent' }, created_at: '2026-01-01T00:00:00Z' }],
   issueEdits: [],
-  startedAt: '2026-01-01T06:00:00Z',
 };
 
 describe('classifyPr', () => {
   it('counts no intervention, and records the maintainer merge as governance', () => {
-    expect(classifyPr(base)).toEqual({ humanCommits: 0, labels: 0, issueEdits: 0, merge: { by: 'alice', byHuman: true }, total: 0 });
+    expect(classifyPr(base)).toEqual({ humanCommits: 0, unknownCommits: 0, complete: true, labels: 0, issueEdits: 0, merge: { by: 'alice', byHuman: true }, total: 0 });
   });
 
-  it('counts a bot-authored commit pushed by a human, and ignores a human-authored commit pushed by the factory', () => {
-    const viaHuman = classifyPr({ ...base, commits: [{ ...botCommit, pusherLogin: 'alice' }] });
-    expect(viaHuman.humanCommits).toBe(1);
-    const viaBot = classifyPr({ ...base, commits: [{ ...botCommit, authorLogin: 'alice', committerLogin: 'alice' }] });
-    expect(viaBot.humanCommits).toBe(0);
+  it('counts a commit pushed by a human, and not one pushed by the factory', () => {
+    expect(classifyPr({ ...base, commits: [{ ...botCommit, pusherLogin: 'alice' }] }).humanCommits).toBe(1);
+    expect(classifyPr(base).humanCommits).toBe(0);
   });
 
-  it('falls back to commit accounts when no push is recorded', () => {
-    expect(classifyPr({ ...base, commits: [{ sha: 'b', authorLogin: 'alice', committerLogin: 'alice' }] }).humanCommits).toBe(1);
+  it('marks a commit with no known pusher unknown and the record incomplete', () => {
+    expect(classifyPr({ ...base, commits: [{ sha: 'b', pusherLogin: null }] })).toMatchObject({ humanCommits: 0, unknownCommits: 1, complete: false });
+    expect(classifyPr({ ...base, truncated: true }).complete).toBe(false);
   });
 
   it('counts a manual re-review label', () => {
@@ -37,13 +35,24 @@ describe('classifyPr', () => {
     expect(r).toMatchObject({ labels: 1, total: 1 });
   });
 
-  it('counts a human restart after a bot-added assignment, and edits only after work started', () => {
+  it('counts a human restart and edits between assignment and merge, including before the PR exists', () => {
     const r = classifyPr({
       ...base,
       issueTimeline: [...base.issueTimeline, { event: 'labeled', actor: maintainer, label: { name: 'ready for agent' }, created_at: '2026-01-02T00:00:00Z' }],
-      issueEdits: [{ login: 'alice', at: '2026-01-01T12:00:00Z' }, { login: 'alice', at: '2026-01-01T03:00:00Z' }],
+      issueEdits: [{ login: 'alice', at: '2026-01-01T00:30:00Z' }, { login: 'alice', at: '2025-12-31T03:00:00Z' }],
     });
     expect(r).toMatchObject({ labels: 1, issueEdits: 1, total: 2 });
+  });
+
+  it('ignores labels and edits after the merge', () => {
+    const late = '2026-01-04T00:00:00Z';
+    const r = classifyPr({
+      ...base,
+      prTimeline: [...base.prTimeline, { event: 'labeled', actor: maintainer, label: { name: 'ready for vanguard review' }, created_at: late }],
+      issueTimeline: [...base.issueTimeline, { event: 'labeled', actor: maintainer, label: { name: 'ready for agent' }, created_at: late }],
+      issueEdits: [{ login: 'alice', at: late }],
+    });
+    expect(r.total).toBe(0);
   });
 
   it('does not count the first human-added assignment as a restart', () => {
@@ -52,26 +61,58 @@ describe('classifyPr', () => {
   });
 });
 
+describe('pushersBySha', () => {
+  const push = (login: string, before: string, head: string): { type: string; actor: { login: string }; payload: { ref: string; before: string; head: string } } =>
+    ({ type: 'PushEvent', actor: { login }, payload: { ref: 'refs/heads/x', before, head } });
+
+  it('attributes every commit in a pushed range, newest-first feed', () => {
+    const m = pushersBySha(['c1', 'c2', 'c3', 'c4'], [push('alice', 'c2', 'c4'), push('taskcell[bot]', 'base', 'c2')], 'x');
+    expect(Object.fromEntries(m)).toEqual({ c1: 'taskcell[bot]', c2: 'taskcell[bot]', c3: 'alice', c4: 'alice' });
+  });
+
+  it('attributes a force push to the commits it introduced', () => {
+    const m = pushersBySha(['n1', 'n2'], [push('alice', 'old', 'n2')], 'x');
+    expect(Object.fromEntries(m)).toEqual({ n1: 'alice', n2: 'alice' });
+  });
+});
+
 describe('rollupInterventions', () => {
-  it('reports autonomous rate, per-PR records and definitions', () => {
-    const r = rollupInterventions([{ pr: 1, ...classifyPr(base) }, { pr: 2, ...classifyPr({ ...base, commits: [{ ...botCommit, pusherLogin: 'alice' }] }) }]);
-    expect(r).toMatchObject({ mergedPrs: 2, autonomous: 1, autonomousRate: 0.5, interventionsPerMergedPr: 0.5, mergesByHuman: 2 });
-    expect(r.prs.map((p) => p.pr)).toEqual([1, 2]);
+  it('reports autonomous rate over classified PRs, per-PR records and definitions', () => {
+    const r = rollupInterventions([
+      { pr: 1, ...classifyPr(base) },
+      { pr: 2, ...classifyPr({ ...base, commits: [{ ...botCommit, pusherLogin: 'alice' }] }) },
+      { pr: 3, ...classifyPr({ ...base, commits: [{ sha: 'u' }] }) },
+    ]);
+    expect(r).toMatchObject({ mergedPrs: 3, classified: 2, autonomous: 1, autonomousRate: 0.5, mergesByHuman: 3 });
+    expect(r.prs.map((p) => p.pr)).toEqual([1, 2, 3]);
     expect(formatInterventions(r)).toContain('governance');
   });
 });
 
 describe('interventionReportForPrUrls', () => {
-  it('uses the push event actor and a Part-of linked issue', async () => {
-    const gh = async (args: string[]): Promise<string> => {
-      const p = args.join(' ');
-      if (args[0] === 'pr') return JSON.stringify({ mergedAt: '2026-01-03T00:00:00Z', createdAt: '2026-01-01T06:00:00Z', body: 'Part of #7', headRefName: 'x' });
-      if (p.includes('/pulls/5/commits')) return JSON.stringify([[{ sha: 'c1', author: { login: 'taskcell[bot]' }, committer: { login: 'taskcell[bot]' } }]]);
-      if (p.endsWith('/events')) return JSON.stringify([[{ type: 'PushEvent', actor: { login: 'alice' }, payload: { ref: 'refs/heads/x', head: 'c1', commits: [{ sha: 'c1' }] } }]]);
-      if (p.includes('/issues/')) return JSON.stringify([[{ event: 'labeled', actor: bot, label: { name: 'ready for agent' }, created_at: '2026-01-01T00:00:00Z' }]]);
-      return JSON.stringify({ data: { repository: { issue: { userContentEdits: { nodes: [{ createdAt: '2026-01-01T12:00:00Z', editor: { login: 'alice' } }] } } } } });
-    };
+  const ghFor = (events: () => string, calls: string[] = []) => async (args: string[]): Promise<string> => {
+    const p = args.join(' ');
+    calls.push(p);
+    if (args[0] === 'pr') return JSON.stringify({ mergedAt: '2026-01-03T00:00:00Z', body: 'Part of #7', headRefName: 'x' });
+    if (/\/pulls\/\d+\/commits/.test(p)) return JSON.stringify([[{ sha: 'c1' }, { sha: 'c2' }]]);
+    if (p.endsWith('/events')) return events();
+    if (p.includes('/timeline')) return JSON.stringify([[{ event: 'labeled', actor: bot, label: { name: 'ready for agent' }, created_at: '2026-01-01T00:00:00Z' }]]);
+    if (!p.includes('after=')) return JSON.stringify({ data: { repository: { issue: { userContentEdits: { pageInfo: { hasNextPage: true, endCursor: 'k' }, nodes: [] } } } } });
+    return JSON.stringify({ data: { repository: { issue: { userContentEdits: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: '2026-01-01T12:00:00Z', editor: { login: 'alice' } }] } } } } });
+  };
+
+  it('uses the push range actor, follows edit cursors and fetches the events feed once', async () => {
+    const calls: string[] = [];
+    const gh = ghFor(() => JSON.stringify([[{ type: 'PushEvent', actor: { login: 'alice' }, payload: { ref: 'refs/heads/x', before: 'base', head: 'c2' } }]]), calls);
+    const r = await interventionReportForPrUrls('o/r', ['https://github.com/o/r/pull/5', 'https://github.com/o/r/pull/6'], new Set(), gh);
+    expect(r.prs[0]).toMatchObject({ pr: 5, humanCommits: 2, issueEdits: 1, complete: true, total: 3 });
+    expect(calls.filter((c) => c.endsWith('/events'))).toHaveLength(1);
+  });
+
+  it('leaves a PR unclassified when the events feed fails', async () => {
+    const gh = ghFor(() => { throw new Error('boom'); });
     const r = await interventionReportForPrUrls('o/r', ['https://github.com/o/r/pull/5'], new Set(), gh);
-    expect(r.prs[0]).toMatchObject({ pr: 5, humanCommits: 1, issueEdits: 1, total: 2 });
+    expect(r.prs[0]).toMatchObject({ humanCommits: 0, unknownCommits: 2, complete: false, issueEdits: 1 });
+    expect(r).toMatchObject({ classified: 1, autonomous: 0 });
   });
 });
