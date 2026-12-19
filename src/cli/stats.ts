@@ -17,6 +17,7 @@ import { aggregateSkills, formatSkillStats, parseSince, withinWindow } from '../
 import { interventionReportForPrUrls, formatInterventions } from '../core/intervention-stats.js';
 import type { Command } from './args.js';
 import { stateDir } from '../core/state-path.js';
+import { readAppConfig } from '../hub/app-config.js';
 
 type StatsCommand = Extract<Command, { kind: 'stats' }>;
 
@@ -88,7 +89,10 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const leadTime = cmd.githubRepo !== undefined ? await leadTimeRollupForPrUrls(cmd.githubRepo, prUrls, {}, gh) : undefined;
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
-  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, { ...(cmd.agentLabel !== undefined ? { agentLabel: cmd.agentLabel } : {}), ...(cmd.specLabel !== undefined ? { specLabel: cmd.specLabel } : {}) }) : undefined;
+  // The agent label: the flag, else the factory's configured trigger (app.json `label`), else the default.
+  const configuredLabel = cmd.githubRepo !== undefined && cmd.agentLabel === undefined ? (await readAppConfig(cmd.repoPath)).label?.trim() : undefined;
+  const agentLabel = cmd.agentLabel ?? (configuredLabel !== undefined && configuredLabel !== '' ? configuredLabel : undefined);
+  const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, { ...(agentLabel !== undefined ? { agentLabel } : {}), ...(cmd.specLabel !== undefined ? { specLabel: cmd.specLabel } : {}) }) : undefined;
   const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh) : undefined;
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;
