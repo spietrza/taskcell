@@ -13,6 +13,7 @@ import { aggregateLessons, fetchFirstPass, formatLessonsStats } from '../core/le
 import { verifiedMergeReport, formatVerifiedMerges } from '../core/verified-merges.js';
 import { formatLeadTime } from '../core/lead-time.js';
 import { outcomeReport, formatOutcomes } from '../core/outcomes.js';
+import { outcomeSummary, formatOutcomeSummary } from '../core/outcome-summary.js';
 import { aggregateSkills, formatSkillStats, parseSince, withinWindow } from '../core/skill-stats.js';
 import { interventionReportForPrUrls, formatInterventions } from '../core/intervention-stats.js';
 import type { Command } from './args.js';
@@ -79,7 +80,12 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   if (cmd.outcomes) {
     const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
     const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs);
-    console.log(cmd.json ? JSON.stringify(report, null, 2) : formatOutcomes(report));
+    const mergedUrls = report.rows.flatMap((r) => (r.outcome === 'merged' && r.prUrl !== undefined ? [r.prUrl] : []));
+    const gh = memoizePrView(defaultGhRunner);
+    const verified = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, mergedUrls, gh) : undefined;
+    const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, mergedUrls, new Set(), gh) : undefined;
+    const summary = outcomeSummary(report, records, assignmentReport(text, windowMs).assigned, verified, interventions);
+    console.log(cmd.json ? JSON.stringify({ ...report, summary }, null, 2) : `${formatOutcomeSummary(summary)}\n\n${formatOutcomes(report)}`);
     return;
   }
   const report = aggregateMetrics(records, parseProbes(text));

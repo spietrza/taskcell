@@ -16,8 +16,8 @@ export function parseStatsCommand(ctx: ParseCtx): Command {
   if (values.skills === true && (values.approver === true || statsRepo !== undefined || statsFeedbackAuthors !== undefined)) {
     return fail('stats --skills cannot be combined with --approver, --github-repo or --feedback-authors.');
   }
-  if (values.outcomes === true && (values.skills === true || values.approver === true || statsRepo !== undefined || statsFeedbackAuthors !== undefined)) {
-    return fail('stats --outcomes cannot be combined with --skills, --approver, --github-repo or --feedback-authors.');
+  if (values.outcomes === true && (values.skills === true || values.approver === true || statsFeedbackAuthors !== undefined)) {
+    return fail('stats --outcomes cannot be combined with --skills, --approver or --feedback-authors.');
   }
   if ((values.skills === true || values.outcomes === true) && typeof values.since === 'string' && parseSince(values.since) === undefined) {
     return fail(`stats --since must look like 30d or 12h, got '${values.since}'.`);

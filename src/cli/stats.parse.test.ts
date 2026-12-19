@@ -63,6 +63,7 @@ describe('parseCli stats', () => {
 describe('stats --outcomes', () => {
   it('parses and refuses combinations with other reports', () => {
     expect(parseCli(['stats', '--outcomes', '--since', '30d'], '/work')).toMatchObject({ kind: 'stats', outcomes: true, since: '30d' });
+    expect(parseCli(['stats', '--outcomes', '--github-repo', 'o/r'], '/work')).toMatchObject({ kind: 'stats', outcomes: true, githubRepo: 'o/r' });
     expect(parseCli(['stats', '--outcomes', '--skills'], '/work')).toMatchObject({ kind: 'error' });
     expect(parseCli(['stats', '--outcomes', '--since', 'x'], '/work')).toMatchObject({ kind: 'error' });
   });
