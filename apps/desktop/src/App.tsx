@@ -13,6 +13,7 @@ import { TailwindDebugScreens } from './components/TailwindDebugScreens';
 import { Dashboard } from './features/dashboard/Dashboard';
 import { Home, HomeSkeleton } from './features/home/Home';
 import { HUB_WIDE_SECTIONS, type SettingsSection } from './features/settings/sections';
+import { WhatsNewHost } from './WhatsNew';
 import { Inspector } from './features/inspector/Inspector';
 import { Onboarding } from './features/onboarding/Onboarding';
 import { StarterTaskDialog } from './features/onboarding/StarterTaskDialog';
@@ -747,6 +748,7 @@ export default function App() {
           onClose={() => setStarterFor(null)}
         />
       )}
+      <WhatsNewHost />
       <TailwindDebugScreens />
     </div>
   );

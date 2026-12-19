@@ -13,6 +13,7 @@ import { LineEditor } from '../line/LineEditor';
 import { AuditLog } from '../audit/AuditLog';
 import { Lessons } from '../lessons/Lessons';
 import { Skills } from '../skills/Skills';
+import { OPEN_EVENT, versionsDiffer } from '../../whatsNew';
 import { LocalRunner } from './LocalRunner';
 import { CredentialsPanel } from './CredentialsPanel';
 
@@ -143,6 +144,14 @@ function AboutVersions() {
     <section aria-label="Versions" className="space-y-1 text-sm text-muted-foreground">
       <p>Taskcell Desktop {appVersion}</p>
       <p>Hub {hubVersion ?? 'unknown'}</p>
+      {hubVersion && versionsDiffer(appVersion, hubVersion) && (
+        <p role="status" className="text-destructive-text">
+          The app ({appVersion}) and the hub ({hubVersion}) differ in major or minor version.
+        </p>
+      )}
+      <Button variant="outlined" onClick={() => window.dispatchEvent(new Event(OPEN_EVENT))}>
+        What's new
+      </Button>
     </section>
   );
 }

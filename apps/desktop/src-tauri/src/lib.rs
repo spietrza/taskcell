@@ -7,7 +7,7 @@ mod servers;
 
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, SubmenuBuilder};
-use tauri::RunEvent;
+use tauri::{Emitter, RunEvent};
 
 /// An update downloaded on consent, installed only after the hub has stopped (see `run`).
 #[cfg(desktop)]
@@ -71,6 +71,29 @@ fn install_pending(pending: &PendingUpdate) {
     }
 }
 
+/// What's new: the last version offered and the opt-out live in a file, not the page's localStorage, because the
+/// local hub's port (so the page's origin) changes on every launch. The UI asks and saves by event, not by command.
+#[cfg(desktop)]
+fn serve_whats_new(app: &tauri::AppHandle) {
+    use tauri::Listener;
+    let file = |a: &tauri::AppHandle| servers::config_dir(a).map(|d| d.join("whats-new.json"));
+    let handle = app.clone();
+    app.listen("whats-new-request", move |_| {
+        let state = file(&handle)
+            .ok()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let _ = handle.emit("whats-new-state", state);
+    });
+    let handle = app.clone();
+    app.listen("whats-new-save", move |event| {
+        if let Ok(f) = file(&handle) {
+            let _ = std::fs::write(f, event.payload());
+        }
+    });
+}
+
 /// Builds the main window from `tauri.conf.json` (`create: false` there). WebKit ignores
 /// `target="_blank"`, so every link out of the hub UI asks for a new window: an http(s) one opens in
 /// the system browser, anything else is dropped. The webview never gets a second window.
@@ -122,14 +145,24 @@ pub fn run() {
                 let local = MenuItem::with_id(app.handle(), "server-local", "Switch to Local Hub", true, Some("CmdOrCtrl+Shift+L"))?;
                 let submenu = SubmenuBuilder::new(app.handle(), "Server").item(&local).build()?;
                 let menu = Menu::default(app.handle())?;
+                // Next to "About Taskcell" in the app menu (the first submenu on macOS); the UI opens the dialog.
+                #[cfg(target_os = "macos")]
+                if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+                    let whats_new = MenuItem::with_id(app.handle(), "whats-new", "What's new", true, None::<&str>)?;
+                    app_menu.insert(&whats_new, 1)?;
+                }
                 menu.append(&submenu)?;
                 app.set_menu(menu)?;
                 let menu_hub = Arc::clone(&hub);
                 app.on_menu_event(move |handle, event| {
-                    if event.id() == "server-local" {
+                    if event.id() == "whats-new" {
+                        let _ = handle.emit("whats-new", ());
+                    } else if event.id() == "server-local" {
                         let _ = menu_hub.switch(handle, None);
                     }
                 });
+                #[cfg(desktop)]
+                serve_whats_new(app.handle());
                 hub.start(app.handle().clone());
                 #[cfg(desktop)]
                 check_for_update(app.handle().clone(), pending);
