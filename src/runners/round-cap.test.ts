@@ -469,3 +469,38 @@ describe('round cap finding identity', () => {
     expect(created[0]!.join(' ')).toContain('second defect, reworded');
   });
 });
+
+describe('round cap finding identity, positioned and recorded', () => {
+  const f = (evidence: string, o: object = {}): object => finding({ title: 'Same title', evidence, ...o });
+
+  it('an unpositioned exemption holds only the same-title row whose recorded finding it is', () => {
+    const rows = [prevRow('Same title', { id: 'F1' }), prevRow('Same title', { id: 'F2' })];
+    const r = applyReReviewRules(reply(rows, [], f('defect two', { kind: 'security' })), { sinceDiff: '', previousBody: reviewBody(f('defect one'), f('defect two')), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'defect one' }]);
+    expect(r.text).toContain('F1: Same title | not resolved | Past the review round cap');
+    expect(r.text).toContain('F2: Same title (blocking) | not resolved');
+  });
+
+  it('a distinct blocker named by a new row is not tied by title to a row positioned to another finding, and gets its own issue', async () => {
+    const fresh = [{ title: 'Same title', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const r = applyReReviewRules(reply([prevRow('Same title', { id: 'F1', finding: 2 })], fresh, f('distinct defect'), f('first defect', { severity: 'medium' })), { sinceDiff: '', previousBody: reviewBody(f('first defect')), round: 5 });
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'distinct defect' }, { title: 'Same title', evidence: 'first defect' }]);
+    const created: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'issue' && args[1] === 'create') {
+        created.push([...args]);
+        return `https://github.com/o/r/issues/${100 + created.length}\n`;
+      }
+      return args[1] === 'list' ? '[]' : '';
+    };
+    const input = { repoSlug: 'o/r', prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', round: 5, cap: 3, publish: true };
+    // F1 is already filed; the distinct blocker must get a second issue, not F1's.
+    const out = await fileRoundCapFollowUps({ ...input, capped: [r.capped[1]!], filed: {} }, gh);
+    created.length = 0;
+    const { filed, filedSigs } = roundCapState([out.note]);
+    await fileRoundCapFollowUps({ ...input, capped: r.capped, filed, filedSigs }, gh);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.join(' ')).toContain('distinct defect');
+  });
+});

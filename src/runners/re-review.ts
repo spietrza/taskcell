@@ -574,23 +574,29 @@ export function applyReReviewRules(
   const exemptBlocking = exempt.length > 0;
   // The current finding a previous row names by position; an out-of-range position names none (the row is unpositioned).
   const posOf = (p: { finding?: number | undefined }): number | undefined => (p.finding !== undefined && p.finding <= (findings?.length ?? 0) ? p.finding : undefined);
-  // A row stays open for an exempt finding sharing its title only when that finding is its own: the one it names, or, for an
-  // unpositioned row, one no other row names. A row tied to a different finding is judged on its own.
-  const ownsExempt = (p: { title: string; finding?: number | undefined }, rows: ReadonlyArray<{ finding?: number | undefined }>): boolean => {
-    const at = posOf(p);
-    return (findings ?? []).some((g, j) => isBlocking(g) && exemptFromCap(g) && !promoted(g) && titleKey(g.title) === titleKey(p.title) && (at === undefined ? !rows.some((q) => q !== p && posOf(q) === j + 1) : at === j + 1));
-  };
+  // The rows each exempt finding holds open (it may be one of them, reclassified), resolved once per finding: the rows that
+  // name it by position; else, when no row names it, its one unpositioned same-title row, or among several the one whose
+  // recorded finding it is exactly (all of them when none or several are). A row tied to a different finding is judged on its own.
+  const exemptOwners = new Set<(typeof parsed.previous)[number]>();
+  for (const [j, g] of (findings ?? []).entries()) {
+    if (!exempt.includes(g)) continue;
+    const sameTitle = parsed.previous.filter((p) => titleKey(p.title) === titleKey(g.title));
+    const named = sameTitle.filter((p) => posOf(p) === j + 1);
+    const free = parsed.previous.some((p) => posOf(p) === j + 1) ? [] : sameTitle.filter((p) => posOf(p) === undefined);
+    const exact = free.filter((p) => { const r = recorded.get(p.id); return r !== undefined && titleKey(r.title) === titleKey(g.title) && r.evidence.trim() === g.evidence.trim(); });
+    for (const p of [...named, ...(free.length > 1 && exact.length === 1 ? exact : free)]) exemptOwners.add(p);
+  }
   const capActive = roundPast;
   const reviewBodies = [...(ctx.earlier ?? []).map((e) => e.body), ctx.previousBody ?? ''];
   const capCleared = new Set<string>();
   // What each cleared row stands for (a recorded finding, or the row itself): the identity its follow-up is filed and deduped
   // under. One entry per row, so two rows sharing a title each keep their own.
-  const cleared: Array<{ id: string; rowTitle: string; info: { title: string; evidence: string } }> = [];
+  const cleared: Array<{ id: string; rowTitle: string; pos: number | undefined; info: { title: string; evidence: string } }> = [];
   if (capActive) {
     for (const p of parsed.previous) {
       // A row whose title a current exempt finding carries may be that finding, reclassified: it stays open. So does a row
       // whose id another row shares: what clears one by id would clear both.
-      if (!p.blocking || p.status !== 'not resolved' || p.regression === true || exemptFromCap(p) || (roundPast && ownsExempt(p, parsed.previous))) continue;
+      if (!p.blocking || p.status !== 'not resolved' || p.regression === true || exemptFromCap(p) || exemptOwners.has(p)) continue;
       if (parsed.previous.filter((q) => q.id === p.id).length > 1) continue;
       const rec = recorded.get(p.id);
       // An `N` row (a new blocker accepted earlier) is judged by the basis the host wrote in its own row; one an older host
@@ -600,7 +606,7 @@ export function applyReReviewRules(
       if (rec === undefined ? !ordinary : exemptFromCap(rec)) continue;
       capCleared.add(p.id);
       const info = rec !== undefined ? { title: rec.title, evidence: rec.evidence } : { title: p.title, evidence: p.evidence };
-      cleared.push({ id: p.id, rowTitle: p.title, info });
+      cleared.push({ id: p.id, rowTitle: p.title, pos: posOf(p), info });
     }
   }
   const unresolvedBlocking = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !scoped.has(p.id) && !capCleared.has(p.id)).length;
@@ -663,16 +669,18 @@ export function applyReReviewRules(
     const tied = unclaimed.findIndex((c) => linked.some((p) => p.id === c.id));
     const exact = tied >= 0 ? tied : unclaimed.findIndex((c) => identity(c.info) === identity(f));
     // By title only when one row has it: with same-title siblings a reworded finding is not tied to an already-filed one.
-    const sameTitle = unclaimed.flatMap((c, j) => ([c.rowTitle, c.info.title].some((t) => titleKey(t) === titleKey(f.title)) ? [j] : []));
-    // A finding a row names by position is that row's: never tied to another by title.
-    const at = exact >= 0 ? exact : linked.length === 0 && sameTitle.length === 1 ? sameTitle[0]! : -1;
+    // A row named by position to another finding is that finding's: never a title match.
+    const sameTitle = unclaimed.flatMap((c, j) => (c.pos === undefined && [c.rowTitle, c.info.title].some((t) => titleKey(t) === titleKey(f.title)) ? [j] : []));
+    // A finding a row (previous or new) names by position is that row's: never tied to another by title.
+    const named = linked.length > 0 || parsed.new.some((n) => n.finding === i + 1);
+    const at = exact >= 0 ? exact : !named && sameTitle.length === 1 ? sameTitle[0]! : -1;
     const info = at >= 0 ? unclaimed.splice(at, 1)[0]!.info : { title: f.title, evidence: f.evidence };
     // Its stable identity: the finding the previous review recorded under the row tied to it, else under the one open row
     // with its title (the reviewer reuses row ids). Its follow-up is looked up by that wording too, so reworded evidence
     // finds its own issue, never a sibling's.
     const candidates = (rs: typeof parsed.previous): typeof parsed.previous => rs.filter((p) => recorded.has(p.id) && !priorClaimed.has(p.id));
     const tiedRows = at >= 0 ? [] : candidates(linked);
-    const rows = at >= 0 ? [] : tiedRows.length === 1 ? tiedRows : candidates(parsed.previous.filter((p) => p.status === 'not resolved' && titleKey(p.title) === titleKey(f.title)));
+    const rows = at >= 0 ? [] : tiedRows.length === 1 ? tiedRows : candidates(parsed.previous.filter((p) => p.status === 'not resolved' && posOf(p) === undefined && titleKey(p.title) === titleKey(f.title)));
     const prior = rows.length === 1 ? recorded.get(rows[0]!.id) : undefined;
     if (prior !== undefined) priorClaimed.add(rows[0]!.id);
     const aliases = [...(identity(info) !== identity(f) ? [f] : []), ...(prior !== undefined && identity(prior) !== identity(info) ? [prior] : [])].map((a) => ({ title: a.title, evidence: a.evidence }));
