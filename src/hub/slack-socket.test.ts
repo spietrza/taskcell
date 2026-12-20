@@ -58,6 +58,15 @@ const fetchImpl = (async (url: string, init: RequestInit) => {
 }) as unknown as typeof fetch;
 const notes = (): string[] => posts.filter((p) => p.method === 'chat.postMessage').map((p) => String(p.body.text));
 const user = { id: 'h1', email: 'a@b.c', name: 'A' };
+// Queue an unmapped reply last on the thread and wait until its note is done: a thread runs its replies one at a time, so every earlier one is done too.
+const drain = async (ws: FakeWS): Promise<void> => {
+  ws.push(ev({ user: 'U9' }, 'drain'));
+  await vi.waitFor(() => {
+    expect(notes().at(-1)).toMatch(/not mapped to a hub user/);
+    expect(notesDone).toBe(notes().length);
+  });
+  posts.pop();
+};
 
 const start = (over: Record<string, unknown> = {}): { close(): void } =>
   startSlackAnswers({
@@ -118,8 +127,8 @@ describe('slack answers', () => {
     const h = start();
     await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
     FakeWS.all[0]!.push(ev());
-    await vi.waitFor(() => expect(notesDone).toBe(1));
-    await Promise.allSettled(dispatch.mock.results.map((r) => r.value));
+    await drain(FakeWS.all[0]!);
+    expect(dispatch).toHaveBeenCalledTimes(1);
     expect(notes()).toEqual([msg]);
     expect(posts.find((p) => p.method === 'chat.postMessage')!.body).toMatchObject({ channel: 'C1', thread_ts: '1.2' });
     h.close();
@@ -137,9 +146,7 @@ describe('slack answers', () => {
     await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
     FakeWS.all[0]!.push(ev({}, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'again' }, 'B'));
-    // B's refusal note is read back only after A finished (one reply per thread at a time), so both replies are done here.
-    await vi.waitFor(() => expect(notesDone).toBe(1));
-    await Promise.allSettled(dispatch.mock.results.map((r) => r.value));
+    await drain(FakeWS.all[0]!);
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(notes()).toEqual(['already answered']);
     h.close();
