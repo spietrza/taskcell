@@ -416,6 +416,33 @@ describe('runClaudeCli idle watchdog', () => {
     }
   });
 
+  it('does not blame a long call that already finished when the model then goes silent', async () => {
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const sandbox = streamSandbox(async function* (signal) {
+        yield lines[0]!;
+        yield JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm test' } }] } });
+        // Other stream lines keep the watchdog fed while the call runs past the idle window.
+        for (let i = 0; i < 8; i++) {
+          await sleep(10, signal);
+          yield JSON.stringify({ type: 'system', subtype: 'progress' });
+        }
+        yield JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });
+        await sleep(5000, signal);
+      });
+      const out = await drain(runClaudeCli(input(sandbox), noArgs));
+      expect(out.stopReason).toBe(IDLE_STOP_REASON);
+      expect(out.trace?.timing.slowest[0]?.tool).toBe('Bash');
+      expect(out.trace?.timing.slowest[0]?.ms).toBeGreaterThanOrEqual(40);
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('idle for'))).toBe(true);
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('call was running'))).toBe(false);
+    } finally {
+      warn.mockRestore();
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
   it('caps each Bash call below the idle window, so one hung call cannot stall the session', async () => {
     process.env.TASKCELL_IDLE_TIMEOUT_MIN = '8';
     try {

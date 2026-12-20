@@ -239,7 +239,7 @@ export async function* runClaudeCli(
   const exit = describeExit(res.exitCode);
   if (idle) {
     // Name the call still open at the cut (tool name only: its label may hold secrets), so the run log says which call hung.
-    const stalled = traced?.timing.slowest.find((s) => s.ms >= idleMs)?.tool;
+    const stalled = traced?.openAtCut?.[0];
     console.warn(
       `taskcell: idle for ${idleMs / 60_000} min, no stream output${stalled !== undefined ? ` while a ${stalled} call was running` : ''} — ending the session as incomplete and resumable`,
     );
