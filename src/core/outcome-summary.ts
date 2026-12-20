@@ -11,6 +11,8 @@ export interface OutcomeSummary {
   assigned: number;
   /** Distinct merged PRs (last PR of a task with a run in the window). */
   merged: number;
+  /** Distinct merged PRs later reverted within the revert window or whose issue was reopened: failed outcomes. */
+  failed: number;
   /** Absent without --github-repo. `of` = merged PRs of that repo the rate is over; `read` = those GitHub returned. */
   verified?: { count: number; of: number; read: number };
   autonomous?: { count: number; of: number; read: number; classified: number };
@@ -75,6 +77,7 @@ export function outcomeSummary(
     window: report.window,
     assigned,
     merged: urls.size,
+    failed: new Set(merged.flatMap((r) => (r.failure !== undefined && r.prUrl !== undefined ? [prKey(r.prUrl)] : []))).size,
     ...(verified !== undefined ? { verified: { count: verified.verified, of: repoMerged, read: verified.merged } } : {}),
     ...(interventions !== undefined ? { autonomous: { count: interventions.autonomous, of: repoMerged, read: interventions.mergedPrs, classified: interventions.classified } } : {}),
     cost: { prs: urls.size, actualUsd, apiEquivalentUsd, apiPricedPrs, apiKnown },
@@ -94,6 +97,7 @@ export function formatOutcomeSummary(s: OutcomeSummary): string {
     `FACTORY OUTCOME SUMMARY — window: ${s.window}`,
     `  assigned tasks:         ${s.assigned}  (n=${s.assigned}; \`assigned\` events in the window)`,
     `  merged:                 ${s.merged}  (n=${s.merged} distinct PRs; the last PR of each task with a run in the window, merged on GitHub)`,
+    `  failed after merge:     ${s.failed}  (n=${s.merged} merged PRs; distinct PRs reverted within the revert window or whose issue was reopened)`,
     `  verified merge rate:    ${v === undefined ? needRepo : `${pct(v.count, v.of)} (${v.count}/${v.of}; n=${v.of} merged PRs in the repo${unread(v.read, v.of)}${v.read < v.of ? '; a lower bound' : ''})`}`,
     '    definition: merged PRs whose last published review verdict was clean on the merged head, or on a head that differs only by base-branch merges that resolve without a content merge.',
     `  autonomous merge rate:  ${a === undefined ? needRepo : `${pct(a.count, a.of)} (${a.count}/${a.of}; n=${a.of} merged PRs in the repo, ${a.classified} classified${unread(a.read, a.of)}${a.classified < a.of ? '; a lower bound' : ''})`}`,

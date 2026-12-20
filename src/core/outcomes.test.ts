@@ -89,3 +89,55 @@ describe('outcomeReport', () => {
     expect(r.counts.unknown).toBe(1);
   });
 });
+
+describe('outcomeReport failed outcomes', () => {
+  const day = 86_400_000;
+  const mergedAt = '2026-01-01T00:00:00Z';
+  const at = (d: number): string => new Date(Date.parse(mergedAt) + d * day).toISOString();
+  /** Fake GitHub that, like the real API, returns a field only when the query selects it. */
+  const ghWith = (pull: Record<string, unknown>, commits: string[] = []): GhRunner => async (args) => {
+    const q = args[3] ?? '';
+    if (q.includes('history(')) return JSON.stringify({ data: { c0: { defaultBranchRef: { target: { history: { nodes: commits.map((message) => ({ message })) } } } } } });
+    const p: Record<string, unknown> = { state: 'MERGED', mergedAt, mergeCommit: { oid: 'abc123' } };
+    if (q.includes('CROSS_REFERENCED_EVENT') && pull.timelineItems !== undefined) p.timelineItems = pull.timelineItems;
+    if (q.includes('REOPENED_EVENT') && pull.closingIssuesReferences !== undefined) p.closingIssuesReferences = pull.closingIssuesReferences;
+    return JSON.stringify({ data: { r0: { pullRequest: p } } });
+  };
+  const revertPr = (d: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ timelineItems: { nodes: [{ source: { title: 'Revert "feat: x"', headRefName: 'revert-1', state: 'MERGED', mergedAt: at(d), ...extra } }] } });
+  const records = [rec('a', '2026-01-01T00:00:00Z', pr(1))];
+
+  it('counts a merged PR with a later merged revert PR as failed', async () => {
+    const r = await outcomeReport(records, 'w', ghWith(revertPr(3)));
+    expect(r.failed).toBe(1);
+    expect(r.counts.merged).toBe(1);
+    expect(r.rows[0]?.failure).toBe('reverted');
+    expect(formatOutcomes(r)).toContain('merged (reverted)');
+  });
+
+  it('ignores an unmerged revert PR and one merged after the window', async () => {
+    expect((await outcomeReport(records, 'w', ghWith(revertPr(3, { state: 'CLOSED', mergedAt: null })))).failed).toBe(0);
+    expect((await outcomeReport(records, 'w', ghWith(revertPr(20)))).failed).toBe(0);
+  });
+
+  it('counts a revert commit on the default branch in the window', async () => {
+    expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "x"\n\nThis reverts commit abc123.']))).rows[0]?.failure).toBe('reverted');
+    expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "feat: x (#1)"']))).failed).toBe(1);
+    expect((await outcomeReport(records, 'w', ghWith({}, ['feat: unrelated (#2)']))).failed).toBe(0);
+  });
+
+  it('counts a merged PR whose issue was reopened as failed, even after the revert window', async () => {
+    const reopen = (d: number): Record<string, unknown> => ({ closingIssuesReferences: { nodes: [{ timelineItems: { nodes: [{ createdAt: at(d) }] } }] } });
+    expect((await outcomeReport(records, 'w', ghWith(reopen(2)))).rows[0]?.failure).toBe('reopened');
+    expect((await outcomeReport(records, 'w', ghWith(reopen(30)))).failed).toBe(1);
+  });
+
+  it('honours a configurable revert window', async () => {
+    const gh = ghWith(revertPr(20));
+    expect((await outcomeReport(records, 'w', gh, undefined, undefined, 30)).failed).toBe(1);
+  });
+
+  it('ignores ordinary cross-references', async () => {
+    const gh = ghWith({ timelineItems: { nodes: [{ source: { title: 'Follow-up', headRefName: 'fix-y', state: 'MERGED', mergedAt: at(1) } }] } });
+    expect((await outcomeReport(records, 'w', gh)).failed).toBe(0);
+  });
+});

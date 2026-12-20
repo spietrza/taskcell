@@ -314,6 +314,8 @@ type CommandKind =
       /** Merged / closed / open / no-PR per task in the `since` window (`stats --outcomes`; needs gh). */
       outcomes?: boolean;
       since?: string;
+      /** With --outcomes: days after a merge in which a revert counts as a failure (default 14); a reopened issue always counts. */
+      revertWindow?: number;
       /** Also print the label->merge lead-time rollup for every PR url recorded in metrics.jsonl that belongs to this repo (needs `gh`). */
       githubRepo?: string;
       /** Extra logins whose review verdicts count for the first-pass rate, beyond OWNER/MEMBER/COLLABORATOR and Taskcell's bot. */
