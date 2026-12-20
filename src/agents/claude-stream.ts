@@ -87,10 +87,11 @@ function toUsage(raw: StreamMessage['usage']): AgentUsage | undefined {
   };
 }
 
-/** Last cumulative `total_cost_usd` seen per session id, so a resume without a cost breakdown records only its delta. */
+/**
+ * Last cumulative `total_cost_usd` seen per session id, so a resume without a cost breakdown records only its delta.
+ * Deliberately not evicted: any session may still be resumed, and a lost baseline would charge its whole total again.
+ */
 const sessionTotals = new Map<string, number>();
-/** Bound on `sessionTotals` so a long-lived worker does not retain one entry per session it ever ran. */
-const MAX_SESSION_TOTALS = 1000;
 
 /**
  * Run the in-sandbox `claude` CLI (stream-json) with the given arg list and parse its NDJSON event
@@ -224,7 +225,8 @@ export async function* runClaudeCli(
       const sinceCosts = Object.values(msg.model_usage_since_last_result ?? {}).map((m) => m?.costUSD);
       const sinceSum = sinceCosts.length > 0 && sinceCosts.every(valid) ? sinceCosts.reduce((a, b) => a + b, 0) : undefined;
       if (sinceSum !== undefined && Number.isFinite(sinceSum)) costUsd = sinceSum;
-      else if (typeof msg.total_cost_usd === 'number') {
+      // A negative total is never a charge: it would refund budget.
+      else if (typeof msg.total_cost_usd === 'number' && !(msg.total_cost_usd < 0)) {
         costUsd = msg.total_cost_usd;
         totalIsCost = true;
       }
@@ -242,12 +244,7 @@ export async function* runClaudeCli(
     if (totalIsCost && input.resumeSessionId !== undefined) {
       costUsd = Math.max(0, totalCostUsd - (sessionTotals.get(input.resumeSessionId) ?? 0));
     }
-    if (sessionId !== undefined) {
-      // Re-insert so Map order is least-recently-updated first, then drop the oldest past the cap.
-      sessionTotals.delete(sessionId);
-      sessionTotals.set(sessionId, totalCostUsd);
-      if (sessionTotals.size > MAX_SESSION_TOTALS) sessionTotals.delete(sessionTotals.keys().next().value as string);
-    }
+    if (sessionId !== undefined) sessionTotals.set(sessionId, totalCostUsd);
   }
 
   if (droppedSessionId) console.warn('taskcell: ignored a malformed session_id in the claude stream (no resume from it)');

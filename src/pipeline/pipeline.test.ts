@@ -262,6 +262,32 @@ describe('runBudgetedStages', () => {
     expect(result.outcomes.map((o) => o.result.costUsd)).toEqual([0.3, 0.7]);
   });
 
+  it('never records a negative charge for a resumed claude session that reports a negative total', async () => {
+    const wm = new WorktreeManager(repo);
+    const ctx = await prepareContext({ taskId: 'bud-resume-neg', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
+    const stdouts = [0.4, -0.9].map((total) =>
+      [
+        JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } }),
+        JSON.stringify({ type: 'result', result: 'ok', session_id: 'sess-neg', total_cost_usd: total }),
+      ].join('\n'),
+    );
+    let call = 0;
+    const agent: AgentProvider = {
+      name: 'claude-code',
+      run(input: AgentRunInput) {
+        const stdout = stdouts[call++] ?? '';
+        const sandbox = { exec: async (): Promise<ExecResult> => ({ stdout, stderr: '', exitCode: 0 }) } as unknown as IsolatedSandboxProvider;
+        return runClaudeCli({ ...input, sandbox }, () => [], 'claude-code');
+      },
+    };
+    const result = await runBudgetedStages(ctx, [{ name: 'a', promptTemplate: 'a' }, { name: 'b', promptTemplate: 'b' }], { agent, maxCostUsd: 5 });
+    await disposeContext(ctx, { keep: true });
+    expect(result.status).toBe('completed');
+    const costs = result.outcomes.map((o) => o.result.costUsd);
+    expect(costs[0]).toBe(0.4);
+    expect(costs[1] === undefined || costs[1] >= 0).toBe(true);
+  });
+
   it('freezes to budget_exceeded before the stage that would exceed the limit', async () => {
     const wm = new WorktreeManager(repo);
     const ctx = await prepareContext({ taskId: 'bud', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
