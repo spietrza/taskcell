@@ -22,6 +22,12 @@ describe('classifyPr', () => {
     expect(classifyPr({ ...base, issueTimeline }).labels).toBe(0);
     expect(classifyPr({ ...base, issueTimeline }, new Set(), { [key]: name }).labels).toBe(1);
   });
+  it('ignores a default label added after the merge when deciding whether a configured label applies', () => {
+    const at = (label: string, actor: typeof bot, created_at: string) => ({ event: 'labeled', actor, label: { name: label }, created_at });
+    const issueTimeline = [at('go-agent', bot, '2026-01-01T00:00:00Z'), at('go-agent', maintainer, '2026-01-02T00:00:00Z'), at('ready for agent', maintainer, '2026-01-04T00:00:00Z')];
+    const issueEdits = [{ login: 'alice', at: '2026-01-01T12:00:00Z' }];
+    expect(classifyPr({ ...base, issueTimeline, issueEdits }, new Set(), { agentLabel: 'go-agent' })).toMatchObject({ labels: 1, issueEdits: 1 });
+  });
   it('still counts a restart on the default agent label when a custom one is configured (e.g. the hub label)', () => {
     const at = (actor: typeof bot, created_at: string) => ({ event: 'labeled', actor, label: { name: 'ready for agent' }, created_at });
     const issueTimeline = [at(bot, '2026-01-01T00:00:00Z'), at(maintainer, '2026-01-02T00:00:00Z')];
