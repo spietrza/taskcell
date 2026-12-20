@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { test, expect, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
 import { needsYouItems } from '../../dev/fixtures';
 import { listNeedsYouAll } from '../../ipc';
 import type { NeedsYouItem, RepoReadFailure, RepoStamp } from '../../wire';
@@ -19,6 +19,7 @@ const open = (item: NeedsYouItem): void => {
 };
 
 afterEach(() => {
+  cleanup(); // unmount while the hub stub still stands
   vi.unstubAllGlobals();
   delete window.__TASKCELL_HUB__;
 });
@@ -46,6 +47,11 @@ function stubHub(initial: NeedsYouItem[], failReply = false, failMerge = false, 
     }),
   );
   return calls;
+}
+
+/** A finished action re-reads the list from an effect; wait for that read so it is not first sent after the test's hub stub is gone. */
+async function reloaded(calls: { cmd: string }[]): Promise<void> {
+  await vi.waitFor(() => expect(calls.filter((c) => c.cmd === 'list_needs_you_all').length).toBeGreaterThan(1));
 }
 
 function reply(item: NeedsYouItem, text: string): void {
@@ -200,6 +206,7 @@ test('a PR row offers one button per allowed action; Review again calls unstick_
   fireEvent.change(screen.getByLabelText(`note for ${pr.id}`), { target: { value: ' look at the tests ' } });
   fireEvent.click(screen.getByRole('button', { name: 'Review again' }));
   expect(await screen.findByText('Requested')).toBeInTheDocument();
+  await reloaded(calls);
   expect(calls.find((c) => c.cmd === 'unstick_item')?.body).toEqual({ repoPath: '/repo', id: pr.id, kind: 'pr', action: 'rereview', note: 'look at the tests' });
   expect(calls.some((c) => c.cmd === 'rereview_pr')).toBe(false);
 });
@@ -216,6 +223,7 @@ test('an issue row offers Queue again and Close; Close asks for a second click',
   expect(calls.some((c) => c.cmd === 'unstick_item')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm close' }));
   expect(await screen.findByText('Requested')).toBeInTheDocument();
+  await reloaded(calls);
   expect(calls.find((c) => c.cmd === 'unstick_item')?.body).toEqual({ repoPath: '/repo', id: issue.id, kind: 'issue', action: 'close' });
 });
 
@@ -354,6 +362,7 @@ test('Queue again calls unstick_item with the note', async () => {
   fireEvent.change(await screen.findByLabelText(`note for ${issue.id}`), { target: { value: 'use the new API' } });
   fireEvent.click(screen.getByRole('button', { name: 'Queue again' }));
   expect(await screen.findByText('Requested')).toBeInTheDocument();
+  await reloaded(calls);
   expect(calls.find((c) => c.cmd === 'unstick_item')?.body).toEqual({ repoPath: '/repo', id: issue.id, kind: 'issue', action: 'requeue', note: 'use the new API' });
 });
 
@@ -365,6 +374,7 @@ test('a PR with no stop reason keeps Review again, through rereview_pr', async (
   open(pr);
   fireEvent.click(await screen.findByRole('button', { name: 'Review again' }));
   expect(await screen.findByText('Requested')).toBeInTheDocument();
+  await reloaded(calls);
   expect(calls.find((c) => c.cmd === 'rereview_pr')?.body).toEqual({ repoPath: '/repo', id: pr.id });
 });
 
