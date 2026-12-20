@@ -121,7 +121,7 @@ export function reReviewInstructions(ctx: ReReviewContext): { rules: string[]; u
     `This is a RE-REVIEW: the PR was already reviewed at head ${ctx.previousSha.slice(0, 7)}. Reviews must converge, so:`,
     '- Start with the `Verdict:` and `Risk:` lines, then IMMEDIATELY emit ONE <rereview> block at the start of a line, not inside a quote or code fence, written `<rereview>{...}</rereview>` and closed with `</rereview>` (the host renders it as a table of every previous finding, resolved / not resolved / no longer applies, with one line of evidence each, and strips the block from the posted review): {"previous":[{"id","title","blocking":bool,"status":"resolved"|"not resolved"|"no longer applies","evidence":"one line","finding":n}],"new":[{"title","file","blocking":bool,"basis":"regression"|"broken-build-test-or-criterion","finding":n}]}, where "finding" is the 1-based position of the same finding in your <findings> array (always give it when two findings share a title). List EVERY finding of the previous review in "previous", with the blocking flag it had there; when the previous review has a findings table, reuse its ids (including `N1`-style rows) exactly, and for its rendered findings list the `F1`-style id shown on each finding. The host keeps the reviewer\'s own verdict when a blocking finding the previous review left open is missing or re-rated.',
     '- A finding the previous review rated non-blocking keeps that rating on code that did not change since. Never re-rate unchanged code.',
-    '- A NEW blocking finding is allowed only as a regression the revision introduced (basis `regression`, per the repository review guidelines: it removes or weakens something that worked on the base branch, wherever the broken code lives), or as a broken build, typecheck, test or acceptance criterion (basis `broken-build-test-or-criterion`). Every other new finding, however severe, is non-blocking: list it as a follow-up, still visible in the comment. The host downgrades a new blocking finding that does not meet this.',
+    '- A NEW blocking finding is allowed only as a regression the revision introduced (basis `regression`, per the repository review guidelines: it removes or weakens something that worked on the base branch, wherever the broken code lives), or as a broken build, typecheck, test or acceptance criterion (basis `broken-build-test-or-criterion`). Past the review round cap, an acceptance-criterion miss argued only from a scenario you constructed (no failing build, typecheck, lint or test on the head) is a follow-up, not a blocker; only security findings, regressions and failing CI block. Every other new finding, however severe, is non-blocking: list it as a follow-up, still visible in the comment. The host downgrades a new blocking finding that does not meet this.',
     '- A revision summary may answer a blocker as `disputed: OUT OF SCOPE` with a quoted criterion. Still rate that finding as the previous review did (blocking, not resolved unless the code fixes it): the host accepts the answer only when the quoted criterion is, verbatim, one acceptance-criteria line of the issue, and never for a security finding or a regression. On that finding\'s "previous" entry add "outOfScope": true only when you confirm independently that the finding does not show that criterion or any other acceptance criterion broken, and "regression": false only when you confirm it does not remove or weaken anything that worked on the base branch; otherwise omit them.',
     '- On a "previous" entry whose finding you still report, give "finding": its 1-based position in your <findings> array. On an `N` row whose Evidence cell names no basis (an older host wrote only a file there), add "regression": false only when you confirm it does not remove or weaken anything that worked on the base branch.',
     '- The verdict is BLOCKING only if at least one blocking finding is not resolved; the host recomputes it from the <rereview> block.',
@@ -478,7 +478,7 @@ function downgradeFindings(rest: string, findings: readonly Finding[], follow: (
  */
 export function applyReReviewRules(
   text: string,
-  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'earlier' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number },
+  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'earlier' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number; ciFailing?: boolean },
 ): { text: string; downgraded: number; capped: CappedFinding[] } {
   const peeled = peelVerdict(stripReReviewBlocks(text));
   let parsed: z.infer<typeof reReviewSchema> | undefined;
@@ -503,6 +503,8 @@ export function applyReReviewRules(
   const rejected: string[] = [];
   const followUps: string[] = [];
   const accepted: typeof parsed.new = [];
+  // New criterion rows the reviewer already rated non-blocking: past the cap they are still filed as follow-ups.
+  const softCriterion = parsed.new.filter((f) => !f.blocking && f.basis === 'broken-build-test-or-criterion');
   for (const f of parsed.new) {
     if (f.blocking && (f.basis === 'regression' || f.basis === 'broken-build-test-or-criterion')) accepted.push(f);
     else {
@@ -651,8 +653,15 @@ export function applyReReviewRules(
     ? accepted.filter((f) => {
         const pos = positionOf.get(f);
         const g = pos !== undefined ? findings?.[pos - 1] : undefined;
-        return promoted(g, f.file) || (f.basis !== 'regression' && g !== undefined && !exemptFromCap(g) && !exemptFromCap(f));
+        const cappable = !exemptFromCap(f) && (g === undefined || !exemptFromCap(g));
+        // A criterion miss past the cap blocks only when the head's CI actually fails; a constructed scenario is a follow-up.
+        const criterion = f.basis === 'broken-build-test-or-criterion';
+        if (criterion && ctx.ciFailing !== true && cappable) return true;
+        return promoted(g, f.file) || (f.basis !== 'regression' && !(criterion && ctx.ciFailing === true) && g !== undefined && cappable);
       })
+    : [];
+  const softCapped = capActive && ctx.ciFailing !== true
+    ? softCriterion.filter((f) => { const g = f.finding !== undefined ? findings?.[f.finding - 1] : undefined; return !exemptFromCap(f) && (g === undefined || !exemptFromCap(g)); })
     : [];
   const kept = accepted.filter((f) => !capDropped.includes(f));
   for (const f of capDropped) followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
@@ -701,6 +710,15 @@ export function applyReReviewRules(
     cappedByKey.set(identity(info), { ...info, ...(aliases.length > 0 ? { aliases } : {}) });
   }
   for (const { info } of unclaimed) cappedByKey.set(identity(info), info);
+  // A capped new criterion finding the re-reviewer did not tie to a current finding still gets its follow-up.
+  for (const f of [...capDropped, ...softCapped]) {
+    const pos = softCapped.includes(f) ? f.finding : positionOf.get(f);
+    const g = pos !== undefined ? findings?.[pos - 1] : undefined;
+    if (g === undefined || softCapped.includes(f)) {
+      const info = { title: f.title, evidence: g?.evidence ?? f.title };
+      cappedByKey.set(identity(info), info);
+    }
+  }
   const capped = [...cappedByKey.values()];
   // A clean verdict leaves no blocker; otherwise only tied follow-ups lose their blocking severity, never at a
   // position an accepted blocker holds.
