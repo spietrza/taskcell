@@ -187,6 +187,7 @@ export const COMMANDS = [
     outcomes: bool('Per task: what became of its last PR (merged, closed unmerged, open, no PR); reads GitHub in GraphQL batches (needs gh)'),
     approver: bool('Shadow approver scorecard instead of the cost/token rollup (verdict vs human outcome; needs gh)'),
     'agent-label': str('<l>', 'With --github-repo: the agent trigger label the watcher uses, so human re-adds count as interventions (default: ready for agent)'),
+    'revert-window': str('<days>', 'With --outcomes: days after a merge in which a revert PR or commit counts as a failed outcome; a reopened issue always counts (default: 14)'),
     'spec-label': str('<l>', 'With --github-repo: the spec trigger label the watcher uses (default: ready for spec)'),
   }, {
     branch: { help: 'Read metrics.jsonl from this remote branch instead (what `metrics push` wrote; default: taskcell-metrics)' },

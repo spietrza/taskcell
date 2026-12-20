@@ -8,6 +8,8 @@ const pr = (n: number): string => `https://github.com/o/r/pull/${n}`;
 const report: OutcomeReport = {
   window: 'all recorded runs', tasks: 2,
   counts: { merged: 1, closed: 1, open: 0, 'no-pr': 0, unknown: 0 },
+  failed: 0,
+  revertWindowDays: 14,
   rows: [{ taskId: 'a', prUrl: pr(1), outcome: 'merged' }, { taskId: 'b', prUrl: pr(2), outcome: 'closed' }],
 };
 const rec = (o: Partial<MetricRecord>): MetricRecord => ({ costUsd: 0, ...o }) as MetricRecord;
@@ -67,5 +69,20 @@ describe('outcomeSummary GitHub rates', () => {
     const text = formatOutcomeSummary(s);
     expect(text).toContain('50.0% (1/2; n=2 merged PRs in the repo; 1 unread on GitHub, counted as not; a lower bound)');
     expect(text).toContain('50.0% (1/2; n=2 merged PRs in the repo, 1 classified; 1 unread on GitHub, counted as not; a lower bound)');
+  });
+});
+
+describe('outcomeSummary failed', () => {
+  it('counts distinct failed PRs, not task rows', () => {
+    const r: OutcomeReport = { ...report, failed: 2, rows: [{ taskId: 'a', prUrl: pr(1), outcome: 'merged', failure: 'reverted' }, { taskId: 'b', prUrl: pr(1), outcome: 'merged', failure: 'reverted' }] };
+    const s = outcomeSummary(r, [], 0);
+    expect(s.merged).toBe(1);
+    expect(s.failed).toBe(1);
+  });
+
+  it('flags merged PRs whose failure lookup failed as a lower bound', () => {
+    const s = outcomeSummary({ ...report, rows: [{ taskId: 'a', prUrl: pr(1), outcome: 'merged', failureUnchecked: true }] }, [], 0);
+    expect(s.failedUnchecked).toBe(1);
+    expect(formatOutcomeSummary(s)).toContain('1 not fully checked (a lookup failed), so a lower bound');
   });
 });
