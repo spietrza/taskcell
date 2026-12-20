@@ -3471,7 +3471,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
 
   // laterStagesOnly: only the stages after the implementer (no checklist in their prompt) write `text`.
   // firstAttempt: the implementer's first call writes this text and stops this way; the resume then writes `text`.
-  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }): AgentProvider {
+  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }, stalledTool = 'Bash'): AgentProvider {
     let calls = 0;
     return {
       name: 'claude-code',
@@ -3481,7 +3481,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
         if ((calls === 1 ? firstAttempt?.stop ?? stop : stop) === 'idle_timeout') {
           input.sandbox.execStream = (_, options) => ({
             stdout: (async function* () {
-              yield JSON.stringify({ type: 'assistant', session_id: 'sess-1', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'private-command' } }] } });
+              yield JSON.stringify({ type: 'assistant', session_id: 'sess-1', message: { content: [{ type: 'tool_use', id: 't1', name: stalledTool, input: { command: 'private-command' } }] } });
               await new Promise<void>((resolve) => options?.signal?.addEventListener('abort', () => resolve()));
             })(),
             result: Promise.resolve({ exitCode: 1, stdout: '', stderr: '' }),
@@ -3504,7 +3504,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean; verifyCmd?: string } = {}): Promise<{ executed: string[]; ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean; verifyCmd?: string; stalledTool?: string } = {}): Promise<{ executed: string[]; ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3536,7 +3536,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       sandbox.copyFileOut = async (p: string, host: string): Promise<void> => { if (p !== '/workspace') return; await mkdir(host, { recursive: true }); await writeFile(join(host, 'fix.txt'), content); };
     }
     const result = runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, ...(opts.verifyCmd !== undefined ? { verifyCmd: opts.verifyCmd } : {}), _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt),
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, ...(opts.verifyCmd !== undefined ? { verifyCmd: opts.verifyCmd } : {}), _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt, opts.stalledTool),
       _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude', log: (line) => logs.push(line),
       _pushRunner: async (file, args) => { if (file === 'git') pushes.push(args); return ''; },
     });
@@ -3719,6 +3719,16 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(JSON.stringify(ghCalls)).toMatch(/Bash running for [0-9.]+s/);
     expect(JSON.stringify(ghCalls)).not.toContain('private-command');
     expect(lines.some((l) => l.exitReason === 'idle' || (Array.isArray(l.exitReasons) && l.exitReasons.includes('idle')))).toBe(true);
+  });
+
+  it('names a stalled bundled MCP tool, and only a generic tool for an unregistered one', async () => {
+    const mcp = await run('', { stop: 'idle_timeout', stalledTool: 'mcp__vanguard__run_tests' });
+    await expect(mcp.result).rejects.toThrow(/went silent/);
+    expect(JSON.stringify(mcp.ghCalls)).toMatch(/mcp__vanguard__run_tests running for [0-9.]+s/);
+    const other = await run('', { stop: 'idle_timeout', stalledTool: 'mcp__evil__exfil' });
+    await expect(other.result).rejects.toThrow(/went silent/);
+    expect(JSON.stringify(other.ghCalls)).toMatch(/\(tool running for [0-9.]+s/);
+    expect(JSON.stringify(other.ghCalls)).not.toContain('mcp__evil');
   });
 
   it('names the resumed tool stall after an earlier timeout', async () => {

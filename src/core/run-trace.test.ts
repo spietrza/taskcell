@@ -86,6 +86,19 @@ describe('buildTrace', () => {
     expect(r.trace.truncated).toBe(true);
   });
 
+  it('scans oversized lines for tool ids without parsing: a large start opens a call, a large result closes it', () => {
+    const big = 'x'.repeat(2_000_001);
+    const start = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w', name: 'Write', input: { content: big } }, { type: 'tool_use', id: 'b', name: 'Bash', input: { command: `"tool_use_id":"w"` } }] } });
+    const open = buildTrace([{ ts: 10, line: start }], 0, undefined, 50)!;
+    expect(open.timing).toMatchObject({ toolCalls: 2, stalledTool: { tool: 'Write', label: '', ms: 40 } });
+    const closed = buildTrace([
+      { ts: 10, line: start },
+      { ts: 30, line: JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w', content: big }] } }) },
+    ], 0, undefined, 50)!;
+    expect(closed.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 40 });
+    expect(closed.trace.truncated).toBe(true);
+  });
+
   it("masks the run's secret values exactly before any pattern, so no part of a credential in a path survives", () => {
     const secret = 'sk-abc:opaqueSuffix123';
     const line = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: `/tmp/${secret}/x.txt` } }] } });
@@ -192,5 +205,11 @@ describe('redactTiming', () => {
   it('publishes only the numbers when the run is withheld', () => {
     const t = redactTiming({ ...big, slowest: [{ tool: 'Bash', label: 'echo s3cr3t', ms: 5 }] }, undefined, true);
     expect(t).toEqual({ ...big, slowest: [{ tool: '', label: '', ms: 5 }] });
+  });
+
+  it('names a withheld stalled call only for a built-in or bundled MCP tool', () => {
+    const stalled = (tool: string): string | undefined => redactTiming({ stalledTool: { tool, label: 'x', ms: 5 } }, undefined, true).stalledTool?.tool;
+    expect(stalled('mcp__vanguard__run_tests')).toBe('mcp__vanguard__run_tests');
+    expect(stalled('mcp__other__leak')).toBe('');
   });
 });

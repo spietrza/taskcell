@@ -1,10 +1,11 @@
 import { redactForPublish } from './secret-scan.js';
+import { MCP_TOOL_NAMES } from '../mcp/config.js';
 
 /** Longest tool label kept (the label is agent-controlled text: a command name, a URL host, a file path). */
 export const TRACE_LABEL_MAX = 200;
 /** Most events kept in a `<ts>.trace.json`; the aggregate still covers every line. */
 export const TRACE_EVENT_CAP = 2000;
-/** Skip oversized events unless we need to match a result to an open call. */
+/** A stream line longer than this is scanned for tool ids, not parsed (an oversized line cannot stall the host). */
 const MAX_PARSE_BYTES = 2_000_000;
 const SLOWEST_N = 3;
 /** Most tool calls tracked open at once; later starts are counted but not timed. */
@@ -184,20 +185,27 @@ export function createTrace(startTs: number, secretValues?: readonly string[]) {
     const toolRunning = pending.size > 0;
     let blocks: Block[] = [];
     let type: unknown;
-    const oversized = line.length > MAX_PARSE_BYTES;
-    if (oversized) truncated = true;
-    // A large result can close just one of several parallel calls. Match it by id.
-    if (!oversized || toolRunning) {
+    if (line.length > MAX_PARSE_BYTES) {
+      // Not parsed, so a huge line cannot delay the watchdog. A scan for the event type and tool ids still opens a
+      // large call (a big `Write`) and closes one of several parallel calls by id. JSON escapes quotes inside
+      // strings, so these patterns only match structural keys.
+      truncated = true;
+      type = /"type":"(\w+)"/.exec(line.slice(0, 256))?.[1];
+      if (type === 'assistant') {
+        for (const m of line.matchAll(/\{"type":"tool_use","id":"([^"\\]*)","name":"([^"\\]*)"/g)) blocks.push({ type: 'tool_use', id: m[1]!, name: m[2]! });
+      } else if (type === 'user') {
+        for (const m of line.matchAll(/"tool_use_id":"([^"\\]*)"/g)) blocks.push({ type: 'tool_result', tool_use_id: m[1]! });
+      } else if (pending.size === 1) pending.clear(); // unattributable: later model time is not charged to the open call
+    } else {
       try {
         const msg = JSON.parse(line) as { type?: unknown; message?: { content?: unknown } };
         type = msg?.type;
         if (Array.isArray(msg?.message?.content)) blocks = (msg.message.content as unknown[]).filter((b): b is Block => typeof b === 'object' && b !== null);
       } catch {
-        // Retain parallel calls when an unreadable result cannot be attributed.
-        if (oversized && pending.size === 1) pending.clear();
+        // non-JSON diagnostic line: its gap is still counted
       }
     }
-    if (!oversized && type === 'assistant') {
+    if (type === 'assistant') {
       blocks.forEach((b, i) => {
         if (b.type !== 'tool_use') return;
         // Counted at the start: a stream cut before the result still made the call.
@@ -301,8 +309,8 @@ export function redactTiming<T extends StageTiming>(t: T, secretValues?: readonl
   const out = { ...t };
   if (t.stalledTool) {
     const step = clean(t.stalledTool);
-    // Unscanned revisions may identify a built-in operation, never arbitrary provider text.
-    if (withheld && !/^(Bash|Read|Write|Edit|Glob|Grep|Skill|Agent|WebFetch|WebSearch)$/.test(step.tool)) step.tool = '';
+    // Unscanned revisions may identify a built-in operation or a bundled MCP tool, never arbitrary provider text.
+    if (withheld && !/^(Bash|Read|Write|Edit|Glob|Grep|Skill|Agent|WebFetch|WebSearch)$/.test(step.tool) && !MCP_TOOL_NAMES.includes(step.tool)) step.tool = '';
     out.stalledTool = step;
   }
   if (t.slowest) out.slowest = withheld

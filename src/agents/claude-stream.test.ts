@@ -446,6 +446,30 @@ describe('runClaudeCli idle watchdog', () => {
     }
   });
 
+  it('gives an oversized tool start the tool grace and names it on the idle cut', async () => {
+    vi.useFakeTimers();
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms, 80 ms with a tool open
+    try {
+      let aborted = false;
+      const sandbox = streamSandbox(async function* (signal) {
+        signal.addEventListener('abort', () => { aborted = true; });
+        yield lines[0]!;
+        yield JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: 'big.txt', content: 'x'.repeat(2_000_001) } }] } });
+        await sleep(5000, signal);
+      });
+      const pending = drain(runClaudeCli(input(sandbox), noArgs));
+      await vi.advanceTimersByTimeAsync(79);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const out = await pending;
+      expect(out.stopReason).toBe(IDLE_STOP_REASON);
+      expect(out.trace?.timing.stalledTool).toMatchObject({ tool: 'Write', ms: 80 });
+    } finally {
+      vi.useRealTimers();
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
   it('does not blame a long call that already finished when the model then goes silent', async () => {
     process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms
     vi.useFakeTimers();
