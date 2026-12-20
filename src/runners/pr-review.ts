@@ -79,15 +79,18 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
 }
 
 const CI_CHECK_RE = /build|type-?check|tsc|lint|test/i;
+/** A failed step that builds, typechecks, lints or tests (`pnpm verify`, `cargo build and test`); a setup step (`pnpm install`, system libraries) is not. */
+const CI_STEP_RE = /build|type-?check|tsc|lint|test|verify|cargo/i;
 /** A job named only for its toolchain (`desktop-rust`): it counts only when its cargo build or test step failed, not its setup. */
 const needsSteps = (c: HeadCheck): boolean => !CI_CHECK_RE.test(c.name) && /cargo|rust/i.test(c.name);
+const isCiCheck = (c: HeadCheck): boolean => CI_CHECK_RE.test(c.name) || needsSteps(c);
 
-/** Names of the head's completed, failed checks that build, typecheck, lint or test it (`desktop-rust` only when its cargo build/test step failed); the factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
+/** Names of the head's completed, failed checks that build, typecheck, lint or test it. When the job's failed steps were read, one must be such a step (a failed `pnpm install` alone is not); unread, a toolchain-named job (`desktop-rust`) does not count. The factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
 export function headCiFailures(checks: HeadCheck[] | 'unreadable' | undefined): string[] {
   if (!Array.isArray(checks)) return [];
   return checks
     .filter((c) => c.status === 'completed' && !c.name.startsWith('vanguard/') && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''))
-    .filter((c) => CI_CHECK_RE.test(c.name) || (needsSteps(c) && (c.failedSteps ?? []).some((s) => /cargo|build|test/i.test(s))))
+    .filter((c) => isCiCheck(c) && (c.failedSteps !== undefined ? c.failedSteps.some((s) => CI_STEP_RE.test(s)) : !needsSteps(c)))
     .map((c) => c.name);
 }
 
@@ -95,7 +98,7 @@ export interface HeadCheck {
   name: string;
   status: string;
   conclusion: string | null;
-  /** Failed steps of a failed toolchain-named job (see headCiFailures); absent when not read. */
+  /** Failed steps of a failed build/test job (see headCiFailures); absent when not read. */
   failedSteps?: string[];
 }
 
@@ -302,7 +305,7 @@ async function fetchHeadChecks(target: PullRequestReviewTarget, head: string, gh
     if (!Array.isArray(res.check_runs)) return 'unreadable';
     return await Promise.all(res.check_runs.map(async (c): Promise<HeadCheck> => {
       const check: HeadCheck = { name: c.name ?? '', status: c.status ?? 'unknown', conclusion: c.conclusion ?? null };
-      if (c.status !== 'completed' || c.conclusion === 'success' || c.id === undefined || !needsSteps(check)) return check;
+      if (c.status !== 'completed' || c.conclusion === 'success' || c.id === undefined || !isCiCheck(check)) return check;
       // An Actions check run's id is its job id: the job's steps tell a failed build/test from a failed setup.
       try {
         const job = JSON.parse(await gh(['api', `repos/${target.repoSlug}/actions/jobs/${c.id}`])) as { steps?: Array<{ name?: string; conclusion?: string | null }> };
