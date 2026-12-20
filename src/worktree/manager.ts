@@ -185,13 +185,24 @@ export class WorktreeManager {
       // Refuse it by name instead of skipping it: the secret scan must see every changed file.
       // --numstat, not --name-only: a mode-only change or an exact rename (0 added, 0 deleted) renders as a small
       // patch at any file size. Renames stay on, as in the rendered diff below.
-      const { stdout: stats } = await execa(
+      // latin1 decodes every byte 1:1, so a non-UTF-8 path survives intact and can be turned back into bytes.
+      const diffOut = async (...mode: string[]): Promise<string[]> => (await execa(
         'git',
-        ['-c', 'core.attributesFile=/dev/null', 'diff', from, '--numstat', '--no-textconv', '--no-ext-diff', '-z'],
-        { cwd: worktreePath },
-      );
+        ['-c', 'core.attributesFile=/dev/null', 'diff', from, ...mode, '--no-textconv', '--no-ext-diff', '-z'],
+        { cwd: worktreePath, encoding: 'latin1' },
+      )).stdout.split('\0');
+      // Base-side blob id per new path, from the raw records ":mode mode oldOid newOid status", then the path(s).
+      const baseOid = new Map<string, string>();
+      const rawFields = await diffOut('--raw', '--no-abbrev');
+      for (let i = 0; i < rawFields.length; i += 1) {
+        const m = /^:\d+ \d+ ([0-9a-f]+) [0-9a-f]+ ([A-Z])/.exec(rawFields[i]!);
+        if (m === null) continue;
+        const renamed = m[2] === 'R' || m[2] === 'C';
+        if (renamed) i += 1;
+        baseOid.set(rawFields[++i]!, m[1]!);
+      }
       const contentChanged: string[] = [];
-      const fields = stats.split('\0');
+      const fields = await diffOut('--numstat');
       for (let i = 0; i < fields.length; i += 1) {
         const m = /^([^\t]*)\t([^\t]*)\t(.*)$/s.exec(fields[i]!);
         if (m === null) continue;
@@ -199,11 +210,24 @@ export class WorktreeManager {
         const path = m[3] === '' ? fields[(i += 2)]! : m[3]!;
         if (!(m[1] === '0' && m[2] === '0')) contentChanged.push(path);
       }
+      const name = (path: string): string => Buffer.from(path, 'latin1').toString();
       for (const path of contentChanged) {
-        const size = await lstat(join(worktreePath, path)).then((s) => s.size, () => 0);
+        const size = await lstat(Buffer.concat([Buffer.from(`${worktreePath}/`), Buffer.from(path, 'latin1')])).then((s) => s.size, () => 0);
         if (size > MAX_DIFF_FILE_BYTES) {
-          throw new WorktreeError(`Changed file ${path} is ${Math.round(size / 1e6)} MB, over the ${MAX_DIFF_FILE_BYTES / 1e6} MB limit; remove it (e.g. a core dump) or add it to .gitignore`);
+          throw new WorktreeError(`Changed file ${name(path)} is ${Math.round(size / 1e6)} MB, over the ${MAX_DIFF_FILE_BYTES / 1e6} MB limit; remove it (e.g. a core dump) or add it to .gitignore`);
         }
+      }
+      // A deleted, shrunk or replaced file renders its whole base blob as removed lines: one batched size lookup by blob id.
+      const oids = contentChanged.map((path) => baseOid.get(path)).filter((oid): oid is string => oid !== undefined && !/^0+$/.test(oid));
+      if (oids.length > 0) {
+        const { stdout: sizes } = await execa('git', ['cat-file', '--batch-check=%(objectsize) %(rest)'], { cwd: worktreePath, input: oids.map((oid) => `${oid} ${oid}\n`).join('') });
+        const paths = contentChanged.filter((path) => { const oid = baseOid.get(path); return oid !== undefined && !/^0+$/.test(oid); });
+        sizes.split('\n').forEach((line, i) => {
+          const size = Number(line.split(' ')[0]) || 0;
+          if (size > MAX_DIFF_FILE_BYTES) {
+            throw new WorktreeError(`Base file ${name(paths[i]!)} is ${Math.round(size / 1e6)} MB, over the ${MAX_DIFF_FILE_BYTES / 1e6} MB limit; the removed content would overflow the diff`);
+          }
+        });
       }
       const { stdout } = await execa(
         'git',

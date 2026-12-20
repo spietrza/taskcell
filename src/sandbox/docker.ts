@@ -335,7 +335,8 @@ export class DockerSandboxProvider implements IsolatedSandboxProvider {
     // SandboxConfig.profile.
     const { security } = this.profile;
     if (security.init) args.push('--init');
-    // No core dumps: a crashing process would leave a huge `core` file in the worktree.
+    // No file-based core dumps: a crashing process would leave a huge `core` file in the worktree.
+    // File dumps only: Linux ignores RLIMIT_CORE when `core_pattern` pipes dumps to a collector.
     args.push('--ulimit', 'core=0');
     for (const cap of security.capDrop) args.push('--cap-drop', cap);
     // Added back on top of capDrop ALL: copyIn's `docker exec -u 0 chown -R` needs CAP_CHOWN (and,

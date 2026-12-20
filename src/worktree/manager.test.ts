@@ -128,6 +128,25 @@ describe('WorktreeManager', () => {
     await expect(wm.outgoingDiff(wt.path)).resolves.toContain('link');
   });
 
+  it('outgoingDiff refuses deleting an oversized tracked file, naming it', async () => {
+    const wt = await wm.create('task-big-del', 'main');
+    await writeFile(join(wt.path, 'big'), Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await rm(join(wt.path, 'big'));
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/Base file big is 51 MB/);
+  });
+
+  it('outgoingDiff refuses an oversized deletion whose path is not UTF-8', async () => {
+    const wt = await wm.create('task-big-del-bin', 'main');
+    const file = Buffer.concat([Buffer.from(`${wt.path}/`), Buffer.from([0x62, 0xff, 0x67])]);
+    await writeFile(file, Buffer.alloc(51_000_000, 97));
+    await execa('git', ['add', '.'], { cwd: wt.path });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'big'], { cwd: wt.path });
+    await rm(file);
+    await expect(wm.outgoingDiff(wt.path)).rejects.toThrow(/Base file b.g is 51 MB/);
+  });
+
   it('outgoingDiff lets a mode-only change to a large tracked file reach the secret gate', async () => {
     const wt = await wm.create('task-big-mode', 'main');
     await writeFile(join(wt.path, 'tool.bin'), Buffer.alloc(51_000_000, 97));
