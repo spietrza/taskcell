@@ -91,6 +91,10 @@ describe('buildTrace', () => {
     const nested = JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: big }] }, tool_use_result: { tool_use_id: 'a', nested: { tool_use_id: 'a' } } });
     const r = buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: nested }], 0, undefined, 50)!;
     expect(r.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 40 });
+    // A result-shaped object in an array outside `message.content` (or nested inside a block) does not close the call.
+    const resultShaped = { type: 'tool_result', tool_use_id: 'a' };
+    const outside = JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: big, extra: [resultShaped] }], meta: [resultShaped] }, tool_use_result: { items: [resultShaped] } });
+    expect(buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: outside }], 0, undefined, 50)!.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 40 });
     const cliOrder = `{"type":"user","message":{"content":[{"tool_use_id":"a","type":"tool_result","content":"${big}"}]}}`;
     expect(buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: cliOrder }], 0, undefined, 50)!.timing.stalledTool).toBeUndefined();
   });

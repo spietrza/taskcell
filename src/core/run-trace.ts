@@ -152,6 +152,41 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
 
 type PendingCall = { tool: string; label: string; ts: number };
 
+/** A `tool_result` block header at a given offset (either key order). */
+const RESULT_AT = /\{(?:"type":"tool_result","tool_use_id":"([^"\\]*)"|"tool_use_id":"([^"\\]*)","type":"tool_result")/y;
+
+/**
+ * Offsets of the objects directly inside the top-level `message.content` array of a JSON line, found by one linear
+ * structural scan (strings skipped, no values built), so a result-shaped object anywhere else never counts as a block.
+ */
+function* contentBlockOffsets(line: string): Generator<number> {
+  const stack: { key: string | undefined; arr: boolean }[] = [];
+  let key: string | undefined;
+  let lastStr: string | undefined;
+  let strStart = -1;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (strStart >= 0) {
+      if (c === '\\') i++;
+      else if (c === '"') {
+        // Only short strings can be the keys checked below.
+        lastStr = i - strStart <= 16 ? line.slice(strStart, i) : '';
+        strStart = -1;
+      }
+      continue;
+    }
+    if (c === '"') strStart = i + 1;
+    else if (c === ':') key = lastStr;
+    else if (c === ',') key = undefined;
+    else if (c === '{' || c === '[') {
+      const [, message, content] = stack;
+      if (c === '{' && stack.length === 3 && message!.key === 'message' && !message!.arr && content!.key === 'content' && content!.arr) yield i;
+      stack.push({ key, arr: c === '[' });
+      key = undefined;
+    } else if (c === '}' || c === ']') stack.pop();
+  }
+}
+
 export function createTrace(startTs: number, secretValues?: readonly string[]) {
   let sawLine = false;
   const events: TraceEvent[] = [];
@@ -210,17 +245,19 @@ export function createTrace(startTs: number, secretValues?: readonly string[]) {
     if (line.length > MAX_PARSE_BYTES) {
       // Not parsed, so a huge line cannot delay the watchdog. A scan for the event type and tool ids still opens a
       // large call (a big `Write`) and closes one of several parallel calls by id, one match at a time. JSON escapes
-      // quotes inside strings, so these patterns only match structural keys; a result counts only as a content-array
-      // block (`[{` or `,{`) of type `tool_result`. Any other oversized line leaves the open calls open.
+      // quotes inside strings, so these patterns only match structural keys; a result counts only as a direct block
+      // of `message.content` of type `tool_result`. Any other oversized line leaves the open calls open.
       truncated = true;
       const type = /"type":"(\w+)"/.exec(line.slice(0, 256))?.[1];
       let i = 0;
       if (type === 'assistant') {
         for (const m of line.matchAll(/\{"type":"tool_use","id":"([^"\\]*)","name":"([^"\\]*)"/g)) open({ type: 'tool_use', id: m[1]!, name: m[2]! }, i++);
       } else if (type === 'user') {
-        for (const m of line.matchAll(/[[,]\{(?:"type":"tool_result","tool_use_id":"([^"\\]*)"|"tool_use_id":"([^"\\]*)","type":"tool_result")/g)) {
+        for (const at of contentBlockOffsets(line)) {
           if (pending.size === 0) break;
-          close({ type: 'tool_result', tool_use_id: m[1] ?? m[2]! });
+          RESULT_AT.lastIndex = at;
+          const m = RESULT_AT.exec(line);
+          if (m !== null) close({ type: 'tool_result', tool_use_id: m[1] ?? m[2]! });
         }
       }
     } else {
