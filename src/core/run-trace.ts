@@ -183,20 +183,49 @@ export function createTrace(startTs: number, secretValues?: readonly string[]) {
     sawLine = true;
     const gap = Math.max(0, ts - prev);
     const toolRunning = pending.size > 0;
-    let blocks: Block[] = [];
-    let type: unknown;
+    const open = (b: Block, i: number): void => {
+      if (b.type !== 'tool_use') return;
+      // Counted at the start: a stream cut before the result still made the call.
+      toolCalls += 1;
+      // Open calls are capped: a stream of starts without results cannot grow the map without bound.
+      if (pending.size >= TRACE_PENDING_CAP) {
+        truncated = true;
+        return;
+      }
+      pending.set(typeof b.id === 'string' ? b.id : `#${ts}:${i}`, {
+        tool: typeof b.name === 'string' ? maskLabel(b.name, secretValues) : '?',
+        label: maskLabel(labelOf(b.input), secretValues),
+        ts,
+      });
+    };
+    const close = (b: Block): void => {
+      if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') return;
+      const call = pending.get(b.tool_use_id);
+      if (call === undefined) return;
+      pending.delete(b.tool_use_id);
+      const step = recordStep(call, ts);
+      if (b.is_error === true) toolErrors += 1;
+      push({ kind: 'tool', at: call.ts - startTs, ...step, ...(b.is_error === true ? { error: true as const } : {}) });
+    };
     if (line.length > MAX_PARSE_BYTES) {
       // Not parsed, so a huge line cannot delay the watchdog. A scan for the event type and tool ids still opens a
-      // large call (a big `Write`) and closes one of several parallel calls by id. JSON escapes quotes inside
-      // strings, so these patterns only match structural keys.
+      // large call (a big `Write`) and closes one of several parallel calls by id, one match at a time. JSON escapes
+      // quotes inside strings, so these patterns only match structural keys; a result counts only as a content-array
+      // block (`[{` or `,{`) of type `tool_result`. Any other oversized line leaves the open calls open.
       truncated = true;
-      type = /"type":"(\w+)"/.exec(line.slice(0, 256))?.[1];
+      const type = /"type":"(\w+)"/.exec(line.slice(0, 256))?.[1];
+      let i = 0;
       if (type === 'assistant') {
-        for (const m of line.matchAll(/\{"type":"tool_use","id":"([^"\\]*)","name":"([^"\\]*)"/g)) blocks.push({ type: 'tool_use', id: m[1]!, name: m[2]! });
+        for (const m of line.matchAll(/\{"type":"tool_use","id":"([^"\\]*)","name":"([^"\\]*)"/g)) open({ type: 'tool_use', id: m[1]!, name: m[2]! }, i++);
       } else if (type === 'user') {
-        for (const m of line.matchAll(/"tool_use_id":"([^"\\]*)"/g)) blocks.push({ type: 'tool_result', tool_use_id: m[1]! });
-      } else if (pending.size === 1) pending.clear(); // unattributable: later model time is not charged to the open call
+        for (const m of line.matchAll(/[[,]\{(?:"type":"tool_result","tool_use_id":"([^"\\]*)"|"tool_use_id":"([^"\\]*)","type":"tool_result")/g)) {
+          if (pending.size === 0) break;
+          close({ type: 'tool_result', tool_use_id: m[1] ?? m[2]! });
+        }
+      }
     } else {
+      let blocks: Block[] = [];
+      let type: unknown;
       try {
         const msg = JSON.parse(line) as { type?: unknown; message?: { content?: unknown } };
         type = msg?.type;
@@ -204,34 +233,8 @@ export function createTrace(startTs: number, secretValues?: readonly string[]) {
       } catch {
         // non-JSON diagnostic line: its gap is still counted
       }
-    }
-    if (type === 'assistant') {
-      blocks.forEach((b, i) => {
-        if (b.type !== 'tool_use') return;
-        // Counted at the start: a stream cut before the result still made the call.
-        toolCalls += 1;
-        // Open calls are capped: a stream of starts without results cannot grow the map without bound.
-        if (pending.size >= TRACE_PENDING_CAP) {
-          truncated = true;
-          return;
-        }
-        pending.set(typeof b.id === 'string' ? b.id : `#${ts}:${i}`, {
-          tool: typeof b.name === 'string' ? maskLabel(b.name, secretValues) : '?',
-          label: maskLabel(labelOf(b.input), secretValues),
-          ts,
-        });
-      });
-    }
-    if (type === 'user') {
-      for (const b of blocks) {
-        if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue;
-        const call = pending.get(b.tool_use_id);
-        if (call === undefined) continue;
-        pending.delete(b.tool_use_id);
-        const step = recordStep(call, ts);
-        if (b.is_error === true) toolErrors += 1;
-        push({ kind: 'tool', at: call.ts - startTs, ...step, ...(b.is_error === true ? { error: true as const } : {}) });
-      }
+      if (type === 'assistant') blocks.forEach(open);
+      if (type === 'user') blocks.forEach(close);
     }
     if (gap > 0) {
       if (toolRunning) toolMs += gap;

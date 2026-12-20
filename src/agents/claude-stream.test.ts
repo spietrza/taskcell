@@ -470,6 +470,31 @@ describe('runClaudeCli idle watchdog', () => {
     }
   });
 
+  it('keeps the tool grace and the stalled call across an oversized progress event followed by silence', async () => {
+    vi.useFakeTimers();
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms, 80 ms with a tool open
+    try {
+      let aborted = false;
+      const sandbox = streamSandbox(async function* (signal) {
+        signal.addEventListener('abort', () => { aborted = true; });
+        yield lines[0]!;
+        yield JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm test' } }] } });
+        yield JSON.stringify({ type: 'system', subtype: 'progress', data: { tool_use_id: 't1', output: 'x'.repeat(2_000_001) } });
+        await sleep(5000, signal);
+      });
+      const pending = drain(runClaudeCli(input(sandbox), noArgs));
+      await vi.advanceTimersByTimeAsync(79);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const out = await pending;
+      expect(out.stopReason).toBe(IDLE_STOP_REASON);
+      expect(out.trace?.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 80 });
+    } finally {
+      vi.useRealTimers();
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
   it('does not blame a long call that already finished when the model then goes silent', async () => {
     process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms
     vi.useFakeTimers();

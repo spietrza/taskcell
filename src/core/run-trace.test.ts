@@ -76,14 +76,23 @@ describe('buildTrace', () => {
     expect(labels).toEqual(inputs.map(([, , label]) => label));
   });
 
-  it('drops open calls at an oversized line and marks the trace incomplete, so later model time is not tool time', () => {
+  it('keeps open calls across an unrelated oversized line and marks the trace incomplete', () => {
     const r = buildTrace([
       { ts: 10, line: use('a', 'pnpm test') }, // 10ms model
-      { ts: 20, line: 'x'.repeat(2_000_001) }, // 10ms tool, then the open call is dropped
-      { ts: 50, line: text }, // 30ms model, not tool
-    ], 0)!;
-    expect(r.timing).toMatchObject({ modelMs: 40, toolMs: 10, toolCalls: 1 });
+      { ts: 20, line: 'x'.repeat(2_000_001) },
+      { ts: 50, line: JSON.stringify({ type: 'system', subtype: 'progress', data: 'x'.repeat(2_000_001) }) },
+    ], 0, undefined, 70)!;
+    expect(r.timing).toMatchObject({ modelMs: 10, toolMs: 60, toolCalls: 1, stalledTool: { tool: 'Bash', ms: 60 } });
     expect(r.trace.truncated).toBe(true);
+  });
+
+  it('closes an oversized result only from a tool_result content block, not a nested tool_use_id', () => {
+    const big = 'x'.repeat(2_000_001);
+    const nested = JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: big }] }, tool_use_result: { tool_use_id: 'a', nested: { tool_use_id: 'a' } } });
+    const r = buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: nested }], 0, undefined, 50)!;
+    expect(r.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 40 });
+    const cliOrder = `{"type":"user","message":{"content":[{"tool_use_id":"a","type":"tool_result","content":"${big}"}]}}`;
+    expect(buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: cliOrder }], 0, undefined, 50)!.timing.stalledTool).toBeUndefined();
   });
 
   it('scans oversized lines for tool ids without parsing: a large start opens a call, a large result closes it', () => {
