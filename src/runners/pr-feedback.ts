@@ -50,7 +50,7 @@ export interface PullRequestFeedback {
   threads: ReviewThread[];
   /** GitHub: the newest 100 `labeled` events (the stale hand-off guard). */
   labeled?: LabelEvent[];
-  /** GitHub: the comments page was full, so `items` may miss later comments (fetchHandoffState reads them all). */
+  /** GitHub: the comments page was full, so `items` may miss later comments (fetchHandoffState reads up to 100 pages). */
   commentsTruncated?: boolean;
 }
 
@@ -774,10 +774,12 @@ export interface LabelEvent {
   label: string;
 }
 
-/** What the stale hand-off guard reads: every PR comment (all pages) and the newest label events. */
+/** What the stale hand-off guard reads: the PR comments (up to 100 pages) and the newest label events. */
 export interface HandoffState {
   items: FeedbackItem[];
   labeled: LabelEvent[];
+  /** The page cap was reached with older comments left unread. */
+  truncated?: boolean;
 }
 
 const HANDOFF_QUERY = [
@@ -803,13 +805,17 @@ interface GqlHandoffResponse {
   };
 }
 
-/** Hand-off state for revise when the feedback read's comment page was full: every comment page, newest first, and the newest 100 label events. */
+/**
+ * Hand-off state for revise when the feedback read's comment page was full: comment pages newest first, up to 100 pages
+ * (10,000 comments; `truncated` when older ones remain unread), and the newest 100 label events.
+ */
 export async function fetchHandoffState(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner): Promise<HandoffState> {
   const slash = target.repoSlug.indexOf('/');
   if (slash === -1) throw new Error(`Invalid repoSlug: ${target.repoSlug}`);
   const items: FeedbackItem[] = [];
   let labeled: LabelEvent[] | undefined;
   let before: string | undefined;
+  let truncated = false;
   for (let page = 0; page < 100; page++) {
     const out = await gh([
       'api', 'graphql',
@@ -838,18 +844,22 @@ export async function fetchHandoffState(target: PullRequestReviewTarget, gh: GhR
     const info = pr?.comments?.pageInfo;
     if (info?.hasPreviousPage !== true || !info.startCursor) break;
     before = info.startCursor;
+    truncated = page === 99;
   }
-  return { items, labeled: labeled ?? [] };
+  return { items, labeled: labeled ?? [], ...(truncated ? { truncated } : {}) };
 }
 
 const loginKey = (login: string): string => login.toLowerCase().replace(/\[bot\]$/, '');
 
+/** How soon after its note the hand-off's own `needs revision` lands: the hand-off adds it one PR read and one edit later. */
+const HANDOFF_LABEL_WINDOW_MS = 60_000;
+
 /**
  * The reviewed head of a hand-off round revise must skip: the newest trusted hand-off note names a head other than the
  * current one, no revision summary, void note or skip note (which restates the current head) came after it, and the
- * first `needs revision` label event after it is the note author's own, so the note belongs to a completed hand-off.
- * An aborted hand-off (note posted, label never added) therefore cannot claim a later human label, and a human
- * re-label after a skip starts a normal round.
+ * first `needs revision` label event after it is the note author's own and lands within HANDOFF_LABEL_WINDOW_MS of it,
+ * so the note belongs to that completed hand-off. An aborted hand-off (note posted, label never added) therefore cannot
+ * claim a later label, even one the same account adds by hand, and a human re-label after a skip starts a normal round.
  */
 export function staleHandoffHead(fb: PullRequestFeedback, labeled: readonly LabelEvent[], opts: FeedbackTrustOptions = {}, head: string = fb.headRefOid): string | undefined {
   type Mark = { at: string; author: string; head: string | undefined };
@@ -867,6 +877,7 @@ export function staleHandoffHead(fb: PullRequestFeedback, labeled: readonly Labe
     .filter((e) => e.label === NEEDS_REVISION_LABEL && e.createdAt >= last.at)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   if (label === undefined || loginKey(label.actor) !== loginKey(last.author)) return undefined;
+  if (!(Date.parse(label.createdAt) - Date.parse(last.at) <= HANDOFF_LABEL_WINDOW_MS)) return undefined;
   // `head`: the one the round will use. Feedback read at another head (the two reads straddled a push) cannot vouch for it.
   return last.head !== head || fb.headRefOid !== head ? last.head : undefined;
 }

@@ -569,10 +569,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   };
   // A hand-off round whose reviewed head is no longer the PR's: leave `needs revision` for a human, say why in one line.
   // GitHub only (nothing writes the marker on GitLab); markers count from full feedback authors only, never comment-only ones.
-  // A full first comment page may hide a later note: read every page then.
+  // A full first comment page may hide a later note: read up to 100 pages then.
   const handoff = deps.out === undefined && forge.kind === 'github'
     ? (fb.commentsTruncated === true ? await forge.handoffState?.() : { items: fb.items, labeled: fb.labeled ?? [] })
     : undefined;
+  if (handoff?.truncated === true) log(`revise-pr ${id}: hand-off check stopped at 100 comment pages; older comments unread`);
   const handedOffHead = handoff !== undefined
     ? staleHandoffHead({ ...fb, items: handoff.items }, handoff.labeled, { ...(deps.feedbackAuthors !== undefined ? { feedbackAuthors: deps.feedbackAuthors } : {}), ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}) }, pr.headRefOid)
     : undefined;

@@ -262,6 +262,17 @@ describe('hand-off head record', () => {
     // A human label after the hand-off's own still counts as the hand-off's round.
     expect(staleHandoffHead(fb, [...human, ...LABELED])).toBe(HEAD);
     expect(staleHandoffHead(fb, [{ ...LABELED[0]!, actor: 'github-actions[bot]' }])).toBe(HEAD);
+    // The same account labelling by hand later is not the hand-off's own label: only one right after the note is.
+    expect(staleHandoffHead(fb, [{ ...LABELED[0]!, createdAt: '2024-01-04T00:00:00Z' }])).toBeUndefined();
+  });
+  it('an interrupted hand-off under a maintainer account does not skip that maintainer\'s later manual label', () => {
+    const fb: PullRequestFeedback = {
+      headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [],
+      items: [{ source: 'comment', author: 'maintainer', authorAssociation: 'OWNER', body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
+    };
+    const opts = { feedbackAuthors: ['maintainer'] };
+    expect(staleHandoffHead(fb, [{ createdAt: '2024-01-02T00:00:03Z', actor: 'maintainer', label: 'needs revision' }], opts)).toBe(HEAD);
+    expect(staleHandoffHead(fb, [{ createdAt: '2024-01-03T12:00:00Z', actor: 'maintainer', label: 'needs revision' }], opts)).toBeUndefined();
   });
   it('fetchHandoffState pages every comment, so a marker after the first 100 comments is read', async () => {
     const filler = Array.from({ length: 100 }, (_, i) => ({ author: { login: 'alice' }, authorAssociation: 'MEMBER', body: 'hi', createdAt: `2024-01-01T00:00:${String(i % 60).padStart(2, '0')}Z` }));
