@@ -89,6 +89,8 @@ function toUsage(raw: StreamMessage['usage']): AgentUsage | undefined {
 
 /** Last cumulative `total_cost_usd` seen per session id, so a resume without a cost breakdown records only its delta. */
 const sessionTotals = new Map<string, number>();
+/** Bound on `sessionTotals` so a long-lived worker does not retain one entry per session it ever ran. */
+const MAX_SESSION_TOTALS = 1000;
 
 /**
  * Run the in-sandbox `claude` CLI (stream-json) with the given arg list and parse its NDJSON event
@@ -226,7 +228,8 @@ export async function* runClaudeCli(
         costUsd = msg.total_cost_usd;
         totalIsCost = true;
       }
-      if (typeof msg.total_cost_usd === 'number') totalCostUsd = msg.total_cost_usd;
+      // Only a finite, non-negative total may be subtracted from or cached: an Infinity would zero every later delta.
+      totalCostUsd = valid(msg.total_cost_usd) ? msg.total_cost_usd : undefined;
       // The CLI's own classification of why the turn ended (e.g. 'success', 'error_max_turns',
       // 'error_during_execution') — the terminal_reason/stop-reason callers need when finalText is empty.
       if (typeof msg.subtype === 'string') stopReason = msg.subtype;
@@ -239,7 +242,12 @@ export async function* runClaudeCli(
     if (totalIsCost && input.resumeSessionId !== undefined) {
       costUsd = Math.max(0, totalCostUsd - (sessionTotals.get(input.resumeSessionId) ?? 0));
     }
-    if (sessionId !== undefined) sessionTotals.set(sessionId, totalCostUsd);
+    if (sessionId !== undefined) {
+      // Re-insert so Map order is least-recently-updated first, then drop the oldest past the cap.
+      sessionTotals.delete(sessionId);
+      sessionTotals.set(sessionId, totalCostUsd);
+      if (sessionTotals.size > MAX_SESSION_TOTALS) sessionTotals.delete(sessionTotals.keys().next().value as string);
+    }
   }
 
   if (droppedSessionId) console.warn('taskcell: ignored a malformed session_id in the claude stream (no resume from it)');
