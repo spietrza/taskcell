@@ -414,3 +414,58 @@ describe('reviewPullRequest round cap', () => {
     expect(r3.created).toHaveLength(0);
   });
 });
+
+describe('round cap finding identity', () => {
+  const f = (evidence: string, o: object = {}): object => finding({ title: 'Same title', evidence, ...o });
+  const diff = 'diff --git a/a.ts b/a.ts\n+x\n';
+
+  it('an exemption applies only to the finding it belongs to: a positioned security finding does not hold an unpositioned ordinary row', () => {
+    const ordinary = f('ordinary evidence');
+    const security = f('security evidence', { kind: 'security' });
+    const rows = [prevRow('Same title', { id: 'F1', evidence: 'ordinary evidence' }), prevRow('Same title', { id: 'F2', evidence: 'security evidence', finding: 1 })];
+    const r = applyReReviewRules(reply(rows, [], security), { sinceDiff: '', previousBody: reviewBody(ordinary, security), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'ordinary evidence' }]);
+    expect(r.text).toContain('F1: Same title | not resolved | Past the review round cap');
+  });
+
+  it('still holds an unpositioned row when the exempt finding is not claimed by another row', () => {
+    const security = f('security evidence', { kind: 'security' });
+    const r = applyReReviewRules(reply([prevRow('Same title')], [], security), { sinceDiff: '', previousBody: reviewBody(f('ordinary evidence')), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([]);
+  });
+
+  it('an out-of-range position names no finding: an open regression row keeps blocking its title', () => {
+    const r = applyReReviewRules(reply([prevRow('Same title', { regression: true, finding: 2 })], [], f('e')), { sinceDiff: '', previousBody: reviewBody(f('e')), round: 4 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([]);
+  });
+
+  it('a reworded finding named by position keeps its own sibling identity, so each same-title sibling gets its own follow-up', async () => {
+    const first = f('first defect');
+    const second = f('second defect', { severity: 'medium' });
+    const rows = [prevRow('Same title', { id: 'F1', evidence: 'first defect' }), prevRow('Same title', { id: 'F2', blocking: false, evidence: 'second defect', finding: 1 })];
+    const r = applyReReviewRules(reply(rows, [], f('second defect, reworded')), { sinceDiff: diff, changedFiles: ['a.ts'], previousBody: cleanBody(first, second), round: 5 });
+    expect(r.capped).toEqual([
+      { title: 'Same title', evidence: 'second defect, reworded', aliases: [{ title: 'Same title', evidence: 'second defect' }] },
+      { title: 'Same title', evidence: 'first defect' },
+    ]);
+    const created: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'issue' && args[1] === 'create') {
+        created.push([...args]);
+        return `https://github.com/o/r/issues/${100 + created.length}\n`;
+      }
+      return args[1] === 'list' ? '[]' : '';
+    };
+    const input = { repoSlug: 'o/r', prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', round: 5, cap: 3, publish: true };
+    // Only the first sibling is filed so far; the reworded second must get its own issue, not the first's.
+    const out = await fileRoundCapFollowUps({ ...input, capped: [r.capped[1]!], filed: {} }, gh);
+    created.length = 0;
+    const { filed, filedSigs } = roundCapState([out.note]);
+    await fileRoundCapFollowUps({ ...input, capped: r.capped, filed, filedSigs }, gh);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.join(' ')).toContain('second defect, reworded');
+  });
+});
