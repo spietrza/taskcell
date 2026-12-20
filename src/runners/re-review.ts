@@ -575,14 +575,14 @@ export function applyReReviewRules(
   // The current finding a previous row names by position; an out-of-range position names none (the row is unpositioned).
   const posOf = (p: { finding?: number | undefined }): number | undefined => (p.finding !== undefined && p.finding <= (findings?.length ?? 0) ? p.finding : undefined);
   // The rows each exempt finding holds open (it may be one of them, reclassified), resolved once per finding: the rows that
-  // name it by position; else, when no row names it, its one unpositioned same-title row, or among several the one whose
+  // name it by position; else, when no row (previous or new) names it, its one unpositioned same-title row, or among several the one whose
   // recorded finding it is exactly (all of them when none or several are). A row tied to a different finding is judged on its own.
   const exemptOwners = new Set<(typeof parsed.previous)[number]>();
   for (const [j, g] of (findings ?? []).entries()) {
     if (!exempt.includes(g)) continue;
     const sameTitle = parsed.previous.filter((p) => titleKey(p.title) === titleKey(g.title));
     const named = sameTitle.filter((p) => posOf(p) === j + 1);
-    const free = parsed.previous.some((p) => posOf(p) === j + 1) ? [] : sameTitle.filter((p) => posOf(p) === undefined);
+    const free = [...parsed.previous, ...parsed.new].some((p) => posOf(p) === j + 1) ? [] : sameTitle.filter((p) => posOf(p) === undefined);
     const exact = free.filter((p) => { const r = recorded.get(p.id); return r !== undefined && titleKey(r.title) === titleKey(g.title) && r.evidence.trim() === g.evidence.trim(); });
     for (const p of [...named, ...(free.length > 1 && exact.length === 1 ? exact : free)]) exemptOwners.add(p);
   }

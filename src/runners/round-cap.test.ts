@@ -504,3 +504,16 @@ describe('round cap finding identity, positioned and recorded', () => {
     expect(created[0]!.join(' ')).toContain('distinct defect');
   });
 });
+
+describe('round cap finding identity, explicit new rows', () => {
+  const f = (evidence: string, o: object = {}): object => finding({ title: 'Same title', evidence, ...o });
+
+  it('an exempt finding a new row names does not hold an unpositioned ordinary row with its title', () => {
+    const fresh = [{ title: 'Same title', blocking: true, basis: 'regression', finding: 1 }];
+    const rows = [prevRow('Same title', { id: 'F1', evidence: 'ordinary evidence' })];
+    const r = applyReReviewRules(reply(rows, fresh, f('security evidence', { kind: 'security' })), { sinceDiff: '', previousBody: reviewBody(f('ordinary evidence')), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'ordinary evidence' }]);
+    expect(r.text).toContain('F1: Same title | not resolved | Past the review round cap');
+  });
+});
