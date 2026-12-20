@@ -591,8 +591,9 @@ export function applyReReviewRules(
     const sameTitle = parsed.previous.filter((p) => titleKey(p.title) === titleKey(g.title));
     const named = sameTitle.filter((p) => posOf(p) === j + 1);
     const unpositioned = [...parsed.previous, ...parsed.new].some((p) => posOf(p) === j + 1) ? [] : sameTitle.filter((p) => posOf(p) === undefined);
-    // The lone row only when it was the one candidate: a row left alone by filtering out a sibling is not this finding's.
-    const free = unpositioned.length === 1 ? unpositioned.filter((p) => !reportedElsewhere(p, g)) : [];
+    // The lone row only when it was the one same-title row: a row left alone by filtering out a sibling (positioned or still
+    // reported) is not this finding's.
+    const free = sameTitle.length === 1 && unpositioned.length === 1 ?unpositioned.filter((p) => !reportedElsewhere(p, g)) : [];
     const exact = unpositioned.filter((p) => { const r = recorded.get(p.id); return r !== undefined && sameFinding(r, g); });
     for (const p of [...named, ...free, ...exact]) exemptOwners.add(p);
   }
@@ -660,8 +661,10 @@ export function applyReReviewRules(
   const followPositions = positionsOf(parsed.new.filter((f) => !kept.includes(f)));
   // Titles of previous blockers that still block: a differently worded current finding may be one of them.
   const openRows = parsed.previous.filter((p) => p.blocking && p.status === 'not resolved' && !capCleared.has(p.id));
-  // An open row blocks the findings with its title, except one the re-reviewer tied by position to a different finding.
-  const stillBlockingAt = (f: { title: string }, i: number): boolean => openRows.some((p) => titleKey(p.title) === titleKey(f.title) && (posOf(p) === undefined || posOf(p) === i));
+  // An open row blocks the findings with its title, except one the re-reviewer tied by position to a different finding; an
+  // unpositioned row never blocks a finding a row (previous or new) names by position.
+  const namedAt = (i: number): boolean => [...parsed.previous, ...parsed.new].some((p) => posOf(p) === i);
+  const stillBlockingAt = (f: { title: string }, i: number): boolean => openRows.some((p) => titleKey(p.title) === titleKey(f.title) && (posOf(p) === undefined ? !namedAt(i) : posOf(p) === i));
   const cappedAt = (i: number): boolean => {
     const f = findings?.[i - 1];
     return capActive && f !== undefined && isBlocking(f) && !exemptFromCap(f) && !stillBlockingAt(f, i) && !acceptedPositions.has(i);

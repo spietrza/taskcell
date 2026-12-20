@@ -581,4 +581,19 @@ describe('round cap finding identity, stable row identity', () => {
     expect(extractReviewVerdict(r.text)).toBe('blocking');
     expect(r.text).toContain('F2: Same title | not resolved | Past the review round cap');
   });
+
+  it('an unpositioned regression row left open does not suppress the follow-up for a distinct finding a new row names', () => {
+    const fresh = [{ title: 'Same title', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const r = applyReReviewRules(reply([prevRow('Same title', { id: 'F1', regression: true })], fresh, f('distinct defect')), { sinceDiff: '', previousBody: reviewBody(f('regression defect', { regression: true })), round: 5 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.text).toContain('F1: Same title (blocking) | not resolved');
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'distinct defect' }]);
+  });
+
+  it('an exemption does not hold an absent unpositioned row whose same-title sibling is positioned to another finding', () => {
+    const rows = [prevRow('Same title', { id: 'F1', finding: 1 }), prevRow('Same title', { id: 'F2' })];
+    const r = applyReReviewRules(reply(rows, [], f('defect one'), f('unrelated security', { kind: 'security' })), { sinceDiff: '', previousBody: reviewBody(f('defect one'), f('defect two')), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.text).toContain('F2: Same title | not resolved | Past the review round cap');
+  });
 });
