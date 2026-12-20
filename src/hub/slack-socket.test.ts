@@ -41,14 +41,32 @@ const ev = (extra: Record<string, unknown> = {}, id = 'Ev1'): unknown => ({
 });
 
 let posts: { method: string; body: Record<string, unknown> }[];
+let notesDone: number; // thread notes whose response the client has read, i.e. the reply that posted it is done
 let configDir: string;
 const fetchImpl = (async (url: string, init: RequestInit) => {
   const method = url.split('/').pop()!;
   posts.push({ method, body: init.body ? JSON.parse(String(init.body)) : {} });
-  return new Response(JSON.stringify({ ok: true, url: 'wss://fake' }), { status: 200 });
+  const res = new Response(JSON.stringify({ ok: true, url: 'wss://fake' }), { status: 200 });
+  if (method !== 'chat.postMessage') return res;
+  const json = res.json.bind(res);
+  res.json = async (): Promise<unknown> => {
+    const v: unknown = await json();
+    notesDone++;
+    return v;
+  };
+  return res;
 }) as unknown as typeof fetch;
 const notes = (): string[] => posts.filter((p) => p.method === 'chat.postMessage').map((p) => String(p.body.text));
 const user = { id: 'h1', email: 'a@b.c', name: 'A' };
+// Queue an unmapped reply last on the thread and wait until its note is done: a thread runs its replies one at a time, so every earlier one is done too.
+const drain = async (ws: FakeWS): Promise<void> => {
+  ws.push(ev({ user: 'U9' }, 'drain'));
+  await vi.waitFor(() => {
+    expect(notes().at(-1)).toMatch(/not mapped to a hub user/);
+    expect(notesDone).toBe(notes().length);
+  });
+  posts.pop();
+};
 
 const start = (over: Record<string, unknown> = {}): { close(): void } =>
   startSlackAnswers({
@@ -60,6 +78,7 @@ const start = (over: Record<string, unknown> = {}): { close(): void } =>
 beforeEach(async () => {
   FakeWS.all = [];
   posts = [];
+  notesDone = 0;
   dispatch.mockReset();
   dispatch.mockResolvedValue(null);
   configDir = await mkdtemp(join(tmpdir(), 'slack-sock-'));
@@ -106,9 +125,10 @@ describe('slack answers', () => {
   test.each(['repository is not visible to you', 'this hub does not accept writes', 'hub-1 is not waiting for an answer'])('a refusal (%s) becomes one thread note', async (msg) => {
     dispatch.mockRejectedValue(new BadRequestError(msg));
     const h = start();
-    await tick();
+    await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!);
+    expect(dispatch).toHaveBeenCalledTimes(1);
     expect(notes()).toEqual([msg]);
     expect(posts.find((p) => p.method === 'chat.postMessage')!.body).toMatchObject({ channel: 'C1', thread_ts: '1.2' });
     h.close();
@@ -117,16 +137,16 @@ describe('slack answers', () => {
   test('a second reply after the item was answered gets the refusal and answers nothing more', async () => {
     let answered = false;
     dispatch.mockImplementation(async () => {
-      await tick(5);
+      await Promise.resolve();
       if (answered) throw new BadRequestError('already answered');
       answered = true;
       return null;
     });
     const h = start();
-    await tick();
+    await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
     FakeWS.all[0]!.push(ev({}, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'again' }, 'B'));
-    await tick(60);
+    await drain(FakeWS.all[0]!);
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(notes()).toEqual(['already answered']);
     h.close();
