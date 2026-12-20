@@ -129,6 +129,7 @@ describe('applyReReviewRules round cap', () => {
     // A setup-only failure (Tauri system libraries) or unread steps is not a failing build or test.
     expect(headCiFailures([c('desktop-rust', 'failure', 'completed', ['Tauri system libraries'])])).toEqual([]);
     expect(headCiFailures([c('desktop-rust', 'failure')])).toEqual([]);
+    expect(headCiFailures([{ ...c('build', 'failure'), app: 'github-actions' }])).toEqual([]);
     // The build job failing only in `pnpm install` ran no build, typecheck, lint or test.
     expect(headCiFailures([c('build', 'failure', 'completed', ['Run pnpm install --frozen-lockfile'])])).toEqual([]);
     expect(headCiFailures([c('build', 'failure', 'completed', ['Run pnpm verify'])])).toEqual(['build']);
@@ -400,6 +401,7 @@ describe('reviewPullRequest round cap', () => {
       if (args[0] === 'api' && args[1]?.includes('/check-runs')) return JSON.stringify({ check_runs: checks });
       if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/7') return JSON.stringify({ steps: [{ name: 'Tauri system libraries', conclusion: 'failure' }, { name: 'cargo build and test (locked)', conclusion: 'skipped' }] });
       if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/9') return JSON.stringify({ steps: [{ name: 'Run pnpm install --frozen-lockfile', conclusion: 'failure' }, { name: 'Run pnpm verify', conclusion: 'skipped' }] });
+      if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/404') throw new Error('HTTP 404');
       if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/8') return JSON.stringify({ steps: [{ name: 'Tauri system libraries', conclusion: 'success' }, { name: 'cargo build and test (locked)', conclusion: 'failure' }] });
       if (args[0] === 'api') return 'diff --git a/a.ts b/a.ts\n+x\n';
       if (args[0] === 'issue' && args[1] === 'create') {
@@ -427,6 +429,8 @@ describe('reviewPullRequest round cap', () => {
     expect((await run([{ name: 'test', status: 'completed', conclusion: 'failure' }])).verdict).toBe('blocking');
     // A `test` job failing only in its dependency install ran no test.
     expect(await run([{ id: 9, name: 'test', status: 'completed', conclusion: 'failure' }])).toEqual({ verdict: 'clean', created: 1 });
+    // An Actions job whose steps cannot be read is no evidence of a failed build or test.
+    expect(await run([{ id: 404, name: 'test', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }])).toEqual({ verdict: 'clean', created: 1 });
   });
 
   it('a past-cap criterion finding citing desktop-rust blocks only when its cargo step failed, not its setup', async () => {
