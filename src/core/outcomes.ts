@@ -82,26 +82,34 @@ async function anyNode<T>(first: Conn<T> | undefined, match: (n: T) => boolean, 
 
 const escapeRe = (s: string): string => s.replace(/[.]/g, '\\.');
 
-/** Start of a reference: not inside a word, path or another repo's `owner/repo`. */
-const REF_START = '(?:^|[^\\w./-])';
-
 /** A reference to PR `number` of `slug` in `text`: `owner/repo#N`, or a bare `#N` only when `local` (the text lives in that repo). */
 const prRef = (slug: string, number: number, local: boolean): string => `(?:${escapeRe(slug)}${local ? ')?' : ')'}#${number}\\b`;
 
-/** A merged PR whose own content targets this PR: GitHub's "Reverts owner/repo#N" body or `revert-N-…` branch, a "Revert …" title naming it, or the merge commit's revert line. */
+/** An explicit revert target in a body: GitHub's "Reverts owner/repo#N", or "revert(s) #N", naming any PR. */
+const BODY_TARGET = /\brevert(?:s|ed|ing)?:?\s+(?:[\w.-]+\/[\w.-]+)?#\d+\b/i;
+
+/** A `Revert "…"` title or subject whose quoted original ends in `(ref)` (its squash-merge suffix), optionally followed by the revert's own `(#N)`. */
+const revertedSubject = (ref: string): RegExp => new RegExp(`^revert\\s+".*\\(${ref}\\)"(?:\\s+\\(#\\d+\\))?\\s*$`, 'i');
+
+/**
+ * A merged PR whose own content targets this PR. Explicit targets take precedence, in order: the merge commit's revert line,
+ * GitHub's "Reverts owner/repo#N" body, the `revert-N-…` branch; only without any of them does a `Revert "… (#N)"` title decide.
+ */
 function revertPrTargets(src: NonNullable<CrossRef['source']>, r: PrRef, oid?: string): boolean {
   const local = (src.repository?.nameWithOwner ?? '').toLowerCase() === r.repoSlug.toLowerCase();
   const ref = prRef(r.repoSlug, r.number, local);
-  return (/^revert\b/i.test(src.title ?? '') && new RegExp(REF_START + ref, 'i').test(src.title ?? ''))
-    || new RegExp(`\\brevert(?:s|ed|ing)?:?\\s+${ref}`, 'i').test(src.body ?? '')
-    || (local && (src.headRefName ?? '').startsWith(`revert-${r.number}-`))
-    || (oid !== undefined && (src.body ?? '').includes(`This reverts commit ${oid}`));
+  const body = src.body ?? '';
+  if (oid !== undefined && body.includes(`This reverts commit ${oid}`)) return true;
+  if (BODY_TARGET.test(body)) return new RegExp(`\\brevert(?:s|ed|ing)?:?\\s+${ref}`, 'i').test(body);
+  const branch = /^revert-(\d+)-/.exec(src.headRefName ?? '');
+  if (branch !== null) return local && Number(branch[1]) === r.number;
+  return revertedSubject(ref).test(src.title ?? '');
 }
 
-/** A default-branch commit message that reverts this PR: git's "This reverts commit <sha>" line, or a "Revert ..." subject naming the PR (squash merges). */
+/** A default-branch commit message that reverts this PR: git's "This reverts commit <sha>" line, or a `Revert "… (#N)"` subject naming it as the reverted PR (squash merges). */
 function revertsPr(message: string, r: PrRef, oid?: string): boolean {
   const subject = message.split('\n')[0] ?? '';
-  return (oid !== undefined && message.includes(`This reverts commit ${oid}`)) || (/^revert\b/i.test(subject) && new RegExp(REF_START + prRef(r.repoSlug, r.number, true), 'i').test(subject));
+  return (oid !== undefined && message.includes(`This reverts commit ${oid}`)) || revertedSubject(prRef(r.repoSlug, r.number, true)).test(subject);
 }
 
 const ownerName = (slug: string): string => {
@@ -176,10 +184,10 @@ export async function fetchPrOutcomes(prUrls: readonly string[], gh: GhRunner, r
     if (unchecked.length === 0) continue;
     const commits = await query(unchecked.map(({ r, pr }, j) => `c${j}: ${ownerName(r.repoSlug)} { ${historyField(pr, windowMs)} }`).join('\n'), gh);
     for (const [j, { r, pr, readFailed }] of unchecked.entries()) {
-      const first = commits === undefined ? undefined : (commits.data?.[`c${j}`]?.defaultBranchRef?.target?.history ?? {});
+      const first = commits === undefined ? undefined : (commits.data?.[`c${j}`]?.defaultBranchRef?.target?.history ?? undefined);
       const reverted = await anyNode(first, (n) => revertsPr(n.message ?? '', r, pr.mergeCommit?.oid), async (c) => {
         const page = await query(`p: ${ownerName(r.repoSlug)} { ${historyField(pr, windowMs, c)} }`, gh);
-        return page === undefined ? undefined : (page.data?.p?.defaultBranchRef?.target?.history ?? {});
+        return page === undefined ? undefined : (page.data?.p?.defaultBranchRef?.target?.history ?? undefined);
       });
       if (reverted === true) out.set(r.url, { outcome: 'merged', failure: 'reverted' });
       else if (reverted === undefined || readFailed) out.set(r.url, { outcome: 'merged', failureUnchecked: true });

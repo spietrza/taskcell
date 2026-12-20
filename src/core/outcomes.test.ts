@@ -146,6 +146,12 @@ describe('outcomeReport failed outcomes', () => {
     expect((await outcomeReport(records, 'w', ghWith(src({ title: 'Revert "feat: z (#1)"', headRefName: 'revert-1-feat-z', body: 'Reverts other/r#1', repository: { nameWithOwner: 'other/r' } })))).failed).toBe(0);
     expect((await outcomeReport(records, 'w', ghWith(src({ title: 'Revert "feat: x"', headRefName: 'x', body: 'Reverts o/r#1', repository: { nameWithOwner: 'other/r' } })))).failed).toBe(1);
     expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "feat: x (other/repo#1)"']))).failed).toBe(0);
+    // The explicit target wins over a contextual mention, and a subject names only the PR in its trailing `(#N)`.
+    expect((await outcomeReport(records, 'w', ghWith(src({ title: 'Revert "Fix the fallout from #1 (#5)"', headRefName: 'x' })))).failed).toBe(0);
+    expect((await outcomeReport(records, 'w', ghWith(src({ title: 'Revert "Fix the fallout from #1 (#5)"', body: '' })))).failed).toBe(0);
+    expect((await outcomeReport(records, 'w', ghWith(src({ title: 'Revert "Fix the fallout from #5 (#1)"', headRefName: 'x', body: '' })))).failed).toBe(1);
+    expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "Fix the fallout from #1 (#5)"']))).failed).toBe(0);
+    expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "feat: x (#1)" (#7)']))).failed).toBe(1);
   });
 
   /** Fake GitHub serving each connection in pages: the cursor `cN` reads page N; `'fail'` makes that page's request throw. */
@@ -184,5 +190,9 @@ describe('outcomeReport failed outcomes', () => {
     expect((await outcomeReport(records, 'w', pagedGh({ history: [[], 'fail'] }))).rows[0]?.failureUnchecked).toBe(true);
     expect((await outcomeReport(records, 'w', pagedGh({ timeline: [[], 'fail'] as unknown[][] }))).rows[0]?.failureUnchecked).toBe(true);
     expect((await outcomeReport(records, 'w', pagedGh({ history: [[]] }))).rows[0]?.failureUnchecked).toBeUndefined();
+    for (const reply of [{ data: {} }, { data: { c0: { defaultBranchRef: null } } }, { data: { c0: { defaultBranchRef: { target: { history: null } } } } }]) {
+      const gh: GhRunner = async (args) => (args[3] ?? '').includes('history(') ? JSON.stringify(reply) : JSON.stringify({ data: { r0: { pullRequest: { state: 'MERGED', mergedAt, mergeCommit: { oid: 'abc123' } } } } });
+      expect((await outcomeReport(records, 'w', gh)).rows[0]?.failureUnchecked).toBe(true);
+    }
   });
 });
