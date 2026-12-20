@@ -88,7 +88,7 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
     const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
     // One reference time for both windows, taken before any GitHub request.
     const now = Date.now();
-    const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs, now);
+    const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs, now, cmd.revertWindow);
     const mergedUrls = report.rows.flatMap((r) => (r.outcome === 'merged' && r.prUrl !== undefined ? [r.prUrl] : []));
     const gh = memoizePrView(defaultGhRunner);
     const verified = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, mergedUrls, gh) : undefined;
