@@ -4,7 +4,7 @@ import { NEEDS_REVISION_LABEL, currentLabel, resolveAdds } from '../core/labels.
 import { readEnv } from '../core/env.js';
 import { isCiConfigPath } from '../sandbox/copy-back.js';
 import { isFactoryBranch } from '../worktree/manager.js';
-import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, handoffHeadMarker, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
+import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, handoffHeadMarker, handoffVoidMarker, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
 import { commentPullRequest } from './pr-review.js';
 import { labelNames } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -112,16 +112,24 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     }
     // Create the label first: the freshness check below must be the last read before the PR edit.
     const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], pr.repoSlug, gh, [NEEDS_REVISION_LABEL]);
-    const now = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', pr.repoSlug, '--json', 'headRefOid,labels'])) as { headRefOid?: string; labels?: Array<{ name?: string }> };
-    if (now.headRefOid !== pr.headRefOid || routingOf(labelNames(now.labels)) !== routingOf(pr.labels)) {
-      log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
-      return false;
+    // The reviewed head goes on the PR before the label, so revise (hub or Actions) can always read it: a failed note
+    // throws below, leaving no label and no re-fire entry. Once posted, any path that does not add the label voids it.
+    const target = { repoSlug: pr.repoSlug, number: pr.number };
+    await commentPullRequest(target, `Handing to revision at reviewed head \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffHeadMarker(pr.headRefOid)}`, gh);
+    const voidNote = (): Promise<void> => commentPullRequest(target, `Hand-off withdrawn: \`needs revision\` was not added.\n\n${handoffVoidMarker()}`, gh)
+      .catch((error: unknown) => log(`review-pr ${id}: hand-off void note failed (${error instanceof Error ? error.message : String(error)})`));
+    try {
+      const now = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', pr.repoSlug, '--json', 'headRefOid,labels'])) as { headRefOid?: string; labels?: Array<{ name?: string }> };
+      if (now.headRefOid !== pr.headRefOid || routingOf(labelNames(now.labels)) !== routingOf(pr.labels)) {
+        log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
+        await voidNote();
+        return false;
+      }
+      await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
+    } catch (error) {
+      await voidNote();
+      throw error;
     }
-    await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
-    // The reviewed head goes on the PR where revise reads it, only once the label is on (a failed edit leaves no marker):
-    // revise skips a round whose head is no longer the PR's. A failed note leaves revise unguarded, as before.
-    await commentPullRequest({ repoSlug: pr.repoSlug, number: pr.number }, `Handed to revision at reviewed head \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffHeadMarker(pr.headRefOid)}`, gh)
-      .catch((error: unknown) => log(`review-pr ${id}: hand-off head note failed (${error instanceof Error ? error.message : String(error)})`));
     const file = readEnv('TASKCELL_HANDOFF_FILE');
     // The reviewed head goes with the number: the re-fire step skips a PR whose head moved since.
     if (file) await appendFile(file, `${pr.number} ${pr.headRefOid}\n`);

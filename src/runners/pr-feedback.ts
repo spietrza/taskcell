@@ -746,12 +746,15 @@ export function hasRevisionMarker(body: string): boolean {
 /** Hidden marker on the round-cap notice, so a later run can tell whether a human commented since. */
 export const revisionCapMarker = (): string => writeMarker('revision-cap', true);
 
-/** Hidden marker on the hand-off note: the head the blocking review covered when `needs revision` was added. */
+/** Hidden marker on the hand-off note: the head the blocking review covered, posted before `needs revision` is added. */
 export const handoffHeadMarker = (headSha: string): string => writeMarker('handoff-head', headSha);
+
+/** Hidden marker withdrawing a hand-off note whose label was then not added. */
+export const handoffVoidMarker = (): string => writeMarker('handoff-void', true);
 
 /**
  * The reviewed head of a hand-off round revise must skip: the newest trusted hand-off note names a head other than the
- * current one and no revision summary (or skip note, which restates the current head) came after it. A later
+ * current one and no revision summary, void note or skip note (which restates the current head) came after it. A later
  * human re-label therefore starts a normal round.
  */
 export function staleHandoffHead(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}, head: string = fb.headRefOid): string | undefined {
@@ -759,7 +762,8 @@ export function staleHandoffHead(fb: PullRequestFeedback, opts: FeedbackTrustOpt
     .filter((i) => ledgerItem(i, opts).author !== 'untrusted')
     .flatMap((i): Array<{ at: string; head: string | undefined }> => {
       const head = parseMarkers<string>('handoff-head', i.body).at(-1);
-      return head !== undefined ? [{ at: i.createdAt, head }] : parseMarkers('revision', i.body).length > 0 ? [{ at: i.createdAt, head: undefined }] : [];
+      const ends = parseMarkers('revision', i.body).length > 0 || parseMarkers('handoff-void', i.body).length > 0;
+      return head !== undefined ? [{ at: i.createdAt, head }] : ends ? [{ at: i.createdAt, head: undefined }] : [];
     })
     .sort((a, b) => a.at.localeCompare(b.at));
   const last = marks.at(-1);

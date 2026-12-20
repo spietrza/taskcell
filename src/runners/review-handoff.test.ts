@@ -198,22 +198,57 @@ describe('hand-off cap and CI evidence', () => {
 });
 
 describe('hand-off head record', () => {
-  it('posts the reviewed head as a marker comment once the label is on', async () => {
+  it('posts the reviewed head as a marker comment before the label goes on', async () => {
     const { gh, calls } = ghFor();
     expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
     const comment = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'comment');
     expect(calls[comment]!.join(' ')).toContain(`<!-- taskcell-handoff-head: ${HEAD} -->`);
-    expect(comment).toBeGreaterThan(calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit'));
+    expect(comment).toBeLessThan(calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit'));
   });
-  it('a failed label write leaves no marker, so a human label on a new head is not taken for the hand-off', async () => {
+  it('a failed marker write adds no label and queues no re-fire, so revise never starts without the record', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'handoff-'));
+    const file = join(dir, 'handoff');
+    const prev = process.env.TASKCELL_HANDOFF_FILE;
+    process.env.TASKCELL_HANDOFF_FILE = file;
+    try {
+      const { gh: base, edits } = ghFor();
+      const gh: GhRunner = async (args) => {
+        if (args[0] === 'pr' && args[1] === 'comment') throw new Error('comment failed');
+        return base(args);
+      };
+      expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
+      expect(edits).toEqual([]);
+      await expect(readFile(file, 'utf8')).rejects.toThrow();
+    } finally {
+      if (prev === undefined) delete process.env.TASKCELL_HANDOFF_FILE; else process.env.TASKCELL_HANDOFF_FILE = prev;
+    }
+  });
+  it('a failed label write voids the marker, so a human label on a new head is not taken for the hand-off', async () => {
     const { gh: base, calls } = ghFor();
     const gh: GhRunner = async (args) => {
       if (args[0] === 'pr' && args[1] === 'edit') throw new Error('edit failed');
       return base(args);
     };
     expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
-    expect(calls.some((c) => c[0] === 'pr' && c[1] === 'comment')).toBe(false);
-    expect(staleHandoffHead({ headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [], items: [] })).toBeUndefined();
+    const bodies = calls.filter((c) => c[0] === 'pr' && c[1] === 'comment').map((c) => c.join(' '));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain('<!-- taskcell-handoff-void -->');
+    const note = (body: string, createdAt: string): PullRequestFeedback['items'][number] => ({ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body, createdAt });
+    const fb: PullRequestFeedback = { headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [], items: [note(handoffHeadMarker(HEAD), '2024-01-02T00:00:00Z')] };
+    expect(staleHandoffHead(fb)).toBe(HEAD);
+    fb.items.push(note('<!-- taskcell-handoff-void -->', '2024-01-02T00:00:01Z'));
+    expect(staleHandoffHead(fb)).toBeUndefined();
+  });
+  it('a head that moves after the freshness read is caught by revise: the marker is already on the PR when the label lands', async () => {
+    const { gh, calls } = ghFor();
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    const edit = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit');
+    expect(calls.slice(0, edit).some((c) => c[0] === 'pr' && c[1] === 'comment' && c.join(' ').includes(handoffHeadMarker(HEAD)))).toBe(true);
+    const moved: PullRequestFeedback = {
+      headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [],
+      items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
+    };
+    expect(staleHandoffHead(moved)).toBe(HEAD);
   });
   it('a marker from a login outside the full feedback authors is ignored', () => {
     const fb: PullRequestFeedback = {
