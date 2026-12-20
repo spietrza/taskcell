@@ -47,6 +47,8 @@ export interface RunTrace {
 export interface TraceResult {
   trace: RunTrace;
   timing: Required<StageTiming>;
+  /** Tool names of the calls still open when the stream was cut (`endTs` given). */
+  openAtCut?: string[];
 }
 
 interface Block {
@@ -220,10 +222,12 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
   }
   // `endTs`: the stream was cut (idle watchdog) while calls were still open. They ran at least until then, so each
   // counts as a slow call up to the cut (labels and names follow the usual withheld rules when published).
+  const openAtCut: string[] = [];
   if (endTs !== undefined && pending.size > 0) {
     toolMs += Math.max(0, endTs - prev);
     for (const call of pending.values()) {
       slow.push({ tool: call.tool, label: call.label, ms: Math.max(0, endTs - call.ts) });
+      openAtCut.push(call.tool);
     }
     slow.sort((a, b) => b.ms - a.ms);
     slow.splice(SLOWEST_N);
@@ -232,6 +236,7 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
   return {
     trace: { events, totalMs: prev - startTs, truncated },
     timing: { modelMs, toolMs, toolCalls, toolErrors, slowest: slow },
+    ...(openAtCut.length > 0 ? { openAtCut } : {}),
   };
 }
 

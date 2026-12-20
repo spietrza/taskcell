@@ -3470,7 +3470,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
 
   // laterStagesOnly: only the stages after the implementer (no checklist in their prompt) write `text`.
   // firstAttempt: the implementer's first call writes this text and stops this way; the resume then writes `text`.
-  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }): AgentProvider {
+  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }): AgentProvider {
     let calls = 0;
     return {
       name: 'claude-code',
@@ -3479,6 +3479,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
         calls += 1;
         yield { text: 'applying fix' };
         if (firstAttempt !== undefined && calls === 1) return { finalText: firstAttempt.text, turns: 1, sessionId: 'sess-1', stopReason: firstAttempt.stop };
+        if (firstAttempt?.resumeThrows === 'rate-limit' && calls === 2) throw new AgentError('claude exited 1: API error 429 rate_limit_error');
         if (firstAttempt?.resumeThrows === true && input.prompt.includes('Run no more commands')) throw new Error('resume failed');
         const answer = laterStagesOnly && input.prompt.includes('<blocking_checklist>') ? '' : text;
         // An idle cut carries the call that was still open, as the stream adapter records it.
@@ -3489,7 +3490,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean } = {}): Promise<{ ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean; verifyCmd?: string } = {}): Promise<{ executed: string[]; ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3512,18 +3513,21 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       return '';
     };
     const sandbox = makeSandbox();
+    const executed: string[] = [];
+    const sandboxExec = sandbox.exec.bind(sandbox);
+    sandbox.exec = async (command, execOpts) => { executed.push(command); return sandboxExec(command, execOpts); };
     if (opts.noChange === true) sandbox.copyFileOut = async (p: string, host: string): Promise<void> => { if (p === '/workspace') await mkdir(host, { recursive: true }); };
     if (opts.content !== undefined) {
       const content = opts.content;
       sandbox.copyFileOut = async (p: string, host: string): Promise<void> => { if (p !== '/workspace') return; await mkdir(host, { recursive: true }); await writeFile(join(host, 'fix.txt'), content); };
     }
     const result = runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt),
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, ...(opts.verifyCmd !== undefined ? { verifyCmd: opts.verifyCmd } : {}), _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt),
       _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude', log: (line) => logs.push(line),
       _pushRunner: async (file, args) => { if (file === 'git') pushes.push(args); return ''; },
     });
     await result.catch(() => undefined);
-    return { ghCalls, ghEnvs, pushes, prompt: inputs[0]?.prompt ?? '', inputs, logs, result };
+    return { executed, ghCalls, ghEnvs, pushes, prompt: inputs[0]?.prompt ?? '', inputs, logs, result };
   }
 
   const runRecords = async (): Promise<Array<Record<string, unknown>>> => {
@@ -3685,7 +3689,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
   });
 
   it('names a stalled implementer and skips the gate and reviewer', async () => {
-    const { ghCalls, pushes, logs, inputs, result } = await run('', { stop: 'idle_timeout' });
+    const { executed, ghCalls, pushes, logs, inputs, result } = await run('', { stop: 'idle_timeout', verifyCmd: 'echo VERIFY_MARKER' });
     await expect(result).rejects.toThrow(/went silent/);
     // The implementer and its one answers-only resume; no reviewer call.
     expect(inputs).toHaveLength(2);
@@ -3693,9 +3697,29 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(JSON.stringify(ghCalls)).toContain('went silent');
     expect(logs.some((l) => l.includes('gate and reviewer skipped'))).toBe(true);
+    // The gate's verification never ran.
+    expect(executed.some((c) => c.includes('VERIFY_MARKER'))).toBe(false);
     // The idle exit is recorded on the metric line, for `stats`.
     const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(lines.some((l) => l.exitReason === 'idle' || (Array.isArray(l.exitReasons) && l.exitReasons.includes('idle')))).toBe(true);
+  });
+
+  it('names the stall when the answers-only resume itself fails', async () => {
+    const { ghCalls, pushes, result } = await run('', { firstAttempt: { text: '', stop: 'idle_timeout', resumeThrows: true } });
+    await expect(result).rejects.toThrow(/went silent/);
+    expect(pushes.some((a) => a[0] === 'push')).toBe(false);
+    expect(JSON.stringify(ghCalls)).toContain('went silent');
+  });
+
+  it('a rate-limited resume after a stall keeps the rate-limit hold, not the manual handoff', async () => {
+    const { ghCalls, pushes, result } = await run('', { firstAttempt: { text: '', stop: 'idle_timeout', resumeThrows: 'rate-limit' } });
+    await expect(result).rejects.toThrow(/429/);
+    expect(pushes.some((a) => a[0] === 'push')).toBe(false);
+    const body = JSON.stringify(ghCalls);
+    expect(body).not.toContain('went silent');
+    expect(body).toContain('rate limit');
+    // `needs revision` stays for the automatic retry.
+    expect(ghCalls.some((a) => a[0] === 'pr' && a[1] === 'edit' && a.join(' ').includes('--remove-label needs revision'))).toBe(false);
   });
 
   it('keeps answers from an attempt that stopped early when the resume answers the rest', async () => {

@@ -43,6 +43,14 @@ const DEFAULT_IDLE_TIMEOUT_MIN = 8;
 /** `stopReason` an idle-ended session reports; core maps it to exitReason `idle`. */
 export const IDLE_STOP_REASON = 'idle_timeout';
 
+/**
+ * Headroom between the per-call Bash cap and the idle watchdog. The CLI prints nothing while one tool
+ * call runs, so a call that outlives the watchdog (a hung test run, a server that never exits) ended the
+ * whole session as idle (#1767). Capping each Bash call below the idle window makes the CLI kill that
+ * call and hand the agent a timeout it can act on, instead of stalling the session.
+ */
+const BASH_CAP_HEADROOM_MS = 60_000;
+
 function idleTimeoutMs(): number {
   const raw = Number(readEnv('TASKCELL_IDLE_TIMEOUT_MIN') ?? DEFAULT_IDLE_TIMEOUT_MIN);
   return Number.isFinite(raw) && raw >= 0 ? raw * 60_000 : DEFAULT_IDLE_TIMEOUT_MIN * 60_000;
@@ -102,9 +110,14 @@ export async function* runClaudeCli(
   if (idleMs > 0 && typeof input.sandbox.execStream === 'function') {
     // Streamed so silence is observable: the watchdog aborts the process when no line arrives for idleMs.
     const abort = new AbortController();
+    const bashCapMs = idleMs - BASH_CAP_HEADROOM_MS;
     const stream = input.sandbox.execStream(command, {
       cwd: input.workdir,
       input: input.prompt,
+      // MCP tool calls are just as silent while they run, so they get the same cap.
+      ...(bashCapMs > 0
+        ? { env: { BASH_MAX_TIMEOUT_MS: String(bashCapMs), BASH_DEFAULT_TIMEOUT_MS: String(Math.min(bashCapMs, 120_000)), MCP_TOOL_TIMEOUT: String(bashCapMs) } }
+        : {}),
       signal: input.signal !== undefined ? AbortSignal.any([input.signal, abort.signal]) : abort.signal,
     });
     const lines: string[] = [];
@@ -225,7 +238,11 @@ export async function* runClaudeCli(
   };
   const exit = describeExit(res.exitCode);
   if (idle) {
-    console.warn(`taskcell: idle for ${idleMs / 60_000} min, no stream output — ending the session as incomplete and resumable`);
+    // Name the call still open at the cut (tool name only: its label may hold secrets), so the run log says which call hung.
+    const stalled = traced?.openAtCut?.[0];
+    console.warn(
+      `taskcell: idle for ${idleMs / 60_000} min, no stream output${stalled !== undefined ? ` while a ${stalled} call was running` : ''} — ending the session as incomplete and resumable`,
+    );
     stopReason = IDLE_STOP_REASON;
   } else if (!parsedAny) {
     throw new AgentError(`Agent produced no parseable output (${exit}): ${detail()}`);
