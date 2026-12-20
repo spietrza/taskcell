@@ -114,7 +114,10 @@ export async function* runClaudeCli(
     const stream = input.sandbox.execStream(command, {
       cwd: input.workdir,
       input: input.prompt,
-      ...(bashCapMs > 0 ? { env: { BASH_MAX_TIMEOUT_MS: String(bashCapMs), BASH_DEFAULT_TIMEOUT_MS: String(Math.min(bashCapMs, 120_000)) } } : {}),
+      // MCP tool calls are just as silent while they run, so they get the same cap.
+      ...(bashCapMs > 0
+        ? { env: { BASH_MAX_TIMEOUT_MS: String(bashCapMs), BASH_DEFAULT_TIMEOUT_MS: String(Math.min(bashCapMs, 120_000)), MCP_TOOL_TIMEOUT: String(bashCapMs) } }
+        : {}),
       signal: input.signal !== undefined ? AbortSignal.any([input.signal, abort.signal]) : abort.signal,
     });
     const lines: string[] = [];
@@ -235,7 +238,11 @@ export async function* runClaudeCli(
   };
   const exit = describeExit(res.exitCode);
   if (idle) {
-    console.warn(`taskcell: idle for ${idleMs / 60_000} min, no stream output — ending the session as incomplete and resumable`);
+    // Name the call still open at the cut (tool name only: its label may hold secrets), so the run log says which call hung.
+    const stalled = traced?.timing.slowest.find((s) => s.ms >= idleMs)?.tool;
+    console.warn(
+      `taskcell: idle for ${idleMs / 60_000} min, no stream output${stalled !== undefined ? ` while a ${stalled} call was running` : ''} — ending the session as incomplete and resumable`,
+    );
     stopReason = IDLE_STOP_REASON;
   } else if (!parsedAny) {
     throw new AgentError(`Agent produced no parseable output (${exit}): ${detail()}`);
