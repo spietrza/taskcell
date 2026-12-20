@@ -6,7 +6,7 @@ import type { ExecResult } from '../sandbox/provider.js';
 import type { AgentRunInput, AgentTurn, AgentRunOutput, AgentUsage } from './provider.js';
 import { shellQuote, assistantText } from './shell.js';
 import { isSafeSessionId } from './session-store.js';
-import { buildTrace, type TraceResult } from '../core/run-trace.js';
+import { createTrace, type TraceResult } from '../core/run-trace.js';
 import { parseClaudeUtilization, recordUtilization } from '../core/usage-cap.js';
 
 /** How the Anthropic credential of a sandbox's `claude` runs is billed, recorded host-side when the session opens (the sandbox may hold only a proxy nonce). */
@@ -35,10 +35,10 @@ interface StreamMessage {
 
 /**
  * Minutes of total stream silence after which the session is ended as idle (`TASKCELL_IDLE_TIMEOUT_MIN`, 0 = off).
- * Any stream line counts as activity (assistant, tool results, progress). The CLI emits nothing while a single
- * tool call runs, so the default sits well above the longest normal tool call (a full test run, ~5 min).
+ * Any stream line counts as activity. Open tools get a longer, bounded silence window.
  */
 const DEFAULT_IDLE_TIMEOUT_MIN = 8;
+const BASH_MAX_TIMEOUT_MS = 600_000;
 
 /** `stopReason` an idle-ended session reports; core maps it to exitReason `idle`. */
 export const IDLE_STOP_REASON = 'idle_timeout';
@@ -104,13 +104,15 @@ export async function* runClaudeCli(
 ): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
   const command = `claude ${buildArgs(input).map(shellQuote).join(' ')}`;
   const idleMs = idleTimeoutMs();
-  let idle = false;
+  let idleAt: number | undefined;
+  let windowMs = idleMs;
   let res: ExecResult;
   let traced: TraceResult | undefined;
   if (idleMs > 0 && typeof input.sandbox.execStream === 'function') {
-    // Streamed so silence is observable: the watchdog aborts the process when no line arrives for idleMs.
     const abort = new AbortController();
-    const bashCapMs = idleMs - BASH_CAP_HEADROOM_MS;
+    // Allow Bash's ten minutes plus headroom. Scale down for short configured watchdogs.
+    const toolIdleMs = Math.max(idleMs, Math.min(2 * idleMs, BASH_MAX_TIMEOUT_MS + BASH_CAP_HEADROOM_MS));
+    const bashCapMs = Math.min(BASH_MAX_TIMEOUT_MS, toolIdleMs - BASH_CAP_HEADROOM_MS);
     const stream = input.sandbox.execStream(command, {
       cwd: input.workdir,
       input: input.prompt,
@@ -121,33 +123,31 @@ export async function* runClaudeCli(
       signal: input.signal !== undefined ? AbortSignal.any([input.signal, abort.signal]) : abort.signal,
     });
     const lines: string[] = [];
-    const stamped: Array<{ ts: number; line: string }> = [];
-    const startTs = Date.now();
+    const trace = createTrace(Date.now(), injectedSecretValues());
     let timer: NodeJS.Timeout | undefined;
     const arm = (): void => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        idle = true;
+        idleAt = Date.now();
         abort.abort();
-      }, idleMs);
+      }, windowMs);
     };
     arm();
     try {
       for await (const line of stream.stdout) {
         lines.push(line);
-        stamped.push({ ts: Date.now(), line });
+        if (idleAt !== undefined) continue;
+        windowMs = trace.add(Date.now(), line) ? toolIdleMs : idleMs;
         arm();
       }
     } catch (cause) {
-      if (!idle) throw cause;
+      if (idleAt === undefined) throw cause;
     } finally {
       clearTimeout(timer);
     }
+    traced = trace.finish(idleAt);
     const done = await stream.result;
     res = { ...done, stdout: lines.join('\n') };
-    // The run's injected credentials (incl. a custom provider's registered key env vars), masked by exact value first.
-    // On an idle cut, calls still open count up to now: the stalled one is then named in the record.
-    traced = buildTrace(stamped, startTs, injectedSecretValues(), idle ? Date.now() : undefined);
   } else {
     res = await input.sandbox.exec(command, {
       cwd: input.workdir,
@@ -237,17 +237,17 @@ export async function* runClaudeCli(
     return [err !== '' ? `stderr: ${err}` : '', out !== '' ? `stdout: ${out}` : ''].filter(Boolean).join(' | ') || '(no output)';
   };
   const exit = describeExit(res.exitCode);
-  if (idle) {
+  if (idleAt !== undefined) {
     // Name the call still open at the cut (tool name only: its label may hold secrets), so the run log says which call hung.
-    const stalled = traced?.openAtCut?.[0];
+    const stalled = traced?.timing.stalledTool?.tool;
     console.warn(
-      `taskcell: idle for ${idleMs / 60_000} min, no stream output${stalled !== undefined ? ` while a ${stalled} call was running` : ''} — ending the session as incomplete and resumable`,
+      `taskcell: idle for ${windowMs / 60_000} min, no stream output${stalled !== undefined ? ` while a ${stalled} call was running` : ''} — ending the session as incomplete and resumable`,
     );
     stopReason = IDLE_STOP_REASON;
   } else if (!parsedAny) {
     throw new AgentError(`Agent produced no parseable output (${exit}): ${detail()}`);
   }
-  if (!sawResult && !idle) {
+  if (!sawResult && idleAt === undefined) {
     // A missing terminal `result` event after real work already streamed (assistant turns + a session id)
     // and a clean exit is a truncated/cut stream — a long SSE severed by a corp MITM proxy, or the CLI
     // stopping without its summary — NOT a crash. Salvage the turns so the stage lands as `incomplete` and

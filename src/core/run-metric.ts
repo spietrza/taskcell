@@ -121,6 +121,7 @@ function timingOf(r: StageTiming): StageTiming {
     ...(r.toolMs !== undefined ? { toolMs: r.toolMs } : {}),
     ...(r.toolCalls !== undefined ? { toolCalls: r.toolCalls } : {}),
     ...(r.toolErrors !== undefined ? { toolErrors: r.toolErrors } : {}),
+    ...(r.stalledTool && { stalledTool: r.stalledTool }),
     ...(r.slowest !== undefined ? { slowest: r.slowest } : {}),
   };
 }

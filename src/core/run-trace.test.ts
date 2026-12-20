@@ -150,6 +150,17 @@ describe('buildTrace long input', () => {
 });
 
 describe('buildTrace on an idle cut', () => {
+  it('keeps the open call even when three completed calls took longer', () => {
+    const lines = ['a', 'b', 'c'].flatMap((id, i) => [
+      { ts: i * 100, line: use(id, 'ls') },
+      { ts: i * 100 + 90, line: result(id) },
+    ]);
+    lines.push({ ts: 300, line: use('d', 'pnpm test') });
+    const timing = buildTrace(lines, 0, undefined, 350)!.timing;
+    expect(timing.slowest.map((s) => s.ms)).toEqual([90, 90, 90]);
+    expect(timing.stalledTool).toEqual({ tool: 'Bash', label: 'pnpm', ms: 50 });
+  });
+
   it('counts a call still open at the cut as a slow call up to the cut', () => {
     const use = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm verify' } }] } });
     const lines = [{ ts: 1_000, line: use }];

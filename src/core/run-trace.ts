@@ -4,7 +4,7 @@ import { redactForPublish } from './secret-scan.js';
 export const TRACE_LABEL_MAX = 200;
 /** Most events kept in a `<ts>.trace.json`; the aggregate still covers every line. */
 export const TRACE_EVENT_CAP = 2000;
-/** A stream line longer than this is timed but not parsed (a malformed or oversized line cannot stall the host). */
+/** Skip oversized events unless we need to match a result to an open call. */
 const MAX_PARSE_BYTES = 2_000_000;
 const SLOWEST_N = 3;
 /** Most tool calls tracked open at once; later starts are counted but not timed. */
@@ -24,6 +24,8 @@ export interface StageTiming {
   toolCalls?: number;
   toolErrors?: number;
   slowest?: SlowStep[];
+  /** Oldest call still running at the idle cut, independent of the top three. */
+  stalledTool?: SlowStep;
 }
 
 export interface TraceEvent {
@@ -46,9 +48,7 @@ export interface RunTrace {
 
 export interface TraceResult {
   trace: RunTrace;
-  timing: Required<StageTiming>;
-  /** Tool names of the calls still open when the stream was cut (`endTs` given). */
-  openAtCut?: string[];
+  timing: Required<Omit<StageTiming, 'stalledTool'>> & Pick<StageTiming, 'stalledTool'>;
 }
 
 interface Block {
@@ -144,9 +144,17 @@ function maskLabel(label: string, secretValues?: readonly string[]): string {
  * rest (result → next assistant line, or stream start → first line) is model time. Never throws.
  */
 export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, startTs: number, secretValues?: readonly string[], endTs?: number): TraceResult | undefined {
-  if (lines.length === 0) return undefined;
+  const trace = createTrace(startTs, secretValues);
+  for (const { ts, line } of lines) trace.add(ts, line);
+  return trace.finish(endTs);
+}
+
+type PendingCall = { tool: string; label: string; ts: number };
+
+export function createTrace(startTs: number, secretValues?: readonly string[]) {
+  let sawLine = false;
   const events: TraceEvent[] = [];
-  const pending = new Map<string, { tool: string; label: string; ts: number }>();
+  const pending = new Map<string, PendingCall>();
   const slow: SlowStep[] = [];
   let modelMs = 0;
   let toolMs = 0;
@@ -158,26 +166,38 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
     if (events.length >= TRACE_EVENT_CAP) truncated = true;
     else events.push(e);
   };
-  for (const { ts, line } of lines) {
+
+  function recordStep(call: PendingCall, endTs: number): SlowStep {
+    const step = { tool: call.tool, label: call.label, ms: Math.max(0, endTs - call.ts) };
+    if (slow.length < SLOWEST_N || step.ms > slow[slow.length - 1]!.ms) {
+      slow.push(step);
+      slow.sort((a, b) => b.ms - a.ms);
+      if (slow.length > SLOWEST_N) slow.pop();
+    }
+    return step;
+  }
+
+  /** Returns whether any tool is still running after this line. */
+  function add(ts: number, line: string): boolean {
+    sawLine = true;
     const gap = Math.max(0, ts - prev);
     const toolRunning = pending.size > 0;
     let blocks: Block[] = [];
     let type: unknown;
-    if (line.length > MAX_PARSE_BYTES) {
-      // Unparsed, it may have been a tool's result: drop the open calls so later model time is not charged to a tool,
-      // and say the timing is incomplete.
-      pending.clear();
-      truncated = true;
-    } else {
+    const oversized = line.length > MAX_PARSE_BYTES;
+    if (oversized) truncated = true;
+    // A large result can close just one of several parallel calls. Match it by id.
+    if (!oversized || toolRunning) {
       try {
         const msg = JSON.parse(line) as { type?: unknown; message?: { content?: unknown } };
         type = msg?.type;
         if (Array.isArray(msg?.message?.content)) blocks = (msg.message.content as unknown[]).filter((b): b is Block => typeof b === 'object' && b !== null);
       } catch {
-        // non-JSON diagnostic line: its gap is still counted
+        // Retain parallel calls when an unreadable result cannot be attributed.
+        if (oversized && pending.size === 1) pending.clear();
       }
     }
-    if (type === 'assistant') {
+    if (!oversized && type === 'assistant') {
       blocks.forEach((b, i) => {
         if (b.type !== 'tool_use') return;
         // Counted at the start: a stream cut before the result still made the call.
@@ -200,15 +220,9 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
         const call = pending.get(b.tool_use_id);
         if (call === undefined) continue;
         pending.delete(b.tool_use_id);
-        const ms = Math.max(0, ts - call.ts);
+        const step = recordStep(call, ts);
         if (b.is_error === true) toolErrors += 1;
-        // Only the three longest calls are kept: a long run never holds (or sorts) every label.
-        if (slow.length < SLOWEST_N || ms > slow[slow.length - 1]!.ms) {
-          slow.push({ tool: call.tool, label: call.label, ms });
-          slow.sort((a, b) => b.ms - a.ms);
-          if (slow.length > SLOWEST_N) slow.pop();
-        }
-        push({ kind: 'tool', at: call.ts - startTs, ms, tool: call.tool, label: call.label, ...(b.is_error === true ? { error: true as const } : {}) });
+        push({ kind: 'tool', at: call.ts - startTs, ...step, ...(b.is_error === true ? { error: true as const } : {}) });
       }
     }
     if (gap > 0) {
@@ -219,33 +233,38 @@ export function buildTrace(lines: ReadonlyArray<{ ts: number; line: string }>, s
       }
     }
     prev = ts;
+    return pending.size > 0;
   }
-  // `endTs`: the stream was cut (idle watchdog) while calls were still open. They ran at least until then, so each
-  // counts as a slow call up to the cut (labels and names follow the usual withheld rules when published).
-  const openAtCut: string[] = [];
-  if (endTs !== undefined && pending.size > 0) {
-    toolMs += Math.max(0, endTs - prev);
-    for (const call of pending.values()) {
-      slow.push({ tool: call.tool, label: call.label, ms: Math.max(0, endTs - call.ts) });
-      openAtCut.push(call.tool);
+
+  function finish(endTs?: number): TraceResult | undefined {
+    if (!sawLine) return undefined;
+    // `endTs`: the stream was cut (idle watchdog) while calls were still open. They ran at least until then, so each
+    // counts as a slow call up to the cut (labels and names follow the usual withheld rules when published).
+    let stalledTool: SlowStep | undefined;
+    if (endTs !== undefined && pending.size > 0) {
+      toolMs += Math.max(0, endTs - prev);
+      for (const call of pending.values()) {
+        const step = recordStep(call, endTs);
+        stalledTool ??= step;
+      }
+      prev = Math.max(prev, endTs);
     }
-    slow.sort((a, b) => b.ms - a.ms);
-    slow.splice(SLOWEST_N);
-    prev = Math.max(prev, endTs);
+    return {
+      trace: { events, totalMs: prev - startTs, truncated },
+      timing: { modelMs, toolMs, toolCalls, toolErrors, slowest: slow, ...(stalledTool && { stalledTool }) },
+    };
   }
-  return {
-    trace: { events, totalMs: prev - startTs, truncated },
-    timing: { modelMs, toolMs, toolCalls, toolErrors, slowest: slow },
-    ...(openAtCut.length > 0 ? { openAtCut } : {}),
-  };
+  return { add, finish };
 }
 
 /** Sum two attempts' aggregates (a resumed/repaired stage); either side may be absent. */
 export function mergeTiming(a: StageTiming, b: StageTiming): StageTiming {
   const sum = (x?: number, y?: number): number | undefined => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
   const slowest = [...(a.slowest ?? []), ...(b.slowest ?? [])].sort((p, q) => q.ms - p.ms).slice(0, SLOWEST_N);
+  const stalledTool = b.stalledTool ?? a.stalledTool;
   const fields = { modelMs: sum(a.modelMs, b.modelMs), toolMs: sum(a.toolMs, b.toolMs), toolCalls: sum(a.toolCalls, b.toolCalls), toolErrors: sum(a.toolErrors, b.toolErrors) };
   return {
+    ...(stalledTool && { stalledTool }),
     ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
     ...(slowest.length > 0 || a.slowest !== undefined || b.slowest !== undefined ? { slowest } : {}),
   };
@@ -255,7 +274,7 @@ export function mergeTiming(a: StageTiming, b: StageTiming): StageTiming {
 export const TIMING_JSON_MAX = 1024;
 
 const timingBytes = (t: StageTiming): number =>
-  Buffer.byteLength(JSON.stringify({ modelMs: t.modelMs, toolMs: t.toolMs, toolCalls: t.toolCalls, toolErrors: t.toolErrors, slowest: t.slowest }));
+  Buffer.byteLength(JSON.stringify({ modelMs: t.modelMs, toolMs: t.toolMs, toolCalls: t.toolCalls, toolErrors: t.toolErrors, slowest: t.slowest, stalledTool: t.stalledTool }));
 
 /** Halve the longest label until the serialised timing fits TIMING_JSON_MAX; with every label gone, drop the tool names too. */
 function fitTiming(t: StageTiming, slowest: SlowStep[]): SlowStep[] {
@@ -271,13 +290,25 @@ function fitTiming(t: StageTiming, slowest: SlowStep[]): SlowStep[] {
 
 /**
  * Mask (with the run's secret values) then clip a timing aggregate's labels, at record/metric write time, within
- * TIMING_JSON_MAX. `withheld` (the stage's diff is withheld): only the numbers survive — the tool call that
- * wrote a secret may hold it verbatim, so tool names and labels are blanked.
+ * TIMING_JSON_MAX. `withheld` (the stage's diff is withheld): blank labels and arbitrary tool names.
  */
 export function redactTiming<T extends StageTiming>(t: T, secretValues?: readonly string[], withheld = false): T {
-  if (t.slowest === undefined) return t;
-  if (withheld) return { ...t, slowest: t.slowest.map((s) => ({ tool: '', label: '', ms: s.ms })) };
-  return { ...t, slowest: fitTiming(t, t.slowest.map((s) => ({ ...s, tool: clipLabel(s.tool, secretValues, 40), label: clipLabel(s.label, secretValues) }))) };
+  const clean = (s: SlowStep): SlowStep => ({
+    tool: clipLabel(s.tool, secretValues, 40),
+    label: withheld ? '' : clipLabel(s.label, secretValues),
+    ms: s.ms,
+  });
+  const out = { ...t };
+  if (t.stalledTool) {
+    const step = clean(t.stalledTool);
+    // Unscanned revisions may identify a built-in operation, never arbitrary provider text.
+    if (withheld && !/^(Bash|Read|Write|Edit|Glob|Grep|Skill|Agent|WebFetch|WebSearch)$/.test(step.tool)) step.tool = '';
+    out.stalledTool = step;
+  }
+  if (t.slowest) out.slowest = withheld
+    ? t.slowest.map((s) => ({ tool: '', label: '', ms: s.ms }))
+    : fitTiming(out, t.slowest.map(clean));
+  return out;
 }
 
 /** The timing fields of an untrusted metric line (the metrics branch): finite non-negative numbers, at most three text steps. */
@@ -285,14 +316,15 @@ export function parseTiming(line: { [K in keyof StageTiming]?: unknown }): Stage
   const ms = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
   const out: StageTiming = {};
   for (const key of ['modelMs', 'toolMs', 'toolCalls', 'toolErrors'] as const) if (ms(line[key])) out[key] = line[key];
-  if (Array.isArray(line.slowest)) {
-    out.slowest = line.slowest.flatMap((s: unknown) => {
-      const x = s as Partial<SlowStep> | null;
-      return typeof x === 'object' && x !== null && typeof x.tool === 'string' && typeof x.label === 'string' && ms(x.ms)
-        ? [{ tool: x.tool.slice(0, 40), label: x.label.slice(0, TRACE_LABEL_MAX), ms: x.ms }]
-        : [];
-    }).slice(0, SLOWEST_N);
-  }
+  const parseStep = (s: unknown): SlowStep[] => {
+    const x = s as Partial<SlowStep> | null;
+    return typeof x === 'object' && x !== null && typeof x.tool === 'string' && typeof x.label === 'string' && ms(x.ms)
+      ? [{ tool: x.tool.slice(0, 40), label: x.label.slice(0, TRACE_LABEL_MAX), ms: x.ms }]
+      : [];
+  };
+  if (Array.isArray(line.slowest)) out.slowest = line.slowest.flatMap(parseStep).slice(0, SLOWEST_N);
+  const [stalled] = parseStep(line.stalledTool);
+  if (stalled) out.stalledTool = stalled;
   return out;
 }
 
