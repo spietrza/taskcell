@@ -76,14 +76,40 @@ describe('buildTrace', () => {
     expect(labels).toEqual(inputs.map(([, , label]) => label));
   });
 
-  it('drops open calls at an oversized line and marks the trace incomplete, so later model time is not tool time', () => {
+  it('keeps open calls across an unrelated oversized line and marks the trace incomplete', () => {
     const r = buildTrace([
       { ts: 10, line: use('a', 'pnpm test') }, // 10ms model
-      { ts: 20, line: 'x'.repeat(2_000_001) }, // 10ms tool, then the open call is dropped
-      { ts: 50, line: text }, // 30ms model, not tool
-    ], 0)!;
-    expect(r.timing).toMatchObject({ modelMs: 40, toolMs: 10, toolCalls: 1 });
+      { ts: 20, line: 'x'.repeat(2_000_001) },
+      { ts: 50, line: JSON.stringify({ type: 'system', subtype: 'progress', data: 'x'.repeat(2_000_001) }) },
+    ], 0, undefined, 70)!;
+    expect(r.timing).toMatchObject({ modelMs: 10, toolMs: 60, toolCalls: 1, stalledTool: { tool: 'Bash', ms: 60 } });
     expect(r.trace.truncated).toBe(true);
+  });
+
+  it('closes an oversized result only from a tool_result content block, not a nested tool_use_id', () => {
+    const big = 'x'.repeat(2_000_001);
+    const nested = JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: big }] }, tool_use_result: { tool_use_id: 'a', nested: { tool_use_id: 'a' } } });
+    const r = buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: nested }], 0, undefined, 50)!;
+    expect(r.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 40 });
+    // A result-shaped object in an array outside `message.content` (or nested inside a block) does not close the call.
+    const resultShaped = { type: 'tool_result', tool_use_id: 'a' };
+    const outside = JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: big, extra: [resultShaped] }], meta: [resultShaped] }, tool_use_result: { items: [resultShaped] } });
+    expect(buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: outside }], 0, undefined, 50)!.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 40 });
+    const cliOrder = `{"type":"user","message":{"content":[{"tool_use_id":"a","type":"tool_result","content":"${big}"}]}}`;
+    expect(buildTrace([{ ts: 10, line: use('a', 'pnpm test') }, { ts: 20, line: cliOrder }], 0, undefined, 50)!.timing.stalledTool).toBeUndefined();
+  });
+
+  it('scans oversized lines for tool ids without parsing: a large start opens a call, a large result closes it', () => {
+    const big = 'x'.repeat(2_000_001);
+    const start = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w', name: 'Write', input: { content: big } }, { type: 'tool_use', id: 'b', name: 'Bash', input: { command: `"tool_use_id":"w"` } }] } });
+    const open = buildTrace([{ ts: 10, line: start }], 0, undefined, 50)!;
+    expect(open.timing).toMatchObject({ toolCalls: 2, stalledTool: { tool: 'Write', label: '', ms: 40 } });
+    const closed = buildTrace([
+      { ts: 10, line: start },
+      { ts: 30, line: JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w', content: big }] } }) },
+    ], 0, undefined, 50)!;
+    expect(closed.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 40 });
+    expect(closed.trace.truncated).toBe(true);
   });
 
   it("masks the run's secret values exactly before any pattern, so no part of a credential in a path survives", () => {
@@ -150,6 +176,17 @@ describe('buildTrace long input', () => {
 });
 
 describe('buildTrace on an idle cut', () => {
+  it('keeps the open call even when three completed calls took longer', () => {
+    const lines = ['a', 'b', 'c'].flatMap((id, i) => [
+      { ts: i * 100, line: use(id, 'ls') },
+      { ts: i * 100 + 90, line: result(id) },
+    ]);
+    lines.push({ ts: 300, line: use('d', 'pnpm test') });
+    const timing = buildTrace(lines, 0, undefined, 350)!.timing;
+    expect(timing.slowest.map((s) => s.ms)).toEqual([90, 90, 90]);
+    expect(timing.stalledTool).toEqual({ tool: 'Bash', label: 'pnpm', ms: 50 });
+  });
+
   it('counts a call still open at the cut as a slow call up to the cut', () => {
     const use = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm verify' } }] } });
     const lines = [{ ts: 1_000, line: use }];
@@ -181,5 +218,11 @@ describe('redactTiming', () => {
   it('publishes only the numbers when the run is withheld', () => {
     const t = redactTiming({ ...big, slowest: [{ tool: 'Bash', label: 'echo s3cr3t', ms: 5 }] }, undefined, true);
     expect(t).toEqual({ ...big, slowest: [{ tool: '', label: '', ms: 5 }] });
+  });
+
+  it('names a withheld stalled call only for a built-in or bundled MCP tool', () => {
+    const stalled = (tool: string): string | undefined => redactTiming({ stalledTool: { tool, label: 'x', ms: 5 } }, undefined, true).stalledTool?.tool;
+    expect(stalled('mcp__vanguard__run_tests')).toBe('mcp__vanguard__run_tests');
+    expect(stalled('mcp__other__leak')).toBe('');
   });
 });

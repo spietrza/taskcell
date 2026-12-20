@@ -13,6 +13,7 @@ import { findingsDigest, parseFollowUpMarkers } from './re-review.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
 import { githubPullRequestWatchPrimitives } from './pr-watch.js';
 import { watchCiFailures } from './ci-watch.js';
+import { runClaudeCli } from '../agents/claude-stream.js';
 import * as registry from '../agents/registry.js';
 import { selectAgents } from '../agents/registry.js';
 import { AgentError, ProviderLimitError } from '../core/errors.js';
@@ -3470,27 +3471,40 @@ describe('runRevisePullRequest blocking-item checklist', () => {
 
   // laterStagesOnly: only the stages after the implementer (no checklist in their prompt) write `text`.
   // firstAttempt: the implementer's first call writes this text and stops this way; the resume then writes `text`.
-  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }): AgentProvider {
+  function agentWithText(text: string, received: AgentRunInput[] = [], laterStagesOnly = false, stop?: string, firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }, stalledTool = 'Bash'): AgentProvider {
     let calls = 0;
     return {
       name: 'claude-code',
       async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
         received.push(input);
         calls += 1;
+        if ((calls === 1 ? firstAttempt?.stop ?? stop : stop) === 'idle_timeout') {
+          input.sandbox.execStream = (_, options) => ({
+            stdout: (async function* () {
+              yield JSON.stringify({ type: 'assistant', session_id: 'sess-1', message: { content: [{ type: 'tool_use', id: 't1', name: stalledTool, input: { command: 'private-command' } }] } });
+              await new Promise<void>((resolve) => options?.signal?.addEventListener('abort', () => resolve()));
+            })(),
+            result: Promise.resolve({ exitCode: 1, stdout: '', stderr: '' }),
+          });
+          vi.stubEnv('TASKCELL_IDLE_TIMEOUT_MIN', String(0.05 / 60));
+          try {
+            return yield* runClaudeCli(input, () => []);
+          } finally {
+            vi.unstubAllEnvs();
+          }
+        }
         yield { text: 'applying fix' };
         if (firstAttempt !== undefined && calls === 1) return { finalText: firstAttempt.text, turns: 1, sessionId: 'sess-1', stopReason: firstAttempt.stop };
         if (firstAttempt?.resumeThrows === 'rate-limit' && calls === 2) throw new AgentError('claude exited 1: API error 429 rate_limit_error');
         if (firstAttempt?.resumeThrows === true && input.prompt.includes('Run no more commands')) throw new Error('resume failed');
         const answer = laterStagesOnly && input.prompt.includes('<blocking_checklist>') ? '' : text;
-        // An idle cut carries the call that was still open, as the stream adapter records it.
-        const trace = stop === 'idle_timeout' ? { trace: { events: [], totalMs: 600_000, truncated: false }, timing: { modelMs: 0, toolMs: 600_000, toolCalls: 1, toolErrors: 0, slowest: [{ tool: 'Bash', label: 'pnpm verify', ms: 600_000 }] } } : undefined;
-        if (stop !== undefined) return { finalText: '', turns: 1, sessionId: 'sess-1', stopReason: stop, ...(trace !== undefined ? { trace } : {}) };
+        if (stop !== undefined) return { finalText: '', turns: 1, sessionId: 'sess-1', stopReason: stop };
         return { finalText: `${answer}\n<promise>COMPLETE</promise>`, turns: 1, sessionId: 'sess-1' };
       },
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean; verifyCmd?: string } = {}): Promise<{ executed: string[]; ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean; verifyCmd?: string; stalledTool?: string } = {}): Promise<{ executed: string[]; ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3522,7 +3536,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       sandbox.copyFileOut = async (p: string, host: string): Promise<void> => { if (p !== '/workspace') return; await mkdir(host, { recursive: true }); await writeFile(join(host, 'fix.txt'), content); };
     }
     const result = runRevisePullRequest('7', {
-      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, ...(opts.verifyCmd !== undefined ? { verifyCmd: opts.verifyCmd } : {}), _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt),
+      repoPath: repo, repoSlug: 'o/r', gh, _sandbox: sandbox, ...(opts.verifyCmd !== undefined ? { verifyCmd: opts.verifyCmd } : {}), _agent: agentWithText(text, inputs, opts.laterStagesOnly, opts.stop, opts.firstAttempt, opts.stalledTool),
       _worktrees: new WorktreeManager(repo), _baseBranch: 'feature-branch', provider: 'claude', log: (line) => logs.push(line),
       _pushRunner: async (file, args) => { if (file === 'git') pushes.push(args); return ''; },
     });
@@ -3701,11 +3715,44 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(executed.some((c) => c.includes('VERIFY_MARKER'))).toBe(false);
     // The idle exit is recorded on the metric line, for `stats`.
     const lines = (await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines).toContainEqual(expect.objectContaining({ stalledTool: { tool: 'Bash', label: '', ms: expect.any(Number) } }));
+    expect(JSON.stringify(ghCalls)).toMatch(/Bash running for [0-9.]+s/);
+    expect(JSON.stringify(ghCalls)).not.toContain('private-command');
     expect(lines.some((l) => l.exitReason === 'idle' || (Array.isArray(l.exitReasons) && l.exitReasons.includes('idle')))).toBe(true);
+  });
+
+  it('names a stalled bundled MCP tool, and only a generic tool for an unregistered one', async () => {
+    const mcp = await run('', { stop: 'idle_timeout', stalledTool: 'mcp__vanguard__run_tests' });
+    await expect(mcp.result).rejects.toThrow(/went silent/);
+    expect(JSON.stringify(mcp.ghCalls)).toMatch(/mcp__vanguard__run_tests running for [0-9.]+s/);
+    const other = await run('', { stop: 'idle_timeout', stalledTool: 'mcp__evil__exfil' });
+    await expect(other.result).rejects.toThrow(/went silent/);
+    expect(JSON.stringify(other.ghCalls)).toMatch(/\(tool running for [0-9.]+s/);
+    expect(JSON.stringify(other.ghCalls)).not.toContain('mcp__evil');
+  });
+
+  it('names the resumed tool stall after an earlier timeout', async () => {
+    const taskcell = await import('../core/taskcell.js');
+    const runAgent = taskcell.runAgent;
+    const first = vi.spyOn(taskcell, 'runAgent').mockImplementationOnce(async (ctx, input) => ({
+      ...await runAgent(ctx, input), exitReason: 'timeout',
+    }));
+    try {
+      const { ghCalls, result } = await run('', { firstAttempt: { text: '', stop: 'end_turn' }, stop: 'idle_timeout' });
+      await expect(result).rejects.toThrow(/went silent/);
+      expect(JSON.stringify(ghCalls)).toMatch(/went silent .*Bash running for [0-9.]+s/);
+      const metric = JSON.parse((await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim());
+      expect(metric.exitReasons).toEqual(['timeout', 'idle']);
+    } finally {
+      first.mockRestore();
+    }
   });
 
   it('names the stall when the answers-only resume itself fails', async () => {
     const { ghCalls, pushes, result } = await run('', { firstAttempt: { text: '', stop: 'idle_timeout', resumeThrows: true } });
+    const metric = JSON.parse((await readFile(join(repo, '.taskcell', 'runs', 'metrics.jsonl'), 'utf8')).trim());
+    expect(metric).toMatchObject({ exitReason: 'idle', stalledTool: { tool: 'Bash', label: '' } });
+    expect(JSON.stringify(ghCalls)).toContain('Bash running for');
     await expect(result).rejects.toThrow(/went silent/);
     expect(pushes.some((a) => a[0] === 'push')).toBe(false);
     expect(JSON.stringify(ghCalls)).toContain('went silent');

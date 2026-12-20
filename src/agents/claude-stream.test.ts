@@ -409,6 +409,8 @@ describe('runClaudeCli idle watchdog', () => {
       const out = await drain(runClaudeCli(input(sandbox), noArgs));
       expect(out.stopReason).toBe(IDLE_STOP_REASON);
       expect(warn.mock.calls.some((c) => String(c[0]).includes('while a Bash call was running'))).toBe(true);
+      expect(out.trace?.timing.stalledTool?.tool).toBe('Bash');
+      expect(out.trace?.timing.stalledTool?.ms).toBeGreaterThanOrEqual(39);
       expect(out.trace?.timing.slowest[0]?.tool).toBe('Bash');
     } finally {
       warn.mockRestore();
@@ -416,11 +418,91 @@ describe('runClaudeCli idle watchdog', () => {
     }
   });
 
-  it('does not blame a long call that already finished when the model then goes silent', async () => {
-    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('keeps parallel tool grace across a large result and drains buffered output without changing the cut', async () => {
+    vi.useFakeTimers();
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60);
     try {
       const sandbox = streamSandbox(async function* (signal) {
+        yield JSON.stringify({ type: 'assistant', message: { content: [
+          { type: 'tool_use', id: 'a', name: 'Read' },
+          { type: 'tool_use', id: 'b', name: 'Bash' },
+        ] } });
+        yield JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'x'.repeat(2_000_001) }] } });
+        await sleep(5000, signal);
+        yield JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'b' }] } });
+        yield lines[0]!;
+        yield JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'buffered' }] } });
+      });
+      const pending = drain(runClaudeCli(input(sandbox), noArgs));
+      await vi.advanceTimersByTimeAsync(80);
+      const out = await pending;
+      expect(out.stopReason).toBe(IDLE_STOP_REASON);
+      expect(out.trace?.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 80 });
+      expect(out.sessionId).toBe('sess-1');
+      expect(out.finalText).toBe('buffered');
+    } finally {
+      vi.useRealTimers();
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
+  it('gives an oversized tool start the tool grace and names it on the idle cut', async () => {
+    vi.useFakeTimers();
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms, 80 ms with a tool open
+    try {
+      let aborted = false;
+      const sandbox = streamSandbox(async function* (signal) {
+        signal.addEventListener('abort', () => { aborted = true; });
+        yield lines[0]!;
+        yield JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: 'big.txt', content: 'x'.repeat(2_000_001) } }] } });
+        await sleep(5000, signal);
+      });
+      const pending = drain(runClaudeCli(input(sandbox), noArgs));
+      await vi.advanceTimersByTimeAsync(79);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const out = await pending;
+      expect(out.stopReason).toBe(IDLE_STOP_REASON);
+      expect(out.trace?.timing.stalledTool).toMatchObject({ tool: 'Write', ms: 80 });
+    } finally {
+      vi.useRealTimers();
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
+  it('keeps the tool grace and the stalled call across an oversized progress event followed by silence', async () => {
+    vi.useFakeTimers();
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms, 80 ms with a tool open
+    try {
+      let aborted = false;
+      const sandbox = streamSandbox(async function* (signal) {
+        signal.addEventListener('abort', () => { aborted = true; });
+        yield lines[0]!;
+        yield JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm test' } }] } });
+        yield JSON.stringify({ type: 'system', subtype: 'progress', data: { tool_use_id: 't1', output: 'x'.repeat(2_000_001) } });
+        await sleep(5000, signal);
+      });
+      const pending = drain(runClaudeCli(input(sandbox), noArgs));
+      await vi.advanceTimersByTimeAsync(79);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const out = await pending;
+      expect(out.stopReason).toBe(IDLE_STOP_REASON);
+      expect(out.trace?.timing.stalledTool).toMatchObject({ tool: 'Bash', ms: 80 });
+    } finally {
+      vi.useRealTimers();
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
+  it('does not blame a long call that already finished when the model then goes silent', async () => {
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.04 / 60); // 40 ms
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let aborted = false;
+      const sandbox = streamSandbox(async function* (signal) {
+        signal.addEventListener('abort', () => { aborted = true; });
         yield lines[0]!;
         yield JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm test' } }] } });
         // Other stream lines keep the watchdog fed while the call runs past the idle window.
@@ -431,13 +513,19 @@ describe('runClaudeCli idle watchdog', () => {
         yield JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });
         await sleep(5000, signal);
       });
-      const out = await drain(runClaudeCli(input(sandbox), noArgs));
+      const pending = drain(runClaudeCli(input(sandbox), noArgs));
+      await vi.advanceTimersByTimeAsync(80 + 39);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(aborted).toBe(true);
+      const out = await pending;
       expect(out.stopReason).toBe(IDLE_STOP_REASON);
       expect(out.trace?.timing.slowest[0]?.tool).toBe('Bash');
       expect(out.trace?.timing.slowest[0]?.ms).toBeGreaterThanOrEqual(40);
       expect(warn.mock.calls.some((c) => String(c[0]).includes('idle for'))).toBe(true);
       expect(warn.mock.calls.some((c) => String(c[0]).includes('call was running'))).toBe(false);
     } finally {
+      vi.useRealTimers();
       warn.mockRestore();
       delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
     }
@@ -454,7 +542,7 @@ describe('runClaudeCli idle watchdog', () => {
         },
       } as unknown as IsolatedSandboxProvider;
       await drain(runClaudeCli(input(sandbox), noArgs));
-      expect(env).toEqual({ BASH_MAX_TIMEOUT_MS: '420000', BASH_DEFAULT_TIMEOUT_MS: '120000', MCP_TOOL_TIMEOUT: '420000' });
+      expect(env).toEqual({ BASH_MAX_TIMEOUT_MS: '600000', BASH_DEFAULT_TIMEOUT_MS: '120000', MCP_TOOL_TIMEOUT: '600000' });
     } finally {
       delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
     }

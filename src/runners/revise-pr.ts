@@ -73,6 +73,7 @@ import { REVIEWED_LABEL, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, 
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
 import { loadGateConfig } from '../context/gate-config.js';
+import { redactTiming } from '../core/run-trace.js';
 import { redactForPublish, renderSecretBlockComment } from '../core/secret-scan.js';
 import { credentialLabel, releaseToken, tokenProviderFor } from '../core/push-token.js';
 import { resolveToken } from '../pipeline/remote-branch.js';
@@ -1000,7 +1001,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       const implementerResult = outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result;
       const implementerExits = implementerResult?.exitReasons ?? (implementerResult !== undefined ? [implementerResult.exitReason] : []);
       const implementerStop = implementerExits.find((r) => r === 'maxTurns' || r === 'budget_exceeded');
-      const implementerStalled = implementerExits.find((r) => r === 'idle' || r === 'timeout');
+      const implementerStalled = [...implementerExits].reverse().find((r) => r === 'idle' || r === 'timeout');
       const turnCap = pipeline.find((s) => s.name === STAGE.IMPLEMENTER)?.maxTurns;
       const capLabel = turnCap !== undefined ? ` (${turnCap})` : '';
       // A gate secret block skips the checklist: the round never reached the reviewer, so the push-time scan
@@ -1012,7 +1013,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         const handFix = 'Every blocking item of the latest review is taken each round: fix some of them by hand first, then re-apply `needs revision`';
         // A stall is named first: it is what ended the last attempt (a cap may come before it, then a resume that stalled).
         if (implementerStalled !== undefined) {
-          const why = implementerStalled === 'idle' ? 'went silent (no output while a command ran)' : 'ran out of time';
+          const stalled = implementerResult && redactTiming(implementerResult, session.credentials.secretValues(), true).stalledTool;
+          const detail = stalled ? ` (${stalled.tool || 'tool'} running for ${(stalled.ms / 1000).toFixed(1)}s)` : '';
+          const why = implementerStalled === 'idle' ? `went silent${detail}` : 'ran out of time';
           const alsoCap = implementerStop === 'maxTurns' ? `, after hitting the turn cap${capLabel}` : '';
           return await failOpenItems(`Revision failed: the implementer ${why}${alsoCap} before answering ${unanswered.length} blocking item(s); nothing was pushed. ${handFix}; unanswered:\n${list}`, true);
         }
