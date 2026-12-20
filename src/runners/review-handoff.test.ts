@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { blockingOnlyOnCiConfig, handOffBlockingReview, openerAppSlugs } from './review-handoff.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
 import { extractCommentVerdict } from './review-prompt.js';
-import { buildRevisionChecklist, currentBlockingReview, fetchHandoffState, handoffHeadMarker, staleHandoffHead } from './pr-feedback.js';
-import type { LabelEvent, PullRequestFeedback } from './pr-feedback.js';
+import { buildRevisionChecklist, currentBlockingReview, fetchHandoffState, handoffDoneMarker, handoffHeadMarker, staleHandoffHead } from './pr-feedback.js';
+import type { PullRequestFeedback } from './pr-feedback.js';
 import type { PullRequestForReview, ReviewPullRequestResult } from './pr-review.js';
 
 const HEAD = 'a'.repeat(40);
@@ -198,14 +198,21 @@ describe('hand-off cap and CI evidence', () => {
 });
 
 describe('hand-off head record', () => {
-  // The hand-off's own label, right after its note: binds the note to a completed hand-off.
-  const LABELED: LabelEvent[] = [{ createdAt: '2024-01-02T00:00:05Z', actor: 'github-actions', label: 'needs revision' }];
-  it('posts the reviewed head as a marker comment before the label goes on', async () => {
+  type Item = PullRequestFeedback['items'][number];
+  const note = (body: string, createdAt: string, author = 'github-actions'): Item => ({ source: 'comment', author, authorAssociation: 'NONE', authorIsBot: true, body, createdAt });
+  // The hand-off's note and the done note it posts once its label is on: together a completed hand-off of HEAD.
+  const handed = (author = 'github-actions'): Item[] => [note(handoffHeadMarker(HEAD), '2024-01-02T00:00:00Z', author), note(handoffDoneMarker(HEAD), '2024-01-02T00:00:05Z', author)];
+  const moved = (items: Item[]): PullRequestFeedback => ({ headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [], items });
+  it('posts the reviewed head as a marker comment before the label goes on, and the done note after it', async () => {
     const { gh, calls } = ghFor();
     expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
-    const comment = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'comment');
-    expect(calls[comment]!.join(' ')).toContain(`<!-- taskcell-handoff-head: ${HEAD} -->`);
-    expect(comment).toBeLessThan(calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit'));
+    const comments = calls.flatMap((c, i) => (c[0] === 'pr' && c[1] === 'comment' ? [i] : []));
+    const edit = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit');
+    expect(comments).toHaveLength(2);
+    expect(calls[comments[0]!]!.join(' ')).toContain(`<!-- taskcell-handoff-head: ${HEAD} -->`);
+    expect(calls[comments[1]!]!.join(' ')).toContain(`<!-- taskcell-handoff-done: ${HEAD} -->`);
+    expect(comments[0]).toBeLessThan(edit);
+    expect(comments[1]).toBeGreaterThan(edit);
   });
   it('a failed marker write adds no label and queues no re-fire, so revise never starts without the record', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'handoff-'));
@@ -225,7 +232,7 @@ describe('hand-off head record', () => {
       if (prev === undefined) delete process.env.TASKCELL_HANDOFF_FILE; else process.env.TASKCELL_HANDOFF_FILE = prev;
     }
   });
-  it('a failed label write voids the marker, so a human label on a new head is not taken for the hand-off', async () => {
+  it('a failed label write voids the marker and posts no done note', async () => {
     const { gh: base, calls } = ghFor();
     const gh: GhRunner = async (args) => {
       if (args[0] === 'pr' && args[1] === 'edit') throw new Error('edit failed');
@@ -235,13 +242,10 @@ describe('hand-off head record', () => {
     const bodies = calls.filter((c) => c[0] === 'pr' && c[1] === 'comment').map((c) => c.join(' '));
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).toContain('<!-- taskcell-handoff-void -->');
-    const note = (body: string, createdAt: string): PullRequestFeedback['items'][number] => ({ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body, createdAt });
-    const fb: PullRequestFeedback = { headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [], items: [note(handoffHeadMarker(HEAD), '2024-01-02T00:00:00Z')] };
-    expect(staleHandoffHead(fb, LABELED)).toBe(HEAD);
-    fb.items.push(note('<!-- taskcell-handoff-void -->', '2024-01-02T00:00:01Z'));
-    expect(staleHandoffHead(fb, LABELED)).toBeUndefined();
+    expect(bodies.some((b) => b.includes('handoff-done'))).toBe(false);
+    expect(staleHandoffHead(moved([...handed(), note('<!-- taskcell-handoff-void -->', '2024-01-02T00:00:10Z')]))).toBeUndefined();
   });
-  it('an interrupted hand-off whose void note also failed cannot claim a later human label on a newer head', async () => {
+  it('an interrupted hand-off (note posted, no done note) never claims a later label, even the same account\'s within seconds', async () => {
     const { gh: base, calls } = ghFor();
     let comments = 0;
     const gh: GhRunner = async (args) => {
@@ -251,85 +255,64 @@ describe('hand-off head record', () => {
     };
     await expect(handOffBlockingReview(result(), gh, () => undefined)).resolves.toBe(false);
     expect(calls.filter((c) => c[0] === 'pr' && c[1] === 'comment')).toHaveLength(1);
-    const fb: PullRequestFeedback = {
-      headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [],
-      items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
-    };
-    // The marker stays active, but the first `needs revision` after it is a human's, not the hand-off's.
-    const human: LabelEvent[] = [{ createdAt: '2024-01-04T00:00:00Z', actor: 'maintainer', label: 'needs revision' }];
-    expect(staleHandoffHead(fb, human)).toBeUndefined();
-    expect(staleHandoffHead(fb, [])).toBeUndefined();
-    // A human label after the hand-off's own still counts as the hand-off's round.
-    expect(staleHandoffHead(fb, [...human, ...LABELED])).toBe(HEAD);
-    expect(staleHandoffHead(fb, [{ ...LABELED[0]!, actor: 'github-actions[bot]' }])).toBe(HEAD);
-    // The same account labelling by hand later is not the hand-off's own label: only one right after the note is.
-    expect(staleHandoffHead(fb, [{ ...LABELED[0]!, createdAt: '2024-01-04T00:00:00Z' }])).toBeUndefined();
-  });
-  it('an interrupted hand-off under a maintainer account does not skip that maintainer\'s later manual label', () => {
-    const fb: PullRequestFeedback = {
-      headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [],
-      items: [{ source: 'comment', author: 'maintainer', authorAssociation: 'OWNER', body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
-    };
+    expect(staleHandoffHead(moved([note(handoffHeadMarker(HEAD), '2024-01-02T00:00:00Z')]))).toBeUndefined();
+    // A maintainer-authenticated hand-off that stopped after its note: that maintainer's manual label 3s later still runs.
     const opts = { feedbackAuthors: ['maintainer'] };
-    expect(staleHandoffHead(fb, [{ createdAt: '2024-01-02T00:00:03Z', actor: 'maintainer', label: 'needs revision' }], opts)).toBe(HEAD);
-    expect(staleHandoffHead(fb, [{ createdAt: '2024-01-03T12:00:00Z', actor: 'maintainer', label: 'needs revision' }], opts)).toBeUndefined();
+    const abandoned = moved([{ source: 'comment', author: 'maintainer', authorAssociation: 'OWNER', body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }]);
+    expect(staleHandoffHead(abandoned, opts)).toBeUndefined();
+    // A done note for another head, or from another login, does not confirm it.
+    expect(staleHandoffHead(moved([note(handoffHeadMarker(HEAD), '2024-01-02T00:00:00Z'), note(handoffDoneMarker('c'.repeat(40)), '2024-01-02T00:00:05Z')]))).toBeUndefined();
+    expect(staleHandoffHead(moved([note(handoffHeadMarker(HEAD), '2024-01-02T00:00:00Z'), note(handoffDoneMarker(HEAD), '2024-01-02T00:00:05Z', 'other[bot]')]))).toBeUndefined();
   });
-  it('fetchHandoffState pages every comment, so a marker after the first 100 comments is read', async () => {
+  it('a completed hand-off stays bound however slowly its label lands and whoever re-fires it', () => {
+    // Label (and done note) an hour after the note: no time window; the re-fire's push-token actor is not consulted.
+    expect(staleHandoffHead(moved([note(handoffHeadMarker(HEAD), '2024-01-02T00:00:00Z'), note(handoffDoneMarker(HEAD), '2024-01-02T01:00:00Z')]))).toBe(HEAD);
+    const opts = { feedbackAuthors: ['maintainer'] };
+    const byMaintainer = handed('maintainer').map((i) => ({ ...i, authorAssociation: 'OWNER', authorIsBot: false }));
+    expect(staleHandoffHead(moved(byMaintainer), opts)).toBe(HEAD);
+  });
+  it('fetchHandoffState follows older pages, so a marker after the first 100 comments is read', async () => {
     const filler = Array.from({ length: 100 }, (_, i) => ({ author: { login: 'alice' }, authorAssociation: 'MEMBER', body: 'hi', createdAt: `2024-01-01T00:00:${String(i % 60).padStart(2, '0')}Z` }));
     const marker = { author: { login: 'github-actions', __typename: 'Bot' }, authorAssociation: 'NONE', body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' };
+    const done = { ...marker, body: handoffDoneMarker(HEAD), createdAt: '2024-01-02T00:00:05Z' };
     const calls: string[][] = [];
     const gh: GhRunner = async (args) => {
       calls.push(args);
       const older = args.includes('before=c1');
       const comments = older
         ? { pageInfo: { hasPreviousPage: false, startCursor: 'c0' }, nodes: filler.slice(0, 1) }
-        : { pageInfo: { hasPreviousPage: true, startCursor: 'c1' }, nodes: [...filler.slice(1), marker] };
-      return JSON.stringify({ data: { repository: { pullRequest: { comments, timelineItems: { nodes: [{ createdAt: '2024-01-02T00:00:05Z', actor: { login: 'github-actions' }, label: { name: 'needs revision' } }] } } } } });
+        : { pageInfo: { hasPreviousPage: true, startCursor: 'c1' }, nodes: [...filler.slice(1), marker, done] };
+      return JSON.stringify({ data: { repository: { pullRequest: { comments } } } });
     };
     const state = await fetchHandoffState({ repoSlug: 'o/r', number: 7 }, gh);
     expect(calls).toHaveLength(2);
-    expect(state.items).toHaveLength(101);
-    expect(state.labeled).toEqual(LABELED);
-    const fb: PullRequestFeedback = { headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-01T00:00:00Z', isDraft: false, threads: [], items: state.items };
-    expect(staleHandoffHead(fb, state.labeled)).toBe(HEAD);
+    expect(state.items).toHaveLength(102);
+    expect(staleHandoffHead(moved(state.items))).toBe(HEAD);
   });
   it('a head that moves after the freshness read is caught by revise: the marker is already on the PR when the label lands', async () => {
     const { gh, calls } = ghFor();
     expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
     const edit = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit');
     expect(calls.slice(0, edit).some((c) => c[0] === 'pr' && c[1] === 'comment' && c.join(' ').includes(handoffHeadMarker(HEAD)))).toBe(true);
-    const moved: PullRequestFeedback = {
-      headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [],
-      items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
-    };
-    expect(staleHandoffHead(moved, LABELED)).toBe(HEAD);
+    expect(staleHandoffHead(moved(handed()))).toBe(HEAD);
   });
   it('a marker from a login outside the full feedback authors is ignored', () => {
-    const fb: PullRequestFeedback = {
-      headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-01T00:00:00Z', isDraft: false, threads: [],
-      items: [{ source: 'comment', author: 'commenter', authorAssociation: 'NONE', body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
-    };
-    expect(staleHandoffHead(fb, [{ ...LABELED[0]!, actor: 'commenter' }], { feedbackAuthors: ['maintainer'] })).toBeUndefined();
-    expect(staleHandoffHead(fb, [{ ...LABELED[0]!, actor: 'commenter' }], { feedbackAuthors: ['commenter'] })).toBe(HEAD);
+    const items = handed('commenter').map((i) => ({ ...i, authorIsBot: false }));
+    expect(staleHandoffHead(moved(items), { feedbackAuthors: ['maintainer'] })).toBeUndefined();
+    expect(staleHandoffHead(moved(items), { feedbackAuthors: ['commenter'] })).toBe(HEAD);
   });
   it('feedback read at another head than the round will use cannot vouch for the marker', () => {
-    const fb: PullRequestFeedback = {
-      headRefOid: HEAD, headCommittedDate: '2024-01-01T00:00:00Z', isDraft: false, threads: [],
-      items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
-    };
-    expect(staleHandoffHead(fb, LABELED, {}, HEAD)).toBeUndefined();
-    expect(staleHandoffHead(fb, LABELED, {}, 'b'.repeat(40))).toBe(HEAD);
+    const fb: PullRequestFeedback = { ...moved(handed()), headRefOid: HEAD };
+    expect(staleHandoffHead(fb, {}, HEAD)).toBeUndefined();
+    expect(staleHandoffHead(fb, {}, 'b'.repeat(40))).toBe(HEAD);
   });
   it('a head that moved between review and revise is stale, whatever its commit time; a later note on the current head ends it', () => {
-    const fb = (head: string, headCommittedDate: string): PullRequestFeedback => ({
-      headRefOid: head, headCommittedDate, isDraft: false, threads: [],
-      items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: `x\n\n${handoffHeadMarker(HEAD)}`, createdAt: '2024-01-02T00:00:00Z' }],
-    });
-    expect(staleHandoffHead(fb(HEAD, '2024-01-01T00:00:00Z'), LABELED)).toBeUndefined();
-    expect(staleHandoffHead(fb('b'.repeat(40), '2024-01-01T00:00:00Z'), LABELED)).toBe(HEAD);
-    expect(staleHandoffHead(fb('b'.repeat(40), '2024-01-03T00:00:00Z'), LABELED)).toBe(HEAD);
+    const fb = (head: string, headCommittedDate: string): PullRequestFeedback => ({ ...moved(handed()), headRefOid: head, headCommittedDate });
+    expect(staleHandoffHead(fb(HEAD, '2024-01-01T00:00:00Z'))).toBeUndefined();
+    expect(staleHandoffHead(fb('b'.repeat(40), '2024-01-01T00:00:00Z'))).toBe(HEAD);
+    expect(staleHandoffHead(fb('b'.repeat(40), '2024-01-03T00:00:00Z'))).toBe(HEAD);
     const after = fb('b'.repeat(40), '2024-01-01T00:00:00Z');
-    after.items.push({ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: `skip\n\n${handoffHeadMarker('b'.repeat(40))}`, createdAt: '2024-01-04T00:00:00Z' });
-    expect(staleHandoffHead(after, LABELED)).toBeUndefined();
+    after.items.push(note(`skip\n\n${handoffHeadMarker('b'.repeat(40))}`, '2024-01-04T00:00:00Z'));
+    expect(staleHandoffHead(after)).toBeUndefined();
   });
 });

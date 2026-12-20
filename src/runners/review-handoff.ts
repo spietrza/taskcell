@@ -4,7 +4,7 @@ import { NEEDS_REVISION_LABEL, currentLabel, resolveAdds } from '../core/labels.
 import { readEnv } from '../core/env.js';
 import { isCiConfigPath } from '../sandbox/copy-back.js';
 import { isFactoryBranch } from '../worktree/manager.js';
-import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, handoffHeadMarker, handoffVoidMarker, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
+import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, handoffDoneMarker, handoffHeadMarker, handoffVoidMarker, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
 import { commentPullRequest } from './pr-review.js';
 import { labelNames } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -114,8 +114,8 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], pr.repoSlug, gh, [NEEDS_REVISION_LABEL]);
     // The reviewed head goes on the PR before the label, so revise (hub or Actions) can always read it: a failed note
     // throws below, leaving no label and no re-fire entry. Once posted, any path that does not add the label voids it, and
-    // revise honours the note only when the first `needs revision` event after it is this same login's (staleHandoffHead),
-    // so a note whose hand-off was interrupted or whose void failed cannot claim a later human label.
+    // revise honours the note only once this login's done note follows it (staleHandoffHead), posted after the label lands,
+    // so a note whose hand-off was interrupted or whose void failed cannot claim a later label, even this account's own.
     const target = { repoSlug: pr.repoSlug, number: pr.number };
     await commentPullRequest(target, `Handing to revision at reviewed head \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffHeadMarker(pr.headRefOid)}`, gh);
     const voidNote = (): Promise<void> => commentPullRequest(target, `Hand-off withdrawn: \`needs revision\` was not added.\n\n${handoffVoidMarker()}`, gh)
@@ -132,6 +132,10 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
       await voidNote();
       throw error;
     }
+    // Before the re-fire entry, so the Actions revise it starts always sees it. A failed done note leaves the note unconfirmed:
+    // revise then runs the round as for a human label.
+    await commentPullRequest(target, `Hand-off complete: \`needs revision\` added for \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffDoneMarker(pr.headRefOid)}`, gh)
+      .catch((error: unknown) => log(`review-pr ${id}: hand-off done note failed (${error instanceof Error ? error.message : String(error)})`));
     const file = readEnv('TASKCELL_HANDOFF_FILE');
     // The reviewed head goes with the number: the re-fire step skips a PR whose head moved since.
     if (file) await appendFile(file, `${pr.number} ${pr.headRefOid}\n`);

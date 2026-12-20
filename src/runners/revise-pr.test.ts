@@ -4438,15 +4438,15 @@ it('with no marker, a `needs revision` re-add that keeps failing falls back to t
   expect(edits.at(-1)).toContain('--add-label taskcell:rate-limited');
 });
 describe('runRevisePullRequest hand-off head', () => {
-  // The hand-off's own `needs revision`, added by the note's author right after the note.
-  const labeled = (login: string): unknown => ({ createdAt: '2024-01-12T00:00:05Z', actor: { login }, label: { name: 'needs revision' } });
+  // The done note the hand-off posts, as the note's author, once its `needs revision` is on.
+  const done = (note: { author: unknown; authorAssociation: string; body: string }): unknown => ({ ...note, body: `Done.\n\n<!-- taskcell-handoff-done: ${/handoff-head: (\w+)/.exec(note.body)![1]} -->`, createdAt: '2024-01-12T00:00:05Z' });
   it('skips a round whose recorded hand-off head is not the current head, leaving the label with one line', async () => {
     const calls: string[][] = [];
     const note = { author: { login: 'github-actions', __typename: 'Bot' }, authorAssociation: 'NONE', body: `Handed.\n\n<!-- taskcell-handoff-head: ${'a'.repeat(40)} -->`, createdAt: '2024-01-12T00:00:00Z' };
     const gh: GhRunner = async (args) => {
       calls.push(args);
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] }, timelineItems: { nodes: [labeled(note.author.login)] } });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note, done(note)] } });
       return '';
     };
     const inputs: AgentRunInput[] = [];
@@ -4464,7 +4464,7 @@ describe('runRevisePullRequest hand-off head', () => {
     const gh: GhRunner = async (args) => {
       calls.push(args);
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ headRefOid: 'cafef00d', labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] }, timelineItems: { nodes: [labeled(note.author.login)] } });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note, done(note)] } });
       return '';
     };
     const inputs: AgentRunInput[] = [];
@@ -4479,25 +4479,25 @@ describe('runRevisePullRequest hand-off head', () => {
     const gh: GhRunner = async (args) => {
       calls.push(args);
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] }, timelineItems: { nodes: [labeled(note.author.login)] } });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note, done(note)] } });
       return '';
     };
     await runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, commentAuthors: ['outsider'], _agent: agentThatCompletes([]), _sandbox: makeSandbox() }).catch(() => undefined);
     expect(calls.some((a) => a[0] === 'pr' && a[1] === 'comment' && a.join(' ').includes('Revision skipped'))).toBe(false);
   });
-  it('an interrupted hand-off note does not skip a round a human labelled afterwards', async () => {
+  it('an interrupted hand-off note (no done note) does not skip a later round', async () => {
     const calls: string[][] = [];
     const note = { author: { login: 'github-actions', __typename: 'Bot' }, authorAssociation: 'NONE', body: `Handed.\n\n<!-- taskcell-handoff-head: ${'a'.repeat(40)} -->`, createdAt: '2024-01-12T00:00:00Z' };
     const gh: GhRunner = async (args) => {
       calls.push(args);
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
-      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] }, timelineItems: { nodes: [labeled('spietrza')] } });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] } });
       return '';
     };
     await runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, _agent: agentThatCompletes([]), _sandbox: makeSandbox() }).catch(() => undefined);
     expect(calls.some((a) => a[0] === 'pr' && a[1] === 'comment' && a.join(' ').includes('Revision skipped'))).toBe(false);
   });
-  it('reads a hand-off note posted after the first 100 comments: a full feedback page makes revise page every comment', async () => {
+  it('reads a hand-off note posted after the first 100 comments: a full feedback page makes revise read older pages', async () => {
     const calls: string[][] = [];
     const filler = Array.from({ length: 100 }, () => ({ author: { login: 'alice' }, authorAssociation: 'MEMBER', body: 'hi', createdAt: '2024-01-11T00:00:00Z' }));
     const note = { author: { login: 'github-actions', __typename: 'Bot' }, authorAssociation: 'NONE', body: `Handed.\n\n<!-- taskcell-handoff-head: ${'a'.repeat(40)} -->`, createdAt: '2024-01-12T00:00:00Z' };
@@ -4505,9 +4505,9 @@ describe('runRevisePullRequest hand-off head', () => {
       calls.push(args);
       if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
       if (args[0] === 'api' && args.some((a) => a.includes('$before'))) {
-        return JSON.stringify({ data: { repository: { pullRequest: { comments: { pageInfo: { hasPreviousPage: false, startCursor: 'c0' }, nodes: [...filler, note] }, timelineItems: { nodes: [labeled('github-actions')] } } } } });
+        return JSON.stringify({ data: { repository: { pullRequest: { comments: { pageInfo: { hasPreviousPage: false, startCursor: 'c0' }, nodes: [...filler, note, done(note)] } } } } });
       }
-      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: filler }, timelineItems: { nodes: [labeled('github-actions')] } });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: filler } });
       return '';
     };
     const inputs: AgentRunInput[] = [];
