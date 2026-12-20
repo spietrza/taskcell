@@ -78,10 +78,30 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   roundCapPending?: RoundCapPending[];
 }
 
+const CI_CHECK_RE = /build|type-?check|tsc|lint|test/i;
+/** A failed step that builds, typechecks, lints or tests (`pnpm verify`, `cargo build and test`); a setup step (`pnpm install`, system libraries) is not. */
+const CI_STEP_RE = /build|type-?check|tsc|lint|test|verify|cargo/i;
+/** A job named only for its toolchain (`desktop-rust`): it counts only when its cargo build or test step failed, not its setup. */
+const needsSteps = (c: HeadCheck): boolean => !CI_CHECK_RE.test(c.name) && /cargo|rust/i.test(c.name);
+const isCiCheck = (c: HeadCheck): boolean => CI_CHECK_RE.test(c.name) || needsSteps(c);
+
+/** Names of the head's completed, failed checks that build, typecheck, lint or test it. When the job's failed steps were read, one must be such a step (a failed `pnpm install` alone is not); unread, a GitHub Actions job or a toolchain-named job (`desktop-rust`) does not count. The factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
+export function headCiFailures(checks: HeadCheck[] | 'unreadable' | undefined): string[] {
+  if (!Array.isArray(checks)) return [];
+  return checks
+    .filter((c) => c.status === 'completed' && !c.name.startsWith('vanguard/') && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''))
+    .filter((c) => isCiCheck(c) && (c.failedSteps !== undefined ? c.failedSteps.some((s) => CI_STEP_RE.test(s)) : c.app !== 'github-actions' && !needsSteps(c)))
+    .map((c) => c.name);
+}
+
 export interface HeadCheck {
   name: string;
   status: string;
   conclusion: string | null;
+  /** Failed steps of a failed build/test job (see headCiFailures); absent when not read. */
+  failedSteps?: string[];
+  /** Slug of the app that produced the check (`github-actions`). */
+  app?: string;
 }
 
 export type PullRequestReviewOutcome = ReviewOutcome;
@@ -283,9 +303,19 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
 async function fetchHeadChecks(target: PullRequestReviewTarget, head: string, gh: GhRunner, log?: (line: string) => void): Promise<HeadCheck[] | 'unreadable'> {
   if (head === '') return 'unreadable';
   try {
-    const res = JSON.parse(await gh(['api', `repos/${target.repoSlug}/commits/${head}/check-runs?per_page=100`])) as { check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> };
+    const res = JSON.parse(await gh(['api', `repos/${target.repoSlug}/commits/${head}/check-runs?per_page=100`])) as { check_runs?: Array<{ id?: number; name?: string; status?: string; conclusion?: string | null; app?: { slug?: string } | null }> };
     if (!Array.isArray(res.check_runs)) return 'unreadable';
-    return res.check_runs.map((c) => ({ name: c.name ?? '', status: c.status ?? 'unknown', conclusion: c.conclusion ?? null }));
+    return await Promise.all(res.check_runs.map(async (c): Promise<HeadCheck> => {
+      const check: HeadCheck = { name: c.name ?? '', status: c.status ?? 'unknown', conclusion: c.conclusion ?? null, ...(typeof c.app?.slug === 'string' ? { app: c.app.slug } : {}) };
+      if (c.status !== 'completed' || c.conclusion === 'success' || c.id === undefined || !isCiCheck(check)) return check;
+      // An Actions check run's id is its job id: the job's steps tell a failed build/test from a failed setup.
+      try {
+        const job = JSON.parse(await gh(['api', `repos/${target.repoSlug}/actions/jobs/${c.id}`])) as { steps?: Array<{ name?: string; conclusion?: string | null }> };
+        return { ...check, failedSteps: (job.steps ?? []).filter((s) => s.conclusion === 'failure').map((s) => s.name ?? '') };
+      } catch {
+        return check;
+      }
+    }));
   } catch (error) {
     log?.(`review-pr ${target.repoSlug}#${target.number}: check runs unreadable (${error instanceof Error ? error.message : String(error)})`);
     return 'unreadable';
@@ -729,7 +759,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   }
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
   const roundCap = deps.roundCap ?? DEFAULT_ROUND_CAP;
-  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}) }) : { text: outcome.text, downgraded: 0, capped: [] };
+  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}), ciFailures: headCiFailures(pr.checks) }) : { text: outcome.text, downgraded: 0, capped: [] };
   const pending = pr.roundCapPending ?? [];
   const capFiling = (reviewed.capped.length > 0 || pending.length > 0) && pr.round !== undefined
     ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, pending, filed: pr.roundCapFiled ?? {}, filedSigs: pr.roundCapFiledSigs ?? {}, authors: deps.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR], publish: deps.publish !== false }, gh, deps.log)

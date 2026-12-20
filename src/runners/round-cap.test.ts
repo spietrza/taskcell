@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyReReviewRules, changedPathsOf } from './re-review.js';
-import { buildPullRequestReviewComment, reviewPullRequest } from './pr-review.js';
+import { buildPullRequestReviewComment, headCiFailures, reviewPullRequest, type HeadCheck } from './pr-review.js';
 import { fileRoundCapFollowUps, roundCapState } from './round-cap.js';
 import { extractReviewVerdict } from './review-prompt.js';
 import { extractFindings } from '../structured/findings.js';
@@ -83,6 +83,58 @@ describe('applyReReviewRules round cap', () => {
     const apply = (basis: string): ReturnType<typeof applyReReviewRules> => applyReReviewRules(reply([], [fresh(basis)], finding()), { sinceDiff: '', previousBody: '', round: 6 });
     expect(extractReviewVerdict(apply('regression').text)).toBe('blocking');
     expect(extractReviewVerdict(apply('broken-build-test-or-criterion').text)).toBe('clean');
+  });
+
+  it('past the cap a new criterion finding is capped and filed with green CI, blocks only when it cites a failed check', () => {
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const cites = finding({ evidence: 'the test job fails on empty names' });
+    const apply = (f: object, ciFailures: string[]): ReturnType<typeof applyReReviewRules> => applyReReviewRules(reply([], fresh, f), { sinceDiff: '', previousBody: '', round: 6, ciFailures });
+    const green = apply(cites, []);
+    expect(extractReviewVerdict(green.text)).toBe('clean');
+    expect(green.capped.map((c) => c.title)).toEqual(['Empty names crash']);
+    expect(extractReviewVerdict(apply(cites, ['test']).text)).toBe('blocking');
+    // A failed check the finding does not cite does not keep a constructed scenario blocking.
+    const unrelated = apply(finding(), ['test']);
+    expect(extractReviewVerdict(unrelated.text)).toBe('clean');
+    expect(unrelated.capped.map((c) => c.title)).toEqual(['Empty names crash']);
+    // A check name appearing only inside a word of the prose is not a reference to that check.
+    const incidental = apply(finding({ evidence: 'rebuilding the list with an empty name throws' }), ['build']);
+    expect(extractReviewVerdict(incidental.text)).toBe('clean');
+    expect(incidental.capped.map((c) => c.title)).toEqual(['Empty names crash']);
+    expect(extractReviewVerdict(apply(finding({ evidence: 'the failing `build` check shows it' }), ['build']).text)).toBe('blocking');
+    const unpositioned = applyReReviewRules(reply([], [{ title: 'Odd', blocking: true, basis: 'broken-build-test-or-criterion' }]), { sinceDiff: '', previousBody: '', round: 6 });
+    expect(extractReviewVerdict(unpositioned.text)).toBe('clean');
+    expect(unpositioned.capped.map((c) => c.title)).toEqual(['Odd']);
+  });
+
+  it('past the cap a blocking new criterion row tied to a non-blocking finding is still reported for filing', () => {
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const r = applyReReviewRules(reply([], fresh, finding({ severity: 'medium' })), { sinceDiff: '', previousBody: '', round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('clean');
+    expect(r.capped).toEqual([{ title: 'Empty names crash', evidence: 'the loop dereferences undefined' }]);
+  });
+
+  it('past the cap a non-blocking new criterion row is still reported for filing', () => {
+    const fresh = [{ title: 'Empty names crash', blocking: false, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const r = applyReReviewRules(reply([], fresh, finding({ severity: 'medium' })), { sinceDiff: '', previousBody: '', round: 6 });
+    expect(r.capped.map((c) => c.title)).toEqual(['Empty names crash']);
+    expect(applyReReviewRules(reply([], fresh, finding({ severity: 'medium' })), { sinceDiff: '', previousBody: '', round: 3 }).capped).toEqual([]);
+  });
+
+  it('headCiFailures names failed build, typecheck, lint and test checks only', () => {
+    const c = (name: string, conclusion: string | null, status = 'completed', failedSteps?: string[]): HeadCheck => ({ name, status, conclusion, ...(failedSteps !== undefined ? { failedSteps } : {}) });
+    expect(headCiFailures([c('test', 'success'), c('vanguard/approver', 'failure'), c('dependency-review', 'failure')])).toEqual([]);
+    expect(headCiFailures([c('build', 'failure'), c('lint', 'timed_out')])).toEqual(['build', 'lint']);
+    expect(headCiFailures([c('desktop-rust', 'failure', 'completed', ['cargo build and test (locked)'])])).toEqual(['desktop-rust']);
+    // A setup-only failure (Tauri system libraries) or unread steps is not a failing build or test.
+    expect(headCiFailures([c('desktop-rust', 'failure', 'completed', ['Tauri system libraries'])])).toEqual([]);
+    expect(headCiFailures([c('desktop-rust', 'failure')])).toEqual([]);
+    expect(headCiFailures([{ ...c('build', 'failure'), app: 'github-actions' }])).toEqual([]);
+    // The build job failing only in `pnpm install` ran no build, typecheck, lint or test.
+    expect(headCiFailures([c('build', 'failure', 'completed', ['Run pnpm install --frozen-lockfile'])])).toEqual([]);
+    expect(headCiFailures([c('build', 'failure', 'completed', ['Run pnpm verify'])])).toEqual(['build']);
+    expect(headCiFailures([c('test', null), c('build', 'failure', 'in_progress')])).toEqual([]);
+    expect(headCiFailures('unreadable')).toEqual([]);
   });
 
   it('a security finding or regression sharing only its title with an earlier non-blocking finding still blocks', () => {
@@ -336,7 +388,7 @@ describe('fileRoundCapFollowUps', () => {
 });
 
 describe('reviewPullRequest round cap', () => {
-  const makeGh = (reviews: string[]): { gh: GhRunner; created: string[][] } => {
+  const makeGh = (reviews: string[], checks: object[] = []): { gh: GhRunner; created: string[][] } => {
     const created: string[][] = [];
     const view = JSON.stringify({
       number: 12, title: 'T', body: '', url: 'https://github.com/o/r/pull/12', author: { login: 'alice' }, headRefName: 'x', headRefOid: HEAD,
@@ -346,6 +398,11 @@ describe('reviewPullRequest round cap', () => {
     const gh: GhRunner = async (args) => {
       if (args[0] === 'pr' && args[1] === 'view') return view;
       if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/a.ts b/a.ts\n+x\n';
+      if (args[0] === 'api' && args[1]?.includes('/check-runs')) return JSON.stringify({ check_runs: checks });
+      if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/7') return JSON.stringify({ steps: [{ name: 'Tauri system libraries', conclusion: 'failure' }, { name: 'cargo build and test (locked)', conclusion: 'skipped' }] });
+      if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/9') return JSON.stringify({ steps: [{ name: 'Run pnpm install --frozen-lockfile', conclusion: 'failure' }, { name: 'Run pnpm verify', conclusion: 'skipped' }] });
+      if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/404') throw new Error('HTTP 404');
+      if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/8') return JSON.stringify({ steps: [{ name: 'Tauri system libraries', conclusion: 'success' }, { name: 'cargo build and test (locked)', conclusion: 'failure' }] });
       if (args[0] === 'api') return 'diff --git a/a.ts b/a.ts\n+x\n';
       if (args[0] === 'issue' && args[1] === 'create') {
         created.push([...args]);
@@ -356,6 +413,37 @@ describe('reviewPullRequest round cap', () => {
     return { gh, created };
   };
   const review = (previous: object[], fresh: object[], ...fs: object[]): (() => Promise<string>) => async () => reply(previous, fresh, ...fs);
+
+  it('a past-cap criterion finding is filed with green head checks and blocks with a failing one it cites', async () => {
+    const f = finding({ evidence: 'the test job fails on empty names' });
+    const other = cleanBody(finding({ severity: 'medium', title: 'Other open bug' }));
+    const earlier = [other, other, other];
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const run = async (checks: object[]): Promise<{ verdict: string | undefined; created: number }> => {
+      const r = makeGh(earlier, checks);
+      const out = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r.gh, force: true, reviewer: review([prevRow('Other open bug', { blocking: false })], fresh, f) });
+      return { verdict: out.verdict, created: r.created.length };
+    };
+    const ok = { name: 'test', status: 'completed', conclusion: 'success' };
+    expect(await run([ok, { name: 'vanguard/approver', status: 'completed', conclusion: 'failure' }, { name: 'dependency-review', status: 'completed', conclusion: 'failure' }])).toEqual({ verdict: 'clean', created: 1 });
+    expect((await run([{ name: 'test', status: 'completed', conclusion: 'failure' }])).verdict).toBe('blocking');
+    // A `test` job failing only in its dependency install ran no test.
+    expect(await run([{ id: 9, name: 'test', status: 'completed', conclusion: 'failure' }])).toEqual({ verdict: 'clean', created: 1 });
+    // An Actions job whose steps cannot be read is no evidence of a failed build or test.
+    expect(await run([{ id: 404, name: 'test', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }])).toEqual({ verdict: 'clean', created: 1 });
+  });
+
+  it('a past-cap criterion finding citing desktop-rust blocks only when its cargo step failed, not its setup', async () => {
+    const f = finding({ evidence: 'the `desktop-rust` job fails on empty names' });
+    const other = cleanBody(finding({ severity: 'medium', title: 'Other open bug' }));
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const run = async (id: number): Promise<string | undefined> => {
+      const r = makeGh([other, other, other], [{ id, name: 'desktop-rust', status: 'completed', conclusion: 'failure' }]);
+      return (await reviewPullRequest('12', { repoSlug: 'o/r', gh: r.gh, force: true, reviewer: review([prevRow('Other open bug', { blocking: false })], fresh, f) })).verdict;
+    };
+    expect(await run(7)).toBe('clean');
+    expect(await run(8)).toBe('blocking');
+  });
 
   it('files one follow-up in round 4 and not again in round 5', async () => {
     const f = finding();
