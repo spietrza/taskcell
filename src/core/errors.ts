@@ -100,6 +100,9 @@ const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
   /\b(?:http|status(?:[ _-]?code)?|code|error)\b["'\s:=,]{0,4}429\b/i,
   // The status line with no label in front of it: `429 Too Many Requests`.
   /\b429\b[\s:-]{0,3}too many requests/i,
+  // Claude CLI can report the rejection status or the account-specific refusal.
+  /\brequest rejected \(429\)/i,
+  /\bwould exceed your account['’]s rate limit\b/i,
   // The vendors' own refusal strings: Anthropic's `rate_limit_error`, OpenAI's `rate_limit_exceeded`
   // and "Rate limit reached for <model>".
   /\b(?:rate_limit_(?:error|exceeded)|rate limit reached for)\b/i,

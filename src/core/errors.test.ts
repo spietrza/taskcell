@@ -78,12 +78,17 @@ describe('isRateLimitError', () => {
     expect(isRateLimitError(new AgentError(`You've reached your ${model} limit. Switch to another model to continue.`))).toBe(true);
   });
 
+  const rejection = 'Request rejected (429)';
+  const accountLimit = "This request would exceed your account's rate limit.";
   it.each([
     'HTTP 429',
     'status code 429',
     'API Error: 429',
     '{"code":429}',
     '429 Too Many Requests',
+    rejection,
+    accountLimit,
+    `AgentError: Provider returned no completion (exit 1): API Error: ${rejection} · ${accountLimit} Please try again later.`,
     'rate_limit_error',
     'rate_limit_exceeded',
     'Rate limit reached for gpt-5',
@@ -93,6 +98,9 @@ describe('isRateLimitError', () => {
     'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
   ])('recognizes %s', (message) => {
     expect(isRateLimitError(new AgentError(message))).toBe(true);
+  });
+  it('ignores agent prose mentioning both 429 and a rate limit', () => {
+    expect(isRateLimitError(new AgentError('Line 429 documents the rate limit for this endpoint.'))).toBe(false);
   });
   it.each(['API rate limit exceeded for user alice', 'gh failed: API rate limit exceeded', 'line 429', 'implement rate limiting', 'invalid API key', 'the usage limit reached in this benchmark is documented below'])('rejects %s', (message) => {
     expect(isRateLimitError(new Error(message))).toBe(false);
