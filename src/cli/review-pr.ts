@@ -108,7 +108,7 @@ export async function reviewPrCommand(cmd: ReviewPrCommand, deps: ReviewPrComman
       return; // --out leaves no trace, a run record included
     }
     await recordReview(result);
-    await handOffBlockingReview(result, deps.gh ?? defaultGhRunner, log);
+    await handOffBlockingReview(result, deps.gh ?? defaultGhRunner, log, undefined, cmd.feedbackAuthors);
     log(`review-pr ${result.pr.repoSlug}#${result.pr.number}: done`);
   };
 

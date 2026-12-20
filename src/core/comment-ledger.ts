@@ -279,6 +279,7 @@ declareMarker({
 declareMarker(shaDecl('pr-review-incomplete', 'pr-review-incomplete', 'trusted'));
 declareMarker(shaDecl('pr-review-incomplete-cap', 'pr-review-incomplete-cap', 'trusted'));
 declareMarker(bareDecl('pr-review-incomplete-note', 'pr-review-incomplete', 'line', 'trusted'));
+declareMarker(shaDecl('handoff-head', 'handoff-head', 'trusted'));
 declareMarker(shaDecl('mr-review', 'mr-review', 'self'));
 declareMarker(shaDecl('mr-review-incomplete', 'mr-review-incomplete', 'self'));
 declareMarker(shaDecl('mr-review-incomplete-cap', 'mr-review-incomplete-cap', 'self'));

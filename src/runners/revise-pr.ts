@@ -44,6 +44,8 @@ import {
   describeItemChange,
   guardedPoint,
   ciWatchHeads,
+  staleHandoffHead,
+  handoffHeadMarker,
 } from './pr-feedback.js';
 import type { FeedbackItem, PullRequestFeedback } from './pr-feedback.js';
 import { refreshSandboxWorkspace } from '../core/taskcell.js';
@@ -561,6 +563,14 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     ...(ciApp !== undefined ? { ciApp } : {}),
     ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}),
   };
+  // A hand-off round whose reviewed head is no longer the PR's: leave `needs revision` for a human, say why in one line.
+  const handedOffHead = deps.out === undefined ? staleHandoffHead(fb, { feedbackAuthors: actionableOpts.feedbackAuthors, ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}) }) : undefined;
+  if (handedOffHead !== undefined) {
+    log(`revise-pr ${id}: hand-off was for ${handedOffHead.slice(0, 7)}, head is now ${pr.headRefOid.slice(0, 7)} — skipping`);
+    await forge.comment(`Revision skipped: the review was handed over at ${handedOffHead.slice(0, 7)} but the head is now ${pr.headRefOid.slice(0, 7)}. \`needs revision\` is left for a human.\n\n${handoffHeadMarker(pr.headRefOid)}`).catch(() => undefined);
+    await forge.editLabels({ remove: [L.revising] }, log).catch(() => undefined);
+    return { pr, ignoredFeedback: [], addressed: 0, committed: false, pushed: false, undrafted: false };
+  }
   const partition = partitionActionableFeedback(fb, actionableOpts);
   const { ignoredAuthors } = partition;
   // The trusted blocking review of the current head is itself the ask (the factory hands it over by label): the partition drops it as a bot's own.

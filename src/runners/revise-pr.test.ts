@@ -4437,3 +4437,23 @@ it('with no marker, a `needs revision` re-add that keeps failing falls back to t
   expect(reviews).toBe(2);
   expect(edits.at(-1)).toContain('--add-label taskcell:rate-limited');
 });
+describe('runRevisePullRequest hand-off head', () => {
+  it('skips a round whose recorded hand-off head is not the current head, leaving the label with one line', async () => {
+    const calls: string[][] = [];
+    const note = { author: { login: 'github-actions', __typename: 'Bot' }, authorAssociation: 'NONE', body: `Handed.\n\n<!-- taskcell-handoff-head: ${'a'.repeat(40)} -->`, createdAt: '2024-01-12T00:00:00Z' };
+    const gh: GhRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] } });
+      return '';
+    };
+    const inputs: AgentRunInput[] = [];
+    const result = await runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, _agent: agentThatCompletes(inputs), _sandbox: makeSandbox() });
+    expect(result).toMatchObject({ addressed: 0, committed: false, pushed: false });
+    expect(inputs).toEqual([]);
+    expect(calls.find((a) => a[0] === 'pr' && a[1] === 'comment')?.join(' ')).toContain('Revision skipped');
+    const removed = calls.filter((a) => a[0] === 'pr' && a[1] === 'edit').flatMap((a) => a.flatMap((x, i) => (a[i - 1] === '--remove-label' ? x.split(',') : [])));
+    expect(removed).toContain('taskcell:revising');
+    expect(removed).not.toContain('needs revision');
+  });
+});

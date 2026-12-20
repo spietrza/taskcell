@@ -4,7 +4,8 @@ import { NEEDS_REVISION_LABEL, currentLabel, resolveAdds } from '../core/labels.
 import { readEnv } from '../core/env.js';
 import { isCiConfigPath } from '../sandbox/copy-back.js';
 import { isFactoryBranch } from '../worktree/manager.js';
-import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
+import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, handoffHeadMarker, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
+import { commentPullRequest } from './pr-review.js';
 import { labelNames } from './review-prompt.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { ReviewPullRequestResult } from './pr-review.js';
@@ -84,7 +85,7 @@ const routingOf = (labels: readonly string[]): string => labels.filter(isRouting
  * Records the PR in TASKCELL_HANDOFF_FILE when set, so a workflow step can re-fire the label with a workflow-triggering token.
  */
 /** `maxRounds`: the cap of the revise runner that will consume the label (the hub's own); omitted, the repo's Actions revise caller is read. */
-export async function handOffBlockingReview(result: ReviewPullRequestResult, gh: GhRunner, log: (line: string) => void, maxRounds?: number): Promise<boolean> {
+export async function handOffBlockingReview(result: ReviewPullRequestResult, gh: GhRunner, log: (line: string) => void, maxRounds?: number, feedbackAuthors?: string[]): Promise<boolean> {
   const { pr } = result;
   const id = `${pr.repoSlug}#${pr.number}`;
   if (result.verdict !== 'blocking' || result.skipped === true || pr.headRefOid === '') return false;
@@ -95,7 +96,7 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
   }
   try {
     const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
-    const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
+    const opts = { ...(feedbackAuthors !== undefined ? { feedbackAuthors } : {}), botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
     const capAt = revisionCapNoticeAt(fb, opts);
     const resetAt = revisionBudgetResetAt(fb, opts);
     if (capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
@@ -116,6 +117,8 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
       log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
       return false;
     }
+    // The reviewed head goes on the PR where revise reads it: revise skips a round whose head is no longer the PR's.
+    await commentPullRequest({ repoSlug: pr.repoSlug, number: pr.number }, `Handed to revision at reviewed head \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffHeadMarker(pr.headRefOid)}`, gh);
     await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
     const file = readEnv('TASKCELL_HANDOFF_FILE');
     // The reviewed head goes with the number: the re-fire step skips a PR whose head moved since.

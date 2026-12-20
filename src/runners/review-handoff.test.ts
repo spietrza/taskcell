@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { blockingOnlyOnCiConfig, handOffBlockingReview, openerAppSlugs } from './review-handoff.js';
 import { buildPullRequestReviewComment } from './pr-review.js';
 import { extractCommentVerdict } from './review-prompt.js';
-import { buildRevisionChecklist, currentBlockingReview } from './pr-feedback.js';
+import { buildRevisionChecklist, currentBlockingReview, handoffHeadMarker, staleHandoffHead } from './pr-feedback.js';
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { PullRequestForReview, ReviewPullRequestResult } from './pr-review.js';
 
@@ -77,7 +77,7 @@ describe('handOffBlockingReview', () => {
     const lastView = calls.map((c) => c.slice(0, 2).join(' ')).lastIndexOf('pr view');
     const edit = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit');
     expect(calls.findIndex((c) => c[0] === 'label')).toBeLessThan(lastView);
-    expect(edit).toBe(lastView + 1);
+    expect(edit).toBe(lastView + 2); // the marker comment sits between the read and the edit
   });
   it('records the handed-off PR for the workflow step that re-fires the label', async () => {
     const file = join(await mkdtemp(join(tmpdir(), 'handoff-')), 'prs');
@@ -194,5 +194,27 @@ describe('hand-off cap and CI evidence', () => {
     expect(blockingOnlyOnCiConfig(body)).toBe(true);
     const mixed = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n**1. Missing permissions**\n\n- `.github/workflows/ci.yml` and `src/a.ts` disagree.', HEAD);
     expect(blockingOnlyOnCiConfig(mixed)).toBe(false);
+  });
+});
+
+describe('hand-off head record', () => {
+  it('posts the reviewed head as a marker comment before adding the label', async () => {
+    const { gh, calls } = ghFor();
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    const comment = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'comment');
+    expect(calls[comment]!.join(' ')).toContain(`<!-- taskcell-handoff-head: ${HEAD} -->`);
+    expect(comment).toBeLessThan(calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit'));
+  });
+  it('a head that moved between review and revise is stale, whatever its commit time; a later note on the current head ends it', () => {
+    const fb = (head: string, headCommittedDate: string): PullRequestFeedback => ({
+      headRefOid: head, headCommittedDate, isDraft: false, threads: [],
+      items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: `x\n\n${handoffHeadMarker(HEAD)}`, createdAt: '2024-01-02T00:00:00Z' }],
+    });
+    expect(staleHandoffHead(fb(HEAD, '2024-01-01T00:00:00Z'))).toBeUndefined();
+    expect(staleHandoffHead(fb('b'.repeat(40), '2024-01-01T00:00:00Z'))).toBe(HEAD);
+    expect(staleHandoffHead(fb('b'.repeat(40), '2024-01-03T00:00:00Z'))).toBe(HEAD);
+    const after = fb('b'.repeat(40), '2024-01-01T00:00:00Z');
+    after.items.push({ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: `skip\n\n${handoffHeadMarker('b'.repeat(40))}`, createdAt: '2024-01-04T00:00:00Z' });
+    expect(staleHandoffHead(after)).toBeUndefined();
   });
 });
