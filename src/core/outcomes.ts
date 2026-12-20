@@ -85,8 +85,9 @@ const escapeRe = (s: string): string => s.replace(/[.]/g, '\\.');
 /** A reference to PR `number` of `slug` in `text`: `owner/repo#N`, or a bare `#N` only when `local` (the text lives in that repo). */
 const prRef = (slug: string, number: number, local: boolean): string => `(?:${escapeRe(slug)}${local ? ')?' : ')'}#${number}\\b`;
 
-/** An explicit revert target in a body: GitHub's "Reverts owner/repo#N", or "revert(s) #N", naming any PR. */
-const BODY_TARGET = /\brevert(?:s|ed|ing)?:?\s+(?:[\w.-]+\/[\w.-]+)?#\d+\b/i;
+/** An explicit revert target declared on its own body line: GitHub's "Reverts owner/repo#N", or "Revert(s) #N"; prose mentioning a revert is not one. */
+const bodyTarget = (ref: string): RegExp => new RegExp(`^\\s*reverts?:?\\s+${ref}\\s*\\.?\\s*$`, 'im');
+const BODY_TARGET = bodyTarget('(?:[\\w.-]+/[\\w.-]+)?#\\d+\\b');
 
 /** A `Revert "…"` title or subject whose quoted original ends in `(ref)` (its squash-merge suffix), optionally followed by the revert's own `(#N)`. */
 const revertedSubject = (ref: string): RegExp => new RegExp(`^revert\\s+".*\\(${ref}\\)"(?:\\s+\\(#\\d+\\))?\\s*$`, 'i');
@@ -100,16 +101,21 @@ function revertPrTargets(src: NonNullable<CrossRef['source']>, r: PrRef, oid?: s
   const ref = prRef(r.repoSlug, r.number, local);
   const body = src.body ?? '';
   if (oid !== undefined && body.includes(`This reverts commit ${oid}`)) return true;
-  if (BODY_TARGET.test(body)) return new RegExp(`\\brevert(?:s|ed|ing)?:?\\s+${ref}`, 'i').test(body);
+  if (BODY_TARGET.test(body)) return bodyTarget(ref).test(body);
   const branch = /^revert-(\d+)-/.exec(src.headRefName ?? '');
   if (branch !== null) return local && Number(branch[1]) === r.number;
   return revertedSubject(ref).test(src.title ?? '');
 }
 
-/** A default-branch commit message that reverts this PR: git's "This reverts commit <sha>" line, or a `Revert "… (#N)"` subject naming it as the reverted PR (squash merges). */
+/**
+ * A default-branch commit message that reverts this PR: git's "This reverts commit <sha>" line decides when present;
+ * only without it does a `Revert "… (#N)"` subject naming it as the reverted PR count (squash merges).
+ */
 function revertsPr(message: string, r: PrRef, oid?: string): boolean {
+  const line = /This reverts commit ([0-9a-f]+)/i.exec(message);
+  if (line !== null) return oid !== undefined && line[1]?.toLowerCase() === oid.toLowerCase();
   const subject = message.split('\n')[0] ?? '';
-  return (oid !== undefined && message.includes(`This reverts commit ${oid}`)) || revertedSubject(prRef(r.repoSlug, r.number, true)).test(subject);
+  return revertedSubject(prRef(r.repoSlug, r.number, true)).test(subject);
 }
 
 const ownerName = (slug: string): string => {

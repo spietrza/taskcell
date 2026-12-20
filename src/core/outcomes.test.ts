@@ -153,6 +153,11 @@ describe('outcomeReport failed outcomes', () => {
     expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "Fix the fallout from #1 (#5)"']))).failed).toBe(0);
     expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "feat: x (#1)" (#7)']))).failed).toBe(1);
   });
+  it('lets the revert line decide over a conflicting subject, and prose mentioning another revert not hide the real target', async () => {
+    expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "feat: x (#1)"\n\nThis reverts commit fff999.']))).failed).toBe(0);
+    const src = { title: 'Revert "Fix parser (#1)"', headRefName: 'revert-1-fix-parser', body: 'This supersedes the earlier attempt to revert #5.', repository: { nameWithOwner: 'o/r' }, state: 'MERGED', mergedAt: at(1) };
+    expect((await outcomeReport(records, 'w', ghWith({ timelineItems: { nodes: [{ source: src }] } }))).failed).toBe(1);
+  });
 
   /** Fake GitHub serving each connection in pages: the cursor `cN` reads page N; `'fail'` makes that page's request throw. */
   const pagedGh = (pages: { timeline?: unknown[][]; issues?: unknown[][]; history?: (unknown[] | 'fail')[] }, calls: string[] = []): GhRunner => async (args) => {
