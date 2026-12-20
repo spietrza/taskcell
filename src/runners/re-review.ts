@@ -649,10 +649,16 @@ export function applyReReviewRules(
   }
   const positionsOf = (fs: typeof parsed.new): Set<number> => new Set(fs.flatMap((f) => { const p = positionOf.get(f); return p !== undefined ? [p] : []; }));
   // Past the cap a new blocker survives only as a regression, or when it cannot be tied to a non-exempt finding.
-  // A finding is backed by CI when its row or finding names one of the head's failed build, typecheck, lint or test checks.
+  // A finding is backed by CI when its row or finding explicitly references one of the head's failed build, typecheck,
+  // lint or test checks: the name in backticks, or as a whole word beside "check", "job" or "CI". Prose that merely
+  // contains the name ("rebuilding" for `build`) is not a reference.
   const citesFailedCheck = (f: { title: string }, g: Finding | undefined): boolean => {
-    const text = `${f.title} ${g?.title ?? ''} ${g?.evidence ?? ''}`.toLowerCase();
-    return (ctx.ciFailures ?? []).some((name) => text.includes(name.toLowerCase()));
+    const text = `${f.title} ${g?.title ?? ''} ${g?.evidence ?? ''}`;
+    return (ctx.ciFailures ?? []).some((name) => {
+      const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const word = `(?<![\\w/-])${n}(?![\\w/-])`;
+      return new RegExp(`\`${n}\`|${word}\\s+(?:check|job|ci)\\b|\\b(?:check|job|ci)\\s+${word}`, 'i').test(text);
+    });
   };
   const capDropped = capActive
     ? accepted.filter((f) => {

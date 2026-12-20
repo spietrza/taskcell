@@ -97,6 +97,11 @@ describe('applyReReviewRules round cap', () => {
     const unrelated = apply(finding(), ['test']);
     expect(extractReviewVerdict(unrelated.text)).toBe('clean');
     expect(unrelated.capped.map((c) => c.title)).toEqual(['Empty names crash']);
+    // A check name appearing only inside a word of the prose is not a reference to that check.
+    const incidental = apply(finding({ evidence: 'rebuilding the list with an empty name throws' }), ['build']);
+    expect(extractReviewVerdict(incidental.text)).toBe('clean');
+    expect(incidental.capped.map((c) => c.title)).toEqual(['Empty names crash']);
+    expect(extractReviewVerdict(apply(finding({ evidence: 'the failing `build` check shows it' }), ['build']).text)).toBe('blocking');
     const unpositioned = applyReReviewRules(reply([], [{ title: 'Odd', blocking: true, basis: 'broken-build-test-or-criterion' }]), { sinceDiff: '', previousBody: '', round: 6 });
     expect(extractReviewVerdict(unpositioned.text)).toBe('clean');
     expect(unpositioned.capped.map((c) => c.title)).toEqual(['Odd']);
@@ -120,6 +125,7 @@ describe('applyReReviewRules round cap', () => {
     const c = (name: string, conclusion: string | null, status = 'completed'): { name: string; status: string; conclusion: string | null } => ({ name, status, conclusion });
     expect(headCiFailures([c('test', 'success'), c('vanguard/approver', 'failure'), c('dependency-review', 'failure')])).toEqual([]);
     expect(headCiFailures([c('build', 'failure'), c('lint', 'timed_out')])).toEqual(['build', 'lint']);
+    expect(headCiFailures([c('desktop-rust', 'failure')])).toEqual(['desktop-rust']);
     expect(headCiFailures([c('test', null), c('build', 'failure', 'in_progress')])).toEqual([]);
     expect(headCiFailures('unreadable')).toEqual([]);
   });

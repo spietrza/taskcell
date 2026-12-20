@@ -78,11 +78,11 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   roundCapPending?: RoundCapPending[];
 }
 
-/** Names of the head's completed, failed checks that build, typecheck, lint or test it; the factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
+/** Names of the head's completed, failed checks that build, typecheck, lint or test it (`desktop-rust` runs cargo build and test); the factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
 export function headCiFailures(checks: HeadCheck[] | 'unreadable' | undefined): string[] {
   if (!Array.isArray(checks)) return [];
   return checks
-    .filter((c) => c.status === 'completed' && !c.name.startsWith('vanguard/') && /build|type-?check|tsc|lint|test/i.test(c.name) && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''))
+    .filter((c) => c.status === 'completed' && !c.name.startsWith('vanguard/') && /build|type-?check|tsc|lint|test|cargo|rust/i.test(c.name) && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''))
     .map((c) => c.name);
 }
 
