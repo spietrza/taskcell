@@ -106,10 +106,9 @@ describe('slack answers', () => {
   test.each(['repository is not visible to you', 'this hub does not accept writes', 'hub-1 is not waiting for an answer'])('a refusal (%s) becomes one thread note', async (msg) => {
     dispatch.mockRejectedValue(new BadRequestError(msg));
     const h = start();
-    await tick();
+    await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
     FakeWS.all[0]!.push(ev());
-    await tick();
-    expect(notes()).toEqual([msg]);
+    await vi.waitFor(() => expect(notes()).toEqual([msg]));
     expect(posts.find((p) => p.method === 'chat.postMessage')!.body).toMatchObject({ channel: 'C1', thread_ts: '1.2' });
     h.close();
   });
@@ -117,18 +116,17 @@ describe('slack answers', () => {
   test('a second reply after the item was answered gets the refusal and answers nothing more', async () => {
     let answered = false;
     dispatch.mockImplementation(async () => {
-      await tick(5);
+      await Promise.resolve();
       if (answered) throw new BadRequestError('already answered');
       answered = true;
       return null;
     });
     const h = start();
-    await tick();
+    await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
     FakeWS.all[0]!.push(ev({}, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'again' }, 'B'));
-    await tick(60);
+    await vi.waitFor(() => expect(notes()).toEqual(['already answered']));
     expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(notes()).toEqual(['already answered']);
     h.close();
   });
 
