@@ -117,9 +117,11 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
       log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
       return false;
     }
-    // The reviewed head goes on the PR where revise reads it: revise skips a round whose head is no longer the PR's.
-    await commentPullRequest({ repoSlug: pr.repoSlug, number: pr.number }, `Handed to revision at reviewed head \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffHeadMarker(pr.headRefOid)}`, gh);
     await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
+    // The reviewed head goes on the PR where revise reads it, only once the label is on (a failed edit leaves no marker):
+    // revise skips a round whose head is no longer the PR's. A failed note leaves revise unguarded, as before.
+    await commentPullRequest({ repoSlug: pr.repoSlug, number: pr.number }, `Handed to revision at reviewed head \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffHeadMarker(pr.headRefOid)}`, gh)
+      .catch((error: unknown) => log(`review-pr ${id}: hand-off head note failed (${error instanceof Error ? error.message : String(error)})`));
     const file = readEnv('TASKCELL_HANDOFF_FILE');
     // The reviewed head goes with the number: the re-fire step skips a PR whose head moved since.
     if (file) await appendFile(file, `${pr.number} ${pr.headRefOid}\n`);

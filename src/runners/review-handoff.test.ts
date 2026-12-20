@@ -77,7 +77,7 @@ describe('handOffBlockingReview', () => {
     const lastView = calls.map((c) => c.slice(0, 2).join(' ')).lastIndexOf('pr view');
     const edit = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit');
     expect(calls.findIndex((c) => c[0] === 'label')).toBeLessThan(lastView);
-    expect(edit).toBe(lastView + 2); // the marker comment sits between the read and the edit
+    expect(edit).toBe(lastView + 1);
   });
   it('records the handed-off PR for the workflow step that re-fires the label', async () => {
     const file = join(await mkdtemp(join(tmpdir(), 'handoff-')), 'prs');
@@ -198,12 +198,38 @@ describe('hand-off cap and CI evidence', () => {
 });
 
 describe('hand-off head record', () => {
-  it('posts the reviewed head as a marker comment before adding the label', async () => {
+  it('posts the reviewed head as a marker comment once the label is on', async () => {
     const { gh, calls } = ghFor();
     expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
     const comment = calls.findIndex((c) => c[0] === 'pr' && c[1] === 'comment');
     expect(calls[comment]!.join(' ')).toContain(`<!-- taskcell-handoff-head: ${HEAD} -->`);
-    expect(comment).toBeLessThan(calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit'));
+    expect(comment).toBeGreaterThan(calls.findIndex((c) => c[0] === 'pr' && c[1] === 'edit'));
+  });
+  it('a failed label write leaves no marker, so a human label on a new head is not taken for the hand-off', async () => {
+    const { gh: base, calls } = ghFor();
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'pr' && args[1] === 'edit') throw new Error('edit failed');
+      return base(args);
+    };
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
+    expect(calls.some((c) => c[0] === 'pr' && c[1] === 'comment')).toBe(false);
+    expect(staleHandoffHead({ headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-03T00:00:00Z', isDraft: false, threads: [], items: [] })).toBeUndefined();
+  });
+  it('a marker from a login outside the full feedback authors is ignored', () => {
+    const fb: PullRequestFeedback = {
+      headRefOid: 'b'.repeat(40), headCommittedDate: '2024-01-01T00:00:00Z', isDraft: false, threads: [],
+      items: [{ source: 'comment', author: 'commenter', authorAssociation: 'NONE', body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
+    };
+    expect(staleHandoffHead(fb, { feedbackAuthors: ['maintainer'] })).toBeUndefined();
+    expect(staleHandoffHead(fb, { feedbackAuthors: ['commenter'] })).toBe(HEAD);
+  });
+  it('feedback read at another head than the round will use cannot vouch for the marker', () => {
+    const fb: PullRequestFeedback = {
+      headRefOid: HEAD, headCommittedDate: '2024-01-01T00:00:00Z', isDraft: false, threads: [],
+      items: [{ source: 'comment', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body: handoffHeadMarker(HEAD), createdAt: '2024-01-02T00:00:00Z' }],
+    };
+    expect(staleHandoffHead(fb, {}, HEAD)).toBeUndefined();
+    expect(staleHandoffHead(fb, {}, 'b'.repeat(40))).toBe(HEAD);
   });
   it('a head that moved between review and revise is stale, whatever its commit time; a later note on the current head ends it', () => {
     const fb = (head: string, headCommittedDate: string): PullRequestFeedback => ({

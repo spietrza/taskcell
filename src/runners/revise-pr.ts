@@ -564,7 +564,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}),
   };
   // A hand-off round whose reviewed head is no longer the PR's: leave `needs revision` for a human, say why in one line.
-  const handedOffHead = deps.out === undefined ? staleHandoffHead(fb, { feedbackAuthors: actionableOpts.feedbackAuthors, ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}) }) : undefined;
+  // GitHub only (nothing writes the marker on GitLab); markers count from full feedback authors only, never comment-only ones.
+  const handedOffHead = deps.out === undefined && forge.kind === 'github'
+    ? staleHandoffHead(fb, { ...(deps.feedbackAuthors !== undefined ? { feedbackAuthors: deps.feedbackAuthors } : {}), ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}) }, pr.headRefOid)
+    : undefined;
   if (handedOffHead !== undefined) {
     log(`revise-pr ${id}: hand-off was for ${handedOffHead.slice(0, 7)}, head is now ${pr.headRefOid.slice(0, 7)} — skipping`);
     await forge.comment(`Revision skipped: the review was handed over at ${handedOffHead.slice(0, 7)} but the head is now ${pr.headRefOid.slice(0, 7)}. \`needs revision\` is left for a human.\n\n${handoffHeadMarker(pr.headRefOid)}`).catch(() => undefined);

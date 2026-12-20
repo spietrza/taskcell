@@ -754,7 +754,7 @@ export const handoffHeadMarker = (headSha: string): string => writeMarker('hando
  * current one and no revision summary (or skip note, which restates the current head) came after it. A later
  * human re-label therefore starts a normal round.
  */
-export function staleHandoffHead(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}): string | undefined {
+export function staleHandoffHead(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}, head: string = fb.headRefOid): string | undefined {
   const marks: Array<{ at: string; head: string | undefined }> = fb.items
     .filter((i) => ledgerItem(i, opts).author !== 'untrusted')
     .flatMap((i): Array<{ at: string; head: string | undefined }> => {
@@ -763,7 +763,8 @@ export function staleHandoffHead(fb: PullRequestFeedback, opts: FeedbackTrustOpt
     })
     .sort((a, b) => a.at.localeCompare(b.at));
   const last = marks.at(-1);
-  return last?.head !== undefined && last.head !== fb.headRefOid ? last.head : undefined;
+  // `head`: the one the round will use. Feedback read at another head (the two reads straddled a push) cannot vouch for it.
+  return last?.head !== undefined && (last.head !== head || fb.headRefOid !== head) ? last.head : undefined;
 }
 
 /** Hidden marker on a CI-failure comment (resume-rate-limited's ci-watch step); one per failing head SHA. */

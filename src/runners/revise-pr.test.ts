@@ -4456,4 +4456,31 @@ describe('runRevisePullRequest hand-off head', () => {
     expect(removed).toContain('taskcell:revising');
     expect(removed).not.toContain('needs revision');
   });
+  it('skips when the feedback read and the PR read straddle a push, even if the marker names the feedback head', async () => {
+    const calls: string[][] = [];
+    const note = { author: { login: 'github-actions', __typename: 'Bot' }, authorAssociation: 'NONE', body: `Handed.\n\n<!-- taskcell-handoff-head: deadbeef -->`, createdAt: '2024-01-12T00:00:00Z' };
+    const gh: GhRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ headRefOid: 'cafef00d', labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] } });
+      return '';
+    };
+    const inputs: AgentRunInput[] = [];
+    const result = await runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, _agent: agentThatCompletes(inputs), _sandbox: makeSandbox() });
+    expect(result).toMatchObject({ addressed: 0, committed: false, pushed: false });
+    expect(inputs).toEqual([]);
+    expect(calls.find((a) => a[0] === 'pr' && a[1] === 'comment')?.join(' ')).toContain('Revision skipped');
+  });
+  it('a comment-only author cannot set the stale hand-off state', async () => {
+    const calls: string[][] = [];
+    const note = { author: { login: 'outsider' }, authorAssociation: 'NONE', body: `<!-- taskcell-handoff-head: ${'a'.repeat(40)} -->`, createdAt: '2024-01-12T00:00:00Z' };
+    const gh: GhRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson({ labels: [{ name: 'needs revision' }, { name: 'taskcell:revising' }] });
+      if (args[0] === 'api') return makeFeedbackJson({ comments: { nodes: [note] } });
+      return '';
+    };
+    await runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, commentAuthors: ['outsider'], _agent: agentThatCompletes([]), _sandbox: makeSandbox() }).catch(() => undefined);
+    expect(calls.some((a) => a[0] === 'pr' && a[1] === 'comment' && a.join(' ').includes('Revision skipped'))).toBe(false);
+  });
 });
