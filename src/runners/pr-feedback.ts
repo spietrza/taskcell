@@ -1,6 +1,6 @@
 import { PR_NOTES_INSTRUCTION } from './pr-notes.js';
 import { prDiffSummary } from '../context/diff-summary.js';
-import { hasReviewHeading } from '../core/labels.js';
+import { NEEDS_REVISION_LABEL, hasReviewHeading } from '../core/labels.js';
 import { classifyAuthor, isBotLogin } from '../tasks/comment-trust.js';
 import { defuseMarkers, hasMarker, lastMarkerAt, parseMarkers, revisionRounds, writeMarker } from '../core/comment-ledger.js';
 import type { FollowUpPayload, LedgerComment } from '../core/comment-ledger.js';
@@ -48,6 +48,10 @@ export interface PullRequestFeedback {
   isDraft: boolean;
   items: FeedbackItem[];
   threads: ReviewThread[];
+  /** GitHub: the newest 100 `labeled` events (the stale hand-off guard). */
+  labeled?: LabelEvent[];
+  /** GitHub: the comments page was full, so `items` may miss later comments (fetchHandoffState reads them all). */
+  commentsTruncated?: boolean;
 }
 
 export interface ActionableOptions {
@@ -84,6 +88,7 @@ const FEEDBACK_QUERY = [
   '      }',
   '      reviews(first:100){ nodes{ author{ login __typename } authorAssociation body state submittedAt } }',
   '      comments(first:100){ nodes{ author{ login __typename } authorAssociation body createdAt } }',
+  '      timelineItems(last:100,itemTypes:[LABELED_EVENT]){ nodes{ ... on LabeledEvent { createdAt actor{ login } label{ name } } } }',
   '    }',
   '  }',
   '}',
@@ -121,10 +126,20 @@ interface GqlResponse {
         reviewThreads?: { nodes?: GqlThread[] };
         reviews?: { nodes?: GqlReview[] };
         comments?: { nodes?: GqlComment[] };
+        timelineItems?: { nodes?: GqlLabeledEvent[] };
       };
     };
   };
 }
+
+interface GqlLabeledEvent {
+  createdAt?: string;
+  actor?: { login?: string } | null;
+  label?: { name?: string } | null;
+}
+
+const labelEvents = (nodes: GqlLabeledEvent[] | undefined): LabelEvent[] =>
+  (nodes ?? []).map((e) => ({ createdAt: e?.createdAt ?? '', actor: e?.actor?.login ?? '', label: e?.label?.name ?? '' }));
 
 function warnTruncated(nodes: unknown[], kind: string, prefix: string, log?: (s: string) => void): void {
   if (nodes.length >= 100) log?.(`${prefix}: ${kind} truncated at 100`);
@@ -216,7 +231,7 @@ export async function fetchPullRequestFeedback(
     });
   }
 
-  return { headRefOid, headCommittedDate, isDraft, items, threads };
+  return { headRefOid, headCommittedDate, isDraft, items, threads, labeled: labelEvents(pr?.timelineItems?.nodes), commentsTruncated: commentNodes.length >= 100 };
 }
 
 /**
@@ -752,23 +767,108 @@ export const handoffHeadMarker = (headSha: string): string => writeMarker('hando
 /** Hidden marker withdrawing a hand-off note whose label was then not added. */
 export const handoffVoidMarker = (): string => writeMarker('handoff-void', true);
 
+/** A `labeled` event on the PR timeline. */
+export interface LabelEvent {
+  createdAt: string;
+  actor: string;
+  label: string;
+}
+
+/** What the stale hand-off guard reads: every PR comment (all pages) and the newest label events. */
+export interface HandoffState {
+  items: FeedbackItem[];
+  labeled: LabelEvent[];
+}
+
+const HANDOFF_QUERY = [
+  'query($owner:String!,$name:String!,$number:Int!,$before:String){',
+  '  repository(owner:$owner,name:$name){',
+  '    pullRequest(number:$number){',
+  '      comments(last:100,before:$before){ pageInfo{ hasPreviousPage startCursor } nodes{ author{ login __typename } authorAssociation body createdAt } }',
+  '      timelineItems(last:100,itemTypes:[LABELED_EVENT]){ nodes{ ... on LabeledEvent { createdAt actor{ login } label{ name } } } }',
+  '    }',
+  '  }',
+  '}',
+].join('\n');
+
+interface GqlHandoffResponse {
+  errors?: Array<{ message?: string }>;
+  data?: {
+    repository?: {
+      pullRequest?: {
+        comments?: { pageInfo?: { hasPreviousPage?: boolean; startCursor?: string | null }; nodes?: GqlComment[] };
+        timelineItems?: { nodes?: GqlLabeledEvent[] };
+      };
+    };
+  };
+}
+
+/** Hand-off state for revise when the feedback read's comment page was full: every comment page, newest first, and the newest 100 label events. */
+export async function fetchHandoffState(target: PullRequestReviewTarget, gh: GhRunner = defaultGhRunner): Promise<HandoffState> {
+  const slash = target.repoSlug.indexOf('/');
+  if (slash === -1) throw new Error(`Invalid repoSlug: ${target.repoSlug}`);
+  const items: FeedbackItem[] = [];
+  let labeled: LabelEvent[] | undefined;
+  let before: string | undefined;
+  for (let page = 0; page < 100; page++) {
+    const out = await gh([
+      'api', 'graphql',
+      '-f', `query=${HANDOFF_QUERY}`,
+      '-f', `owner=${target.repoSlug.slice(0, slash)}`,
+      '-f', `name=${target.repoSlug.slice(slash + 1)}`,
+      '-F', `number=${target.number}`,
+      ...(before !== undefined ? ['-f', `before=${before}`] : []),
+    ]);
+    const response = JSON.parse(out) as GqlHandoffResponse;
+    if (response.errors != null) {
+      throw new Error(`GraphQL error for ${target.repoSlug}#${target.number}: ${response.errors.map((e) => e.message ?? 'unknown error').join('; ')}`);
+    }
+    const pr = response.data?.repository?.pullRequest;
+    labeled ??= labelEvents(pr?.timelineItems?.nodes);
+    for (const c of pr?.comments?.nodes ?? []) {
+      items.push({
+        source: 'comment',
+        author: c?.author?.login ?? '',
+        authorAssociation: c?.authorAssociation ?? '',
+        ...(c?.author?.__typename === 'Bot' ? { authorIsBot: true } : {}),
+        body: c?.body ?? '',
+        createdAt: c?.createdAt ?? '',
+      });
+    }
+    const info = pr?.comments?.pageInfo;
+    if (info?.hasPreviousPage !== true || !info.startCursor) break;
+    before = info.startCursor;
+  }
+  return { items, labeled: labeled ?? [] };
+}
+
+const loginKey = (login: string): string => login.toLowerCase().replace(/\[bot\]$/, '');
+
 /**
  * The reviewed head of a hand-off round revise must skip: the newest trusted hand-off note names a head other than the
- * current one and no revision summary, void note or skip note (which restates the current head) came after it. A later
- * human re-label therefore starts a normal round.
+ * current one, no revision summary, void note or skip note (which restates the current head) came after it, and the
+ * first `needs revision` label event after it is the note author's own, so the note belongs to a completed hand-off.
+ * An aborted hand-off (note posted, label never added) therefore cannot claim a later human label, and a human
+ * re-label after a skip starts a normal round.
  */
-export function staleHandoffHead(fb: PullRequestFeedback, opts: FeedbackTrustOptions = {}, head: string = fb.headRefOid): string | undefined {
-  const marks: Array<{ at: string; head: string | undefined }> = fb.items
+export function staleHandoffHead(fb: PullRequestFeedback, labeled: readonly LabelEvent[], opts: FeedbackTrustOptions = {}, head: string = fb.headRefOid): string | undefined {
+  type Mark = { at: string; author: string; head: string | undefined };
+  const marks: Mark[] = fb.items
     .filter((i) => ledgerItem(i, opts).author !== 'untrusted')
-    .flatMap((i): Array<{ at: string; head: string | undefined }> => {
+    .flatMap((i): Mark[] => {
       const head = parseMarkers<string>('handoff-head', i.body).at(-1);
       const ends = parseMarkers('revision', i.body).length > 0 || parseMarkers('handoff-void', i.body).length > 0;
-      return head !== undefined ? [{ at: i.createdAt, head }] : ends ? [{ at: i.createdAt, head: undefined }] : [];
+      return head !== undefined || ends ? [{ at: i.createdAt, author: i.author, head }] : [];
     })
     .sort((a, b) => a.at.localeCompare(b.at));
   const last = marks.at(-1);
+  if (last?.head === undefined) return undefined;
+  const label = labeled
+    .filter((e) => e.label === NEEDS_REVISION_LABEL && e.createdAt >= last.at)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+  if (label === undefined || loginKey(label.actor) !== loginKey(last.author)) return undefined;
   // `head`: the one the round will use. Feedback read at another head (the two reads straddled a push) cannot vouch for it.
-  return last?.head !== undefined && (last.head !== head || fb.headRefOid !== head) ? last.head : undefined;
+  return last.head !== head || fb.headRefOid !== head ? last.head : undefined;
 }
 
 /** Hidden marker on a CI-failure comment (resume-rate-limited's ci-watch step); one per failing head SHA. */

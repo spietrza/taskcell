@@ -46,8 +46,9 @@ import {
   ciWatchHeads,
   staleHandoffHead,
   handoffHeadMarker,
+  fetchHandoffState,
 } from './pr-feedback.js';
-import type { FeedbackItem, PullRequestFeedback } from './pr-feedback.js';
+import type { FeedbackItem, HandoffState, PullRequestFeedback } from './pr-feedback.js';
 import { refreshSandboxWorkspace } from '../core/taskcell.js';
 import { mergeBaseIntoWorktree, filesWithConflictMarkers, formatConflictFiles } from './base-merge.js';
 import type { RunContext } from '../core/taskcell.js';
@@ -231,6 +232,8 @@ export interface ReviseForge {
    * False when either can't be read (no ping beats a duplicate or one on a closed PR). Undefined: no pings on this forge.
    */
   handoffPending?(marker: string): Promise<boolean>;
+  /** Every PR comment and the newest label events, for the stale hand-off guard. Undefined: no hand-off markers on this forge. */
+  handoffState?(): Promise<HandoffState>;
   comment(body: string): Promise<void>;
   editLabels(labels: { add?: string[]; remove?: string[]; ensure?: string[] }, log: (line: string) => void): Promise<void>;
   /**
@@ -296,6 +299,7 @@ function githubForge(target: PullRequestReviewTarget, gh: GhRunner): ReviseForge
         return false;
       }
     },
+    handoffState: () => fetchHandoffState(target, gh),
     comment: (body) => commentPullRequest(target, body, gh),
     editLabels: async (labels, l) => { await editPrLabels(gh, repoSlug, number, labels, l); },
     retrigger: async (label, alsoRemove, l) => {
@@ -565,8 +569,12 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   };
   // A hand-off round whose reviewed head is no longer the PR's: leave `needs revision` for a human, say why in one line.
   // GitHub only (nothing writes the marker on GitLab); markers count from full feedback authors only, never comment-only ones.
-  const handedOffHead = deps.out === undefined && forge.kind === 'github'
-    ? staleHandoffHead(fb, { ...(deps.feedbackAuthors !== undefined ? { feedbackAuthors: deps.feedbackAuthors } : {}), ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}) }, pr.headRefOid)
+  // A full first comment page may hide a later note: read every page then.
+  const handoff = deps.out === undefined && forge.kind === 'github'
+    ? (fb.commentsTruncated === true ? await forge.handoffState?.() : { items: fb.items, labeled: fb.labeled ?? [] })
+    : undefined;
+  const handedOffHead = handoff !== undefined
+    ? staleHandoffHead({ ...fb, items: handoff.items }, handoff.labeled, { ...(deps.feedbackAuthors !== undefined ? { feedbackAuthors: deps.feedbackAuthors } : {}), ...(deps.botLogins !== undefined ? { botLogins: deps.botLogins } : {}) }, pr.headRefOid)
     : undefined;
   if (handedOffHead !== undefined) {
     log(`revise-pr ${id}: hand-off was for ${handedOffHead.slice(0, 7)}, head is now ${pr.headRefOid.slice(0, 7)} — skipping`);

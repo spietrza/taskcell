@@ -113,7 +113,9 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     // Create the label first: the freshness check below must be the last read before the PR edit.
     const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], pr.repoSlug, gh, [NEEDS_REVISION_LABEL]);
     // The reviewed head goes on the PR before the label, so revise (hub or Actions) can always read it: a failed note
-    // throws below, leaving no label and no re-fire entry. Once posted, any path that does not add the label voids it.
+    // throws below, leaving no label and no re-fire entry. Once posted, any path that does not add the label voids it, and
+    // revise honours the note only when the first `needs revision` event after it is this same login's (staleHandoffHead),
+    // so a note whose hand-off was interrupted or whose void failed cannot claim a later human label.
     const target = { repoSlug: pr.repoSlug, number: pr.number };
     await commentPullRequest(target, `Handing to revision at reviewed head \`${pr.headRefOid.slice(0, 7)}\`.\n\n${handoffHeadMarker(pr.headRefOid)}`, gh);
     const voidNote = (): Promise<void> => commentPullRequest(target, `Hand-off withdrawn: \`needs revision\` was not added.\n\n${handoffVoidMarker()}`, gh)
