@@ -110,6 +110,7 @@ test('accounts: add sends the secret once and clears the field; the secret is ne
   fireEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]!);
   await waitFor(() => expect(spy).toHaveBeenCalledWith('save_instance_account', { provider: 'claude', name: 'Team', type: 'api-key', value: 'sk-ant-x' }));
   await waitFor(() => expect(secret.value).toBe(''));
+  expect(await screen.findByText(/Claude accepted the token/)).toBeTruthy();
 });
 
 test('accounts: toggle, reorder and remove call the hub with ids only', async () => {

@@ -83,6 +83,7 @@ describe('hub command modules', () => {
     const setup = async () => {
       const { ctx } = await makeCtx(await tmpRepo());
       ctx.userCredentials = createCredentialService(await mkdtemp(join(tmpdir(), 'acct-cfg-')));
+      ctx.checkClaudeCredential = async () => 'accepted';
       ctx.user = member.user;
       return ctx;
     };
@@ -94,6 +95,34 @@ describe('hub command modules', () => {
       await expect(dispatchRpc(ctx, 'delete_instance_account', { id: 'x' }, member)).rejects.toBeInstanceOf(ForbiddenError);
       await expect(dispatchRpc(ctx, 'reorder_instance_accounts', { ids: [] }, member)).rejects.toBeInstanceOf(ForbiddenError);
       await expect(dispatchRpc(ctx, 'instance_credentials_status', undefined, member)).rejects.toBeInstanceOf(ForbiddenError);
+    });
+
+    test('a new Claude token is checked on save: accepted saves clean, refused saves nothing, unreachable saves with a warning', async () => {
+      const ctx = await setup();
+      const args = { provider: 'claude', name: 'A', type: 'api-key', value: SENTINEL };
+      const accounts = async () => ((await dispatchRpc(ctx, 'instance_credentials_status', undefined)) as { accounts: unknown[] }).accounts;
+      ctx.checkClaudeCredential = async () => 'refused';
+      await expect(dispatchRpc(ctx, 'save_instance_account', args)).rejects.toThrow(/copied incompletely/);
+      expect(await accounts()).toHaveLength(0);
+      ctx.checkClaudeCredential = async () => 'accepted';
+      expect(await dispatchRpc(ctx, 'save_instance_account', args)).not.toHaveProperty('warning');
+      ctx.checkClaudeCredential = async () => 'unreachable';
+      expect(await dispatchRpc(ctx, 'save_instance_account', { ...args, name: 'B' })).toMatchObject({ warning: expect.stringMatching(/did not confirm/) });
+      expect(await accounts()).toHaveLength(2);
+    });
+
+    test('saves in one scope land in submission order even when the earlier probe is slower', async () => {
+      const ctx = await setup();
+      const { id } = (await dispatchRpc(ctx, 'save_instance_account', { provider: 'claude', name: 'A', type: 'api-key', value: 'first' })) as { id: string };
+      ctx.checkClaudeCredential = async (_t, v) => {
+        await new Promise((r) => setTimeout(r, v === 'slow' ? 60 : 0));
+        return 'accepted';
+      };
+      const a = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'A', type: 'api-key', value: 'slow' });
+      const b = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'A', type: 'api-key', value: 'fast' });
+      await Promise.all([a, b]);
+      const stored = await (ctx.userCredentials as { store: { accounts(s: string): Promise<{ value: string }[]> } }).store.accounts('instance');
+      expect(stored[0]!.value).toBe('fast');
     });
 
     test('user account RPCs are refused while per-user credentials are off', async () => {

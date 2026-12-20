@@ -5,6 +5,7 @@ import { USER_SCOPE, CREDENTIAL_NAMES, termsWarningFor, CREDENTIAL_POLICIES, ACC
 import type { AccountType, CredentialAccountView, CredentialPolicy } from '../../wire.js';
 import type { RpcContext } from '../rpc.js';
 import { usageCapPct } from '../../core/usage-cap.js';
+import { checkClaudeCredential } from '../credential-check.js';
 import { defineCommands, type AuditSpec } from '../command-kit.js';
 
 export interface CredentialsCommands {
@@ -14,7 +15,7 @@ export interface CredentialsCommands {
   /** HUB_ONLY, hub owner or admin only: instance provider credentials. Write-only — status lists names, never values. */
   instance_credentials_status: { args: undefined; result: { names: string[]; reason?: string; accounts: CredentialAccountView[]; termsWarning?: string } };
   /** HUB_ONLY, hub owner or admin only: the instance's Claude accounts (up to 20, tried in list order; a limited one cools until its reset). `value` is required to create and optional to rename or switch one; it is never returned. A second enabled subscription token needs `acknowledgeTerms` (see docs/hub.md). */
-  save_instance_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string } };
+  save_instance_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string; warning?: string } };
   delete_instance_account: { args: { id: string }; result: void };
   reorder_instance_accounts: { args: { ids: string[] }; result: void };
   save_instance_credential: { args: { name: string; value: string }; result: void };
@@ -24,7 +25,7 @@ export interface CredentialsCommands {
   /** HUB_ONLY: per-account plan usage for the top bar: the instance accounts (owner or admin only) and the caller's OWN accounts, with the usage cap (`TASKCELL_USAGE_CAP_PCT`) when set. Never a value. */
   account_usage: { args: undefined; result: { accounts: CredentialAccountView[]; capPct?: number } };
   /** HUB_ONLY: the signed-in user's OWN Claude accounts. A second enabled subscription token needs `acknowledgeTerms`, as on the instance (see docs/hub.md). */
-  save_user_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string } };
+  save_user_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string; warning?: string } };
   delete_user_account: { args: { id: string }; result: void };
   reorder_user_accounts: { args: { ids: string[] }; result: void };
   save_user_credential: { args: { name: string; value: string }; result: void };
@@ -62,6 +63,31 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
     ...(enabled !== undefined ? { enabled } : {}),
     ...(acknowledgeTerms === true ? { acknowledgeTerms: true } : {}),
   };
+}
+
+/** Per-scope tail of account saves: the probe is a slow network call, so without this a slower earlier save could land after a later one. */
+const saveTails = new Map<string, Promise<unknown>>();
+
+/** Check a newly entered Claude secret once, before it is stored: a refused one is a 400 (nothing saved), an inconclusive check saves with a warning. Saves in one scope run in submission order. */
+function checkedAccountSave(
+  ctx: RpcContext,
+  scope: string,
+  args: Record<string, unknown>,
+  put: (input: AccountInput) => Promise<string>,
+): Promise<{ id: string; warning?: string }> {
+  const input = parseAccountInput(args);
+  const run = async (): Promise<{ id: string; warning?: string }> => {
+    const check = ctx.checkClaudeCredential ?? checkClaudeCredential;
+    const verdict = input.value !== undefined ? await check(input.type, input.value) : 'accepted';
+    if (verdict === 'refused') throw new BadRequestError('Claude refused this token — it may have been copied incompletely. Nothing was saved; copy it again in full and retry.');
+    const id = await put(input);
+    return verdict === 'unreachable'
+      ? { id, warning: 'Saved, but Claude did not confirm the token (the check was inconclusive). A bad paste would only show as a 401 when a run starts.' }
+      : { id };
+  };
+  const result = (saveTails.get(scope) ?? Promise.resolve()).then(run, run);
+  saveTails.set(scope, result.catch(() => undefined));
+  return result;
 }
 
 function requireIds(args: Record<string, unknown>): string[] {
@@ -129,7 +155,7 @@ export const commands = defineCommands<CredentialsCommands>({
   save_instance_account: async ({ ctx, args, caller }) => {
     const svc = requireCredentials(ctx);
     svc.assertManager(ctx.user, caller.owner);
-    return { id: await svc.store.putAccount('instance', parseAccountInput(args)) };
+    return checkedAccountSave(ctx, 'instance', args, (input) => svc.store.putAccount('instance', input));
   },
   delete_instance_account: async ({ ctx, args, caller }) => {
     const svc = requireCredentials(ctx);
@@ -178,7 +204,7 @@ export const commands = defineCommands<CredentialsCommands>({
   },
   save_user_account: async ({ ctx, args }) => {
     const { svc, scope } = await userScope(ctx);
-    return { id: await svc.store.putAccount(scope, parseAccountInput(args)) };
+    return checkedAccountSave(ctx, scope, args, (input) => svc.store.putAccount(scope, input));
   },
   delete_user_account: async ({ ctx, args }) => {
     const { svc, scope } = await userScope(ctx);

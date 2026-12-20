@@ -3,6 +3,7 @@
 // command up in the generated index and writes the audit line. Every handler that takes a repoPath
 // resolves it through ProjectAllowlist.assertAllowed first (src/hub/allowlist.ts) — see docs/hub.md. Each command
 // declares its policy (repository argument, remote write, owner-only) next to its handler; dispatchInner enforces it.
+import type { CheckClaudeCredential } from './credential-check.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { SidecarDeps } from '../sidecar/sidecar.js';
 import { ProjectAllowlist, assertMutationsAllowed, type BindOptions } from './allowlist.js';
@@ -43,6 +44,8 @@ export interface RpcContext {
   publish: (name: string, payload: unknown) => void;
   /** Per-user credential switch + encrypted store; absent, runs use the host environment as before. */
   userCredentials?: CredentialService;
+  /** Save-time Claude credential check; the real call to Anthropic when absent (tests inject a fake). */
+  checkClaudeCredential?: CheckClaudeCredential;
   /** The signed-in user behind THIS request (set per request by the server); undefined when none. */
   user?: HubUser;
   /** The `gh` runner the Board's paused-task reads use; the real CLI when absent (tests inject a fake). */
