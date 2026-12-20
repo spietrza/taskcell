@@ -41,6 +41,7 @@ import { AgentError, FallbackFailedError, ProviderLimitError } from '../core/err
 import { WorktreeManager } from '../worktree/manager.js';
 import type { IsolatedSandboxProvider, ExecResult } from '../sandbox/provider.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput } from '../agents/provider.js';
+import { runClaudeCli } from '../agents/claude-stream.js';
 
 let repo: string;
 
@@ -212,6 +213,30 @@ describe('runBudgetedStages', () => {
     { name: 'b', promptTemplate: 'b' },
     { name: 'c', promptTemplate: 'c' },
   ];
+
+  it('records only the delta of a resumed claude session that reports no cost breakdown', async () => {
+    const wm = new WorktreeManager(repo);
+    const ctx = await prepareContext({ taskId: 'bud-resume-delta', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: wm });
+    const stdouts = [0.4, 0.9].map((total) =>
+      [
+        JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } }),
+        JSON.stringify({ type: 'result', result: 'ok', session_id: 'sess-delta', total_cost_usd: total }),
+      ].join('\n'),
+    );
+    let call = 0;
+    const agent: AgentProvider = {
+      name: 'claude-code',
+      run(input: AgentRunInput) {
+        const stdout = stdouts[call++] ?? '';
+        const sandbox = { exec: async (): Promise<ExecResult> => ({ stdout, stderr: '', exitCode: 0 }) } as unknown as IsolatedSandboxProvider;
+        return runClaudeCli({ ...input, sandbox }, () => [], 'claude-code');
+      },
+    };
+    const result = await runBudgetedStages(ctx, [{ name: 'a', promptTemplate: 'a' }, { name: 'b', promptTemplate: 'b' }], { agent, maxCostUsd: 5 });
+    await disposeContext(ctx, { keep: true });
+    expect(result.status).toBe('completed');
+    expect(result.outcomes.map((o) => o.result.costUsd)).toEqual([0.4, expect.closeTo(0.5, 6)]);
+  });
 
   it('freezes to budget_exceeded before the stage that would exceed the limit', async () => {
     const wm = new WorktreeManager(repo);
