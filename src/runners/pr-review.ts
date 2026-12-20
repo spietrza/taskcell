@@ -78,11 +78,16 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   roundCapPending?: RoundCapPending[];
 }
 
-/** Names of the head's completed, failed checks that build, typecheck, lint or test it (`desktop-rust` runs cargo build and test); the factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
+const CI_CHECK_RE = /build|type-?check|tsc|lint|test/i;
+/** A job named only for its toolchain (`desktop-rust`): it counts only when its cargo build or test step failed, not its setup. */
+const needsSteps = (c: HeadCheck): boolean => !CI_CHECK_RE.test(c.name) && /cargo|rust/i.test(c.name);
+
+/** Names of the head's completed, failed checks that build, typecheck, lint or test it (`desktop-rust` only when its cargo build/test step failed); the factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
 export function headCiFailures(checks: HeadCheck[] | 'unreadable' | undefined): string[] {
   if (!Array.isArray(checks)) return [];
   return checks
-    .filter((c) => c.status === 'completed' && !c.name.startsWith('vanguard/') && /build|type-?check|tsc|lint|test|cargo|rust/i.test(c.name) && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''))
+    .filter((c) => c.status === 'completed' && !c.name.startsWith('vanguard/') && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''))
+    .filter((c) => CI_CHECK_RE.test(c.name) || (needsSteps(c) && (c.failedSteps ?? []).some((s) => /cargo|build|test/i.test(s))))
     .map((c) => c.name);
 }
 
@@ -90,6 +95,8 @@ export interface HeadCheck {
   name: string;
   status: string;
   conclusion: string | null;
+  /** Failed steps of a failed toolchain-named job (see headCiFailures); absent when not read. */
+  failedSteps?: string[];
 }
 
 export type PullRequestReviewOutcome = ReviewOutcome;
@@ -291,9 +298,19 @@ export async function fetchPullRequestForReview(target: PullRequestReviewTarget,
 async function fetchHeadChecks(target: PullRequestReviewTarget, head: string, gh: GhRunner, log?: (line: string) => void): Promise<HeadCheck[] | 'unreadable'> {
   if (head === '') return 'unreadable';
   try {
-    const res = JSON.parse(await gh(['api', `repos/${target.repoSlug}/commits/${head}/check-runs?per_page=100`])) as { check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> };
+    const res = JSON.parse(await gh(['api', `repos/${target.repoSlug}/commits/${head}/check-runs?per_page=100`])) as { check_runs?: Array<{ id?: number; name?: string; status?: string; conclusion?: string | null }> };
     if (!Array.isArray(res.check_runs)) return 'unreadable';
-    return res.check_runs.map((c) => ({ name: c.name ?? '', status: c.status ?? 'unknown', conclusion: c.conclusion ?? null }));
+    return await Promise.all(res.check_runs.map(async (c): Promise<HeadCheck> => {
+      const check: HeadCheck = { name: c.name ?? '', status: c.status ?? 'unknown', conclusion: c.conclusion ?? null };
+      if (c.status !== 'completed' || c.conclusion === 'success' || c.id === undefined || !needsSteps(check)) return check;
+      // An Actions check run's id is its job id: the job's steps tell a failed build/test from a failed setup.
+      try {
+        const job = JSON.parse(await gh(['api', `repos/${target.repoSlug}/actions/jobs/${c.id}`])) as { steps?: Array<{ name?: string; conclusion?: string | null }> };
+        return { ...check, failedSteps: (job.steps ?? []).filter((s) => s.conclusion === 'failure').map((s) => s.name ?? '') };
+      } catch {
+        return check;
+      }
+    }));
   } catch (error) {
     log?.(`review-pr ${target.repoSlug}#${target.number}: check runs unreadable (${error instanceof Error ? error.message : String(error)})`);
     return 'unreadable';

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyReReviewRules, changedPathsOf } from './re-review.js';
-import { buildPullRequestReviewComment, headCiFailures, reviewPullRequest } from './pr-review.js';
+import { buildPullRequestReviewComment, headCiFailures, reviewPullRequest, type HeadCheck } from './pr-review.js';
 import { fileRoundCapFollowUps, roundCapState } from './round-cap.js';
 import { extractReviewVerdict } from './review-prompt.js';
 import { extractFindings } from '../structured/findings.js';
@@ -122,10 +122,13 @@ describe('applyReReviewRules round cap', () => {
   });
 
   it('headCiFailures names failed build, typecheck, lint and test checks only', () => {
-    const c = (name: string, conclusion: string | null, status = 'completed'): { name: string; status: string; conclusion: string | null } => ({ name, status, conclusion });
+    const c = (name: string, conclusion: string | null, status = 'completed', failedSteps?: string[]): HeadCheck => ({ name, status, conclusion, ...(failedSteps !== undefined ? { failedSteps } : {}) });
     expect(headCiFailures([c('test', 'success'), c('vanguard/approver', 'failure'), c('dependency-review', 'failure')])).toEqual([]);
     expect(headCiFailures([c('build', 'failure'), c('lint', 'timed_out')])).toEqual(['build', 'lint']);
-    expect(headCiFailures([c('desktop-rust', 'failure')])).toEqual(['desktop-rust']);
+    expect(headCiFailures([c('desktop-rust', 'failure', 'completed', ['cargo build and test (locked)'])])).toEqual(['desktop-rust']);
+    // A setup-only failure (Tauri system libraries) or unread steps is not a failing build or test.
+    expect(headCiFailures([c('desktop-rust', 'failure', 'completed', ['Tauri system libraries'])])).toEqual([]);
+    expect(headCiFailures([c('desktop-rust', 'failure')])).toEqual([]);
     expect(headCiFailures([c('test', null), c('build', 'failure', 'in_progress')])).toEqual([]);
     expect(headCiFailures('unreadable')).toEqual([]);
   });
@@ -392,6 +395,8 @@ describe('reviewPullRequest round cap', () => {
       if (args[0] === 'pr' && args[1] === 'view') return view;
       if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/a.ts b/a.ts\n+x\n';
       if (args[0] === 'api' && args[1]?.includes('/check-runs')) return JSON.stringify({ check_runs: checks });
+      if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/7') return JSON.stringify({ steps: [{ name: 'Tauri system libraries', conclusion: 'failure' }, { name: 'cargo build and test (locked)', conclusion: 'skipped' }] });
+      if (args[0] === 'api' && args[1] === 'repos/o/r/actions/jobs/8') return JSON.stringify({ steps: [{ name: 'Tauri system libraries', conclusion: 'success' }, { name: 'cargo build and test (locked)', conclusion: 'failure' }] });
       if (args[0] === 'api') return 'diff --git a/a.ts b/a.ts\n+x\n';
       if (args[0] === 'issue' && args[1] === 'create') {
         created.push([...args]);
@@ -416,6 +421,18 @@ describe('reviewPullRequest round cap', () => {
     const ok = { name: 'test', status: 'completed', conclusion: 'success' };
     expect(await run([ok, { name: 'vanguard/approver', status: 'completed', conclusion: 'failure' }, { name: 'dependency-review', status: 'completed', conclusion: 'failure' }])).toEqual({ verdict: 'clean', created: 1 });
     expect((await run([{ name: 'test', status: 'completed', conclusion: 'failure' }])).verdict).toBe('blocking');
+  });
+
+  it('a past-cap criterion finding citing desktop-rust blocks only when its cargo step failed, not its setup', async () => {
+    const f = finding({ evidence: 'the `desktop-rust` job fails on empty names' });
+    const other = cleanBody(finding({ severity: 'medium', title: 'Other open bug' }));
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const run = async (id: number): Promise<string | undefined> => {
+      const r = makeGh([other, other, other], [{ id, name: 'desktop-rust', status: 'completed', conclusion: 'failure' }]);
+      return (await reviewPullRequest('12', { repoSlug: 'o/r', gh: r.gh, force: true, reviewer: review([prevRow('Other open bug', { blocking: false })], fresh, f) })).verdict;
+    };
+    expect(await run(7)).toBe('clean');
+    expect(await run(8)).toBe('blocking');
   });
 
   it('files one follow-up in round 4 and not again in round 5', async () => {
