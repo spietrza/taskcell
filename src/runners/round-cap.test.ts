@@ -381,7 +381,7 @@ describe('reviewPullRequest round cap', () => {
     // Round 5 again, the same finding with reworded evidence: still the same follow-up.
     const reworded = finding({ evidence: 'names that are empty dereference undefined at line 12' });
     const r5b = makeGh([...earlier, out4.commentBody]);
-    const out5b = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r5b.gh, force: true, reviewer: review([prevRow('Empty names crash', { blocking: false })], fresh, reworded) });
+    const out5b = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r5b.gh, force: true, reviewer: review([prevRow('Empty names crash', { blocking: false, finding: 1 })], fresh, reworded) });
     expect(r5b.created).toHaveLength(0);
     expect(out5b.commentBody).toContain('https://github.com/o/r/issues/101');
   });
@@ -551,5 +551,34 @@ describe('round cap finding identity, stable row identity', () => {
     await fileRoundCapFollowUps({ ...input, capped: r.capped, filed, filedSigs }, gh);
     expect(created).toHaveLength(1);
     expect(created[0]!.join(' ')).toContain('distinct defect');
+  });
+
+  it('a distinct new finding does not take the identity of a filed same-title sibling absent from current findings', async () => {
+    const fresh = [{ title: 'Same title', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const sibling = f('first defect', { severity: 'medium' });
+    const r = applyReReviewRules(reply([prevRow('Same title', { id: 'F1', blocking: false })], fresh, f('distinct defect')), { sinceDiff: '', previousBody: cleanBody(sibling), round: 5 });
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'distinct defect' }]);
+    const created: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'issue' && args[1] === 'create') {
+        created.push([...args]);
+        return `https://github.com/o/r/issues/${100 + created.length}\n`;
+      }
+      return args[1] === 'list' ? '[]' : '';
+    };
+    const input = { repoSlug: 'o/r', prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', round: 5, cap: 3, publish: true };
+    const out = await fileRoundCapFollowUps({ ...input, capped: [{ title: 'Same title', evidence: 'first defect' }], filed: {} }, gh);
+    created.length = 0;
+    const { filed, filedSigs } = roundCapState([out.note]);
+    await fileRoundCapFollowUps({ ...input, capped: r.capped, filed, filedSigs }, gh);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.join(' ')).toContain('distinct defect');
+  });
+
+  it('an exemption does not hold the last same-title row left after a sibling is still reported as-is', () => {
+    const rows = [prevRow('Same title', { id: 'F1' }), prevRow('Same title', { id: 'F2' })];
+    const r = applyReReviewRules(reply(rows, [], f('defect one'), f('unrelated security', { kind: 'security' })), { sinceDiff: '', previousBody: reviewBody(f('defect one'), f('defect two')), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.text).toContain('F2: Same title | not resolved | Past the review round cap');
   });
 });

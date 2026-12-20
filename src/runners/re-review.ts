@@ -590,9 +590,11 @@ export function applyReReviewRules(
     if (!exempt.includes(g)) continue;
     const sameTitle = parsed.previous.filter((p) => titleKey(p.title) === titleKey(g.title));
     const named = sameTitle.filter((p) => posOf(p) === j + 1);
-    const free = [...parsed.previous, ...parsed.new].some((p) => posOf(p) === j + 1) ? [] : sameTitle.filter((p) => posOf(p) === undefined && !reportedElsewhere(p, g));
-    const exact = free.filter((p) => { const r = recorded.get(p.id); return r !== undefined && sameFinding(r, g); });
-    for (const p of [...named, ...(free.length === 1 ? free : exact)]) exemptOwners.add(p);
+    const unpositioned = [...parsed.previous, ...parsed.new].some((p) => posOf(p) === j + 1) ? [] : sameTitle.filter((p) => posOf(p) === undefined);
+    // The lone row only when it was the one candidate: a row left alone by filtering out a sibling is not this finding's.
+    const free = unpositioned.length === 1 ? unpositioned.filter((p) => !reportedElsewhere(p, g)) : [];
+    const exact = unpositioned.filter((p) => { const r = recorded.get(p.id); return r !== undefined && sameFinding(r, g); });
+    for (const p of [...named, ...free, ...exact]) exemptOwners.add(p);
   }
   const capActive = roundPast;
   const reviewBodies = [...(ctx.earlier ?? []).map((e) => e.body), ctx.previousBody ?? ''];
@@ -688,7 +690,8 @@ export function applyReReviewRules(
     // looked up by that wording too, so reworded evidence finds its own issue, never a sibling's.
     const candidates = (rs: typeof parsed.previous): typeof parsed.previous => rs.filter((p) => recorded.has(p.id) && !priorClaimed.has(p.id));
     const tiedRows = at >= 0 ? [] : candidates(linked);
-    const rows = at >= 0 ? [] : tiedRows.length === 1 ? tiedRows : candidates(parsed.previous.filter((p) => p.status === 'not resolved' && posOf(p) === undefined && titleKey(p.title) === titleKey(f.title) && !reportedElsewhere(p, f)));
+    // A finding a row names by position inherits a recorded identity only through an explicit previous-row link.
+    const rows = at >= 0 ? [] : tiedRows.length === 1 ? tiedRows : named ? [] : candidates(parsed.previous.filter((p) => p.status === 'not resolved' && posOf(p) === undefined && titleKey(p.title) === titleKey(f.title) && !reportedElsewhere(p, f)));
     const prior = rows.length === 1 ? recorded.get(rows[0]!.id) : undefined;
     if (prior !== undefined) priorClaimed.add(rows[0]!.id);
     const aliases = [...(identity(info) !== identity(f) ? [f] : []), ...(prior !== undefined && identity(prior) !== identity(info) ? [prior] : [])].map((a) => ({ title: a.title, evidence: a.evidence }));
