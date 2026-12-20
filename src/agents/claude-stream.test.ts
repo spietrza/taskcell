@@ -397,6 +397,23 @@ describe('runClaudeCli idle watchdog', () => {
     }
   });
 
+  it('caps each Bash call below the idle window, so one hung call cannot stall the session', async () => {
+    process.env.TASKCELL_IDLE_TIMEOUT_MIN = '8';
+    try {
+      let env: Record<string, string> | undefined;
+      const sandbox = {
+        execStream: (_c: string, o: { env?: Record<string, string> }) => {
+          env = o.env;
+          return { stdout: (async function* () { yield lines[0]!; yield lines[2]!; })(), result: Promise.resolve({ stdout: '', stderr: '', exitCode: 0 }) };
+        },
+      } as unknown as IsolatedSandboxProvider;
+      await drain(runClaudeCli(input(sandbox), noArgs));
+      expect(env).toEqual({ BASH_MAX_TIMEOUT_MS: '420000', BASH_DEFAULT_TIMEOUT_MS: '120000' });
+    } finally {
+      delete process.env.TASKCELL_IDLE_TIMEOUT_MIN;
+    }
+  });
+
   it('continuous output never trips it', async () => {
     process.env.TASKCELL_IDLE_TIMEOUT_MIN = String(0.1 / 60); // 100 ms
     try {

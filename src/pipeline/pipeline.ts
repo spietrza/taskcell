@@ -12,6 +12,8 @@ import { diffForPrompt, neutralizePromptTags } from '../context/escape.js';
 import { extractJson } from '../structured/extract.js';
 import { verdictSchema } from '../evals/judges.js';
 import { roundUsd } from '../core/usd.js';
+import { isProviderAuthError } from '../core/errors.js';
+import { isRateLimitHold, isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import type { RunContext } from '../core/taskcell.js';
 import type { ReasoningEffort, RunResult } from '../core/types.js';
 import type { AgentProvider } from '../agents/provider.js';
@@ -495,8 +497,11 @@ export async function runBudgetedStages(
           ...(isFiniteGlobal ? { remainingBudgetUsd: roundUsd(remainingGlobal - stageCost) } : {}),
         }));
       } catch (err) {
-        // A failed resume must not lose the first attempt's outcome (its stall reason, edits and cost).
-        ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, err: err instanceof Error ? err.message : String(err) }, 'stage resume failed — keeping the earlier result');
+        // A limit or credential refusal keeps its own recovery upstream (token rotation, rate-limit hold).
+        if (isStructuredProviderLimit(err) || isRateLimitHold(err) || isProviderAuthError(err)) throw err;
+        // Any other failed resume must not lose the first attempt's outcome (its stall reason, edits and cost).
+        // Only the error class is logged: the message can carry raw provider output.
+        ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, errorKind: err instanceof Error ? err.name : typeof err }, 'stage resume failed — keeping the earlier result');
         break;
       }
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
