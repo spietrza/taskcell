@@ -80,7 +80,7 @@ async function anyNode<T>(first: Conn<T> | undefined, match: (n: T) => boolean, 
   }
 }
 
-const escapeRe = (s: string): string => s.replace(/[.]/g, '\\.');
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** A reference to PR `number` of `slug` in `text`: `owner/repo#N`, or a bare `#N` only when `local` (the text lives in that repo). */
 const prRef = (slug: string, number: number, local: boolean): string => `(?:${escapeRe(slug)}${local ? ')?' : ')'}#${number}\\b`;

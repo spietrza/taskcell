@@ -153,6 +153,12 @@ describe('outcomeReport failed outcomes', () => {
     expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "Fix the fallout from #1 (#5)"']))).failed).toBe(0);
     expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "feat: x (#1)" (#7)']))).failed).toBe(1);
   });
+  it('matches a repository slug containing a regex metacharacter literally', async () => {
+    const dotted = [rec('a', '2026-01-01T00:00:00Z', 'https://github.com/o.r/r/pull/1')];
+    const src = (repo: string): Record<string, unknown> => ({ timelineItems: { nodes: [{ source: { title: 'Revert', headRefName: 'x', body: `Reverts ${repo}#1`, repository: { nameWithOwner: 'other/r' }, state: 'MERGED', mergedAt: at(1) } }] } });
+    expect((await outcomeReport(dotted, 'w', ghWith(src('o.r/r')))).failed).toBe(1);
+    expect((await outcomeReport(dotted, 'w', ghWith(src('oxr/r')))).failed).toBe(0);
+  });
   it('lets the revert line decide over a conflicting subject, and prose mentioning another revert not hide the real target', async () => {
     expect((await outcomeReport(records, 'w', ghWith({}, ['Revert "feat: x (#1)"\n\nThis reverts commit fff999.']))).failed).toBe(0);
     const src = { title: 'Revert "Fix parser (#1)"', headRefName: 'revert-1-fix-parser', body: 'This supersedes the earlier attempt to revert #5.', repository: { nameWithOwner: 'o/r' }, state: 'MERGED', mergedAt: at(1) };
