@@ -88,6 +88,12 @@ function toUsage(raw: StreamMessage['usage']): AgentUsage | undefined {
 }
 
 /**
+ * Last cumulative `total_cost_usd` seen per session id, so a resume without a cost breakdown records only its delta.
+ * Deliberately not evicted: any session may still be resumed, and a lost baseline would charge its whole total again.
+ */
+const sessionTotals = new Map<string, number>();
+
+/**
  * Run the in-sandbox `claude` CLI (stream-json) with the given arg list and parse its NDJSON event
  * stream into assistant turns + a run summary. Shared by ClaudeCodeProvider (Anthropic) and ZaiProvider
  * (z.ai GLM, which reuses the same Claude Code CLI pointed at z.ai's Anthropic-compatible endpoint).
@@ -161,6 +167,8 @@ export async function* runClaudeCli(
   let turns = 0;
   let usage: AgentUsage | undefined;
   let costUsd: number | undefined;
+  let totalCostUsd: number | undefined;
+  let totalIsCost = false;
   let model: string | undefined;
   let sawResult = false;
   let parsedAny = false;
@@ -217,11 +225,26 @@ export async function* runClaudeCli(
       const sinceCosts = Object.values(msg.model_usage_since_last_result ?? {}).map((m) => m?.costUSD);
       const sinceSum = sinceCosts.length > 0 && sinceCosts.every(valid) ? sinceCosts.reduce((a, b) => a + b, 0) : undefined;
       if (sinceSum !== undefined && Number.isFinite(sinceSum)) costUsd = sinceSum;
-      else if (typeof msg.total_cost_usd === 'number') costUsd = msg.total_cost_usd;
+      // A negative total is never a charge: it would refund budget.
+      else if (typeof msg.total_cost_usd === 'number' && !(msg.total_cost_usd < 0)) {
+        costUsd = msg.total_cost_usd;
+        totalIsCost = true;
+      }
+      // Only a finite, non-negative total may be subtracted from or cached: an Infinity would zero every later delta.
+      totalCostUsd = valid(msg.total_cost_usd) ? msg.total_cost_usd : undefined;
       // The CLI's own classification of why the turn ended (e.g. 'success', 'error_max_turns',
       // 'error_during_execution') — the terminal_reason/stop-reason callers need when finalText is empty.
       if (typeof msg.subtype === 'string') stopReason = msg.subtype;
     }
+  }
+
+  // Without a usable breakdown the fallback total is the whole session's on `--resume`: count only what is new
+  // since the last total seen for that session (never negative).
+  if (totalCostUsd !== undefined) {
+    if (totalIsCost && input.resumeSessionId !== undefined) {
+      costUsd = Math.max(0, totalCostUsd - (sessionTotals.get(input.resumeSessionId) ?? 0));
+    }
+    if (sessionId !== undefined) sessionTotals.set(sessionId, totalCostUsd);
   }
 
   if (droppedSessionId) console.warn('taskcell: ignored a malformed session_id in the claude stream (no resume from it)');
