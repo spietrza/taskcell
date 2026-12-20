@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyReReviewRules, changedPathsOf } from './re-review.js';
-import { buildPullRequestReviewComment, headCiFailing, reviewPullRequest } from './pr-review.js';
+import { buildPullRequestReviewComment, headCiFailures, reviewPullRequest } from './pr-review.js';
 import { fileRoundCapFollowUps, roundCapState } from './round-cap.js';
 import { extractReviewVerdict } from './review-prompt.js';
 import { extractFindings } from '../structured/findings.js';
@@ -85,16 +85,28 @@ describe('applyReReviewRules round cap', () => {
     expect(extractReviewVerdict(apply('broken-build-test-or-criterion').text)).toBe('clean');
   });
 
-  it('past the cap a new criterion finding is capped and filed with green CI, blocks with failing CI', () => {
+  it('past the cap a new criterion finding is capped and filed with green CI, blocks only when it cites a failed check', () => {
     const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
-    const apply = (ciFailing: boolean): ReturnType<typeof applyReReviewRules> => applyReReviewRules(reply([], fresh, finding()), { sinceDiff: '', previousBody: '', round: 6, ciFailing });
-    const green = apply(false);
+    const cites = finding({ evidence: 'the test job fails on empty names' });
+    const apply = (f: object, ciFailures: string[]): ReturnType<typeof applyReReviewRules> => applyReReviewRules(reply([], fresh, f), { sinceDiff: '', previousBody: '', round: 6, ciFailures });
+    const green = apply(cites, []);
     expect(extractReviewVerdict(green.text)).toBe('clean');
     expect(green.capped.map((c) => c.title)).toEqual(['Empty names crash']);
-    expect(extractReviewVerdict(apply(true).text)).toBe('blocking');
+    expect(extractReviewVerdict(apply(cites, ['test']).text)).toBe('blocking');
+    // A failed check the finding does not cite does not keep a constructed scenario blocking.
+    const unrelated = apply(finding(), ['test']);
+    expect(extractReviewVerdict(unrelated.text)).toBe('clean');
+    expect(unrelated.capped.map((c) => c.title)).toEqual(['Empty names crash']);
     const unpositioned = applyReReviewRules(reply([], [{ title: 'Odd', blocking: true, basis: 'broken-build-test-or-criterion' }]), { sinceDiff: '', previousBody: '', round: 6 });
     expect(extractReviewVerdict(unpositioned.text)).toBe('clean');
     expect(unpositioned.capped.map((c) => c.title)).toEqual(['Odd']);
+  });
+
+  it('past the cap a blocking new criterion row tied to a non-blocking finding is still reported for filing', () => {
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
+    const r = applyReReviewRules(reply([], fresh, finding({ severity: 'medium' })), { sinceDiff: '', previousBody: '', round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('clean');
+    expect(r.capped).toEqual([{ title: 'Empty names crash', evidence: 'the loop dereferences undefined' }]);
   });
 
   it('past the cap a non-blocking new criterion row is still reported for filing', () => {
@@ -104,12 +116,12 @@ describe('applyReReviewRules round cap', () => {
     expect(applyReReviewRules(reply([], fresh, finding({ severity: 'medium' })), { sinceDiff: '', previousBody: '', round: 3 }).capped).toEqual([]);
   });
 
-  it('headCiFailing counts failing CI checks, not the approver check or unknown ones', () => {
-    const c = (name: string, conclusion: string | null): { name: string; status: string; conclusion: string | null } => ({ name, status: 'completed', conclusion });
-    expect(headCiFailing([c('test', 'success'), c('vanguard/approver', 'failure')])).toBe(false);
-    expect(headCiFailing([c('test', 'failure')])).toBe(true);
-    expect(headCiFailing([c('test', null)])).toBe(false);
-    expect(headCiFailing('unreadable')).toBe(false);
+  it('headCiFailures names failed build, typecheck, lint and test checks only', () => {
+    const c = (name: string, conclusion: string | null, status = 'completed'): { name: string; status: string; conclusion: string | null } => ({ name, status, conclusion });
+    expect(headCiFailures([c('test', 'success'), c('vanguard/approver', 'failure'), c('dependency-review', 'failure')])).toEqual([]);
+    expect(headCiFailures([c('build', 'failure'), c('lint', 'timed_out')])).toEqual(['build', 'lint']);
+    expect(headCiFailures([c('test', null), c('build', 'failure', 'in_progress')])).toEqual([]);
+    expect(headCiFailures('unreadable')).toEqual([]);
   });
 
   it('a security finding or regression sharing only its title with an earlier non-blocking finding still blocks', () => {
@@ -385,17 +397,18 @@ describe('reviewPullRequest round cap', () => {
   };
   const review = (previous: object[], fresh: object[], ...fs: object[]): (() => Promise<string>) => async () => reply(previous, fresh, ...fs);
 
-  it('a past-cap criterion finding is filed with green head checks and blocks with a failing one', async () => {
-    const f = finding();
-    const earlier = [reviewBody(f), reviewBody(f), reviewBody(f)];
+  it('a past-cap criterion finding is filed with green head checks and blocks with a failing one it cites', async () => {
+    const f = finding({ evidence: 'the test job fails on empty names' });
+    const other = cleanBody(finding({ severity: 'medium', title: 'Other open bug' }));
+    const earlier = [other, other, other];
     const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'broken-build-test-or-criterion', finding: 1 }];
-    const run = async (checks: object[]): Promise<{ verdict: string; created: number }> => {
+    const run = async (checks: object[]): Promise<{ verdict: string | undefined; created: number }> => {
       const r = makeGh(earlier, checks);
       const out = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r.gh, force: true, reviewer: review([prevRow('Other open bug', { blocking: false })], fresh, f) });
       return { verdict: out.verdict, created: r.created.length };
     };
     const ok = { name: 'test', status: 'completed', conclusion: 'success' };
-    expect(await run([ok, { name: 'vanguard/approver', status: 'completed', conclusion: 'failure' }])).toEqual({ verdict: 'clean', created: 1 });
+    expect(await run([ok, { name: 'vanguard/approver', status: 'completed', conclusion: 'failure' }, { name: 'dependency-review', status: 'completed', conclusion: 'failure' }])).toEqual({ verdict: 'clean', created: 1 });
     expect((await run([{ name: 'test', status: 'completed', conclusion: 'failure' }])).verdict).toBe('blocking');
   });
 

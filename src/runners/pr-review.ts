@@ -78,9 +78,12 @@ export interface PullRequestForReview extends PullRequestReviewTarget {
   roundCapPending?: RoundCapPending[];
 }
 
-/** True when a CI check of the head (build, typecheck, lint, tests) failed; the factory's own `vanguard/` checks (the approver verdict) are not CI. */
-export function headCiFailing(checks: HeadCheck[] | 'unreadable' | undefined): boolean {
-  return Array.isArray(checks) && checks.some((c) => !c.name.startsWith('vanguard/') && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''));
+/** Names of the head's completed, failed checks that build, typecheck, lint or test it; the factory's own `vanguard/` checks (the approver verdict) and other scans (dependency review) are not. */
+export function headCiFailures(checks: HeadCheck[] | 'unreadable' | undefined): string[] {
+  if (!Array.isArray(checks)) return [];
+  return checks
+    .filter((c) => c.status === 'completed' && !c.name.startsWith('vanguard/') && /build|type-?check|tsc|lint|test/i.test(c.name) && ['failure', 'timed_out', 'startup_failure'].includes(c.conclusion ?? ''))
+    .map((c) => c.name);
 }
 
 export interface HeadCheck {
@@ -734,7 +737,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   }
   // A re-review's verdict and table are derived on the host from the <rereview> block, not taken as stated.
   const roundCap = deps.roundCap ?? DEFAULT_ROUND_CAP;
-  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}), ciFailing: headCiFailing(pr.checks) }) : { text: outcome.text, downgraded: 0, capped: [] };
+  const reviewed = pr.reReview !== undefined ? applyReReviewRules(outcome.text, { ...pr.reReview, prFiles: changedFilesOf(pr.diff), ...(pr.linkedIssue !== undefined ? { issueBody: pr.linkedIssue.body } : {}), ...(pr.round !== undefined ? { round: pr.round, roundCap } : {}), ciFailures: headCiFailures(pr.checks) }) : { text: outcome.text, downgraded: 0, capped: [] };
   const pending = pr.roundCapPending ?? [];
   const capFiling = (reviewed.capped.length > 0 || pending.length > 0) && pr.round !== undefined
     ? await fileRoundCapFollowUps({ repoSlug: target.repoSlug, prNumber: pr.number, prUrl: pr.url, round: pr.round, cap: roundCap, capped: reviewed.capped, pending, filed: pr.roundCapFiled ?? {}, filedSigs: pr.roundCapFiledSigs ?? {}, authors: deps.reviewAuthors ?? [FACTORY_REVIEW_AUTHOR], publish: deps.publish !== false }, gh, deps.log)

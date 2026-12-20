@@ -478,7 +478,7 @@ function downgradeFindings(rest: string, findings: readonly Finding[], follow: (
  */
 export function applyReReviewRules(
   text: string,
-  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'earlier' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number; ciFailing?: boolean },
+  ctx: Pick<ReReviewContext, 'sinceDiff'> & Partial<Pick<ReReviewContext, 'previousBody' | 'earlier' | 'changedFiles' | 'issueBody' | 'followUps'>> & { prFiles?: readonly string[]; round?: number; roundCap?: number; ciFailures?: readonly string[] },
 ): { text: string; downgraded: number; capped: CappedFinding[] } {
   const peeled = peelVerdict(stripReReviewBlocks(text));
   let parsed: z.infer<typeof reReviewSchema> | undefined;
@@ -649,19 +649,24 @@ export function applyReReviewRules(
   }
   const positionsOf = (fs: typeof parsed.new): Set<number> => new Set(fs.flatMap((f) => { const p = positionOf.get(f); return p !== undefined ? [p] : []; }));
   // Past the cap a new blocker survives only as a regression, or when it cannot be tied to a non-exempt finding.
+  // A finding is backed by CI when its row or finding names one of the head's failed build, typecheck, lint or test checks.
+  const citesFailedCheck = (f: { title: string }, g: Finding | undefined): boolean => {
+    const text = `${f.title} ${g?.title ?? ''} ${g?.evidence ?? ''}`.toLowerCase();
+    return (ctx.ciFailures ?? []).some((name) => text.includes(name.toLowerCase()));
+  };
   const capDropped = capActive
     ? accepted.filter((f) => {
         const pos = positionOf.get(f);
         const g = pos !== undefined ? findings?.[pos - 1] : undefined;
         const cappable = !exemptFromCap(f) && (g === undefined || !exemptFromCap(g));
-        // A criterion miss past the cap blocks only when the head's CI actually fails; a constructed scenario is a follow-up.
-        const criterion = f.basis === 'broken-build-test-or-criterion';
-        if (criterion && ctx.ciFailing !== true && cappable) return true;
-        return promoted(g, f.file) || (f.basis !== 'regression' && !(criterion && ctx.ciFailing === true) && g !== undefined && cappable);
+        // A criterion miss past the cap blocks only when it cites a failed CI check of the head; a constructed scenario is a follow-up.
+        const cited = f.basis === 'broken-build-test-or-criterion' && citesFailedCheck(f, g);
+        if (f.basis === 'broken-build-test-or-criterion' && !cited && cappable) return true;
+        return promoted(g, f.file) || (f.basis !== 'regression' && !cited && g !== undefined && cappable);
       })
     : [];
-  const softCapped = capActive && ctx.ciFailing !== true
-    ? softCriterion.filter((f) => { const g = f.finding !== undefined ? findings?.[f.finding - 1] : undefined; return !exemptFromCap(f) && (g === undefined || !exemptFromCap(g)); })
+  const softCapped = capActive
+    ? softCriterion.filter((f) => { const g = f.finding !== undefined ? findings?.[f.finding - 1] : undefined; return !citesFailedCheck(f, g) && !exemptFromCap(f) && (g === undefined || !exemptFromCap(g)); })
     : [];
   const kept = accepted.filter((f) => !capDropped.includes(f));
   for (const f of capDropped) followUps.push(`- ${cell(f.title)}${f.file !== undefined ? ` (${cell(f.file)})` : ''}`);
@@ -710,11 +715,11 @@ export function applyReReviewRules(
     cappedByKey.set(identity(info), { ...info, ...(aliases.length > 0 ? { aliases } : {}) });
   }
   for (const { info } of unclaimed) cappedByKey.set(identity(info), info);
-  // A capped new criterion finding the re-reviewer did not tie to a current finding still gets its follow-up.
+  // A capped new finding the loop above did not queue (untied, or tied to an already non-blocking finding) still gets its follow-up.
   for (const f of [...capDropped, ...softCapped]) {
     const pos = softCapped.includes(f) ? f.finding : positionOf.get(f);
     const g = pos !== undefined ? findings?.[pos - 1] : undefined;
-    if (g === undefined || softCapped.includes(f)) {
+    if (pos === undefined || g === undefined || softCapped.includes(f) || !cappedAt(pos)) {
       const info = { title: f.title, evidence: g?.evidence ?? f.title };
       cappedByKey.set(identity(info), info);
     }
