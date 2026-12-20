@@ -79,4 +79,10 @@ describe('outcomeSummary failed', () => {
     expect(s.merged).toBe(1);
     expect(s.failed).toBe(1);
   });
+
+  it('flags merged PRs whose failure lookup failed as a lower bound', () => {
+    const s = outcomeSummary({ ...report, rows: [{ taskId: 'a', prUrl: pr(1), outcome: 'merged', failureUnchecked: true }] }, [], 0);
+    expect(s.failedUnchecked).toBe(1);
+    expect(formatOutcomeSummary(s)).toContain('1 not fully checked (a lookup failed), so a lower bound');
+  });
 });
