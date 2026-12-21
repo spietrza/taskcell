@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractPrNotesBlock, prNotesSection, prSummarySection, tripsSecretScan, withPrNotes, withPrSummary, withRederivedHead, PR_NOTES_MAX_CHARS } from './pr-notes.js';
+import { extractPrNotesBlock, prNotesSection, prSummarySection, tripsSecretScan, withPrNotes, withPrSummary, withRederivedHead, PR_NOTES_MAX_CHARS, PR_NOTES_INSTRUCTION } from './pr-notes.js';
 
 describe('prNotesSection', () => {
   it('wraps the <pr_notes> block in markers under the heading', () => {
@@ -83,5 +83,17 @@ describe('prSummarySection / withPrSummary', () => {
     const token = `ghp_${'a'.repeat(36)}`;
     expect(prSummarySection(`<pr_summary>- ${token}</pr_summary>`)).not.toContain(token);
     expect(prSummarySection('<pr_summary>- Closes o/r#3</pr_summary>')).toContain('`Closes o/r#3`');
+  });
+});
+
+describe('PR_NOTES_INSTRUCTION repeated runs', () => {
+  it('tells the agent to loop only the affected test files and record each run', () => {
+    expect(PR_NOTES_INSTRUCTION).toContain('N repeated runs');
+    expect(PR_NOTES_INSTRUCTION).toContain('vitest run <file>');
+    expect(PR_NOTES_INSTRUCTION).toContain('never loop the whole suite');
+    expect(PR_NOTES_INSTRUCTION).toContain('Record each run');
+    expect(PR_NOTES_INSTRUCTION).toContain('pnpm --dir apps/desktop exec vitest run <file>');
+    expect(PR_NOTES_INSTRUCTION).toContain('zero tests does not count');
+    expect(PR_NOTES_INSTRUCTION).toContain('never edit CI config');
   });
 });

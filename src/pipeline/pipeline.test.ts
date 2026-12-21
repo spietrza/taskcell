@@ -1028,6 +1028,10 @@ describe('techSpecStage', () => {
     expect(promptTemplate).toContain('<promise>COMPLETE</promise>');
   });
 
+  it('promptTemplate rewrites whole-suite repeated-run criteria to the affected files', () => {
+    expect(techSpecStage()[0]!.promptTemplate).toContain('N runs of the affected test file(s)');
+  });
+
   it('promptTemplate references {{TITLE}} and {{DESCRIPTION}}', () => {
     const { promptTemplate } = techSpecStage()[0]!;
     expect(promptTemplate).toContain('{{TITLE}}');

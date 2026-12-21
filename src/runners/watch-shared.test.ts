@@ -45,6 +45,30 @@ describe('watch-shared', () => {
     expect(runner).not.toHaveBeenCalled();
   });
 
+  it('triageAgentRun flags a whole-suite repeated-runs criterion and still delegates', async () => {
+    const task = { id: '1', title: 't', description: '## Acceptance criteria\n- `pnpm test:desktop` passes 10 times in a row', labels: [], comments: [] } as unknown as Task;
+    const comment = vi.fn(async () => undefined);
+    const runner = vi.fn(async () => ({ prUrl: 'u' }));
+    await triageAgentRun('1', { fetch: async () => task }, runner, { comment, toNeedsInfo: vi.fn(async () => undefined) });
+    expect(comment).toHaveBeenCalledOnce();
+    expect(String((comment.mock.calls as unknown[][])[0]?.[0])).toContain('pnpm test:desktop');
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
+  it('triageAgentRun still delegates when the repeated-runs triage note fails to post', async () => {
+    const task = { id: '1', title: 't', description: '## Acceptance criteria\n- Run the full test suite twice', labels: [], comments: [] } as unknown as Task;
+    const comment = vi.fn(async () => { throw new Error('403'); });
+    const runner = vi.fn(async () => ({ prUrl: 'u' }));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(triageAgentRun('1', { fetch: async () => task }, runner, { comment, toNeedsInfo: vi.fn(async () => undefined) })).resolves.toEqual({ prUrl: 'u' });
+    } finally {
+      err.mockRestore();
+    }
+    expect(comment).toHaveBeenCalledOnce();
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
   it('triageAgentRun records assigned + stopped when triage sends the ticket to needs info', async () => {
     const repo = await mkdtemp(join(tmpdir(), 'vg-triage-'));
     try {

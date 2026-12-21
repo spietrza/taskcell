@@ -140,3 +140,16 @@ export function assessTaskReadiness(task: Task, mode: 'spec' | 'agent', trust: T
 
   return 'needs_info';
 }
+
+/** Matches a criterion asking for N repeated runs of a whole suite ("`pnpm test:desktop` passes 10 times in a row"). */
+const WHOLE_SUITE_REPEAT_RE = /\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:times|runs|consecutive)\b|\b(?:twice|thrice|repeatedly)\b|\bin a row\b/i;
+// Any package manager's `test` script (also run in a package: `pnpm --dir apps/desktop test`), or `vitest run` with no argument, runs the whole suite.
+const WHOLE_SUITE_RE = /\b(?:pnpm|npm|yarn|bun)(?:\s+(?:--dir|-C|--prefix|--cwd|--filter|-F|--workspace|-w)[\s=]\S+)*\s+(?:run\s+)?test(?::\w+)?\b|\bvitest(?:\s+run)?(?=\s*(?:`|$))|\b(?:full|whole|entire)\s+(?:test\s+)?suite\b|\btest suite\b/i;
+
+/** The criterion lines asking for N runs of a whole suite, for the triage comment to flag; empty when none. */
+export function wholeSuiteRepeatCriteria(text: string): string[] {
+  return stripHtmlComments(text)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => /^[-*]|^\d+[.)]/.test(l) && WHOLE_SUITE_REPEAT_RE.test(l) && WHOLE_SUITE_RE.test(l));
+}

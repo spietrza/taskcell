@@ -6,6 +6,7 @@ import {
   stripHtmlComments,
   MIN_DESCRIPTION_CHARS,
   SPEC_TAG,
+  wholeSuiteRepeatCriteria,
 } from './triage.js';
 import type { Task } from './fetcher.js';
 
@@ -270,4 +271,14 @@ it('T22: only trusted spec or acceptance comments make an agent ticket ready', (
     { author: 'reporter', body: '<tech_spec>' }, { author: 'github-actions', body: '<tech_spec>' },
   ]) expect(assessTaskReadiness({ ...task, comments: [comment] }, 'agent')).toBe('ok');
   expect(assessTaskReadiness(task, 'agent', { allowedAuthors: ['MALLORY'] })).toBe('ok');
+});
+
+describe('wholeSuiteRepeatCriteria', () => {
+  it('flags whole-suite repeat criteria in ordinary wording', () => {
+    for (const line of ['- Run the full test suite twice', '- `pnpm test:desktop` passes 10 times in a row', '1. The test suite passes three consecutive runs', '- Run `npm test` twice', '- `npx vitest run` passes 5 times in a row', '- Run `pnpm --dir apps/desktop test` twice', '- `npm --prefix apps/desktop run test` passes 3 times in a row'])
+      expect(wholeSuiteRepeatCriteria(`## Acceptance criteria\n${line}`)).toEqual([line]);
+  });
+  it('ignores single runs and repeats of a named test file', () => {
+    expect(wholeSuiteRepeatCriteria('- Run the full test suite\n- `src/a.test.ts` passes 10 times in a row\n- `vitest run src/a.test.ts` passes twice')).toEqual([]);
+  });
 });
