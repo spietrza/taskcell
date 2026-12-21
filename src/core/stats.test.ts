@@ -378,6 +378,8 @@ describe('cost by model', () => {
       { model: '(no model recorded)', runs: 1, actualUsd: 2, apiEquivalentUsd: null, unknownRuns: 1 },
       { model: 'gpt-5.5', runs: 1, actualUsd: 1, apiEquivalentUsd: 4, unknownRuns: 0 },
     ]);
+    const lone = line({ taskId: 'a', model: 'gpt-5.5', costUsd: 2, costKind: 'actual', modelCosts: [{ costUsd: 2 }] });
+    expect(aggregateMetrics(parseMetrics(lone)).costByModel?.map((c) => c.model)).toEqual(['(no model recorded)']);
   });
 
   it('groups a substituted run with a direct run on the same served model', () => {

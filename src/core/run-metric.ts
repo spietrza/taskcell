@@ -174,9 +174,12 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
     const api = same.apiEquivalentUsd === null || c.apiEquivalentUsd === null ? null : sumOpt(same.apiEquivalentUsd, c.apiEquivalentUsd);
     byModel.set(c.model, { ...same, costUsd: roundUsd(same.costUsd + c.costUsd), ...(api !== undefined ? { apiEquivalentUsd: api === null ? null : roundUsd(api) } : {}) });
   }
+  const modelCosts = [...byModel.values()];
+  // One model and pricing convention: price the merged usage once, as the stage-level figure does.
+  if (!apiMixed && modelCosts.length === 1 && usage !== undefined) modelCosts[0] = { ...modelCosts[0]!, apiEquivalentUsd: apiEquivalentUsd({ ...next, usage }) ?? null };
   // Mixed billing needs the API-only subtotal even when all attempts used one model.
   const keepModelCosts =
-    byModel.size > 1 || prior.billing !== next.billing || prior.modelCosts !== undefined || next.modelCosts !== undefined;
+    modelCosts.length > 1 || prior.billing !== next.billing || prior.modelCosts !== undefined || next.modelCosts !== undefined;
   const skillsUsed = sanitizeSkillIds([
     ...(prior.skillsUsed ?? parseSkillsUsed(prior.transcript)),
     ...(next.skillsUsed ?? parseSkillsUsed(next.transcript)),
@@ -186,7 +189,7 @@ export function mergeAttempts(prior: RunResult, next: RunResult): RunResult {
     ...(prior.prompt !== undefined ? { prompt: prior.prompt } : {}),
     ...(estCostUsd !== undefined ? { mergedEstCostUsd: estCostUsd } : {}),
     ...(mergedApi !== undefined ? { mergedApiEquivUsd: mergedApi } : {}),
-    ...(keepModelCosts ? { modelCosts: [...byModel.values()] } : {}),
+    ...(keepModelCosts ? { modelCosts } : {}),
     turns: prior.turns + next.turns,
     attempts: (prior.attempts ?? 1) + (next.attempts ?? 1),
     firstExitReason: prior.firstExitReason ?? prior.exitReason,
