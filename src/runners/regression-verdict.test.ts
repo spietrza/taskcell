@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { forceRegressionVerdict } from './review-render.js';
 import { extractReviewVerdict } from './review-prompt.js';
 import { collectReviewFacts } from '../approver/facts.js';
-import { buildPullRequestReviewComment } from './pr-review.js';
+import { buildPullRequestReviewComment, pullRequestReviewMarker } from './pr-review.js';
 import { reviewBlockingFindings } from './pr-feedback.js';
 
 const reply = (verdict: string, regression: boolean): string =>
@@ -29,6 +29,22 @@ describe('forceRegressionVerdict', () => {
     const out = forceRegressionVerdict(text);
     expect(extractReviewVerdict(out)).toBe('blocking');
     expect(out).toContain('finding F1 (Unclassified) has no regression classification');
+  });
+  it('forces BLOCKING when a malformed sibling makes the block fail validation, and the approver still reads the true flag', () => {
+    const findings = [
+      { severity: 'medium', kind: 'correctness', title: 'Drops legacy input', evidence: 'e', regression: true },
+      { severity: 'low', kind: 'style', title: 'Naming', evidence: 'e', regression: 'true' },
+    ];
+    const text = `Verdict: NO BLOCKING FINDINGS\n\n<findings>${JSON.stringify({ findings })}</findings>`;
+    const out = forceRegressionVerdict(text);
+    expect(extractReviewVerdict(out)).toBe('blocking');
+    expect(out).toContain('the findings block flags a regression');
+    const facts = collectReviewFacts({ reviews: [{ author: 'bot', body: `## Taskcell Review\n\n${text}\n\n${pullRequestReviewMarker('abc1234')}`, submittedAt: '1', state: 'COMMENTED', commitSha: 'abc1234' }] } as never, { reviewAuthors: ['bot'] } as never);
+    expect(facts.regression).toBe(true);
+  });
+  it('forces BLOCKING when the block fails validation with no regression flag', () => {
+    const text = `Verdict: NO BLOCKING FINDINGS\n\n<findings>${JSON.stringify({ findings: [{ severity: 'low', kind: 'style', title: 'Naming', evidence: 'e', regression: 'no' }] })}</findings>`;
+    expect(forceRegressionVerdict(text)).toContain('the findings block failed validation');
   });
 });
 

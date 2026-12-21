@@ -25,4 +25,14 @@ describe('runReviewPasses', () => {
     expect(result).toMatchObject({ kind: 'incomplete', reason: 'empty-result' });
     if (result.kind === 'incomplete') expect(result.detail).toBe('Diff: 2 lines; last pass produced 0 characters of output. Model: m.');
   });
+
+  it('retries a pass whose findings leave a regression unclassified, and keeps pass 1 when the retry does too', async () => {
+    const unclassified = { text: `Verdict: NO BLOCKING FINDINGS\n<findings>[{"severity":"low","kind":"style","title":"t","evidence":"e"}]</findings>`, completed: true };
+    const classified = { text: unclassified.text.replace('"e"}', '"e","regression":false}'), completed: true };
+    const fixes = vi.fn(async (o: { isRetry: boolean }) => (o.isRetry ? classified : unclassified));
+    expect(await runReviewPasses(fixes, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: classified });
+    const never = vi.fn(async () => unclassified);
+    expect(await runReviewPasses(never, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: unclassified });
+    expect(never).toHaveBeenCalledTimes(2);
+  });
 });

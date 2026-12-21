@@ -1,7 +1,7 @@
 import { isReviewHeading } from '../core/labels.js';
 import { defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
-import { extractFindings } from '../structured/findings.js';
+import { hasRegressionFlag } from '../structured/findings.js';
 import { extractReviewVerdict, unwrapSummaryAlert, VERDICT_WITHOUT_COMPLETION_NOTE } from '../runners/review-prompt.js';
 import { soleReviewMarkerSha, soleReviewRunStampSha } from '../runners/pr-review.js';
 import type { ApproverPolicy, CheckFact, PrFacts, ReviewFacts } from './types.js';
@@ -221,12 +221,8 @@ export function collectReviewFacts(pr: PrFacts, policy: ApproverPolicy, opts: { 
   ) {
     return { verdict: null, sha: null, author: null };
   }
-  let regression = false;
-  try {
-    regression = extractFindings(selected.body).findings.some((f) => f.regression === true);
-  } catch {
-    // No parseable findings block: nothing to read.
-  }
+  // Read without the schema: a sibling finding that fails validation must not hide a `"regression": true` flag.
+  const regression = hasRegressionFlag(selected.body);
   return { verdict: extractReviewVerdict(selected.peeled) ?? null, sha: selected.sha, author: selected.author, ...(regression ? { regression } : {}) };
 }
 

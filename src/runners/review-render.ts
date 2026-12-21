@@ -1,5 +1,5 @@
 import { stripReviewMarkers, extractReviewVerdict, hasBlockingFinding, VERDICT_RE, RISK_RE } from './review-prompt.js';
-import { extractFindings, type Finding } from '../structured/findings.js';
+import { extractFindings, findingsClassified, hasRegressionFlag, type Finding } from '../structured/findings.js';
 import { redactForPublish } from '../core/secret-scan.js';
 
 /** Model- and PR-derived text made inert in the comment: no markup that closes a `<details>`, opens an alert or forges a marker. */
@@ -268,21 +268,22 @@ export function withBlockingVerdict(text: string): string {
 /**
  * A finding with `"regression": true` always blocks: a reply that states NO BLOCKING FINDINGS is rewritten to BLOCKING and
  * a line names the first such finding (by its rendered `F` id). A finding with no boolean flag forces it too: new output must
- * classify every finding (the schema still reads older reviews without one). Unparseable or fully classified non-regression
- * findings leave the text as is.
+ * classify every finding (the schema still reads older reviews without one). So does a findings block that fails
+ * validation: it may hold a regression the schema cannot read. No block, or fully classified non-regression findings,
+ * leave the text as is.
  */
 export function forceRegressionVerdict(text: string): string {
-  let findings: Finding[];
+  if (extractReviewVerdict(text) !== 'clean' || (findingsClassified(text) && !hasRegressionFlag(text))) return text;
+  let reason: string;
   try {
-    findings = extractFindings(text).findings;
+    const numbered = numberedFindings(extractFindings(text).findings);
+    const hit = numbered.find((n) => n.finding.regression === true) ?? numbered.find((n) => n.finding.regression === undefined)!;
+    const why = hit.finding.regression === true ? 'is a regression, and a regression always blocks' : 'has no regression classification (`"regression": true` or `false`), so it may be a regression';
+    reason = `finding ${hit.id} (${oneLine(hit.finding.title)}) ${why}`;
   } catch {
-    return text;
+    reason = hasRegressionFlag(text)
+      ? 'the findings block flags a regression (`"regression": true`), and a regression always blocks'
+      : 'the findings block failed validation, so a finding in it may be an unclassified regression';
   }
-  const numbered = numberedFindings(findings);
-  // A new review must classify every finding: one without a boolean flag may be a regression, so it cannot pass as clean.
-  const hit = numbered.find((n) => n.finding.regression === true) ?? numbered.find((n) => n.finding.regression === undefined);
-  if (hit === undefined || extractReviewVerdict(text) !== 'clean') return text;
-  const why = hit.finding.regression === true ? 'is a regression, and a regression always blocks' : 'has no regression classification (`"regression": true` or `false`), so it may be a regression';
-  const note = `Verdict forced to BLOCKING: finding ${hit.id} (${oneLine(hit.finding.title)}) ${why}.`;
-  return `${withBlockingVerdict(text)}\n\n${note}`;
+  return `${withBlockingVerdict(text)}\n\nVerdict forced to BLOCKING: ${reason}.`;
 }

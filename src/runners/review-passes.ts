@@ -1,4 +1,5 @@
 import { LARGE_DIFF_LINES, diffLineCount, outputTail, reviewOutcomeUsable } from './review-prompt.js';
+import { findingsClassified } from '../structured/findings.js';
 
 export interface ReviewOutcome {
   text: string;
@@ -59,7 +60,14 @@ export async function runReviewPasses(
   id: string,
 ): Promise<ReviewPassResult> {
   let outcome = await review({ isRetry: false });
-  if (reviewOutcomeUsable(outcome)) return { kind: 'usable', outcome };
+  if (reviewOutcomeUsable(outcome)) {
+    if (findingsClassified(outcome.text)) return { kind: 'usable', outcome };
+    // Every finding must carry a boolean `regression`: retry once; a retry that still does not keeps pass 1, whose
+    // verdict forceRegressionVerdict then forces to BLOCKING.
+    log(`${id}: pass 1 has a findings block that fails validation or leaves a finding without a boolean "regression" -> retry`);
+    const retry = await review({ isRetry: true });
+    return { kind: 'usable', outcome: reviewOutcomeUsable(retry) && findingsClassified(retry.text) ? retry : outcome };
+  }
   // The discarded reply goes to the log: without it an incomplete pass is undiagnosable (#405).
   log(`${id}: pass 1 ended without a verdict; output tail:\n${outcomeLogTail(outcome)}`);
   log(`${id}: incomplete -> retry (verdict first, larger budget)`);
