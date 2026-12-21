@@ -8,6 +8,8 @@ import { DECISIONS_FILE } from '../approver/ledger.js';
 import { parseDecisions, formatApproverScorecard } from '../approver/scorecard.js';
 import { collectApproverScorecard } from '../approver/outcome.js';
 import { defaultGhRunner } from '../tasks/github.js';
+import { hubIdentity } from '../hub/hub-gh.js';
+import { FACTORY_REVIEW_AUTHOR } from '../runners/pr-review.js';
 import { leadTimeRollupForPrUrls, memoizePrView, prNumbersForRepo } from '../core/lead-time-github.js';
 import { aggregateLessons, fetchFirstPass, formatLessonsStats } from '../core/lessons-stats.js';
 import { verifiedMergeReport, formatVerifiedMerges } from '../core/verified-merges.js';
@@ -84,14 +86,17 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const agentLabel = cmd.agentLabel ?? configuredLabel(cfg?.label);
   const specLabel = cmd.specLabel ?? configuredLabel(cfg?.specLabel);
   const triggerLabels = { ...(agentLabel !== undefined ? { agentLabel } : {}), ...(specLabel !== undefined ? { specLabel } : {}) };
+  // Anchor both outcomes windows before the hub lookup can shift the cutoff.
+  const now = Date.now();
+  // The hub reviewer's login (as in the sidecar) also publishes independent reviews.
+  const identity = cmd.githubRepo !== undefined ? await hubIdentity(defaultGhRunner).catch(() => undefined) : undefined;
+  const reviewAuthors = identity !== undefined ? [FACTORY_REVIEW_AUTHOR, identity] : undefined;
   if (cmd.outcomes) {
     const windowMs = cmd.since !== undefined ? parseSince(cmd.since) : undefined;
-    // One reference time for both windows, taken before any GitHub request.
-    const now = Date.now();
     const report = await outcomeReport(records, windowMs !== undefined ? `last ${cmd.since}` : 'all recorded runs', defaultGhRunner, windowMs, now, cmd.revertWindow);
     const mergedUrls = report.rows.flatMap((r) => (r.outcome === 'merged' && r.prUrl !== undefined ? [r.prUrl] : []));
     const gh = memoizePrView(defaultGhRunner);
-    const verified = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, mergedUrls, gh) : undefined;
+    const verified = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, mergedUrls, gh, reviewAuthors) : undefined;
     const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, mergedUrls, new Set(), gh, triggerLabels) : undefined;
     const repoMerged = cmd.githubRepo !== undefined ? prNumbersForRepo(mergedUrls, cmd.githubRepo).length : 0;
     const summary = outcomeSummary(report, records, assignmentReport(text, windowMs, now).assigned, verified, interventions, repoMerged);
@@ -105,7 +110,7 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const firstPass = cmd.githubRepo !== undefined ? await fetchFirstPass(cmd.githubRepo, prUrls, gh, cmd.feedbackAuthors) : undefined;
   const lessons = aggregateLessons(records, firstPass?.firstPass, firstPass?.failed);
   const interventions = cmd.githubRepo !== undefined ? await interventionReportForPrUrls(cmd.githubRepo, prUrls, new Set(), gh, triggerLabels) : undefined;
-  const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh) : undefined;
+  const verifiedMerges = cmd.githubRepo !== undefined ? await verifiedMergeReport(cmd.githubRepo, prUrls, gh, reviewAuthors) : undefined;
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;
   if (cmd.json) {

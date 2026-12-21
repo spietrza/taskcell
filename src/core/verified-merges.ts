@@ -32,10 +32,11 @@ interface PrCommit { sha: string; parents?: Array<{ sha: string }> }
 interface Compare { status?: string; files?: Array<{ filename: string; previous_filename?: string }> }
 
 /** The last independent review verdict (the same selection as the re-review baseline and the approver): its marker head SHA and whether it was clean. */
-export function lastPublishedReview(view: PrView): { sha: string; clean: boolean } | undefined {
-  const last = factoryReviews(view, [FACTORY_REVIEW_AUTHOR]).sort((x, y) => x.submittedAt.localeCompare(y.submittedAt)).at(-1);
-  const sha = last === undefined ? undefined : soleReviewMarkerSha(last.body);
-  return last === undefined || sha === undefined ? undefined : { sha, clean: extractCommentVerdict(last.body.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')) === 'clean' };
+export function lastPublishedReview(view: PrView, reviewAuthors: readonly string[] = [FACTORY_REVIEW_AUTHOR]): { sha: string; clean: boolean } | undefined {
+  const last = factoryReviews(view, reviewAuthors).sort((x, y) => x.submittedAt.localeCompare(y.submittedAt)).at(-1);
+  if (last === undefined) return undefined;
+  const sha = soleReviewMarkerSha(last.body);
+  return sha === undefined ? undefined : { sha, clean: extractCommentVerdict(last.body.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')) === 'clean' };
 }
 
 /** GitHub's Compare API lists at most this many changed files per comparison. */
@@ -81,7 +82,7 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
 }
 
 /** Merged head and last published verdict for each merged PR of `repoSlug`; only a PR GitHub cannot confirm as merged is left out. */
-export async function verifiedMergeReport(repoSlug: string, prUrls: readonly string[], gh: GhRunner): Promise<VerifiedMergeReport> {
+export async function verifiedMergeReport(repoSlug: string, prUrls: readonly string[], gh: GhRunner, reviewAuthors?: readonly string[]): Promise<VerifiedMergeReport> {
   const rows: VerifiedMergeRow[] = [];
   // By PR number: URL spellings of one PR (e.g. repo casing) count once.
   const seen = new Set<number>();
@@ -97,7 +98,7 @@ export async function verifiedMergeReport(repoSlug: string, prUrls: readonly str
     }
     const mergedHeadSha = view.headRefOid;
     if (view.state !== 'MERGED' || mergedHeadSha === undefined) continue;
-    const review = lastPublishedReview(view);
+    const review = lastPublishedReview(view, reviewAuthors);
     let verified = false;
     if (review?.clean === true) {
       if (sameSha(review.sha, mergedHeadSha)) verified = true;

@@ -145,6 +145,16 @@ describe('verifiedMergeReport', () => {
     expect(r.rows[0]).toMatchObject({ reviewedSha: 'abc5555', clean: false, verified: false });
   });
 
+  it('counts the hub reviewer login only when it is passed as a review author', async () => {
+    const later = '2026-01-02T00:00:00Z';
+    const hub = { ...review('abc6666', 'Verdict: NO BLOCKING FINDINGS', later), author: { login: 'taskcell-app[bot]' } };
+    const gh = fakeGh({ 6: { head: 'abc6666', reviews: [review('abc5555', 'Verdict: BLOCKING'), hub] } });
+    const withHub = await verifiedMergeReport('o/r', [url(6)], gh, ['github-actions', 'taskcell-app[bot]']);
+    expect(withHub.rows[0]).toMatchObject({ reviewedSha: 'abc6666', clean: true });
+    const without = await verifiedMergeReport('o/r', [url(6)], gh);
+    expect(without.rows[0]).toMatchObject({ reviewedSha: 'abc5555', clean: false });
+  });
+
   it('ignores PRs of other repositories', async () => {
     const r = await verifiedMergeReport('o/r', [url(1), url(2, 'x/y')], fakeGh({ 1: { head: 'abc1111', reviews: [review('abc1111')] } }));
     expect(r.merged).toBe(1);
