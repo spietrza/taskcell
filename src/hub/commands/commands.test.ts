@@ -158,6 +158,45 @@ describe('hub command modules', () => {
       expect(stored).toEqual([expect.objectContaining({ name: 'New', enabled: false, value: 'v2' })]);
     });
 
+    test('a rename still being written when the replacement is checked survives it; an older disable does not drop the replacement\'s enabled flag', async () => {
+      const ctx = await setup();
+      const store = (ctx.userCredentials as { store: { putAccount(s: string, i: { value?: string }): Promise<string>; accounts(s: string): Promise<{ name: string; enabled: boolean; value: string }[]> } }).store;
+      const { id } = (await dispatchRpc(ctx, 'save_instance_account', { provider: 'claude', name: 'Old', type: 'api-key', value: 'v1' })) as { id: string };
+      // Metadata writes reach the store at once but report back only when let go.
+      const realPut = store.putAccount.bind(store);
+      let finishMeta = (): void => {};
+      let metaWritten = (): void => {};
+      let written = new Promise<void>((r) => (metaWritten = r));
+      store.putAccount = async (s, i) => {
+        const out = await realPut(s, i);
+        if (i.value === undefined) await new Promise<void>((r) => ((finishMeta = r), metaWritten()));
+        return out;
+      };
+      let release = (): void => {};
+      let gate = new Promise<void>((r) => (release = r));
+      ctx.checkClaudeCredential = async () => (await gate, 'accepted');
+      // Replacement first, rename after it; the probe ends while the rename's write is still in flight.
+      const replacement = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'Old', type: 'api-key', value: 'v2', enabled: true });
+      const rename = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'New', type: 'api-key', enabled: false });
+      await written;
+      release();
+      await replacement;
+      finishMeta();
+      await rename;
+      expect(await store.accounts('instance')).toEqual([expect.objectContaining({ name: 'New', enabled: false, value: 'v2' })]);
+      // Disable first, replacement after it; the disable finishes while the replacement is being checked.
+      gate = new Promise<void>((r) => (release = r));
+      written = new Promise<void>((r) => (metaWritten = r));
+      const disable = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'New', type: 'api-key', enabled: false });
+      await written;
+      const newer = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'New', type: 'api-key', value: 'v3', enabled: true });
+      finishMeta();
+      await disable;
+      release();
+      await newer;
+      expect(await store.accounts('instance')).toEqual([expect.objectContaining({ enabled: true, value: 'v3' })]);
+    });
+
     test('user account RPCs are refused while per-user credentials are off', async () => {
       const ctx = await setup();
       await expect(dispatchRpc(ctx, 'save_user_account', { provider: 'claude', name: 'A', type: 'api-key', value: 'v' }, member)).rejects.toThrow(/turned off/);

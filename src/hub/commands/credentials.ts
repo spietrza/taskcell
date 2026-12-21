@@ -69,6 +69,8 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
 const saveTails = new Map<string, { tail: Promise<unknown>; pending: number; edits: Map<string, number> }>();
 /** Saves waiting in one scope at most: more is a 400, not a growing queue of held secrets. */
 const MAX_PENDING_SAVES = 4;
+/** Submission order of every account save, so a replacement can tell whether a metadata edit was submitted after it. */
+let saveSeq = 0;
 
 /** Check a newly entered Claude secret once, before it is stored: a refused one is a 400 (nothing saved), an inconclusive check saves with a warning. Saves of a new secret in one scope run in submission order. */
 function checkedAccountSave(
@@ -79,25 +81,35 @@ function checkedAccountSave(
 ): Promise<{ id: string; accepted?: true; warning?: string }> {
   const input = parseAccountInput(args);
   const { value } = input;
+  const seq = ++saveSeq;
   // A metadata-only save (rename, disable) applies at once: never queued behind a probe, never refused for a full queue.
-  // It is counted against its account so a replacement submitted earlier and still being checked does not write over it.
+  // It is marked on its account at submission, before the write starts, so a replacement submitted earlier and still
+  // being checked keeps this edit even if it reaches the store first; a replacement submitted later is not affected.
   if (value === undefined) {
-    return put(input).then((id) => {
-      const edits = saveTails.get(scope)?.edits;
-      edits?.set(id, (edits.get(id) ?? 0) + 1);
-      return { id };
-    });
+    const edits = input.id !== undefined ? saveTails.get(scope)?.edits : undefined;
+    const before = input.id !== undefined ? edits?.get(input.id) : undefined;
+    if (edits !== undefined && input.id !== undefined) edits.set(input.id, seq);
+    return put(input).then(
+      (id) => ({ id }),
+      (err: unknown) => {
+        // The edit did not apply: un-mark it unless a newer edit marked the account since.
+        if (edits !== undefined && input.id !== undefined && edits.get(input.id) === seq) {
+          if (before === undefined) edits.delete(input.id);
+          else edits.set(input.id, before);
+        }
+        throw err;
+      },
+    );
   }
   const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0, edits: new Map<string, number>() };
   if (queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
   const { id: targetId } = input;
-  const editsAtSubmit = targetId === undefined ? 0 : (queue.edits.get(targetId) ?? 0);
   const run = async (): Promise<{ id: string; accepted?: true; warning?: string }> => {
     const check = ctx.checkClaudeCredential ?? checkClaudeCredential;
     const verdict = await check(input.type, value);
     if (verdict === 'refused') throw new BadRequestError('Claude refused this token — it may have been copied incompletely. Nothing was saved; copy it again in full and retry.');
     // The account was renamed or toggled after this replacement was submitted: keep that edit, replace only the secret.
-    const edited = targetId !== undefined && (queue.edits.get(targetId) ?? 0) !== editsAtSubmit;
+    const edited = targetId !== undefined && (queue.edits.get(targetId) ?? 0) > seq;
     const { name: _name, enabled: _enabled, ...secretOnly } = input;
     const id = await put(edited ? secretOnly : input);
     return verdict === 'accepted'
