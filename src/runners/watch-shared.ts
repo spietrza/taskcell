@@ -1,5 +1,5 @@
 import { isTrustedNonAuthorComment } from '../tasks/comment-trust.js';
-import { assessTaskReadiness, isTaskcellSpec, SPEC_TAG } from '../tasks/triage.js';
+import { assessTaskReadiness, isTaskcellSpec, SPEC_TAG, wholeSuiteRepeatCriteria } from '../tasks/triage.js';
 import { issueNumberOf, persistAssigned, persistAssignmentStopped } from '../core/run-store.js';
 import { failureReason, formatFailureComment } from '../core/errors.js';
 import { UsageCapError, usageCapMessage } from '../core/usage-cap.js';
@@ -187,6 +187,11 @@ export async function triageAgentRun(
     await action.comment(clarifyMessage('agent'));
     await action.toNeedsInfo();
     return { parked: true }; // no PR, already routed -> watchOnce skips onNoChange
+  }
+  const suiteRepeats = wholeSuiteRepeatCriteria(task.description);
+  if (suiteRepeats.length > 0) {
+    // Flag, don't park: the agent proves a repeated-runs criterion on the affected test file(s), not the whole suite.
+    await action.comment(`Triage note: this criterion asks for repeated runs of a whole suite, which cannot finish inside the sandbox:\n${suiteRepeats.map((l) => `> ${l}`).join('\n')}\nThe run will prove it with N runs of the affected test file(s) and record each result in the PR body; edit the criterion to name those file(s) if you want something different.`);
   }
   return runner(id, assigned);
 }

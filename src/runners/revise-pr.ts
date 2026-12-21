@@ -1229,6 +1229,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
             return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
           }
           if (checklist.length > 0) {
+            // Proof-only round: publish the recorded notes (e.g. repeated-run results) even though blockers stay open.
+            if (deps.out === undefined && roundNotes !== undefined) {
+              const updated = withPrNotes(pr.body, roundNotes.block);
+              if (updated !== pr.body) await forge.setBody(updated);
+            }
             return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
           }
           // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
