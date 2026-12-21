@@ -226,6 +226,31 @@ describe('provider-neutral cost accounting', () => {
     expect(mergeAttempts(r, codex).modelCosts?.find((c) => c.model === 'claude-sonnet-5-5')?.costUsd).toBe(0);
   });
 
+  it('a same-model fold of api and subscription attempts keeps the API-only subtotal in both orders', () => {
+    const model = 'claude-sonnet-5-5';
+    const api: RunResult = { ...baseResult, costUsd: 1, model, usage, billing: 'api' };
+    const sub: RunResult = { ...baseResult, costUsd: 2.5, model, usage, billing: 'subscription' };
+    for (const merged of [mergeAttempts(api, sub), mergeAttempts(sub, api)]) {
+      expect(merged.modelCosts).toEqual([{ model, costUsd: 1, apiEquivalentUsd: 6 }]);
+      const metric = stageMetric(merged);
+      expect(metric.modelCosts).toEqual(merged.modelCosts);
+      expect(metric.costUsd).toBe(3.5);
+    }
+    expect(mergeAttempts(api, { ...api }).modelCosts).toBeUndefined();
+  });
+
+  it('a same-model mixed-billing subtotal prices the merged usage once, like the stage figure', () => {
+    const model = 'claude-sonnet-5-5';
+    const tiny = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 2 };
+    const api: RunResult = { ...baseResult, costUsd: 1, model, usage: tiny, billing: 'api' };
+    const sub: RunResult = { ...baseResult, costUsd: 1, model, usage: tiny, billing: 'subscription' };
+    for (const merged of [mergeAttempts(api, sub), mergeAttempts(sub, api)]) {
+      const metric = stageMetric(merged);
+      expect(metric.apiEquivalentUsd).toBeGreaterThan(0);
+      expect(metric.modelCosts).toEqual([{ model, costUsd: 1, apiEquivalentUsd: metric.apiEquivalentUsd }]);
+    }
+  });
+
   it('an API-key Codex run is an api-estimate, not a subscription', () => {
     const r: RunResult = { ...baseResult, model: 'gpt-5.5', usage, cachedInInput: true, billing: 'api' };
     expect(costKindOf(r)).toBe('api-estimate');

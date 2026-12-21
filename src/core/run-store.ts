@@ -824,15 +824,20 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
   }
 
   const metricResult = opts.metricResult ?? result;
+  const staged = redactTiming(stageMetric(metricResult, opts.metricLabel ?? opts.label, requested), opts.secretValues, diffOmitted !== undefined);
+  const lone = staged.modelCosts?.length === 1 && staged.modelCosts[0]!.model === undefined ? staged.modelCosts[0]! : undefined;
   const metric = {
     evt: 'run_complete',
     ts: timestamp,
-    ...redactTiming(stageMetric(metricResult, opts.metricLabel ?? opts.label, requested), opts.secretValues, diffOmitted !== undefined),
+    ...staged,
     ...(opts.runKind !== undefined
       ? {
           runKind: opts.runKind,
           attempts: metricResult.attempts ?? 1,
-          ...(metricResult.model === undefined && opts.requestedModel !== undefined ? { model: opts.requestedModel } : {}),
+          // The requested model stands in for an unreported one, on a lone (mixed-billing) share too.
+          ...(metricResult.model === undefined && opts.requestedModel !== undefined
+            ? { model: opts.requestedModel, ...(lone !== undefined ? { modelCosts: [{ ...lone, model: opts.requestedModel }] } : {}) }
+            : {}),
         }
       : {}),
     // `costUsd` reads 0 when the agent reported no cost: say so, so a reader shows "unknown", not $0.

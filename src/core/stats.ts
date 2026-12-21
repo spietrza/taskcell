@@ -382,12 +382,13 @@ export function aggregateMetrics(records: ReadonlyArray<MetricRecord>, probes: R
       exitRuns.set(key, exit);
     }
     add(total, record);
-    // A stage folded across models carries each model's own share; any other line is one model's.
+    // Folded stages can carry billing-adjusted shares even for a single model.
     const parts = record.modelCosts ?? [{ model: record.model, costUsd: record.costKind === 'subscription' ? 0 : record.costUsd, apiEquivalentUsd: record.apiEquivalentUsd ?? record.estCostUsd }];
     for (const part of parts) {
       // Keyed by the served model alone, so a substituted run and a direct one on that model share a row.
-      // An unlabelled share of a fold gets its own bucket, never the line's (final attempt's) model.
-      const model = part.model ?? (record.modelCosts === undefined ? modelKey(record) : modelKey({}));
+      // An unlabelled share of a fold gets its own bucket, never the line's (final attempt's) model;
+      // a lone share of a line with no served model may still take the stage's requested model.
+      const model = part.model ?? (record.modelCosts === undefined || (parts.length === 1 && record.model === undefined) ? modelKey(record) : modelKey({}));
       const cost = costByModel.get(model) ?? { model, runs: 0, actualUsd: 0, apiEquivalentUsd: 0, unknownRuns: 0, apiRuns: 0 };
       cost.runs += 1;
       cost.actualUsd += part.costUsd;

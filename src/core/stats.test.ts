@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { stageMetric, mergeAttempts } from './run-metric.js';
 import { parseMetrics, parseProbes, aggregateMetrics, formatStats, modelKey, probeReport } from './stats.js';
 import { modelPickReport, formatModelPicks, credentialReport, formatCredentials } from './stats.js';
 
@@ -329,6 +330,27 @@ describe('cost by model', () => {
     expect(out).toMatch(/mystery-1\s+1\s+0\.0000\s+unknown/);
   });
 
+  it('a same-model api+subscription fold counts only the API spend, in either attempt order', () => {
+    const model = 'claude-sonnet-5-5';
+    const usage = { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadInputTokens: 0 };
+    const base = { taskId: 't', completed: true, exitReason: 'completed' as const, turns: 1, worktreePath: '/tmp/wt', worktreePreserved: false, finalText: '', usage };
+    const api = { ...base, costUsd: 1, billing: 'api' as const };
+    const sub = { ...base, costUsd: 2.5, billing: 'subscription' as const };
+    const namedApi = { ...api, model };
+    const namedSub = { ...sub, model };
+    const attempts = [mergeAttempts(namedApi, namedSub), mergeAttempts(namedSub, namedApi)];
+    const text = attempts.map((r) => line({ ...stageMetric(r) })).join('\n');
+    const row = aggregateMetrics(parseMetrics(text)).costByModel?.find((c) => c.model === model);
+    expect(row?.actualUsd).toBe(2);
+
+    for (const result of [mergeAttempts(api, sub), mergeAttempts(sub, api)]) {
+      const metric = stageMetric(result, 'implementer', { requestedModel: 'sonnet' });
+      expect(aggregateMetrics(parseMetrics(line({ ...metric }))).costByModel).toMatchObject([
+        { model: 'sonnet', actualUsd: 1 },
+      ]);
+    }
+  });
+
   it('a Claude subscription line keeps its CLI list price out of actual cost', () => {
     const text = line({ taskId: 'a', model: 'claude-sonnet-5-5', costUsd: 2.5, costKind: 'subscription', apiEquivalentUsd: 3 });
     expect(aggregateMetrics(parseMetrics(text)).costByModel).toEqual([
@@ -356,6 +378,8 @@ describe('cost by model', () => {
       { model: '(no model recorded)', runs: 1, actualUsd: 2, apiEquivalentUsd: null, unknownRuns: 1 },
       { model: 'gpt-5.5', runs: 1, actualUsd: 1, apiEquivalentUsd: 4, unknownRuns: 0 },
     ]);
+    const lone = line({ taskId: 'a', model: 'gpt-5.5', costUsd: 2, costKind: 'actual', modelCosts: [{ costUsd: 2 }] });
+    expect(aggregateMetrics(parseMetrics(lone)).costByModel?.map((c) => c.model)).toEqual(['(no model recorded)']);
   });
 
   it('groups a substituted run with a direct run on the same served model', () => {
