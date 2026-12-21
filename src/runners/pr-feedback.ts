@@ -7,7 +7,7 @@ import type { FollowUpPayload, LedgerComment } from '../core/comment-ledger.js';
 import { hasPullRequestReviewIncompleteMarker, hasPullRequestReviewMarker, soleReviewMarkerSha } from './pr-review.js';
 import { extractFindings } from '../structured/findings.js';
 import { defaultGhRunner } from '../tasks/github.js';
-import { AUTHORITATIVE_BLOCK_INSTRUCTION, VERDICT_WITHOUT_COMPLETION_NOTE, extractCommentVerdict, neutralizePromptTags, stripReviewMarkers } from './review-prompt.js';
+import { AUTHORITATIVE_BLOCK_INSTRUCTION, VERDICT_WITHOUT_COMPLETION_NOTE, extractCommentVerdict, hasBlockingFinding, neutralizePromptTags, stripReviewMarkers } from './review-prompt.js';
 import type { PullRequestReviewTarget } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
@@ -530,6 +530,22 @@ export function reviewBlockingFindings(body: string): string[] {
     if (blocking.length > 0 || (findings.length > 0 && !blockingVerdict)) return blocking;
   } catch {
     // No structured findings block — the PR review posts Markdown (buildPullRequestReviewComment).
+  }
+  // A prose-only in-run review has a derived alert instead of a stated Verdict line.
+  if (!blockingVerdict && /^## [^\n]+\n\n(?:> [^\n]*\n\n)?Reviewed by [^\n]+:\n\n> \[!CAUTION\]\n> \*\*Blocking findings\*\*\n/.test(body)) {
+    // Keep evidence below the severity line with its finding, stopping at the next severity or section.
+    const findings: string[] = [];
+    let current: string[] | undefined;
+    for (const line of body.split('\n')) {
+      const blocking = hasBlockingFinding(line);
+      if (blocking || /^\s*(?:(?:[-*]\s*)?\[\w+\]|#{1,6}\s|<!--)/.test(line)) {
+        if (current) findings.push(oneLine(current.join(' ')));
+        current = blocking ? [] : undefined;
+      }
+      current?.push(line);
+    }
+    if (current) findings.push(oneLine(current.join(' ')));
+    return findings;
   }
   if (!blockingVerdict) return [];
   const prose = proseBlockingFindings(body);

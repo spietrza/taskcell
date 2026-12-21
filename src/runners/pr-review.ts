@@ -150,7 +150,8 @@ export interface ReviewPullRequestResult {
   skipped?: boolean;
 }
 
-interface GhPullRequestView {
+export interface GhPullRequestView {
+  isDraft?: boolean;
   number?: number;
   title?: string;
   body?: string | null;

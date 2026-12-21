@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { GhRunner } from '../tasks/github.js';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { blockingOnlyOnCiConfig, handOffBlockingReview, openerAppSlugs } from './review-handoff.js';
-import { buildPullRequestReviewComment } from './pr-review.js';
+import { blockingOnlyOnCiConfig, prepareBlockedHandoff, handOffBlockingReview, openerAppSlugs } from './review-handoff.js';
+import { githubReviewHost } from './github.js';
+import { buildMainLoopReviewComment, buildPullRequestReviewComment } from './pr-review.js';
 import { extractCommentVerdict } from './review-prompt.js';
 import { buildRevisionChecklist, currentBlockingReview } from './pr-feedback.js';
 import type { PullRequestFeedback } from './pr-feedback.js';
@@ -22,17 +23,20 @@ const revisionSummary = (n: number): unknown => ({ author: { login: 'github-acti
 
 const capNotice = (at: string): unknown => ({ author: { login: 'github-actions', __typename: 'Bot' }, body: `Revision cap reached.\n\n<!-- taskcell-revision-cap -->`, createdAt: at });
 
-function ghFor(opts: { rounds?: number; head?: string; labels?: string[]; headDate?: string; capAt?: string } = {}): { gh: GhRunner; edits: string[][]; calls: string[][] } {
+function ghFor(opts: { ready?: boolean; initialView?: Record<string, unknown>; rounds?: number; head?: string; labels?: readonly string[]; headDate?: string; capAt?: string } = {}): { gh: GhRunner; edits: string[][]; calls: string[][] } {
   const edits: string[][] = [];
   const calls: string[][] = [];
   const gh: GhRunner = async (args) => {
+    if (opts.initialView && args.includes('author,headRefName,headRefOid,isCrossRepository,isDraft,labels')) {
+      return JSON.stringify(opts.initialView);
+    }
     calls.push(args);
     if (args[0] === 'api' && args[1] === 'graphql') {
       const comments = [...Array.from({ length: opts.rounds ?? 0 }, (_, i) => revisionSummary(i + 1)), ...(opts.capAt !== undefined ? [capNotice(opts.capAt)] : [])];
       const commits = opts.headDate !== undefined ? [{ commit: { committedDate: opts.headDate } }] : [];
       return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: HEAD, commits: { nodes: commits }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: comments } } } } });
     }
-    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: opts.head ?? HEAD, labels: (opts.labels ?? ['taskcell:needs-human-review']).map((name) => ({ name })) });
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ isDraft: !opts.ready, headRefOid: opts.head ?? HEAD, labels: (opts.labels ?? ['taskcell:needs-human-review']).map((name) => ({ name })) });
     if (args[0] === 'pr' && args[1] === 'edit') edits.push(args);
     return '';
   };
@@ -194,5 +198,113 @@ describe('hand-off cap and CI evidence', () => {
     expect(blockingOnlyOnCiConfig(body)).toBe(true);
     const mixed = buildPullRequestReviewComment('Verdict: BLOCKING\n\n## Blocking\n\n**1. Missing permissions**\n\n- `.github/workflows/ci.yml` and `src/a.ts` disagree.', HEAD);
     expect(blockingOnlyOnCiConfig(mixed)).toBe(false);
+  });
+});
+
+describe('handOffBlockedPr', () => {
+  async function handOffBlockedPr(url: string, comment: string, gh: GhRunner, log: () => void) {
+    const edit = await prepareBlockedHandoff(url, comment, gh, log);
+    return edit ? edit() : false;
+  }
+  const URL = 'https://github.com/o/r/pull/7';
+  const body = buildMainLoopReviewComment('- [high] src/a.ts:3 loses data', { headRefOid: HEAD, attribution: 'agent' });
+  const log = (): void => {};
+  function view(over: Record<string, unknown> = {}, opts: Parameters<typeof ghFor>[0] = {}) {
+    const { author, headRefName, headRefOid, isCrossRepository } = result().pr;
+    return ghFor({
+      initialView: { author: { login: author }, headRefName, headRefOid, isCrossRepository, isDraft: true, labels: [], ...over },
+      labels: [],
+      ...opts,
+    });
+  }
+
+  it('adds both labels in one edit with the push token', async () => {
+    const { gh, edits } = view();
+    vi.stubEnv('TASKCELL_PUSH_TOKEN', 'test-pat');
+    vi.stubEnv('TASKCELL_APP_CLIENT_ID', 'configured-app');
+    vi.stubEnv('GH_TOKEN', 'ambient');
+    let credential: string | undefined;
+    try {
+      const host = githubReviewHost('.', (args, env, opts) => {
+        if (args[1] === 'edit') credential = env?.GH_TOKEN;
+        return gh(args, env, opts);
+      });
+      const edit = await host.prepareBlockedHandoff!(URL, body);
+      expect(edits).toEqual([]);
+      expect(await edit?.()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(credential).toBe('test-pat');
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toContain('needs revision,taskcell:needs-human-review');
+  });
+
+  it('never falls back to the App or ambient token without a push PAT', async () => {
+    const { gh, edits } = view();
+    vi.stubEnv('TASKCELL_PUSH_TOKEN', '');
+    vi.stubEnv('VANGUARD_PUSH_TOKEN', '');
+    try {
+      expect(await githubReviewHost('.', gh).prepareBlockedHandoff!(URL, body)).toBeUndefined();
+      expect(edits).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('skips ready factory PRs', async () => {
+    const { gh, edits } = view({ isDraft: false });
+    expect(await handOffBlockedPr(URL, body, gh, log)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+
+  it.each([true, false])('leaves a human-authored PR untouched (draft %s)', async (isDraft) => {
+    const { gh, calls, edits } = view({ author: { login: 'alice' }, isDraft });
+    expect(await handOffBlockedPr(URL, body, gh, log)).toBe(false);
+    expect(edits).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['a draft made ready', { ready: true }],
+    ['a spent budget', { rounds: 2 }],
+    ['a cap refusal', { headDate: '2024-01-03T00:00:00Z', capAt: '2024-01-04T00:00:00Z' }],
+    ['a moved head', { head: 'b'.repeat(40) }],
+    ['changed routing labels', { labels: ['taskcell:reviewing'] }],
+  ] as const)('skips %s', async (_, opts) => {
+    const { gh, edits } = view({}, opts);
+    expect(await handOffBlockedPr(URL, body, gh, log)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+
+  it('skips a head that moved before the first read', async () => {
+    const { gh, edits } = view();
+    const stale = buildMainLoopReviewComment('- [high] loses data', { headRefOid: 'b'.repeat(40), attribution: 'agent' });
+    expect(await handOffBlockedPr(URL, stale, gh, log)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+
+  it('gives revise the prose finding and skips prose about CI config alone', async () => {
+    const fb: PullRequestFeedback = { headRefOid: HEAD, headCommittedDate: '', isDraft: true, threads: [], items: [{ source: 'review', author: 'github-actions', authorAssociation: 'NONE', authorIsBot: true, body, createdAt: '2024-01-02T00:00:00Z' } as PullRequestFeedback['items'][number]] };
+    expect(currentBlockingReview(fb)).toBeDefined();
+    const { gh, edits } = view();
+    expect(await handOffBlockedPr(URL, body.replace('src/a.ts', '.github/workflows/ci.yml'), gh, log)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+
+  it('checks multiline prose evidence per finding', async () => {
+    const ci = '- [high] Missing permissions\n  See `.github/workflows/ci.yml:3`';
+    const comment = (text: string) => buildMainLoopReviewComment(text, { headRefOid: HEAD, attribution: 'agent' });
+    const { gh, edits } = view();
+    expect(await handOffBlockedPr(URL, comment(ci), gh, log)).toBe(false);
+    expect(edits).toEqual([]);
+    expect(blockingOnlyOnCiConfig(comment(ci + '\n- [critical] Crash\n  src/a.ts:2'))).toBe(false);
+  });
+
+  it('skips CI-config-only findings', async () => {
+    const { gh, edits } = view();
+    const ci = buildMainLoopReviewComment('<findings>{"findings":[{"severity":"high","kind":"correctness","title":"Leaks a secret","evidence":".github/workflows/ci.yml:3"}]}</findings>', { headRefOid: HEAD, attribution: 'agent' });
+    expect(await handOffBlockedPr(URL, ci, gh, log)).toBe(false);
+    expect(edits).toEqual([]);
   });
 });
