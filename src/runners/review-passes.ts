@@ -62,17 +62,25 @@ export async function runReviewPasses(
   let outcome = await review({ isRetry: false });
   if (reviewOutcomeUsable(outcome)) {
     if (findingsClassified(outcome.text)) return { kind: 'usable', outcome };
-    // Every finding must carry a boolean `regression`: retry once. The retry replaces pass 1 only when it is classified and
-    // keeps pass 1's blockers (a BLOCKING verdict, a `"regression": true`). Otherwise pass 1 is published as an incomplete
-    // review, and forceRegressionVerdict publishes its findings as a validated record and forces a clean verdict to BLOCKING.
+    // Every finding must carry a boolean `regression`. Pass 1 is published as an incomplete review (forceRegressionVerdict
+    // publishes its findings as a validated record and forces a clean verdict to BLOCKING) unless one retry fixes it. A pass 1
+    // with blockers (a BLOCKING verdict, a `"regression": true`) is never retried: no check proves a retry keeps each of them.
+    const firstPass: ReviewPassResult = { kind: 'usable', outcome: { ...outcome, completed: false } };
+    if (extractReviewVerdict(outcome.text) === 'blocking' || hasRegressionFlag(outcome.text)) {
+      log(`${id}: pass 1 has blockers and a findings block that fails validation or leaves a finding unclassified -> publishing pass 1 as incomplete`);
+      return firstPass;
+    }
     log(`${id}: pass 1 has a findings block that fails validation or leaves a finding without a boolean "regression" -> retry`);
-    const retry = await review({ isRetry: true });
-    const keepsBlockers =
-      (extractReviewVerdict(outcome.text) !== 'blocking' || extractReviewVerdict(retry.text) === 'blocking') &&
-      (!hasRegressionFlag(outcome.text) || hasRegressionFlag(retry.text));
-    if (reviewOutcomeUsable(retry) && findingsClassified(retry.text) && keepsBlockers) return { kind: 'usable', outcome: retry };
-    log(`${id}: retry left a finding unclassified or dropped pass 1's blockers -> publishing pass 1 as incomplete`);
-    return { kind: 'usable', outcome: { ...outcome, completed: false } };
+    let retry: ReviewOutcome;
+    try {
+      retry = await review({ isRetry: true });
+    } catch (err) {
+      log(`${id}: classification retry failed (${err instanceof Error ? err.message : String(err)}) -> publishing pass 1 as incomplete`);
+      return firstPass;
+    }
+    if (reviewOutcomeUsable(retry) && findingsClassified(retry.text)) return { kind: 'usable', outcome: retry };
+    log(`${id}: retry left a finding unclassified -> publishing pass 1 as incomplete`);
+    return firstPass;
   }
   // The discarded reply goes to the log: without it an incomplete pass is undiagnosable (#405).
   log(`${id}: pass 1 ended without a verdict; output tail:\n${outcomeLogTail(outcome)}`);

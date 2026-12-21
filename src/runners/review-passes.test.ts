@@ -48,5 +48,36 @@ describe('runReviewPasses', () => {
     const blockingNoRegression = { text: 'Verdict: BLOCKING\n<findings>[]</findings>', completed: true };
     const dropsFlag = vi.fn(async (o: { isRetry: boolean }) => (o.isRetry ? blockingNoRegression : first));
     expect(await runReviewPasses(dropsFlag, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...first, completed: false } });
+    expect(dropsFlag).toHaveBeenCalledTimes(1);
+  });
+
+  it('never retries a BLOCKING pass 1, so a retry cannot drop one of its blockers', async () => {
+    const findings = [
+      { severity: 'medium', kind: 'correctness', title: 'Drops legacy input', evidence: 'e', regression: true },
+      { severity: 'medium', kind: 'security', title: 'Weakens authorization', evidence: 'e', regression: true },
+      { severity: 'low', kind: 'style', title: 'Naming', evidence: 'e' },
+    ];
+    const first = { text: `Verdict: BLOCKING\n<findings>${JSON.stringify({ findings })}</findings>`, completed: true };
+    const keepsOne = { text: `Verdict: BLOCKING\n<findings>${JSON.stringify({ findings: [{ ...findings[0], regression: true }] })}</findings>`, completed: true };
+    const review = vi.fn(async (o: { isRetry: boolean }) => (o.isRetry ? keepsOne : first));
+    expect(await runReviewPasses(review, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...first, completed: false } });
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes pass 1 as incomplete when the classification retry throws', async () => {
+    const first = { text: `Verdict: NO BLOCKING FINDINGS\n<findings>[{"severity":"low","kind":"style","title":"t","evidence":"e"}]</findings>`, completed: true };
+    const review = vi.fn(async (o: { isRetry: boolean }) => {
+      if (o.isRetry) throw new Error('provider down');
+      return first;
+    });
+    expect(await runReviewPasses(review, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...first, completed: false } });
+    expect(review).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a clean pass 1 whose findings block never closes', async () => {
+    const truncated = { text: 'Verdict: NO BLOCKING FINDINGS\n<findings>[{"severity":"low","kind":"style"', completed: true };
+    const review = vi.fn(async () => truncated);
+    expect(await runReviewPasses(review, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...truncated, completed: false } });
+    expect(review).toHaveBeenCalledTimes(2);
   });
 });

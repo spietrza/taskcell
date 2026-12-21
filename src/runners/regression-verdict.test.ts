@@ -66,6 +66,16 @@ describe('the posted body after a classification retry is exhausted', () => {
     expect(record(body).map((f) => f['title'])).toEqual(['Drops legacy input', 'Naming']);
     expect(facts(body).regression).toBe(true);
   });
+  it.each([
+    ['a findings block that never closes', 'Verdict: NO BLOCKING FINDINGS\nRisk: low — x\n\n<findings>[{"severity":"low","kind":"style"'],
+    ['a findings block with invalid JSON', 'Verdict: NO BLOCKING FINDINGS\nRisk: low — x\n\n<findings>[{"severity":"low",</findings>'],
+  ])('fails closed on %s: BLOCKING, a validated record, and the approver reads its flag', (_, text) => {
+    const body = buildPullRequestReviewComment(forceRegressionVerdict(text), 'abc1234', { completed: false });
+    expect(body).toContain('Verdict: BLOCKING');
+    expect(body).toContain('finding F1 (Findings block that could not be read) failed validation');
+    expect(record(body)).toMatchObject([{ severity: 'high', kind: 'correctness', regression: true }]);
+    expect(facts(body).regression).toBe(true);
+  });
   it('records an unclassified finding as a regression and names it', () => {
     const body = post([{ severity: 'low', kind: 'correctness', title: 'Unclassified', evidence: 'e' }]);
     expect(body).toContain('Verdict: BLOCKING');

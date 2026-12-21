@@ -271,14 +271,14 @@ export function withBlockingVerdict(text: string): string {
  * classify every finding (the schema still reads older reviews without one). So does a findings item that fails validation:
  * it may be a regression the schema cannot read. Such a block is replaced, whatever the verdict, by the validated record
  * recoverFindings builds (each such finding marked `"regression": true`), so the rendered comment keeps every finding and
- * the approver reads its flag. No block, or fully classified non-regression findings, leave the text as is.
+ * the approver reads its flag; a block that cannot be read at all (invalid JSON, never closed) becomes one such finding. No block, or fully classified non-regression findings, leave the text as is.
  */
 export function forceRegressionVerdict(text: string): string {
   if (findingsClassified(text) && !hasRegressionFlag(text)) return text;
   const recovered = findingsClassified(text) ? undefined : recoverFindings(text);
   const body = recovered === undefined
     ? text
-    : `${text.replace(FINDINGS_BLOCK_RE, '').trimEnd()}\n\n<findings>${JSON.stringify({ findings: recovered.map((r) => r.finding) }).replace(/</g, '\\u003c')}</findings>`;
+    : `${text.replace(FINDINGS_BLOCK_RE, '').replace(/<findings>[\s\S]*$/i, '').trimEnd()}\n\n<findings>${JSON.stringify({ findings: recovered.map((r) => r.finding) }).replace(/</g, '\\u003c')}</findings>`;
   if (extractReviewVerdict(body) !== 'clean') return body;
   let reason: string;
   try {
