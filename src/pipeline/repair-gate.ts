@@ -175,7 +175,10 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
           const retryCapUsd = left === undefined ? perCallUsd : roundUsd(Math.min(perCallUsd ?? left, left));
           const retry = await attempt(repaired.sessionId, retryCapUsd);
           reserveIfUnreported(retry, retryCapUsd);
+          // A retry that went idle before emitting a session id must not drop the first repair's resumable one.
+          const firstSessionId = repaired.sessionId;
           repaired = mergeAttempts(repaired, retry);
+          if (repaired.sessionId === undefined && firstSessionId !== undefined) repaired = { ...repaired, sessionId: firstSessionId };
         } catch (error) {
           // A refused retry (usage cap, provider limit) keeps the idle attempt: it is recorded and its
           // edits go through the gate below. Anything else still ends the run.

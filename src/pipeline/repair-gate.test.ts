@@ -156,6 +156,18 @@ describe('repairUntilGreen idle retry', () => {
     expect(outcomes[0]!.result.exitReasons).toEqual(['completed', 'idle', 'completed']);
   });
 
+  it('resumes the first repair\'s session on the next repair when the idle retry reports no session id', async () => {
+    const answers = [
+      result({ exitReason: 'idle', completed: false, sessionId: 'A' }),
+      (({ sessionId: _omit, ...rest }) => rest as RunResult)(result({ exitReason: 'idle', completed: false })),
+      result({ sessionId: 'B' }),
+    ];
+    const run = vi.fn<Run>(() => Promise.resolve(answers.shift()!));
+    const out = await repairUntilGreen(ctx, { label: 't', gate: gateRedThenGreen(2), agents: { agent }, outcomes: outcomesWith('sonnet'), pipeline, maxIterations: 3, run, log: () => {} });
+    expect(out.passed).toBe(true);
+    expect(run.mock.calls.map((c) => c[1]['resumeSessionId'])).toEqual(['sess-1', 'A', 'A']);
+  });
+
   it('does not retry a second idle exit', async () => {
     let n = 0;
     const run = stubRun(() => result({ exitReason: 'idle', completed: false, sessionId: `s${++n}` }));
