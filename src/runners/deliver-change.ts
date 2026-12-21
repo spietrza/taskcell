@@ -42,7 +42,7 @@ export type DeliveryTarget =
       scope?: string;
       /** Built after the commit so it can carry the closing-keyword leaks found in the new commits. */
       body: (info: { commitLeaks: CommitClosingLeak[]; facts: DeliveredChangeFacts; screensBlock?: string }) => string;
-      draft?: boolean;
+      draft?: PublishOptions['draft'];
       /**
        * Chapters for the guided review, generated from the final diff once it has passed the secret scan.
        * undefined (or a throw) ⇒ the PR opens without the section; it never fails the run. Rendered with

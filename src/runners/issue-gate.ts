@@ -453,15 +453,16 @@ export interface DeliveryDecisionOptions {
  * diff the gate already checked and the real PR body — '' is accurate: no PR exists yet, so a required
  * `prBody` item (content the diff cannot carry) is a gap at delivery.
  */
-export function deliveryDecision(g: GateOutcome, manifest: SpecManifest | undefined, opts: DeliveryDecisionOptions): { partial: boolean; draft: boolean; delivered: ConformanceResult } {
+export function deliveryDecision(g: GateOutcome, manifest: SpecManifest | undefined, opts: DeliveryDecisionOptions): { partial: boolean; draft: boolean | 'factory'; delivered: ConformanceResult } {
   const delivered = checkConformance(manifest, g.gateDiff, '', implementerDeviationTable(g.outcomes));
   // Skipped review repair: the blocking findings ship unrepaired, so the delivery is partial (no Closes).
   const partial = !g.gatePassed || g.reviewRepairSkippedForBudget || opts.untrustedManifestDropped || !delivered.pass || g.weakened.length > 0;
   // Ready for review only after verification, every configured proof and the review verdict landed: an
   // unavailable re-review, or a budget spent (or a stage cap hit) before the review, ships as a draft too.
-  // A completed final review that still blocks ships as a draft too, when the revise hand-off can pick it up.
+  // A completed final review that still blocks ships as a draft too, when the revise hand-off can pick it up:
+  // `'factory'`, so a PR that opens as a human (App mint or create refused) keeps its ready state.
   const finalReview = g.outcomes.filter((o) => o.name === STAGE.REVIEWER).at(-1);
   const stillBlocked = opts.blockedHandoff === true && finalReview?.result.completed === true && hasBlockingFinding(finalReview.result.finalText);
-  const draft = partial || g.verifyCmd === undefined || opts.visualProofFailed || g.reviewUnavailable || g.budgetSpentBeforeReview || g.frozenBeforeReview || g.reviewRepairSkippedForBudget || stillBlocked;
+  const draft = partial || g.verifyCmd === undefined || opts.visualProofFailed || g.reviewUnavailable || g.budgetSpentBeforeReview || g.frozenBeforeReview || g.reviewRepairSkippedForBudget || (stillBlocked && 'factory');
   return { partial, draft, delivered };
 }

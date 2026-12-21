@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,12 @@ import { publishForReview, rebaseOntoRemoteBase, pushToExistingBranch, pushAuthE
 import { WorktreeManager } from '../worktree/manager.js';
 import type { IsolatedSandboxProvider, ExecResult } from '../sandbox/provider.js';
 import type { RunContext } from '../core/taskcell.js';
+
+// `app-*` stands for a minted App token (the factory login); anything else is a human PAT.
+vi.mock('../core/push-token.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../core/push-token.js')>(),
+  isAppToken: (token: string | undefined): boolean => token?.startsWith('app-') === true,
+}));
 
 let repo: string;
 
@@ -508,6 +514,29 @@ describe('tokenProvider', () => {
     await publishForReview(ctx, { title: 'PR', tokenProvider: async () => `tok${++n}`, runner });
     expect(calls.filter((c) => c.args[0] === 'push').every((c) => c.env === undefined)).toBe(true);
     expect(calls.filter((c) => c.file === 'gh').map((c) => c.env)).toEqual([{ GH_TOKEN: 'tok1' }, { GH_TOKEN: 'tok2' }]);
+    await disposeContext(ctx);
+  });
+
+  it.each([
+    ['opened with the App token', async (): Promise<string | undefined> => 'app-tok', false, [true]],
+    ['the App mint failed, the PAT opens it', async (): Promise<string | undefined> => 'pat', false, [false]],
+    ['no credential at all', async (): Promise<string | undefined> => { throw new Error('mint failed'); }, false, [false]],
+    ['the App token is refused, the ambient credential opens it', async (): Promise<string | undefined> => 'app-tok', true, [true, false]],
+  ])("a 'factory' draft is a draft only for the App token: %s", async (_name, tokenProvider, refuse, drafts) => {
+    const ctx = await setup();
+    const creates: string[][] = [];
+    const runner = async (file: string, args: string[], _cwd: string, env?: Record<string, string>): Promise<string> => {
+      if (file !== 'gh') return '';
+      creates.push(args);
+      if (refuse && env !== undefined) throw new Error('HTTP 403');
+      return 'https://github.com/o/r/pull/7';
+    };
+    await publishForReview(ctx, { title: 'PR', draft: 'factory', tokenProvider, runner });
+    expect(creates.map((a) => a.includes('--draft'))).toEqual(drafts);
+    // A plain draft stays a draft whatever the credential.
+    creates.length = 0;
+    await publishForReview(ctx, { title: 'PR', draft: true, tokenProvider: async () => 'pat', runner });
+    expect(creates.map((a) => a.includes('--draft'))).toEqual(refuse ? [true, true] : [true]);
     await disposeContext(ctx);
   });
 

@@ -155,6 +155,11 @@ export async function releaseToken(token: string | undefined): Promise<void> {
   } catch { /* still expires within the hour, and stays redacted */ }
 }
 
+/** True when `token` is a live taskcell App token pushToken minted (the PR it opens is factory-authored). */
+export function isAppToken(token: string | undefined): boolean {
+  return token !== undefined && minted.has(token);
+}
+
 /** Which credential `token` is, for logs (never its value): ' (taskcell App token)', ' (TASKCELL_PUSH_TOKEN)' or ''. */
 export function credentialLabel(token: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   if (token === undefined || token === '') return '';

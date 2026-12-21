@@ -208,9 +208,12 @@ describe('deliveryDecision', () => {
     ['unavailable re-review', { reviewUnavailable: true }, {}],
     ['budget spent before review', { budgetSpentBeforeReview: true }, {}],
     ['frozen before review', { frozenBeforeReview: true }, {}],
-    ['completed review still blocking', { outcomes: stillBlocking }, { blockedHandoff: true }],
   ])('is a draft but not partial: %s', (_n, g, o) => {
     expect(decide(outcome(g), o)).toMatchObject({ partial: false, draft: true });
+  });
+
+  it('drafts a still-blocking review only for a factory-authored PR (the revise hand-off)', () => {
+    expect(decide(outcome({ outcomes: stillBlocking }), { blockedHandoff: true })).toMatchObject({ partial: false, draft: 'factory' });
   });
 
   it('keeps a still-blocking review ready for review when the host has no revise hand-off (GitLab, white-label)', () => {
