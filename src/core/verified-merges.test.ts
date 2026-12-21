@@ -94,12 +94,12 @@ describe('verifiedMergeReport', () => {
     const baseHunk = '@@ -1,2 +1,2 @@\n ctx\n-old1\n+new1';
     const prHunk = '@@ -9,2 +9,2 @@\n ctx\n-old9\n+new9';
     const inMerge = (hunk: string): string => hunk.replace(/@@.*@@/, '@@ -20,4 +22,4 @@').replace(' ctx', ' other');
-    const run = async (fromOwnPatch: string | undefined, prSidePatch: string | null = prHunk): Promise<boolean | undefined> => {
+    const run = async (fromOwnPatch: string | undefined, prSidePatch: string | null = prHunk, fromBasePatch = inMerge(prHunk)): Promise<boolean | undefined> => {
       const compares = baseMergeCompares(['b.ts', 'c.ts'], ['a.ts', 'c.ts'], ['c.ts'], {
         base: { 'c.ts': baseHunk },
         ...(prSidePatch === null ? {} : { pr: { 'c.ts': prSidePatch } }),
         ...(fromOwnPatch === undefined ? {} : { fromOwn: { 'c.ts': fromOwnPatch } }),
-        fromBase: { 'c.ts': inMerge(prHunk) },
+        fromBase: { 'c.ts': fromBasePatch },
       });
       return (await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, compares))).rows[0]?.verified;
     };
@@ -107,9 +107,11 @@ describe('verifiedMergeReport', () => {
     expect(await run(`${inMerge(baseHunk)}\n+extra`)).toBe(false);
     expect(await run(undefined)).toBe(false);
     expect(await run(inMerge(baseHunk), null)).toBe(false);
-    // Both sides made a patchless (binary) edit the merge keeps: absent from the merge's own comparisons, still unverified.
-    const binary = baseMergeCompares([], ['a.ts'], ['c.ts']);
-    expect((await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, binary))).rows[0]?.verified).toBe(false);
+    // All four patches present; the diff against the base parent has a same-length mismatch with the PR side's lines.
+    expect(await run(inMerge(baseHunk), prHunk, inMerge(prHunk).replace('+new9', '+bad9'))).toBe(false);
+    // Both sides made the same edit and the merge keeps it: absent from the merge's own comparisons, so it stays verified.
+    const identical = baseMergeCompares(['b.ts'], ['a.ts'], ['c.ts']);
+    expect((await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, identical))).rows[0]?.verified).toBe(true);
   });
 
   it('verifies a base rename of a file the PR left alone, not one of the reviewed file, whether the merge keeps or drops the edit', async () => {

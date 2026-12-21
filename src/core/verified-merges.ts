@@ -86,8 +86,6 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
     // A file both sides changed is accepted when the merge only combined the edits: its diff against each parent is exactly the other side's changed lines.
     const combines = (f: string): boolean => baseSide.has(f) && prSide.has(f) && sameLines(fromOwn.get(f), baseSide.get(f)) && sameLines(fromBase.get(f), prSide.get(f));
     if ([...fromOwn.keys(), ...fromBase.keys()].some((f) => !takesBase(f) && !keepsPr(f) && !combines(f))) return false;
-    // A both-sides file absent from the merge's own comparisons (e.g. a binary edit both made) still needs its patches checked.
-    if ([...baseSide.keys()].some((f) => prSide.has(f) && !combines(f))) return false;
   }
   return true;
 }
