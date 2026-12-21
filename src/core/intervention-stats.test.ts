@@ -39,6 +39,12 @@ describe('classifyPr', () => {
     expect(classifyPr(input)).toMatchObject({ labels: 0, issueEdits: 0 });
     expect(classifyPr(input, new Set(), { agentLabel: 'hub-ready' })).toEqual(classifyPr(input));
   });
+  it('counts a human-added configured label after a default assignment (mixed history) as a restart', () => {
+    const at = (label: string, actor: typeof bot, created_at: string) => ({ event: 'labeled', actor, label: { name: label }, created_at });
+    const mixed = (actor: typeof bot) => ({ ...base, issueTimeline: [at('ready for agent', bot, '2026-01-01T00:00:00Z'), at('go-agent', actor, '2026-01-02T00:00:00Z')] });
+    expect(classifyPr(mixed(maintainer), new Set(), { agentLabel: 'go-agent' })).toMatchObject({ labels: 1, total: 1 });
+    expect(classifyPr(mixed(bot), new Set(), { agentLabel: 'go-agent' }).labels).toBe(0);
+  });
   it('counts no intervention, and records the maintainer merge as governance', () => {
     expect(classifyPr(base)).toEqual({ humanCommits: 0, unknownCommits: 0, complete: true, labels: 0, issueEdits: 0, merge: { by: 'alice', byHuman: true }, total: 0 });
   });

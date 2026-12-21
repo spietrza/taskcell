@@ -102,10 +102,14 @@ export function classifyPr(input: InterventionInput, factoryLogins: ReadonlySet<
   const replaced = DEFAULT_ISSUE_TRIGGERS.filter((d) => !configured.some((c) => sameLabel(c, d)));
   // Label events after the merge are ignored: a default label added later must not erase a pre-merge configured-label restart.
   const issueTimeline = input.issueTimeline.filter((e) => beforeMerge(e.created_at));
-  const useConfigured = labeled(issueTimeline, configured).length > 0 && labeled(issueTimeline, replaced).length === 0;
-  const issueLabels = labeled(issueTimeline, useConfigured ? configured : DEFAULT_ISSUE_TRIGGERS).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
-  const restarts = issueLabels.slice(1).filter(human).length;
-  const assignedAt = issueLabels[0]?.created_at;
+  const hasConfigured = labeled(issueTimeline, configured).length > 0;
+  // Mixed history (a configured label and a default it replaces): the assignment is the first default; restarts are later human-added events of either.
+  const mixed = hasConfigured && labeled(issueTimeline, replaced).length > 0;
+  const triggers = mixed ? [...configured, ...DEFAULT_ISSUE_TRIGGERS] : hasConfigured ? configured : DEFAULT_ISSUE_TRIGGERS;
+  const issueLabels = labeled(issueTimeline, triggers).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
+  const assignment = mixed ? issueLabels.findIndex((e) => DEFAULT_ISSUE_TRIGGERS.some((d) => sameLabel(d, e.label!.name))) : 0;
+  const restarts = issueLabels.slice(assignment + 1).filter(human).length;
+  const assignedAt = issueLabels[assignment]?.created_at;
   const issueEdits = input.issueEdits.filter((e) => assignedAt !== undefined && e.at > assignedAt && beforeMerge(e.at) && e.login !== null && !isFactoryActor(e.login, undefined, factoryLogins)).length;
   const labels = prLabels + restarts;
   return {
