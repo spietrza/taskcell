@@ -1,5 +1,5 @@
-import { LARGE_DIFF_LINES, diffLineCount, outputTail, reviewOutcomeUsable } from './review-prompt.js';
-import { findingsClassified } from '../structured/findings.js';
+import { LARGE_DIFF_LINES, diffLineCount, extractReviewVerdict, outputTail, reviewOutcomeUsable } from './review-prompt.js';
+import { findingsClassified, hasRegressionFlag } from '../structured/findings.js';
 
 export interface ReviewOutcome {
   text: string;
@@ -62,11 +62,17 @@ export async function runReviewPasses(
   let outcome = await review({ isRetry: false });
   if (reviewOutcomeUsable(outcome)) {
     if (findingsClassified(outcome.text)) return { kind: 'usable', outcome };
-    // Every finding must carry a boolean `regression`: retry once; a retry that still does not keeps pass 1, whose
-    // verdict forceRegressionVerdict then forces to BLOCKING.
+    // Every finding must carry a boolean `regression`: retry once. The retry replaces pass 1 only when it is classified and
+    // keeps pass 1's blockers (a BLOCKING verdict, a `"regression": true`). Otherwise pass 1 is published as an incomplete
+    // review, and forceRegressionVerdict publishes its findings as a validated record and forces a clean verdict to BLOCKING.
     log(`${id}: pass 1 has a findings block that fails validation or leaves a finding without a boolean "regression" -> retry`);
     const retry = await review({ isRetry: true });
-    return { kind: 'usable', outcome: reviewOutcomeUsable(retry) && findingsClassified(retry.text) ? retry : outcome };
+    const keepsBlockers =
+      (extractReviewVerdict(outcome.text) !== 'blocking' || extractReviewVerdict(retry.text) === 'blocking') &&
+      (!hasRegressionFlag(outcome.text) || hasRegressionFlag(retry.text));
+    if (reviewOutcomeUsable(retry) && findingsClassified(retry.text) && keepsBlockers) return { kind: 'usable', outcome: retry };
+    log(`${id}: retry left a finding unclassified or dropped pass 1's blockers -> publishing pass 1 as incomplete`);
+    return { kind: 'usable', outcome: { ...outcome, completed: false } };
   }
   // The discarded reply goes to the log: without it an incomplete pass is undiagnosable (#405).
   log(`${id}: pass 1 ended without a verdict; output tail:\n${outcomeLogTail(outcome)}`);

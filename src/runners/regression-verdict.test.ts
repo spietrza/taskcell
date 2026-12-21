@@ -38,13 +38,40 @@ describe('forceRegressionVerdict', () => {
     const text = `Verdict: NO BLOCKING FINDINGS\n\n<findings>${JSON.stringify({ findings })}</findings>`;
     const out = forceRegressionVerdict(text);
     expect(extractReviewVerdict(out)).toBe('blocking');
-    expect(out).toContain('the findings block flags a regression');
+    expect(out).toContain('finding F1 (Drops legacy input) is a regression');
     const facts = collectReviewFacts({ reviews: [{ author: 'bot', body: `## Taskcell Review\n\n${text}\n\n${pullRequestReviewMarker('abc1234')}`, submittedAt: '1', state: 'COMMENTED', commitSha: 'abc1234' }] } as never, { reviewAuthors: ['bot'] } as never);
     expect(facts.regression).toBe(true);
   });
   it('forces BLOCKING when the block fails validation with no regression flag', () => {
     const text = `Verdict: NO BLOCKING FINDINGS\n\n<findings>${JSON.stringify({ findings: [{ severity: 'low', kind: 'style', title: 'Naming', evidence: 'e', regression: 'no' }] })}</findings>`;
-    expect(forceRegressionVerdict(text)).toContain('the findings block failed validation');
+    expect(forceRegressionVerdict(text)).toContain('finding F1 (Naming) failed validation, so it may be a regression');
+  });
+});
+
+describe('the posted body after a classification retry is exhausted', () => {
+  const post = (findings: unknown[]): string => buildPullRequestReviewComment(forceRegressionVerdict(`Verdict: NO BLOCKING FINDINGS\nRisk: low — x\n\n<findings>${JSON.stringify({ findings })}</findings>`), 'abc1234', { completed: false });
+  const facts = (body: string): ReturnType<typeof collectReviewFacts> =>
+    collectReviewFacts({ reviews: [{ author: 'bot', body, submittedAt: '1', state: 'COMMENTED', commitSha: 'abc1234' }] } as never, { reviewAuthors: ['bot'] } as never);
+  const record = (body: string): Array<Record<string, unknown>> => (JSON.parse(/<findings>([\s\S]*?)<\/findings>/.exec(body)![1]!) as { findings: Array<Record<string, unknown>> }).findings;
+
+  it('keeps a regression beside an invalid sibling in a validated record, names it, and the approver reads it', () => {
+    const body = post([
+      { severity: 'medium', kind: 'correctness', title: 'Drops legacy input', evidence: 'e', regression: true },
+      { severity: 'low', kind: 'style', title: 'Naming', evidence: 'e', regression: 'true' },
+    ]);
+    expect(body).toContain('Verdict: BLOCKING');
+    expect(body).toContain('The review did not complete');
+    expect(body).toContain('finding F1 (Drops legacy input) is a regression');
+    expect(record(body).every((f) => typeof f['regression'] === 'boolean')).toBe(true);
+    expect(record(body).map((f) => f['title'])).toEqual(['Drops legacy input', 'Naming']);
+    expect(facts(body).regression).toBe(true);
+  });
+  it('records an unclassified finding as a regression and names it', () => {
+    const body = post([{ severity: 'low', kind: 'correctness', title: 'Unclassified', evidence: 'e' }]);
+    expect(body).toContain('Verdict: BLOCKING');
+    expect(body).toContain('finding F1 (Unclassified) has no regression classification');
+    expect(record(body)).toEqual([{ severity: 'low', kind: 'correctness', title: 'Unclassified', evidence: 'e', regression: true }]);
+    expect(facts(body).regression).toBe(true);
   });
 });
 

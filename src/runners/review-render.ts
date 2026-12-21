@@ -1,5 +1,5 @@
 import { stripReviewMarkers, extractReviewVerdict, hasBlockingFinding, VERDICT_RE, RISK_RE } from './review-prompt.js';
-import { extractFindings, findingsClassified, hasRegressionFlag, type Finding } from '../structured/findings.js';
+import { extractFindings, findingsClassified, hasRegressionFlag, recoverFindings, type Finding } from '../structured/findings.js';
 import { redactForPublish } from '../core/secret-scan.js';
 
 /** Model- and PR-derived text made inert in the comment: no markup that closes a `<details>`, opens an alert or forges a marker. */
@@ -268,22 +268,31 @@ export function withBlockingVerdict(text: string): string {
 /**
  * A finding with `"regression": true` always blocks: a reply that states NO BLOCKING FINDINGS is rewritten to BLOCKING and
  * a line names the first such finding (by its rendered `F` id). A finding with no boolean flag forces it too: new output must
- * classify every finding (the schema still reads older reviews without one). So does a findings block that fails
- * validation: it may hold a regression the schema cannot read. No block, or fully classified non-regression findings,
- * leave the text as is.
+ * classify every finding (the schema still reads older reviews without one). So does a findings item that fails validation:
+ * it may be a regression the schema cannot read. Such a block is replaced, whatever the verdict, by the validated record
+ * recoverFindings builds (each such finding marked `"regression": true`), so the rendered comment keeps every finding and
+ * the approver reads its flag. No block, or fully classified non-regression findings, leave the text as is.
  */
 export function forceRegressionVerdict(text: string): string {
-  if (extractReviewVerdict(text) !== 'clean' || (findingsClassified(text) && !hasRegressionFlag(text))) return text;
+  if (findingsClassified(text) && !hasRegressionFlag(text)) return text;
+  const recovered = findingsClassified(text) ? undefined : recoverFindings(text);
+  const body = recovered === undefined
+    ? text
+    : `${text.replace(FINDINGS_BLOCK_RE, '').trimEnd()}\n\n<findings>${JSON.stringify({ findings: recovered.map((r) => r.finding) }).replace(/</g, '\\u003c')}</findings>`;
+  if (extractReviewVerdict(body) !== 'clean') return body;
   let reason: string;
   try {
-    const numbered = numberedFindings(extractFindings(text).findings);
-    const hit = numbered.find((n) => n.finding.regression === true) ?? numbered.find((n) => n.finding.regression === undefined)!;
-    const why = hit.finding.regression === true ? 'is a regression, and a regression always blocks' : 'has no regression classification (`"regression": true` or `false`), so it may be a regression';
-    reason = `finding ${hit.id} (${oneLine(hit.finding.title)}) ${why}`;
+    const numbered = numberedFindings(recovered?.map((r) => r.finding) ?? extractFindings(body).findings);
+    const issueOf = (n: NumberedFinding): 'unclassified' | 'invalid' | undefined => recovered?.find((r) => r.finding === n.finding)?.issue;
+    // The model's own `true` first, else the first finding the record marks a regression because it could not be read as classified.
+    const hit = numbered.find((n) => n.finding.regression === true && issueOf(n) === undefined) ?? numbered.find((n) => issueOf(n) !== undefined)!;
+    const why = { invalid: 'failed validation, so it may be a regression', unclassified: 'has no regression classification (`"regression": true` or `false`), so it may be a regression' };
+    const issue = issueOf(hit);
+    reason = `finding ${hit.id} (${oneLine(hit.finding.title)}) ${issue === undefined ? 'is a regression, and a regression always blocks' : `${why[issue]}; the record marks it \`"regression": true\``}`;
   } catch {
-    reason = hasRegressionFlag(text)
+    reason = hasRegressionFlag(body)
       ? 'the findings block flags a regression (`"regression": true`), and a regression always blocks'
       : 'the findings block failed validation, so a finding in it may be an unclassified regression';
   }
-  return `${withBlockingVerdict(text)}\n\nVerdict forced to BLOCKING: ${reason}.`;
+  return `${withBlockingVerdict(body)}\n\nVerdict forced to BLOCKING: ${reason}.`;
 }

@@ -49,3 +49,36 @@ export function findingsClassified(text: string): boolean {
     return false;
   }
 }
+
+/**
+ * Every item of the <findings> block as a valid, classified finding, for a record the host publishes: a finding with no
+ * boolean `regression` is marked `true` (it may be one), and an item that fails validation keeps its readable fields, the
+ * rest filled in (severity high, kind correctness). `issue` says which applied. Undefined when there is no item list to read.
+ */
+export function recoverFindings(text: string): Array<{ finding: Finding; issue?: 'unclassified' | 'invalid' }> | undefined {
+  let raw: unknown;
+  try {
+    raw = extractJson(text, 'findings', z.unknown());
+  } catch {
+    return undefined;
+  }
+  const items: unknown = Array.isArray(raw) ? raw : (raw as { findings?: unknown } | null)?.findings;
+  if (!Array.isArray(items)) return undefined;
+  return items.map((item: unknown) => {
+    const parsed = findingItemSchema.safeParse(item);
+    if (parsed.success) {
+      const f = parsed.data;
+      return typeof f.regression === 'boolean' ? { finding: f } : { finding: { ...f, regression: true }, issue: 'unclassified' as const };
+    }
+    const o = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>;
+    const pick = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback);
+    const finding: Finding = {
+      severity: pick(o['severity'], FINDING_SEVERITIES, 'high'),
+      kind: pick(o['kind'], FINDING_KINDS, 'correctness'),
+      title: typeof o['title'] === 'string' ? o['title'] : 'Finding that failed validation',
+      evidence: typeof o['evidence'] === 'string' ? o['evidence'] : JSON.stringify(item) ?? '',
+      regression: typeof o['regression'] === 'boolean' ? o['regression'] : true,
+    };
+    return { finding, issue: 'invalid' as const };
+  });
+}

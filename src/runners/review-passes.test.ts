@@ -32,7 +32,21 @@ describe('runReviewPasses', () => {
     const fixes = vi.fn(async (o: { isRetry: boolean }) => (o.isRetry ? classified : unclassified));
     expect(await runReviewPasses(fixes, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: classified });
     const never = vi.fn(async () => unclassified);
-    expect(await runReviewPasses(never, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: unclassified });
+    expect(await runReviewPasses(never, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...unclassified, completed: false } });
     expect(never).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a BLOCKING pass 1 with a regression when the classification retry is clean and drops it', async () => {
+    const findings = [
+      { severity: 'medium', kind: 'correctness', title: 'Drops legacy input', evidence: 'e', regression: true },
+      { severity: 'low', kind: 'style', title: 'Naming', evidence: 'e' },
+    ];
+    const first = { text: `Verdict: BLOCKING\n<findings>${JSON.stringify({ findings })}</findings>`, completed: true };
+    const clean = { text: 'Verdict: NO BLOCKING FINDINGS\nNo blocking findings.', completed: true };
+    const review = vi.fn(async (o: { isRetry: boolean }) => (o.isRetry ? clean : first));
+    expect(await runReviewPasses(review, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...first, completed: false } });
+    const blockingNoRegression = { text: 'Verdict: BLOCKING\n<findings>[]</findings>', completed: true };
+    const dropsFlag = vi.fn(async (o: { isRetry: boolean }) => (o.isRetry ? blockingNoRegression : first));
+    expect(await runReviewPasses(dropsFlag, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...first, completed: false } });
   });
 });
