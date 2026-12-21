@@ -30,7 +30,7 @@ interface PrView {
 }
 interface RestReview { user?: { login?: string; type?: string } | null; body?: string | null; state?: string; submitted_at?: string }
 interface PrCommit { sha: string; parents?: Array<{ sha: string }> }
-interface Compare { status?: string; files?: Array<{ filename: string; previous_filename?: string }> }
+interface Compare { status?: string; files?: Array<{ filename: string; previous_filename?: string; patch?: string }> }
 
 /** The last independent review verdict (the same selection as the re-review baseline and the approver): its marker head SHA and whether it was clean. */
 export function lastPublishedReview(view: PrView, reviewAuthors: readonly string[] = [FACTORY_REVIEW_AUTHOR]): { sha: string; clean: boolean } | undefined {
@@ -50,7 +50,8 @@ const sameSha = (a: string, b: string): boolean => a.startsWith(b) || b.startsWi
  * merged head, every commit after the reviewed one is a two-parent merge whose first parent is the previous commit and
  * whose second parent is already on the base branch, and every file the merge leaves differing from a parent is one a
  * clean merge resolves without a content merge: changed on one side only, with that side's version taken. A file both
- * sides changed would need the 3-way content merge, which the compare API cannot reproduce, so it keeps the row unverified.
+ * sides changed counts only when the merge combined the edits: its diff against each parent has exactly the other side's
+ * changed lines (the `+`/`-` lines of the compare `patch`); a missing patch or any mismatch keeps the row unverified.
  */
 async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCommit[], reviewedSha: string, mergedHead: string, gh: GhRunner): Promise<boolean> {
   const i = commits.findIndex((c) => sameSha(c.sha, reviewedSha));
@@ -58,10 +59,15 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
   const compare = async (a: string, b: string): Promise<Compare> => JSON.parse(await gh(['api', `repos/${slug}/compare/${a}...${b}`])) as Compare;
   // A rename touches both paths: counting only its destination would let a base rename hide dropped edits to the source.
   // GitHub caps a compare's `files` at 300 for the whole comparison: a capped or missing list may omit an edit, so it reads as unknown.
-  const names = async (a: string, b: string): Promise<Set<string> | undefined> => {
+  // Each path maps to its changed lines (`+`/`-` lines of the patch), or undefined when unknown (no patch, or a rename).
+  const names = async (a: string, b: string): Promise<Map<string, string[] | undefined> | undefined> => {
     const files = (await compare(a, b)).files;
-    return files === undefined || files.length >= COMPARE_FILES_CAP ? undefined : new Set(files.flatMap((f) => (f.previous_filename === undefined ? [f.filename] : [f.filename, f.previous_filename])));
+    if (files === undefined || files.length >= COMPARE_FILES_CAP) return undefined;
+    return new Map(files.flatMap((f): Array<[string, string[] | undefined]> => f.previous_filename === undefined
+      ? [[f.filename, f.patch?.split('\n').filter((l) => /^[+-]/.test(l))]]
+      : [[f.filename, undefined], [f.previous_filename, undefined]]));
   };
+  const sameLines = (x: string[] | undefined, y: string[] | undefined): boolean => x !== undefined && y !== undefined && x.length === y.length && x.every((l, k) => l === y[k]);
   for (let j = i + 1; j < commits.length; j++) {
     const merge = commits[j]!;
     const [own, other] = merge.parents ?? [];
@@ -77,7 +83,11 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
     if (baseSide === undefined || prSide === undefined || fromOwn === undefined || fromBase === undefined) return false;
     const takesBase = (f: string): boolean => baseSide.has(f) && !prSide.has(f) && !fromBase.has(f);
     const keepsPr = (f: string): boolean => prSide.has(f) && !baseSide.has(f) && !fromOwn.has(f);
-    if ([...fromOwn, ...fromBase].some((f) => !takesBase(f) && !keepsPr(f))) return false;
+    // A file both sides changed is accepted when the merge only combined the edits: its diff against each parent is exactly the other side's changed lines.
+    const combines = (f: string): boolean => baseSide.has(f) && prSide.has(f) && sameLines(fromOwn.get(f), baseSide.get(f)) && sameLines(fromBase.get(f), prSide.get(f));
+    if ([...fromOwn.keys(), ...fromBase.keys()].some((f) => !takesBase(f) && !keepsPr(f) && !combines(f))) return false;
+    // A both-sides file absent from the merge's own comparisons (e.g. a binary edit both made) still needs its patches checked.
+    if ([...baseSide.keys()].some((f) => prSide.has(f) && !combines(f))) return false;
   }
   return true;
 }
