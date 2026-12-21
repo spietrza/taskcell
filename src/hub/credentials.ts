@@ -444,9 +444,11 @@ export class ScopedCredentialStore {
     return this.serial(async () => ((await this.load()).accounts[scope] ?? []).map((a) => ({ ...a })));
   }
 
-  /** Create (`value` required) or update (`value` optional: rename or toggle without re-entering the secret) an account; returns its id. */
-  putAccount(scope: Scope, input: AccountInput): Promise<string> {
+  /** Create (`value` required) or update (`value` optional: rename or toggle without re-entering the secret) an account; returns its id.
+   * A function input is resolved inside the write's turn, after every earlier store operation has settled. */
+  putAccount(scope: Scope, inputOrResolve: AccountInput | (() => AccountInput)): Promise<string> {
     return this.serial(async () => {
+      const input = typeof inputOrResolve === 'function' ? inputOrResolve() : inputOrResolve;
       const all = await this.load();
       const list = all.accounts[scope] ?? [];
       const prior = input.id !== undefined ? list.find((a) => a.id === input.id) : undefined;

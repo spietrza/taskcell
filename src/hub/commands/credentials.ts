@@ -66,10 +66,11 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
 }
 
 /** Per-scope tail of account saves: the probe is a slow network call, so without this a slower earlier save could land after a later one. */
-const saveTails = new Map<string, { tail: Promise<unknown>; pending: number; edits: Map<string, number> }>();
+/** `applied`: per account, the submission number of the latest metadata edit written while replacements were pending (at most one number per account). */
+const saveTails = new Map<string, { tail: Promise<unknown>; pending: number; applied: Map<string, number> }>();
 /** Saves waiting in one scope at most: more is a 400, not a growing queue of held secrets. */
 const MAX_PENDING_SAVES = 4;
-/** Submission order of every account save, so a replacement can tell whether a metadata edit was submitted after it. */
+/** Submission order of every account save, so a replacement can tell which metadata edits were submitted after it. */
 let saveSeq = 0;
 
 /** Check a newly entered Claude secret once, before it is stored: a refused one is a 400 (nothing saved), an inconclusive check saves with a warning. Saves of a new secret in one scope run in submission order. */
@@ -77,41 +78,34 @@ function checkedAccountSave(
   ctx: RpcContext,
   scope: string,
   args: Record<string, unknown>,
-  put: (input: AccountInput) => Promise<string>,
+  put: (input: AccountInput | (() => AccountInput)) => Promise<string>,
 ): Promise<{ id: string; accepted?: true; warning?: string }> {
   const input = parseAccountInput(args);
   const { value } = input;
   const seq = ++saveSeq;
   // A metadata-only save (rename, disable) applies at once: never queued behind a probe, never refused for a full queue.
-  // It is marked on its account at submission, before the write starts, so a replacement submitted earlier and still
-  // being checked keeps this edit even if it reaches the store first; a replacement submitted later is not affected.
+  // Once written it is recorded for the pending replacements, so one submitted before it keeps this edit; a failed edit records nothing.
+  // The record runs in the write's own settlement, before the store's next operation starts.
   if (value === undefined) {
-    const edits = input.id !== undefined ? saveTails.get(scope)?.edits : undefined;
-    const before = input.id !== undefined ? edits?.get(input.id) : undefined;
-    if (edits !== undefined && input.id !== undefined) edits.set(input.id, seq);
-    return put(input).then(
-      (id) => ({ id }),
-      (err: unknown) => {
-        // The edit did not apply: un-mark it unless a newer edit marked the account since.
-        if (edits !== undefined && input.id !== undefined && edits.get(input.id) === seq) {
-          if (before === undefined) edits.delete(input.id);
-          else edits.set(input.id, before);
-        }
-        throw err;
-      },
-    );
+    const pendingQueue = saveTails.get(scope);
+    return put(input).then((id) => {
+      pendingQueue?.applied.set(id, seq);
+      return { id };
+    });
   }
-  const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0, edits: new Map<string, number>() };
+  const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0, applied: new Map<string, number>() };
   if (queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
   const { id: targetId } = input;
   const run = async (): Promise<{ id: string; accepted?: true; warning?: string }> => {
     const check = ctx.checkClaudeCredential ?? checkClaudeCredential;
     const verdict = await check(input.type, value);
     if (verdict === 'refused') throw new BadRequestError('Claude refused this token — it may have been copied incompletely. Nothing was saved; copy it again in full and retry.');
-    // The account was renamed or toggled after this replacement was submitted: keep that edit, replace only the secret.
-    const edited = targetId !== undefined && (queue.edits.get(targetId) ?? 0) > seq;
+    // A rename or toggle submitted after this replacement and already written: keep it, replace only the secret.
     const { name: _name, enabled: _enabled, ...secretOnly } = input;
-    const id = await put(edited ? secretOnly : input);
+    const id = await put(() => {
+      const edited = targetId !== undefined && (queue.applied.get(targetId) ?? 0) > seq;
+      return edited ? secretOnly : input;
+    });
     return verdict === 'accepted'
       ? { id, accepted: true }
       : { id, warning: 'Saved, but Claude did not confirm the token (the check was inconclusive). A bad paste would only show as a 401 when a run starts.' };
