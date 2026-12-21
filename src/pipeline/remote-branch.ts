@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import { redactTokens } from '../core/secret-scan.js';
-import { releaseToken } from '../core/push-token.js';
+import { isAppToken, releaseToken } from '../core/push-token.js';
 import { assertSafeBaseBranch } from '../core/base-branch.js';
 import { neutralizeQuickActions } from '../tasks/gitlab.js';
 import type { RunContext } from '../core/taskcell.js';
@@ -30,7 +30,8 @@ export interface PublishOptions {
   /** Git identity for the pre-push rebase (same default as commitStage). */
   authorName?: string;
   authorEmail?: string;
-  draft?: boolean;
+  /** `'factory'`: a draft only when opened with a minted App token (the revise hand-off); any other credential opens it ready. */
+  draft?: boolean | 'factory';
   remote?: string;
   /** CLI tool to use for PR/MR creation. Default 'gh' (GitHub). Use 'glab' for GitLab MRs. */
   cli?: 'gh' | 'glab';
@@ -262,12 +263,14 @@ export function rebasedNote(remote: string, base: string): string {
 /** Open the PR/MR. With a prToken (gh only) try as the token's owner first: a refused token must not lose the run's work. */
 async function openReview(run: CommandRunner, tool: string, args: string[], ctx: RunContext, opts: PublishOptions): Promise<string> {
   const prToken = tool === 'gh' ? await resolveToken(opts.tokenProvider, opts.prToken, (m) => ctx.log.warn({ branch: ctx.branch }, `publish: ${m}`)) : undefined;
-  if (tool !== 'gh' || prToken === undefined || prToken === '') return run(tool, args, ctx.worktreePath);
+  // A review-driven draft is for the factory's revise hand-off: a PR opened as a human keeps its ready state.
+  const humanArgs = opts.draft === 'factory' ? args.filter((a) => a !== '--draft') : args;
+  if (tool !== 'gh' || prToken === undefined || prToken === '') return run(tool, humanArgs, ctx.worktreePath);
   try {
-    return await run(tool, args, ctx.worktreePath, { GH_TOKEN: prToken });
+    return await run(tool, isAppToken(prToken) ? args : humanArgs, ctx.worktreePath, { GH_TOKEN: prToken });
   } catch (cause) {
     ctx.log.warn({ branch: ctx.branch }, `publish: opening the PR with the push token failed, using the ambient credential (the PR gets no CI until a push): ${errorMessage(cause)}`);
-    return run(tool, args, ctx.worktreePath);
+    return run(tool, humanArgs, ctx.worktreePath);
   } finally {
     // A minted App token is revoked right after its one use; a PAT is left alone.
     await releaseToken(prToken);
@@ -359,7 +362,7 @@ export async function publishForReview(ctx: RunContext, opts: PublishOptions): P
         '--body-file', bodyFile,
       ];
     }
-    if (opts.draft === true) args.push('--draft');
+    if (opts.draft !== undefined && opts.draft !== false) args.push('--draft');
     out = await openReview(run, tool, args, ctx, opts);
   } catch (cause) {
     // The push is done: name the branch, since nothing local will once the worktree is removed.

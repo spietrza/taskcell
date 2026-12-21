@@ -6,8 +6,10 @@ import { isCiConfigPath } from '../sandbox/copy-back.js';
 import { isFactoryBranch } from '../worktree/manager.js';
 import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
 import { labelNames } from './review-prompt.js';
+import { GITHUB_REVIEW_LABEL } from '../github-labels.js';
+import { parsePullRequestUrl, soleReviewMarkerSha } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
-import type { ReviewPullRequestResult } from './pr-review.js';
+import type { GhPullRequestView, ReviewPullRequestResult } from './pr-review.js';
 
 // A repo path: a token with a dot-extension (a root file such as package.json counts) or under `.github/` / `.gitlab`. Prose such as `CI/CD` or `push/pull` has no extension.
 const REPO_PATH_RE = /^(?:\.github\/|\.gitlab)|^(?:[\w.-]+\/)*[\w.-]*\.[A-Za-z][A-Za-z0-9]*$/;
@@ -72,6 +74,33 @@ export function blockingOnlyOnCiConfig(commentBody: string): boolean {
   return findings.every((f) => onlyCi(pathsOf(f)));
 }
 
+/** Capture routing labels before publication. Only run the returned edit after the verdict posts. */
+export async function prepareBlockedHandoff(prUrl: string, commentBody: string, gh: GhRunner, log: (line: string) => void = console.log): Promise<(() => Promise<boolean>) | undefined> {
+  try {
+    const target = parsePullRequestUrl(prUrl);
+    const fields = 'author,headRefName,headRefOid,isCrossRepository,isDraft,labels';
+    const view = JSON.parse(await gh(['pr', 'view', String(target.number), '--repo', target.repoSlug, '--json', fields])) as GhPullRequestView;
+    // The branch may already have moved before our first read. Incomplete reviews have no marker.
+    if (!view.isDraft || !view.headRefOid || soleReviewMarkerSha(commentBody) !== view.headRefOid) return undefined;
+    const pr = {
+      ...target,
+      author: view.author?.login ?? '',
+      headRefName: view.headRefName ?? '',
+      headRefOid: view.headRefOid,
+      isCrossRepository: view.isCrossRepository !== false,
+      labels: labelNames(view.labels),
+    };
+    return () => handOffBlockingReview({ pr, commentBody, verdict: 'blocking' }, gh, log, undefined, true);
+  } catch (error) {
+    log(`implement ${prUrl}: revise hand-off failed (${error instanceof Error ? error.message : String(error)}); left for a human`);
+    return undefined;
+  }
+}
+
+type HandoffReview = Pick<ReviewPullRequestResult, 'commentBody' | 'verdict' | 'skipped'> & {
+  pr: Pick<ReviewPullRequestResult['pr'], 'repoSlug' | 'number' | 'author' | 'headRefName' | 'headRefOid' | 'isCrossRepository' | 'labels'>;
+};
+
 const isRouting = (label: string): boolean => /^(?:taskcell|vanguard):/.test(label) || label === NEEDS_REVISION_LABEL || currentLabel(label) !== label || label === 'ready for taskcell review';
 const routingOf = (labels: readonly string[]): string => labels.filter(isRouting).map(currentLabel).sort().join('\n');
 
@@ -82,9 +111,9 @@ const routingOf = (labels: readonly string[]): string => labels.filter(isRouting
  * not posted, every blocking finding is on CI config, or the head or routing labels changed since the review started.
  * The label is bound to the reviewed head by revise itself: it answers only the blocking review of the current head.
  * Records the PR in TASKCELL_HANDOFF_FILE when set, so a workflow step can re-fire the label with a workflow-triggering token.
+ * `maxRounds`: the cap of the revise runner that will consume the label (the hub's own); omitted, the repo's Actions revise caller is read. `draftOnly` also requests human review.
  */
-/** `maxRounds`: the cap of the revise runner that will consume the label (the hub's own); omitted, the repo's Actions revise caller is read. */
-export async function handOffBlockingReview(result: ReviewPullRequestResult, gh: GhRunner, log: (line: string) => void, maxRounds?: number): Promise<boolean> {
+export async function handOffBlockingReview(result: HandoffReview, gh: GhRunner, log: (line: string) => void, maxRounds?: number, draftOnly = false): Promise<boolean> {
   const { pr } = result;
   const id = `${pr.repoSlug}#${pr.number}`;
   if (result.verdict !== 'blocking' || result.skipped === true || pr.headRefOid === '') return false;
@@ -111,12 +140,14 @@ export async function handOffBlockingReview(result: ReviewPullRequestResult, gh:
     }
     // Create the label first: the freshness check below must be the last read before the PR edit.
     const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], pr.repoSlug, gh, [NEEDS_REVISION_LABEL]);
-    const now = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', pr.repoSlug, '--json', 'headRefOid,labels'])) as { headRefOid?: string; labels?: Array<{ name?: string }> };
+    const extra = draftOnly ? await resolveAdds([GITHUB_REVIEW_LABEL], pr.repoSlug, gh, [GITHUB_REVIEW_LABEL]) : [];
+    const now = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', pr.repoSlug, '--json', 'headRefOid,labels,isDraft'])) as GhPullRequestView;
+    if (draftOnly && !now.isDraft) return false;
     if (now.headRefOid !== pr.headRefOid || routingOf(labelNames(now.labels)) !== routingOf(pr.labels)) {
       log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
       return false;
     }
-    await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
+    await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', [label, ...extra].join(',')]);
     const file = readEnv('TASKCELL_HANDOFF_FILE');
     // The reviewed head goes with the number: the re-fire step skips a PR whose head moved since.
     if (file) await appendFile(file, `${pr.number} ${pr.headRefOid}\n`);

@@ -15,7 +15,8 @@ import type { StagePick } from './model-pool-routing.js';
 import { decisionDiffScorer } from '../evals/decision-judge.js';
 import { hasSpecTag } from '../tasks/triage.js';
 import { sandboxComplete, STAGE } from '../pipeline/pipeline.js';
-import { buildReviewerAttribution } from '../pipeline/review-publish.js';
+import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review-publish.js';
+import { buildMainLoopReviewComment } from './pr-review.js';
 import { runGatedStages, deliveryDecision, implementerDeviationTable } from './issue-gate.js';
 import { generateGuidedReview } from './guided-review.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
@@ -477,7 +478,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // the diff the gate already checked (`gateDiff`, the final one — the loop re-runs the gate after
     // every repair) and the real PR body — '' is accurate here, not a placeholder: no PR exists yet,
     // so there is genuinely no human-authored body text to check prBody items against.
-    const { partial, draft, delivered } = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed });
+    const { partial, draft, delivered } = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed, blockedHandoff: !whiteLabel && host.prepareBlockedHandoff !== undefined && host.blockedHandoffReady?.() === true });
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
     const deviationBlock = (manifest?.steps ?? []).length > 0 ? renderDeviationTable(implementerDeviationTable(outcomes)) : '';
     // The implementer's in-run justification lines ride along, so the reviewers see and judge them (and revise-pr carries them).
@@ -602,16 +603,21 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     const pipelineHasReviewer = pipeline.some((s) => s.name === STAGE.REVIEWER);
     if (!whiteLabel && pipelineHasReviewer && !g.reviewerSkipped) {
       const conformanceOutcome = outcomes.find((o) => o.name === STAGE.CONFORMANCE);
+      const attribution = buildReviewerAttribution(reviewerOutcome, agents.agent.name);
+      const handOff = draft && reviewerOutcome?.result.completed && hasBlockingFinding(reviewerOutcome.result.finalText)
+        ? await host.prepareBlockedHandoff?.(pr.prUrl, buildMainLoopReviewComment(reviewerOutcome.result.finalText, { headRefOid: pr.headSha, attribution }))
+        : undefined;
       await host.publishVerdict({
         prUrl: pr.prUrl,
         // The pre-push rebase may have rewritten the commit; the marker names the pushed head.
         headSha: pr.headSha,
         reviewerOutcome,
         conformanceOutcome,
-        attribution: buildReviewerAttribution(reviewerOutcome, agents.agent.name),
+        attribution,
         ...(reviewFallbackNote !== undefined ? { fallbackNote: reviewFallbackNote } : {}),
         ...(deps.reviewGate === true ? { gate: true } : {}),
       });
+      await handOff?.();
     }
     await writer.writeStages(outcomes, { ...await stageMeta(), prUrl: pr.prUrl, ...(summaryText !== undefined ? { summary: summaryText } : {}), ...(configPaths.length > 0 ? { configPaths } : {}) });
     await stepSummary(verificationFailed ? 'verify-failed' : 'completed', { prUrl: pr.prUrl });

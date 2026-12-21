@@ -90,6 +90,22 @@ describe('githubReviewHost', () => {
     expect(host.publishVerdict).toBe(publishReviewVerdict);
   });
 
+  it.each([
+    ['App and PAT', 'app', 'pat', true],
+    ['PAT only (PR opens as the human)', '', 'pat', false],
+    ['App without PAT', 'app', '', false],
+  ])('blockedHandoffReady: %s', (_name, app, pat, ready) => {
+    vi.stubEnv('TASKCELL_APP_CLIENT_ID', app);
+    vi.stubEnv('TASKCELL_APP_PRIVATE_KEY', app && 'key');
+    vi.stubEnv('TASKCELL_PUSH_TOKEN', pat);
+    vi.stubEnv('VANGUARD_PUSH_TOKEN', '');
+    try {
+      expect(githubReviewHost('/repo').blockedHandoffReady!()).toBe(ready);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('newPrTarget: gh, with the push-token provider', () => {
     const target = githubReviewHost('/repo').newPrTarget({ title: 't', body: () => 'b', draft: true });
     expect(target).toMatchObject({ kind: 'new-pr', cli: 'gh', title: 't', draft: true, tokenProvider: expect.any(Function) });

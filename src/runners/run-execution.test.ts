@@ -90,6 +90,8 @@ function fakes(openPr = false, cli: 'gh' | 'glab' = 'gh'): Fakes {
       targets.push(pr);
       return openPr ? { kind: 'new-pr', ...pr, cli, runner } : { kind: 'local-branch' };
     },
+    prepareBlockedHandoff: vi.fn(async () => undefined),
+    blockedHandoffReady: () => true,
     publishVerdict: vi.fn(async () => {}),
     addFailureLabel: vi.fn(async () => {}),
     addGateConfigLabel: vi.fn(async () => {}),
@@ -475,6 +477,7 @@ describe('executeIssueRun: repair loop', () => {
     // The verdict is the re-review's, never the stale blocking one.
     const verdict = vi.mocked(f.host.publishVerdict).mock.calls[0]![0];
     expect(verdict.reviewerOutcome?.result.finalText).toBe('No blocking issues.');
+    expect(f.host.prepareBlockedHandoff).not.toHaveBeenCalled();
     // The body carries the re-review's verdict line, once.
     expect(bodyOf(f).match(/^Review: PASS \(0 findings\)$/gm)).toHaveLength(1);
   });
@@ -490,6 +493,7 @@ describe('executeIssueRun: repair loop', () => {
       return {};
     });
     const result = await run(f, verifyDeps, [], { stages: STAGES, agent });
+    expect(f.host.prepareBlockedHandoff).not.toHaveBeenCalled();
     // Gate-green work still ships, as a draft: nothing reviewed what ships.
     expect(result.prUrl).toBe(PR_URL);
     expect(f.targets[0]).toMatchObject({ draft: true });
@@ -537,14 +541,49 @@ describe('executeIssueRun: verdict publishing', () => {
     expect(f.tracker.linkPr).toHaveBeenCalledWith('group/project#1', task, PR_URL);
   });
 
+  it('snapshots a blocked draft before publication and labels it afterwards', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const order: string[] = [];
+    f.host.prepareBlockedHandoff = vi.fn(async () => {
+      order.push('snapshot');
+      return async () => { order.push('edit'); return true; };
+    });
+    f.host.publishVerdict = async () => { order.push('publish'); };
+    const { agent } = scriptedAgent((input) => isReview(input) ? { finalText: BLOCKING + '\n<promise>COMPLETE</promise>' } : {});
+    await run(f, {}, [], { stages: STAGES, agent });
+    expect(f.targets[0]).toMatchObject({ draft: true });
+    expect(f.host.prepareBlockedHandoff).toHaveBeenCalledWith(PR_URL, expect.stringContaining('unchecked null deref'));
+    expect(order).toEqual(['snapshot', 'publish', 'edit']);
+  });
+
   it('a reviewer that still blocks after the repairs puts CHANGES with its finding count below the proof of work', async () => {
     const f = fakes(true);
     await dirtyTree(f);
-    const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING } : {}));
+    const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING + '\n<promise>COMPLETE</promise>' } : {}));
     await run(f, verifyDeps, [], { stages: STAGES, agent });
     const body = bodyOf(f);
+    // A completed review that still blocks ships as a draft and is handed to revise, even with verification green;
+    // 'factory': only when the App opens it, a PR opened as a human keeps its ready state.
+    expect(f.targets[0]).toMatchObject({ draft: 'factory' });
+    expect(f.host.prepareBlockedHandoff).toHaveBeenCalledWith(PR_URL, expect.stringContaining('unchecked null deref'));
     expect(body.match(/^Review: CHANGES \(1 finding\)$/gm)).toHaveLength(1);
     expect(body.indexOf('Review:')).toBeGreaterThan(body.indexOf('## Proof of work'));
+  });
+
+  it.each([
+    ['a host without the revise hand-off (GitLab)', {}],
+    ['a white-label run', { commitAuthor: { name: 'A', email: 'a@x' } }],
+    ['a PAT-only GitHub setup (the PR opens as the human)', {}],
+  ])('keeps a still-blocking, verification-green PR ready for review on %s', async (name, extra) => {
+    const f = fakes(true);
+    if (name.includes('GitLab')) delete f.host.prepareBlockedHandoff;
+    if (name.includes('PAT-only')) f.host.blockedHandoffReady = () => false;
+    await dirtyTree(f);
+    const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING + '\n<promise>COMPLETE</promise>' } : {}));
+    await run(f, { ...verifyDeps, ...extra }, [], { stages: STAGES, agent });
+    expect(f.targets[0]).toMatchObject({ draft: false });
+    if (f.host.prepareBlockedHandoff) expect(f.host.prepareBlockedHandoff).not.toHaveBeenCalled();
   });
 
   it('a white-label run posts no verdict and no link-back', async () => {
