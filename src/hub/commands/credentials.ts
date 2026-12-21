@@ -66,8 +66,8 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
 }
 
 /** Per-scope tail of account saves: the probe is a slow network call, so without this a slower earlier save could land after a later one. */
-/** `applied`: per account, the submission number of the latest metadata edit written while replacements were pending (at most one number per account). */
-const saveTails = new Map<string, { tail: Promise<unknown>; pending: number; applied: Map<string, number> }>();
+/** `applied`: per account and field, the submission number of the latest metadata edit that wrote it while replacements were pending. */
+const saveTails = new Map<string, { tail: Promise<unknown>; pending: number; applied: Map<string, { name: number; enabled: number }> }>();
 /** Saves waiting in one scope at most: more is a 400, not a growing queue of held secrets. */
 const MAX_PENDING_SAVES = 4;
 /** Submission order of every account save, so a replacement can tell which metadata edits were submitted after it. */
@@ -89,22 +89,30 @@ function checkedAccountSave(
   if (value === undefined) {
     const pendingQueue = saveTails.get(scope);
     return put(input).then((id) => {
-      pendingQueue?.applied.set(id, seq);
+      if (pendingQueue !== undefined) {
+        const fields = pendingQueue.applied.get(id) ?? { name: 0, enabled: 0 };
+        // A rename-only save does not touch enabled: a pending replacement keeps its own enable or disable.
+        pendingQueue.applied.set(id, { name: seq, enabled: input.enabled !== undefined ? seq : fields.enabled });
+      }
       return { id };
     });
   }
-  const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0, applied: new Map<string, number>() };
+  const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0, applied: new Map<string, { name: number; enabled: number }>() };
   if (queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
   const { id: targetId } = input;
   const run = async (): Promise<{ id: string; accepted?: true; warning?: string }> => {
     const check = ctx.checkClaudeCredential ?? checkClaudeCredential;
     const verdict = await check(input.type, value);
     if (verdict === 'refused') throw new BadRequestError('Claude refused this token — it may have been copied incompletely. Nothing was saved; copy it again in full and retry.');
-    // A rename or toggle submitted after this replacement and already written: keep it, replace only the secret.
-    const { name: _name, enabled: _enabled, ...secretOnly } = input;
+    // A rename or toggle submitted after this replacement and already written: keep the fields it wrote, replace the rest.
     const id = await put(() => {
-      const edited = targetId !== undefined && (queue.applied.get(targetId) ?? 0) > seq;
-      return edited ? secretOnly : input;
+      const later = targetId === undefined ? undefined : queue.applied.get(targetId);
+      const { name, enabled, ...rest } = input;
+      return {
+        ...rest,
+        ...(later === undefined || later.name <= seq ? { name } : {}),
+        ...(enabled !== undefined && (later === undefined || later.enabled <= seq) ? { enabled } : {}),
+      };
     });
     return verdict === 'accepted'
       ? { id, accepted: true }

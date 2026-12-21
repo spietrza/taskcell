@@ -218,6 +218,20 @@ describe('hub command modules', () => {
       expect((await store.accounts('instance')).find((a) => a.id === id)).toMatchObject({ name: 'Renamed', enabled: false, value: 'v2' });
     });
 
+    test('a rename-only save during a token check keeps the replacement\'s explicit enable or disable', async () => {
+      const ctx = await setup();
+      const store = (ctx.userCredentials as { store: { accounts(s: string): Promise<{ id: string; name: string; enabled: boolean; value: string }[]> } }).store;
+      const { id } = (await dispatchRpc(ctx, 'save_instance_account', { provider: 'claude', name: 'Old', type: 'api-key', value: 'v1' })) as { id: string };
+      let release = (): void => {};
+      const gate = new Promise<void>((r) => (release = r));
+      ctx.checkClaudeCredential = async () => (await gate, 'accepted');
+      const replacement = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'Old', type: 'api-key', value: 'v2', enabled: false });
+      await dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'New', type: 'api-key' });
+      release();
+      await replacement;
+      expect((await store.accounts('instance')).find((a) => a.id === id)).toMatchObject({ name: 'New', enabled: false, value: 'v2' });
+    });
+
     test('user account RPCs are refused while per-user credentials are off', async () => {
       const ctx = await setup();
       await expect(dispatchRpc(ctx, 'save_user_account', { provider: 'claude', name: 'A', type: 'api-key', value: 'v' }, member)).rejects.toThrow(/turned off/);
