@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Input } from '@/ui';
 import { callerCapabilities } from '../../ipc';
 import { hub } from '../../transport';
@@ -31,6 +31,8 @@ const POLICY_LABELS: Record<CredentialPolicy, string> = {
 
 const TYPE_LABELS: Record<AccountType, string> = { subscription: 'Subscription token', 'api-key': 'API key', 'auth-token': 'Auth token (gateway)' };
 
+type SaveArgs = { id?: string; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean };
+
 /** Several Anthropic accounts, tried in list order; a limited one cools until its reset. Secrets are write-only. */
 function AccountsSection({
   title,
@@ -43,7 +45,7 @@ function AccountsSection({
   title: string;
   accounts: CredentialAccountView[];
   termsWarning?: string | undefined;
-  onSave: (args: { id?: string; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }) => Promise<void>;
+  onSave: (args: SaveArgs) => Promise<{ accepted?: boolean; warning?: string }>;
   onDelete: (id: string) => Promise<void>;
   onReorder: (ids: string[]) => Promise<void>;
 }) {
@@ -53,13 +55,26 @@ function AccountsSection({
   const [ack, setAck] = useState(false);
   const [acks, setAcks] = useState<Record<string, boolean>>({});
   const [edits, setEdits] = useState<Record<string, { name: string; secret: string }>>({});
+  // One token-check outcome, from the latest secret submission only (each checked `run` takes a number; `save` reads it): an earlier, slower check never overwrites or joins a later one's notice or error.
+  // Other actions (toggle, rename, reorder, remove) take no number, so they never hide a pending check's refusal, and their own errors always show.
+  const [notice, setNotice] = useState<{ accepted: true } | { warning: string } | undefined>();
+  const latestSave = useRef(0);
   const [error, setError] = useState<string | undefined>();
-  const run = async (fn: () => Promise<void>): Promise<void> => {
+  const save = async (args: SaveArgs): Promise<void> => {
+    const me = latestSave.current;
+    const { accepted, warning } = await onSave(args);
+    if (args.value === undefined || me !== latestSave.current) return;
+    // Acceptance only when the hub says so: an older hub answers `{ id }` without checking.
+    setNotice(warning !== undefined ? { warning } : accepted === true ? { accepted: true } : undefined);
+  };
+  const run = async (fn: () => Promise<void>, checked = false): Promise<void> => {
+    const me = checked ? ++latestSave.current : latestSave.current;
+    if (checked) setNotice(undefined);
     setError(undefined);
     try {
       await fn();
     } catch (e) {
-      setError(String(e));
+      if (!checked || me === latestSave.current) setError(String(e));
     }
   };
   const draft = accountWriteErrors(accounts, undefined, { provider: 'claude', name: name.trim(), type, enabled: true });
@@ -90,7 +105,7 @@ function AccountsSection({
               aria-label={`${a.name} on`}
               checked={a.enabled}
               disabled={needsAck && !rowAck}
-              onChange={(e) => void run(() => onSave({ id: a.id, name: a.name, type: a.type, enabled: e.target.checked, ...(needsAck ? { acknowledgeTerms: rowAck } : {}) }))}
+              onChange={(e) => void run(() => save({ id: a.id, name: a.name, type: a.type, enabled: e.target.checked, ...(needsAck ? { acknowledgeTerms: rowAck } : {}) }))}
             />
             <Input
               aria-label={`Name of ${a.name}`}
@@ -101,7 +116,7 @@ function AccountsSection({
               disabled={(edits[a.id]?.name ?? a.name).trim() === '' || (edits[a.id]?.name ?? a.name) === a.name || renameError !== undefined}
               aria-label={`Rename ${a.name}`}
               onClick={() => void run(async () => {
-                await onSave({ id: a.id, name: edits[a.id]!.name, type: a.type });
+                await save({ id: a.id, name: edits[a.id]!.name, type: a.type });
                 setEdits(({ [a.id]: _done, ...rest }) => rest);
               })}
             >
@@ -119,9 +134,9 @@ function AccountsSection({
               disabled={(edits[a.id]?.secret ?? '').trim() === ''}
               aria-label={`Replace secret for ${a.name}`}
               onClick={() => void run(async () => {
-                await onSave({ id: a.id, name: a.name, type: a.type, value: edits[a.id]!.secret });
+                await save({ id: a.id, name: a.name, type: a.type, value: edits[a.id]!.secret });
                 setEdits(({ [a.id]: _done, ...rest }) => rest);
-              })}
+              }, true)}
             >
               Replace
             </Button>
@@ -153,11 +168,11 @@ function AccountsSection({
           disabled={atCap || nameError !== undefined || name.trim() === '' || value.trim() === '' || (secondSubscription && !ack)}
           onClick={() =>
             void run(async () => {
-              await onSave({ name, type, value, ...(secondSubscription ? { acknowledgeTerms: ack } : {}) });
+              await save({ name, type, value, ...(secondSubscription ? { acknowledgeTerms: ack } : {}) });
               setName('');
               setValue('');
               setAck(false);
-            })
+            }, true)
           }
         >
           {atCap ? `${MAX_ACCOUNTS_PER_PROVIDER} of ${MAX_ACCOUNTS_PER_PROVIDER}` : 'Add account'}
@@ -172,6 +187,8 @@ function AccountsSection({
       )}
       {nameError !== undefined && <div role="alert" className="text-xs text-destructive-text">{nameError}</div>}
       {error !== undefined && <div className="text-xs text-destructive-text">{error}</div>}
+      {notice !== undefined && 'warning' in notice && <div role="status" className="text-xs text-warning-text">{notice.warning}</div>}
+      {notice !== undefined && 'accepted' in notice && <div role="status" className="text-xs text-success-text">Claude accepted the token and it was saved.</div>}
     </div>
   );
 }
@@ -327,8 +344,9 @@ export function CredentialsPanel() {
             accounts={instanceAccounts}
             termsWarning={termsWarning}
             onSave={async (a) => {
-              await hub().call('save_instance_account', { provider: 'claude', ...a });
+              const result = await hub().call('save_instance_account', { provider: 'claude', ...a });
               await refresh();
+              return result;
             }}
             onDelete={async (id) => {
               await hub().call('delete_instance_account', { id });
@@ -360,8 +378,9 @@ export function CredentialsPanel() {
           accounts={status.accounts ?? []}
           termsWarning={status.termsWarning}
           onSave={async (a) => {
-            await hub().call('save_user_account', { provider: 'claude', ...a });
+            const result = await hub().call('save_user_account', { provider: 'claude', ...a });
             await refresh();
+            return result;
           }}
           onDelete={async (id) => {
             await hub().call('delete_user_account', { id });

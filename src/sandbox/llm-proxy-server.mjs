@@ -618,7 +618,7 @@ export function createLlmProxyServer(secretText, options = {}) {
       type: 'error',
       error: {
         type: 'authentication_error',
-        message: 'the Claude credential was refused (expired or revoked). Refresh CLAUDE_CODE_OAUTH_TOKEN (or ANTHROPIC_API_KEY) and re-run.',
+        message: 'the Claude credential was refused (expired or revoked). The token may have been copied incompletely. Replace it in Settings → Team & hub → Hub credentials (or refresh CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY) and re-run.',
       },
     });
     res.writeHead(401, { 'content-type': 'application/json' });
