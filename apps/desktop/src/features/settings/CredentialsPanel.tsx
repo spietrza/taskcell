@@ -55,25 +55,26 @@ function AccountsSection({
   const [ack, setAck] = useState(false);
   const [acks, setAcks] = useState<Record<string, boolean>>({});
   const [edits, setEdits] = useState<Record<string, { name: string; secret: string }>>({});
-  // One outcome, from the latest submission only (each `run` takes a number; `save` reads it): an earlier, slower one never overwrites or joins a later one's notice or error.
+  // One token-check outcome, from the latest secret submission only (each checked `run` takes a number; `save` reads it): an earlier, slower check never overwrites or joins a later one's notice or error.
+  // Other actions (toggle, rename, reorder, remove) take no number, so they never hide a pending check's refusal, and their own errors always show.
   const [notice, setNotice] = useState<{ accepted: true } | { warning: string } | undefined>();
   const latestSave = useRef(0);
   const [error, setError] = useState<string | undefined>();
   const save = async (args: SaveArgs): Promise<void> => {
     const me = latestSave.current;
     const { accepted, warning } = await onSave(args);
-    if (me !== latestSave.current) return;
+    if (args.value === undefined || me !== latestSave.current) return;
     // Acceptance only when the hub says so: an older hub answers `{ id }` without checking.
     setNotice(warning !== undefined ? { warning } : accepted === true ? { accepted: true } : undefined);
   };
-  const run = async (fn: () => Promise<void>): Promise<void> => {
-    const me = ++latestSave.current;
-    setNotice(undefined);
+  const run = async (fn: () => Promise<void>, checked = false): Promise<void> => {
+    const me = checked ? ++latestSave.current : latestSave.current;
+    if (checked) setNotice(undefined);
     setError(undefined);
     try {
       await fn();
     } catch (e) {
-      if (me === latestSave.current) setError(String(e));
+      if (!checked || me === latestSave.current) setError(String(e));
     }
   };
   const draft = accountWriteErrors(accounts, undefined, { provider: 'claude', name: name.trim(), type, enabled: true });
@@ -135,7 +136,7 @@ function AccountsSection({
               onClick={() => void run(async () => {
                 await save({ id: a.id, name: a.name, type: a.type, value: edits[a.id]!.secret });
                 setEdits(({ [a.id]: _done, ...rest }) => rest);
-              })}
+              }, true)}
             >
               Replace
             </Button>
@@ -171,7 +172,7 @@ function AccountsSection({
               setName('');
               setValue('');
               setAck(false);
-            })
+            }, true)
           }
         >
           {atCap ? `${MAX_ACCOUNTS_PER_PROVIDER} of ${MAX_ACCOUNTS_PER_PROVIDER}` : 'Add account'}

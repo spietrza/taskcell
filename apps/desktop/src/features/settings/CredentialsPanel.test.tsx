@@ -149,6 +149,20 @@ test('accounts: an older hub that answers only an id is never reported as accept
   expect(screen.queryByText(/Claude accepted the token/)).not.toBeInTheDocument();
 });
 
+test('accounts: a refused replacement still shows after an unrelated reorder succeeds while it is pending', async () => {
+  asUser({ enabled: true, admin: true, names: [] });
+  instanceAccounts = [accountOf(1), accountOf(2)];
+  let refuse = (): void => {};
+  stub({ save_instance_account: () => new Promise((_, reject) => (refuse = () => reject(new Error('Claude refused this token')))) });
+  render(<CredentialsPanel />);
+  fireEvent.change(await screen.findByLabelText('Replace secret of Key 1'), { target: { value: 'bad' } });
+  fireEvent.click(screen.getByLabelText('Replace secret for Key 1'));
+  fireEvent.click(screen.getByLabelText('Move Key 2 up'));
+  await waitFor(() => expect(spy).toHaveBeenCalledWith('reorder_instance_accounts', { ids: ['a2', 'a1'] }));
+  refuse();
+  expect(await screen.findByText(/Claude refused this token/)).toBeTruthy();
+});
+
 test('accounts: toggle, reorder and remove call the hub with ids only', async () => {
   asUser({ enabled: true, admin: true, names: [] });
   instanceAccounts = [accountOf(1), accountOf(2)];
