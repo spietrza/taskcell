@@ -67,10 +67,10 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
 
 /** Per-scope tail of account saves: the probe is a slow network call, so without this a slower earlier save could land after a later one. */
 const saveTails = new Map<string, { tail: Promise<unknown>; pending: number }>();
-/** Saves waiting in one scope at most: more is a 400, not a growing queue of held secrets delaying a later disable. */
+/** Saves waiting in one scope at most: more is a 400, not a growing queue of held secrets. */
 const MAX_PENDING_SAVES = 4;
 
-/** Check a newly entered Claude secret once, before it is stored: a refused one is a 400 (nothing saved), an inconclusive check saves with a warning. Saves in one scope run in submission order. */
+/** Check a newly entered Claude secret once, before it is stored: a refused one is a 400 (nothing saved), an inconclusive check saves with a warning. Saves of a new secret in one scope run in submission order. */
 function checkedAccountSave(
   ctx: RpcContext,
   scope: string,
@@ -78,13 +78,14 @@ function checkedAccountSave(
   put: (input: AccountInput) => Promise<string>,
 ): Promise<{ id: string; accepted?: true; warning?: string }> {
   const input = parseAccountInput(args);
+  const { value } = input;
+  // A metadata-only save (rename, disable) applies at once: never queued behind a probe, never refused for a full queue.
+  if (value === undefined) return put(input).then((id) => ({ id }));
   const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0 };
-  // Only a new secret is held for a probe: a rename or disable is never refused for a full queue.
-  if (input.value !== undefined && queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
+  if (queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
   const run = async (): Promise<{ id: string; accepted?: true; warning?: string }> => {
-    if (input.value === undefined) return { id: await put(input) };
     const check = ctx.checkClaudeCredential ?? checkClaudeCredential;
-    const verdict = await check(input.type, input.value);
+    const verdict = await check(input.type, value);
     if (verdict === 'refused') throw new BadRequestError('Claude refused this token — it may have been copied incompletely. Nothing was saved; copy it again in full and retry.');
     const id = await put(input);
     return verdict === 'accepted'

@@ -134,12 +134,13 @@ describe('hub command modules', () => {
       const args = (name: string) => ({ provider: 'claude', name, type: 'api-key', value: 'v' });
       const queued = ['A', 'B', 'C', 'D'].map((n) => dispatchRpc(ctx, 'save_instance_account', args(n)));
       await expect(dispatchRpc(ctx, 'save_instance_account', args('E'))).rejects.toThrow(/Too many account saves/);
-      // A disable carries no secret: it is never refused for a full probe queue.
-      const disable = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'Old', type: 'api-key', enabled: false });
-      release();
-      await Promise.all([...queued, disable]);
+      // A disable carries no secret: it is never refused for a full probe queue and completes while the probes are still pending.
+      await dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'Old', type: 'api-key', enabled: false });
       const stored = await (ctx.userCredentials as { store: { accounts(s: string): Promise<{ id: string; enabled: boolean }[]> } }).store.accounts('instance');
       expect(stored.find((a) => a.id === id)?.enabled).toBe(false);
+      expect(stored).toHaveLength(1);
+      release();
+      await Promise.all(queued);
       await expect(dispatchRpc(ctx, 'save_instance_account', args('E'))).resolves.toMatchObject({ accepted: true });
     });
 
