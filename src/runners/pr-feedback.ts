@@ -13,7 +13,7 @@ import type { GhRunner } from '../tasks/github.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { formatConflictFiles } from './base-merge.js';
 import { findingItemText, findingsDigest, followUpMarker, mergeOnlyMarker, parseOutOfScope, UNSCOPABLE_RE } from './re-review.js';
-import { numberedFindings } from './review-render.js';
+import { isBlocking, numberedFindings } from './review-render.js';
 import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 
@@ -517,14 +517,14 @@ function soleMrReviewMarkerSha(body: string): string | undefined {
   return shas.size === 1 ? [...shas][0] : undefined;
 }
 
-/** Blocking findings of a bot review: its structured (high/critical) findings, else those in its Markdown. */
+/** Blocking findings of a bot review: its structured blocking (high/critical or regression) findings, else those in its Markdown. */
 export function reviewBlockingFindings(body: string): string[] {
   // The completion warning (a reviewer that stated its verdict but never signalled completion) does not hide the verdict.
   const blockingVerdict = extractCommentVerdict(body.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')) === 'blocking';
   try {
     const { findings } = extractFindings(body);
     const blocking = findings
-      .filter((f) => f.severity === 'high' || f.severity === 'critical')
+      .filter(isBlocking)
       .map(findingItemText);
     // A BLOCKING verdict whose structured findings are all below high still has items to answer: fall through.
     if (blocking.length > 0 || (findings.length > 0 && !blockingVerdict)) return blocking;

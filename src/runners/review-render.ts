@@ -17,7 +17,8 @@ const inlineMd = (text: string): string => oneLine(text).replace(/\\\[!/g, '[!')
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
 const MARKER: Record<Finding['severity'], string> = { critical: '🔴', high: '🔴', medium: '🟠', low: '⚪' };
-export const isBlocking = (f: Finding): boolean => f.severity === 'critical' || f.severity === 'high';
+/** A finding blocks at high or critical severity, or at any severity when it is a regression (`"regression": true`). */
+export const isBlocking = (f: Finding): boolean => f.severity === 'critical' || f.severity === 'high' || f.regression === true;
 
 export interface NumberedFinding {
   id: string;
@@ -266,7 +267,9 @@ export function withBlockingVerdict(text: string): string {
 
 /**
  * A finding with `"regression": true` always blocks: a reply that states NO BLOCKING FINDINGS is rewritten to BLOCKING and
- * a line names the first such finding (by its rendered `F` id). Unparseable or regression-free findings leave the text as is.
+ * a line names the first such finding (by its rendered `F` id). A finding with no boolean flag forces it too: new output must
+ * classify every finding (the schema still reads older reviews without one). Unparseable or fully classified non-regression
+ * findings leave the text as is.
  */
 export function forceRegressionVerdict(text: string): string {
   let findings: Finding[];
@@ -275,8 +278,11 @@ export function forceRegressionVerdict(text: string): string {
   } catch {
     return text;
   }
-  const hit = numberedFindings(findings).find((n) => n.finding.regression === true);
+  const numbered = numberedFindings(findings);
+  // A new review must classify every finding: one without a boolean flag may be a regression, so it cannot pass as clean.
+  const hit = numbered.find((n) => n.finding.regression === true) ?? numbered.find((n) => n.finding.regression === undefined);
   if (hit === undefined || extractReviewVerdict(text) !== 'clean') return text;
-  const note = `Verdict forced to BLOCKING: finding ${hit.id} (${oneLine(hit.finding.title)}) is a regression, and a regression always blocks.`;
+  const why = hit.finding.regression === true ? 'is a regression, and a regression always blocks' : 'has no regression classification (`"regression": true` or `false`), so it may be a regression';
+  const note = `Verdict forced to BLOCKING: finding ${hit.id} (${oneLine(hit.finding.title)}) ${why}.`;
   return `${withBlockingVerdict(text)}\n\n${note}`;
 }

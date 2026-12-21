@@ -572,7 +572,8 @@ export function applyReReviewRules(
   }
   const unchangedSince = (changed: string[] | undefined, file?: string): boolean =>
     changed !== undefined && (changed.length === 0 || (file !== undefined && !changed.some((c) => file.includes(c))));
-  const promoted = (f: Finding | undefined, file?: string): boolean => f !== undefined && ratings.some((r) => r.nonBlocking.has(sig(f)) && unchangedSince(r.changedFiles, file));
+  // A finding flagged as a regression is never downgraded by an earlier rating: a regression always blocks.
+  const promoted = (f: Finding | undefined, file?: string): boolean => f !== undefined && f.regression !== true && ratings.some((r) => r.nonBlocking.has(sig(f)) && unchangedSince(r.changedFiles, file));
   // Each current blocking security finding or regression (also under another kind or title) still blocks; the cap applies to the rest.
   const exempt = roundPast ? (findings ?? []).filter((f) => isBlocking(f) && exemptFromCap(f) && !promoted(f)) : [];
   const exemptBlocking = exempt.length > 0;
