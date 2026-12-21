@@ -1,4 +1,4 @@
-import { LARGE_DIFF_LINES, diffLineCount, extractReviewVerdict, outputTail, reviewOutcomeUsable } from './review-prompt.js';
+import { LARGE_DIFF_LINES, diffLineCount, extractReviewVerdict, hasBlockingFinding, outputTail, reviewOutcomeUsable } from './review-prompt.js';
 import { findingsClassified, hasRegressionFlag } from '../structured/findings.js';
 
 export interface ReviewOutcome {
@@ -64,9 +64,9 @@ export async function runReviewPasses(
     if (findingsClassified(outcome.text)) return { kind: 'usable', outcome };
     // Every finding must carry a boolean `regression`. Pass 1 is published as an incomplete review (forceRegressionVerdict
     // publishes its findings as a validated record and forces a clean verdict to BLOCKING) unless one retry fixes it. A pass 1
-    // with blockers (a BLOCKING verdict, a `"regression": true`) is never retried: no check proves a retry keeps each of them.
+    // with blockers (a BLOCKING verdict, a high/critical finding, a `"regression": true`) is never retried: no check proves a retry keeps each of them.
     const firstPass: ReviewPassResult = { kind: 'usable', outcome: { ...outcome, completed: false } };
-    if (extractReviewVerdict(outcome.text) === 'blocking' || hasRegressionFlag(outcome.text)) {
+    if (extractReviewVerdict(outcome.text) === 'blocking' || hasBlockingFinding(outcome.text) || hasRegressionFlag(outcome.text)) {
       log(`${id}: pass 1 has blockers and a findings block that fails validation or leaves a finding unclassified -> publishing pass 1 as incomplete`);
       return firstPass;
     }

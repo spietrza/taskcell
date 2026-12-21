@@ -64,6 +64,14 @@ describe('runReviewPasses', () => {
     expect(review).toHaveBeenCalledTimes(1);
   });
 
+  it('never retries a clean pass 1 with an unclassified high finding, so a clean retry cannot drop it', async () => {
+    const first = { text: `Verdict: NO BLOCKING FINDINGS\n<findings>[{"severity":"high","kind":"correctness","title":"t","evidence":"e"}]</findings>`, completed: true };
+    const clean = { text: 'Verdict: NO BLOCKING FINDINGS\n<findings>[]</findings>', completed: true };
+    const review = vi.fn(async (o: { isRetry: boolean }) => (o.isRetry ? clean : first));
+    expect(await runReviewPasses(review, 'd', () => {}, 'x')).toEqual({ kind: 'usable', outcome: { ...first, completed: false } });
+    expect(review).toHaveBeenCalledTimes(1);
+  });
+
   it('publishes pass 1 as incomplete when the classification retry throws', async () => {
     const first = { text: `Verdict: NO BLOCKING FINDINGS\n<findings>[{"severity":"low","kind":"style","title":"t","evidence":"e"}]</findings>`, completed: true };
     const review = vi.fn(async (o: { isRetry: boolean }) => {
