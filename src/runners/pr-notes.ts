@@ -47,11 +47,16 @@ export function extractPrNotesBlock(body: string): string | undefined {
   return body.slice(start, end + NOTES_END.length);
 }
 
+/** Implementer/reviser rule for "passes N times in a row" criteria: a whole-suite loop outlasts the idle watchdog. */
+export const REPEATED_RUNS_INSTRUCTION =
+  'When an acceptance criterion asks for N repeated runs (for example "`pnpm test:desktop` passes 10 times in a row"), run only the affected test file(s) N times, for example a shell loop over `pnpm exec vitest run <file>` (for the desktop app keep its package context: `pnpm --dir apps/desktop exec vitest run <file>`; from the repo root the config excludes apps/desktop and passes with no tests), each call well under the idle window; never loop the whole suite. Record each run\'s result, including how many tests ran (a run that executed zero tests does not count), in a <pr_notes> block as the PR body\'s proof of work. If a CI repeat job would help, describe it there for a human; never edit CI config.';
+
 /** Prompt clause for the implementer and reviser: the one channel for text that must appear in the PR body. */
 export const PR_NOTES_INSTRUCTION =
   'When the spec manifest lists `steps`, also end your final message with a <deviation_table>...</deviation_table> block: one markdown row `| step id | status | justification |` per step, status being implemented, deviated, partial, missing or added (added = work not in the spec, use any short id). Every status other than implemented needs a one-line justification; the gate fails on a step with no row or an unjustified row, and the table is rendered in the PR body. ' +
   'Also, at the end of your run, write a <pr_summary>...</pr_summary> block: at most 5 plain-language bullets for a human reviewer: **What changed** (2-3 sentences, no code dumps), **Why** (one line, tied to the issue), **Risk** (what could break, where to look), **Not done / out of scope** (only if anything). On a revision round, rewrite it to describe the PR as it now stands. ' +
-  'When an acceptance criterion asks for something in the PR body or description (a note, a snippet, a disclosure), write it in a <pr_notes>...</pr_notes> block in your final message; the factory puts it in the PR description under "Notes from the run".';
+  'When an acceptance criterion asks for something in the PR body or description (a note, a snippet, a disclosure), write it in a <pr_notes>...</pr_notes> block in your final message; the factory puts it in the PR description under "Notes from the run". ' +
+  REPEATED_RUNS_INSTRUCTION;
 
 /** `body` with its notes section replaced by `block` in place (appended when it has none); the rest is untouched. */
 export function withPrNotes(body: string, block: string): string {

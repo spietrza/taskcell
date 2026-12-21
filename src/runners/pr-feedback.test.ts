@@ -1621,7 +1621,12 @@ describe('buildRevisionPrompt verify command', () => {
   });
   it('has no run-tests instruction when no command resolved', () => {
     const prompt = buildRevisionPrompt(pr, []);
-    expect(prompt).not.toMatch(/typecheck|run .*tests|After making changes, run/i);
+    expect(prompt).not.toMatch(/typecheck|host runs its full check|whole test suite yourself|After making changes, run/i);
+  });
+  it('carries the repeated-runs rule: affected test files only, each run recorded', () => {
+    const prompt = buildRevisionPrompt(pr, []);
+    expect(prompt).toContain('N repeated runs');
+    expect(prompt).toContain('never loop the whole suite');
   });
 });
 

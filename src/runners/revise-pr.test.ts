@@ -3864,6 +3864,15 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     await expect(result).rejects.toThrow(/pushed nothing/);
     expect(reReview(ghCalls)).toBe(false);
   });
+
+  it('a proof-only round (no push, new <pr_notes>) writes the notes, posts the summary and re-requests review', async () => {
+    const { ghCalls, result } = await run('1. NOT FIXED: proof in the notes\n2. NOT FIXED: proof in the notes\n<pr_notes>src/a.test.ts: 10/10 runs passed (4 tests each)</pr_notes>', { noChange: true });
+    await expect(result).resolves.toMatchObject({ pushed: false });
+    const body = ghCalls.filter((a) => a[0] === 'pr' && a[1] === 'edit' && a.includes('--body')).map((a) => a[a.indexOf('--body') + 1] ?? '').at(-1) ?? '';
+    expect(body).toContain('10/10 runs passed');
+    expect(summary(ghCalls)).not.toBe('');
+    expect(reReview(ghCalls)).toBe(true);
+  });
 });
 
 describe('runRevisePullRequest instruction files', () => {

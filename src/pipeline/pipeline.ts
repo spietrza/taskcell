@@ -1182,7 +1182,7 @@ export function techSpecStage(opts?: { model?: string; maxTurns?: number }): Pip
         'The spec MUST include:',
         '- **Problem** — what exactly needs to be solved and why',
         '- **Architecture** — components, interfaces, data flows, and integration points',
-        '- **Acceptance Criteria** — precise, testable conditions for done',
+        '- **Acceptance Criteria** — precise, testable conditions for done (a criterion asking for N runs of a whole test suite must be rewritten to N runs of the affected test file(s), or flagged as an open question: whole-suite loops cannot finish inside the sandbox)',
         '- **Tests** — what test cases and scenarios must be covered',
         '- **Risks** — known unknowns, edge cases, and failure modes',
         '- **Performance / Scalability** — throughput, latency, and growth considerations',

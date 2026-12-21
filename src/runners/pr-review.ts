@@ -368,6 +368,14 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
     .filter((c) => isTrustedBotLogin(c.author?.login ?? '') && (c.body ?? '').includes('## Revision Summary') && (c.createdAt ?? '') >= since)
     .map((c) => c.body ?? '');
   const head = view.headRefOid ?? '';
+  // A revision answered on this very head (no push): a Revision Summary by the factory's own identity whose revision marker
+  // names it. `gh pr view` reports an App as its bare slug, which a user can register: the REST read must confirm a Bot actor.
+  const reviser = new Set([FACTORY_REVIEW_AUTHOR, ...ownFactoryBot(target.repoSlug, view)].map(bareLogin));
+  const isHeadSummary = (login: string, body: string, createdAt: string): boolean =>
+    head !== '' && reviser.has(bareLogin(login)) && body.includes('## Revision Summary') && createdAt >= since &&
+    parseMarkers<{ head: string }>('revision', body).some((m) => m.head === head);
+  const revisedAtHead = (view.comments ?? []).some((c) => isHeadSummary(c.author?.login ?? '', c.body ?? '', c.createdAt ?? '')) &&
+    ((await restIssueComments(target, gh, log)) ?? []).some((c) => c.user?.type === 'Bot' && isHeadSummary(c.user.login ?? '', c.body ?? '', c.created_at ?? ''));
   // Same head: nothing changed since, so the since-diff is empty (a re-label re-review must not accept new blocking findings).
   let sinceDiff: string | undefined = previousSha === head ? '' : undefined;
   let changedFiles: string[] | undefined;
@@ -402,10 +410,23 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
     return { body: r.body, ...(changed !== undefined ? { changedFiles: changed } : {}) };
   });
   const followUps = await verifiedFollowUps(target, view, gh, since, previousSha, log);
-  return { previousBody, previousSha, earlier: ratings, revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
+  return { previousBody, previousSha, earlier: ratings, revisionSummaries, ...(revisedAtHead ? { revisedAtHead } : {}), ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
 }
 
 const bareLogin = (login: string): string => login.toLowerCase().replace(/^app\//, '').replace(/\[bot\]$/, '');
+
+type RestComment = { user?: { login?: string; type?: string } | null; body?: string | null; created_at?: string | null };
+
+/** The PR's comments from REST, which (unlike `gh pr view`) carries each author's actor type; undefined when unreadable. */
+async function restIssueComments(target: PullRequestReviewTarget, gh: GhRunner, log?: (line: string) => void): Promise<RestComment[] | undefined> {
+  try {
+    const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${target.repoSlug}/issues/${target.number}/comments?per_page=100`])) as unknown;
+    return Array.isArray(pages) ? pages.flatMap((page): RestComment[] => (Array.isArray(page) ? (page as RestComment[]) : [])) : [];
+  } catch (error) {
+    log?.(`review-pr ${target.repoSlug}#${target.number}: comments unreadable (${error instanceof Error ? error.message : String(error)})`);
+    return undefined;
+  }
+}
 
 /**
  * The follow-up records an out-of-scope answer may rest on, verified by the host itself: the hidden record in a Revision
@@ -422,15 +443,8 @@ async function verifiedFollowUps(target: PullRequestReviewTarget, view: GhPullRe
   const out: Record<string, FollowUpPayload> = {};
   // The REST read only matters when some summary carries a record: skip it otherwise.
   if (!(view.comments ?? []).some((c) => isSummary(c.author?.login ?? '', c.body ?? '', c.createdAt ?? ''))) return out;
-  type RestComment = { user?: { login?: string; type?: string } | null; body?: string | null; created_at?: string | null };
-  let comments: RestComment[];
-  try {
-    const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${target.repoSlug}/issues/${target.number}/comments?per_page=100`])) as unknown;
-    comments = Array.isArray(pages) ? pages.flatMap((page): RestComment[] => (Array.isArray(page) ? (page as RestComment[]) : [])) : [];
-  } catch (error) {
-    log?.(`review-pr ${target.repoSlug}#${target.number}: comments unreadable, no follow-ups (${error instanceof Error ? error.message : String(error)})`);
-    return out;
-  }
+  const comments = await restIssueComments(target, gh, log);
+  if (comments === undefined) return out;
   for (const c of comments) {
     const author = bareLogin(c.user?.login ?? '');
     const body = c.body ?? '';
@@ -473,7 +487,7 @@ export function buildPullRequestReviewPrompt(pr: PullRequestForReview, opts: { r
     ...(opts.instructions !== undefined ? [instructionSourceNote({ ...opts.instructions, baseRefName: pr.baseRefName })] : []),
     ...(hasLabel(pr.labels, GITHUB_GATE_CONFIG_LABEL) ? [GATE_CONFIG_REVIEW_INSTRUCTION] : []),
     pr.linkedIssue !== undefined
-      ? 'The <linked_issue> block is the issue this PR implements. If it has an "Acceptance criteria" section, add a section to the review listing one line per criterion as `- <criterion> — <status>`, where <status> is met, not met or cannot tell from the diff and ends the line; put any explanation in parentheses after it. A criterion that is not met is blocking. Otherwise judge whether the diff does what the issue asked.'
+      ? 'The <linked_issue> block is the issue this PR implements. If it has an "Acceptance criteria" section, add a section to the review listing one line per criterion as `- <criterion> — <status>`, where <status> is met, not met or cannot tell from the diff and ends the line; put any explanation in parentheses after it. A criterion that is not met is blocking. A criterion asking for N repeated runs (for example a suite passing N times in a row) is met by N recorded clean runs of the affected test file(s) on the PR head in the PR description; do not require N runs of the whole suite. Otherwise judge whether the diff does what the issue asked.'
       : 'No linked issue could be resolved for this PR: state in the review that its acceptance criteria were not checked.',
     ...(pr.checks !== undefined ? ['Compare the claims in <pr_description> (for example "tests pass", "typecheck clean", "adds a test for X") with the diff and the <head_checks> block. A claim the diff or the checks contradict is a finding; on its own it is non-blocking, but judge what it hides (a failing check, an unmet acceptance criterion) as usual. A pending, queued or missing check is unknown, never passed.'] : []),
     'If there are no blocking findings, say exactly: No blocking findings.',
@@ -728,7 +742,8 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   const id = `${target.repoSlug}#${target.number}`;
   // Not for --out (publish:false): that caller asked for a file and must get one. Not when forced (re-label).
   // A follow-up an earlier round could not file is retried even on a reviewed head: that review withheld its clean verdict for it.
-  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid && (pr.roundCapPending ?? []).length === 0) {
+  // So is a head a revision answered since without a push (proof in the PR notes, out-of-scope answers): its Revision Summary asks for the re-review.
+  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid && (pr.roundCapPending ?? []).length === 0 && pr.reReview.revisedAtHead !== true) {
     deps.log?.(`review-pr ${id}: already reviewed at ${pr.headRefOid.slice(0, 7)}`);
     return { pr, commentBody: '', skipped: true };
   }
