@@ -368,6 +368,11 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
     .filter((c) => isTrustedBotLogin(c.author?.login ?? '') && (c.body ?? '').includes('## Revision Summary') && (c.createdAt ?? '') >= since)
     .map((c) => c.body ?? '');
   const head = view.headRefOid ?? '';
+  // A revision answered on this very head (no push): a Revision Summary by the factory's own identity whose revision marker names it.
+  const reviser = new Set([FACTORY_REVIEW_AUTHOR, ...ownFactoryBot(target.repoSlug, view)].map(bareLogin));
+  const revisedAtHead = head !== '' && (view.comments ?? []).some((c) =>
+    reviser.has(bareLogin(c.author?.login ?? '')) && (c.body ?? '').includes('## Revision Summary') && (c.createdAt ?? '') >= since &&
+    parseMarkers<{ head: string }>('revision', c.body ?? '').some((m) => m.head === head));
   // Same head: nothing changed since, so the since-diff is empty (a re-label re-review must not accept new blocking findings).
   let sinceDiff: string | undefined = previousSha === head ? '' : undefined;
   let changedFiles: string[] | undefined;
@@ -402,7 +407,7 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
     return { body: r.body, ...(changed !== undefined ? { changedFiles: changed } : {}) };
   });
   const followUps = await verifiedFollowUps(target, view, gh, since, previousSha, log);
-  return { previousBody, previousSha, earlier: ratings, revisionSummaries, ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
+  return { previousBody, previousSha, earlier: ratings, revisionSummaries, ...(revisedAtHead ? { revisedAtHead } : {}), ...(sinceDiff !== undefined ? { sinceDiff } : {}), ...(changedFiles !== undefined ? { changedFiles } : {}), ...(Object.keys(followUps).length > 0 ? { followUps } : {}) };
 }
 
 const bareLogin = (login: string): string => login.toLowerCase().replace(/^app\//, '').replace(/\[bot\]$/, '');
@@ -729,7 +734,7 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   // Not for --out (publish:false): that caller asked for a file and must get one. Not when forced (re-label).
   // A follow-up an earlier round could not file is retried even on a reviewed head: that review withheld its clean verdict for it.
   // So is a head a revision answered since without a push (proof in the PR notes, out-of-scope answers): its Revision Summary asks for the re-review.
-  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid && (pr.roundCapPending ?? []).length === 0 && pr.reReview.revisionSummaries.length === 0) {
+  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid && (pr.roundCapPending ?? []).length === 0 && pr.reReview.revisedAtHead !== true) {
     deps.log?.(`review-pr ${id}: already reviewed at ${pr.headRefOid.slice(0, 7)}`);
     return { pr, commentBody: '', skipped: true };
   }

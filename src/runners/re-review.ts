@@ -24,6 +24,8 @@ export interface ReReviewContext {
   earlier?: Array<{ body: string; changedFiles?: string[] }>;
   /** Revision Summary comments posted since that review, oldest first. */
   revisionSummaries: string[];
+  /** A Revision Summary by the factory's own identity since that review names the current head in its revision marker: a same-head re-review is due. */
+  revisedAtHead?: boolean;
   /** Diff from the previously reviewed head to the current one; absent when it could not be fetched (e.g. force-push). */
   sinceDiff?: string;
   /** Files touched since the last reviewed head, from the untruncated since-diff (`sinceDiff` may be cut for the prompt). */

@@ -27,6 +27,7 @@ import {
 import type { GhRunner } from '../tasks/github.js';
 import type { PullRequestForReview } from './pr-review.js';
 import { followUpMarker, mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
+import { revisionMarker } from './pr-feedback.js';
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
 const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
@@ -1085,11 +1086,25 @@ describe('incremental re-review', () => {
     expect(logs).toContain('review-pr o/r#12: already reviewed at aaa111');
   });
 
-  it('same SHA with a Revision Summary since the last review (proof-only round): re-reviews', async () => {
+  it('same SHA with a Revision Summary since the last review naming that head (proof-only round): re-reviews', async () => {
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
-    const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111').gh, reviewer, log: () => {} });
+    const summary = `## Revision Summary — o/r#12\nproof\n${revisionMarker('aaa111')}`;
+    const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { summary }).gh, reviewer, log: () => {} });
     expect(result.skipped).toBeUndefined();
     expect(reviewer).toHaveBeenCalled();
+  });
+
+  it('same SHA: a summary from another bot, or naming another head, does not bypass the dedupe', async () => {
+    const summary = `## Revision Summary — o/r#12\nproof\n${revisionMarker('aaa111')}`;
+    for (const opts of [
+      { summary: 'unrelated comment', comments: [{ author: { login: 'other[bot]' }, body: summary, createdAt: '2024-01-02T10:00:00Z' }] },
+      { summary: `## Revision Summary — o/r#12\nproof\n${revisionMarker('bbb222')}` },
+    ]) {
+      const reviewer = vi.fn();
+      const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', opts).gh, reviewer, log: () => {} });
+      expect(result.skipped).toBe(true);
+      expect(reviewer).not.toHaveBeenCalled();
+    }
   });
 
   it('a review posted by the hub identity counts for the per-head dedupe only when that identity is a review author', async () => {

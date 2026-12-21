@@ -143,7 +143,8 @@ export function assessTaskReadiness(task: Task, mode: 'spec' | 'agent', trust: T
 
 /** Matches a criterion asking for N repeated runs of a whole suite ("`pnpm test:desktop` passes 10 times in a row"). */
 const WHOLE_SUITE_REPEAT_RE = /\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:times|runs|consecutive)\b|\b(?:twice|thrice|repeatedly)\b|\bin a row\b/i;
-const WHOLE_SUITE_RE = /\bpnpm\s+(?:run\s+)?test(?::\w+)?\b|\b(?:full|whole|entire)\s+(?:test\s+)?suite\b|\btest suite\b/i;
+// Any package manager's `test` script, or `vitest run` with no argument, runs the whole suite.
+const WHOLE_SUITE_RE = /\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test(?::\w+)?\b|\bvitest(?:\s+run)?(?=\s*(?:`|$))|\b(?:full|whole|entire)\s+(?:test\s+)?suite\b|\btest suite\b/i;
 
 /** The criterion lines asking for N runs of a whole suite, for the triage comment to flag; empty when none. */
 export function wholeSuiteRepeatCriteria(text: string): string[] {
