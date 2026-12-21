@@ -100,6 +100,7 @@ test('a failing caller_capabilities leaves the panel on the status alone', async
 
 test('accounts: add sends the secret once and clears the field; the secret is never pre-filled', async () => {
   asUser({ enabled: true, admin: true, names: [] });
+  stub({ save_instance_account: () => ({ id: 'n', accepted: true }) });
   instanceAccounts = [accountOf(1)];
   render(<CredentialsPanel />);
   await screen.findByLabelText('Name of Key 1');
@@ -111,6 +112,17 @@ test('accounts: add sends the secret once and clears the field; the secret is ne
   await waitFor(() => expect(spy).toHaveBeenCalledWith('save_instance_account', { provider: 'claude', name: 'Team', type: 'api-key', value: 'sk-ant-x' }));
   await waitFor(() => expect(secret.value).toBe(''));
   expect(await screen.findByText(/Claude accepted the token/)).toBeTruthy();
+});
+
+test('accounts: an older hub that answers only an id is never reported as accepted', async () => {
+  asUser({ enabled: true, admin: true, names: [] });
+  render(<CredentialsPanel />);
+  const secret = await screen.findByLabelText('Instance Anthropic accounts secret');
+  fireEvent.change(screen.getByLabelText('Instance Anthropic accounts name'), { target: { value: 'Team' } });
+  fireEvent.change(secret, { target: { value: 'sk-ant-x' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]!);
+  await waitFor(() => expect((secret as HTMLInputElement).value).toBe(''));
+  expect(screen.queryByText(/Claude accepted the token/)).not.toBeInTheDocument();
 });
 
 test('accounts: toggle, reorder and remove call the hub with ids only', async () => {

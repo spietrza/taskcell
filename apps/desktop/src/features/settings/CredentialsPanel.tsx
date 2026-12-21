@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Input } from '@/ui';
 import { callerCapabilities } from '../../ipc';
 import { hub } from '../../transport';
@@ -45,7 +45,7 @@ function AccountsSection({
   title: string;
   accounts: CredentialAccountView[];
   termsWarning?: string | undefined;
-  onSave: (args: SaveArgs) => Promise<string | undefined>;
+  onSave: (args: SaveArgs) => Promise<{ accepted?: boolean; warning?: string }>;
   onDelete: (id: string) => Promise<void>;
   onReorder: (ids: string[]) => Promise<void>;
 }) {
@@ -55,17 +55,19 @@ function AccountsSection({
   const [ack, setAck] = useState(false);
   const [acks, setAcks] = useState<Record<string, boolean>>({});
   const [edits, setEdits] = useState<Record<string, { name: string; secret: string }>>({});
-  const [warning, setWarning] = useState<string | undefined>();
-  const [accepted, setAccepted] = useState(false);
+  // One outcome, from the latest save only: an earlier, slower save never overwrites or joins a later one's.
+  const [notice, setNotice] = useState<{ accepted: true } | { warning: string } | undefined>();
+  const latestSave = useRef(0);
   const [error, setError] = useState<string | undefined>();
   const save = async (args: SaveArgs): Promise<void> => {
-    const w = await onSave(args);
-    setWarning(w);
-    if (w === undefined && args.value !== undefined) setAccepted(true);
+    const me = ++latestSave.current;
+    const { accepted, warning } = await onSave(args);
+    if (me !== latestSave.current) return;
+    // Acceptance only when the hub says so: an older hub answers `{ id }` without checking.
+    setNotice(warning !== undefined ? { warning } : accepted === true ? { accepted: true } : undefined);
   };
   const run = async (fn: () => Promise<void>): Promise<void> => {
-    setWarning(undefined);
-    setAccepted(false);
+    setNotice(undefined);
     setError(undefined);
     try {
       await fn();
@@ -183,8 +185,8 @@ function AccountsSection({
       )}
       {nameError !== undefined && <div role="alert" className="text-xs text-destructive-text">{nameError}</div>}
       {error !== undefined && <div className="text-xs text-destructive-text">{error}</div>}
-      {warning !== undefined && <div role="status" className="text-xs text-warning-text">{warning}</div>}
-      {accepted && <div role="status" className="text-xs text-success-text">Claude accepted the token and it was saved.</div>}
+      {notice !== undefined && 'warning' in notice && <div role="status" className="text-xs text-warning-text">{notice.warning}</div>}
+      {notice !== undefined && 'accepted' in notice && <div role="status" className="text-xs text-success-text">Claude accepted the token and it was saved.</div>}
     </div>
   );
 }
@@ -340,9 +342,9 @@ export function CredentialsPanel() {
             accounts={instanceAccounts}
             termsWarning={termsWarning}
             onSave={async (a) => {
-              const { warning } = await hub().call('save_instance_account', { provider: 'claude', ...a });
+              const result = await hub().call('save_instance_account', { provider: 'claude', ...a });
               await refresh();
-              return warning;
+              return result;
             }}
             onDelete={async (id) => {
               await hub().call('delete_instance_account', { id });
@@ -374,9 +376,9 @@ export function CredentialsPanel() {
           accounts={status.accounts ?? []}
           termsWarning={status.termsWarning}
           onSave={async (a) => {
-            const { warning } = await hub().call('save_user_account', { provider: 'claude', ...a });
+            const result = await hub().call('save_user_account', { provider: 'claude', ...a });
             await refresh();
-            return warning;
+            return result;
           }}
           onDelete={async (id) => {
             await hub().call('delete_user_account', { id });

@@ -105,7 +105,7 @@ describe('hub command modules', () => {
       await expect(dispatchRpc(ctx, 'save_instance_account', args)).rejects.toThrow(/copied incompletely/);
       expect(await accounts()).toHaveLength(0);
       ctx.checkClaudeCredential = async () => 'accepted';
-      expect(await dispatchRpc(ctx, 'save_instance_account', args)).not.toHaveProperty('warning');
+      expect(await dispatchRpc(ctx, 'save_instance_account', args)).toMatchObject({ accepted: true });
       ctx.checkClaudeCredential = async () => 'unreachable';
       expect(await dispatchRpc(ctx, 'save_instance_account', { ...args, name: 'B' })).toMatchObject({ warning: expect.stringMatching(/did not confirm/) });
       expect(await accounts()).toHaveLength(2);
@@ -123,6 +123,19 @@ describe('hub command modules', () => {
       await Promise.all([a, b]);
       const stored = await (ctx.userCredentials as { store: { accounts(s: string): Promise<{ value: string }[]> } }).store.accounts('instance');
       expect(stored[0]!.value).toBe('fast');
+    });
+
+    test('a scope holds at most four pending saves; the queue empties once they settle', async () => {
+      const ctx = await setup();
+      let release = (): void => {};
+      const gate = new Promise<void>((r) => (release = r));
+      ctx.checkClaudeCredential = async () => (await gate, 'accepted');
+      const args = (name: string) => ({ provider: 'claude', name, type: 'api-key', value: 'v' });
+      const queued = ['A', 'B', 'C', 'D'].map((n) => dispatchRpc(ctx, 'save_instance_account', args(n)));
+      await expect(dispatchRpc(ctx, 'save_instance_account', args('E'))).rejects.toThrow(/Too many account saves/);
+      release();
+      await Promise.all(queued);
+      await expect(dispatchRpc(ctx, 'save_instance_account', args('E'))).resolves.toMatchObject({ accepted: true });
     });
 
     test('user account RPCs are refused while per-user credentials are off', async () => {

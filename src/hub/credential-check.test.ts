@@ -13,6 +13,7 @@ describe('checkClaudeCredential', () => {
     for (const c of calls) {
       expect(c[0]).toBe('https://api.anthropic.com/v1/messages/count_tokens');
       expect(c[1]!.method).toBe('POST');
+      expect(c[1]!.redirect).toBe('error');
     }
     expect((calls[0]![1]!.headers as Record<string, string>)['x-api-key']).toBe('k');
     expect((calls[1]![1]!.headers as Record<string, string>).authorization).toBe('Bearer t');
@@ -21,7 +22,9 @@ describe('checkClaudeCredential', () => {
     stub(async () => new Response('{}', { status: 401 }));
     expect(await checkClaudeCredential('subscription', 'bad')).toBe('refused');
   });
-  it('treats a 404 or 400 as inconclusive, not accepted', async () => {
+  it('treats a 403 (permission), 404 or 400 as inconclusive, not accepted', async () => {
+    stub(async () => new Response('{}', { status: 403 }));
+    expect(await checkClaudeCredential('api-key', 'k')).toBe('unreachable');
     stub(async () => new Response('{}', { status: 404 }));
     expect(await checkClaudeCredential('api-key', 'k')).toBe('unreachable');
     stub(async () => new Response('{}', { status: 400 }));

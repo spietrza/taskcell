@@ -15,7 +15,7 @@ export interface CredentialsCommands {
   /** HUB_ONLY, hub owner or admin only: instance provider credentials. Write-only — status lists names, never values. */
   instance_credentials_status: { args: undefined; result: { names: string[]; reason?: string; accounts: CredentialAccountView[]; termsWarning?: string } };
   /** HUB_ONLY, hub owner or admin only: the instance's Claude accounts (up to 20, tried in list order; a limited one cools until its reset). `value` is required to create and optional to rename or switch one; it is never returned. A second enabled subscription token needs `acknowledgeTerms` (see docs/hub.md). */
-  save_instance_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string; warning?: string } };
+  save_instance_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string; accepted?: true; warning?: string } };
   delete_instance_account: { args: { id: string }; result: void };
   reorder_instance_accounts: { args: { ids: string[] }; result: void };
   save_instance_credential: { args: { name: string; value: string }; result: void };
@@ -25,7 +25,7 @@ export interface CredentialsCommands {
   /** HUB_ONLY: per-account plan usage for the top bar: the instance accounts (owner or admin only) and the caller's OWN accounts, with the usage cap (`TASKCELL_USAGE_CAP_PCT`) when set. Never a value. */
   account_usage: { args: undefined; result: { accounts: CredentialAccountView[]; capPct?: number } };
   /** HUB_ONLY: the signed-in user's OWN Claude accounts. A second enabled subscription token needs `acknowledgeTerms`, as on the instance (see docs/hub.md). */
-  save_user_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string; warning?: string } };
+  save_user_account: { args: { id?: string; provider: 'claude'; name: string; type: AccountType; value?: string; enabled?: boolean; acknowledgeTerms?: boolean }; result: { id: string; accepted?: true; warning?: string } };
   delete_user_account: { args: { id: string }; result: void };
   reorder_user_accounts: { args: { ids: string[] }; result: void };
   save_user_credential: { args: { name: string; value: string }; result: void };
@@ -66,7 +66,9 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
 }
 
 /** Per-scope tail of account saves: the probe is a slow network call, so without this a slower earlier save could land after a later one. */
-const saveTails = new Map<string, Promise<unknown>>();
+const saveTails = new Map<string, { tail: Promise<unknown>; pending: number }>();
+/** Saves waiting in one scope at most: more is a 400, not a growing queue of held secrets delaying a later disable. */
+const MAX_PENDING_SAVES = 4;
 
 /** Check a newly entered Claude secret once, before it is stored: a refused one is a 400 (nothing saved), an inconclusive check saves with a warning. Saves in one scope run in submission order. */
 function checkedAccountSave(
@@ -74,19 +76,27 @@ function checkedAccountSave(
   scope: string,
   args: Record<string, unknown>,
   put: (input: AccountInput) => Promise<string>,
-): Promise<{ id: string; warning?: string }> {
+): Promise<{ id: string; accepted?: true; warning?: string }> {
   const input = parseAccountInput(args);
-  const run = async (): Promise<{ id: string; warning?: string }> => {
+  const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0 };
+  if (queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
+  const run = async (): Promise<{ id: string; accepted?: true; warning?: string }> => {
+    if (input.value === undefined) return { id: await put(input) };
     const check = ctx.checkClaudeCredential ?? checkClaudeCredential;
-    const verdict = input.value !== undefined ? await check(input.type, input.value) : 'accepted';
+    const verdict = await check(input.type, input.value);
     if (verdict === 'refused') throw new BadRequestError('Claude refused this token — it may have been copied incompletely. Nothing was saved; copy it again in full and retry.');
     const id = await put(input);
-    return verdict === 'unreachable'
-      ? { id, warning: 'Saved, but Claude did not confirm the token (the check was inconclusive). A bad paste would only show as a 401 when a run starts.' }
-      : { id };
+    return verdict === 'accepted'
+      ? { id, accepted: true }
+      : { id, warning: 'Saved, but Claude did not confirm the token (the check was inconclusive). A bad paste would only show as a 401 when a run starts.' };
   };
-  const result = (saveTails.get(scope) ?? Promise.resolve()).then(run, run);
-  saveTails.set(scope, result.catch(() => undefined));
+  const result = queue.tail.then(run, run);
+  queue.pending += 1;
+  queue.tail = result.catch(() => undefined).then(() => {
+    queue.pending -= 1;
+    if (queue.pending === 0) saveTails.delete(scope);
+  });
+  saveTails.set(scope, queue);
   return result;
 }
 
