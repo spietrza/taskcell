@@ -139,6 +139,12 @@ describe('a blocking review in any posted format', () => {
     expect(currentBlockingReview(fb(body))).toBeDefined();
     expect(buildRevisionChecklist(fb(body), []).length).toBeGreaterThan(0);
   });
+  it('a derived blocking alert with no severity-tagged line is still answered, as the hand-off assumes', () => {
+    const body = `## Taskcell Review\n\nReviewed by agent @ ${HEAD.slice(0, 7)}:\n\n> [!CAUTION]\n> **Blocking findings**\n\nThe retry loop is a high\nseverity problem in src/a.ts.\n\n${marker}`;
+    expect(blockingOnlyOnCiConfig(body)).toBe(false);
+    expect(currentBlockingReview(fb(body))).toBeDefined();
+    expect(buildRevisionChecklist(fb(body), []).length).toBeGreaterThan(0);
+  });
   it('does not read a verdict quoted inside the notice', () => {
     expect(extractCommentVerdict('## Taskcell Review\n\n> Verdict: BLOCKING\n\ntext')).toBeUndefined();
   });

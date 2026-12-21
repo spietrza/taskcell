@@ -457,6 +457,9 @@ export function deliveryDecision(g: GateOutcome, manifest: SpecManifest | undefi
   const partial = !g.gatePassed || g.reviewRepairSkippedForBudget || opts.untrustedManifestDropped || !delivered.pass || g.weakened.length > 0;
   // Ready for review only after verification, every configured proof and the review verdict landed: an
   // unavailable re-review, or a budget spent (or a stage cap hit) before the review, ships as a draft too.
-  const draft = partial || g.verifyCmd === undefined || opts.visualProofFailed || g.reviewUnavailable || g.budgetSpentBeforeReview || g.frozenBeforeReview || g.reviewRepairSkippedForBudget;
+  // A completed final review that still blocks ships as a draft too, so the revise hand-off can pick it up.
+  const finalReview = g.outcomes.filter((o) => o.name === STAGE.REVIEWER).at(-1);
+  const stillBlocked = finalReview?.result.completed === true && hasBlockingFinding(finalReview.result.finalText);
+  const draft = partial || g.verifyCmd === undefined || opts.visualProofFailed || g.reviewUnavailable || g.budgetSpentBeforeReview || g.frozenBeforeReview || g.reviewRepairSkippedForBudget || stillBlocked;
   return { partial, draft, delivered };
 }

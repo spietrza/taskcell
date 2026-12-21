@@ -562,8 +562,9 @@ describe('executeIssueRun: verdict publishing', () => {
     const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING + '\n<promise>COMPLETE</promise>' } : {}));
     await run(f, verifyDeps, [], { stages: STAGES, agent });
     const body = bodyOf(f);
-    expect(f.targets[0]).toMatchObject({ draft: false });
-    expect(f.host.prepareBlockedHandoff).not.toHaveBeenCalled();
+    // A completed review that still blocks ships as a draft and is handed to revise, even with verification green.
+    expect(f.targets[0]).toMatchObject({ draft: true });
+    expect(f.host.prepareBlockedHandoff).toHaveBeenCalledWith(PR_URL, expect.stringContaining('unchecked null deref'));
     expect(body.match(/^Review: CHANGES \(1 finding\)$/gm)).toHaveLength(1);
     expect(body.indexOf('Review:')).toBeGreaterThan(body.indexOf('## Proof of work'));
   });

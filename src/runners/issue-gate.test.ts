@@ -207,6 +207,7 @@ describe('deliveryDecision', () => {
     ['unavailable re-review', { reviewUnavailable: true }, {}],
     ['budget spent before review', { budgetSpentBeforeReview: true }, {}],
     ['frozen before review', { frozenBeforeReview: true }, {}],
+    ['completed review still blocking', { outcomes: [{ name: 'reviewer', result: { completed: true, finalText: '- [high] src/a.ts:3 loses data' } }] as unknown as GateOutcome['outcomes'] }, {}],
   ])('is a draft but not partial: %s', (_n, g, o) => {
     expect(decide(outcome(g), o)).toMatchObject({ partial: false, draft: true });
   });

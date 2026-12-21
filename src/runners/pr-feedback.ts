@@ -517,6 +517,8 @@ function soleMrReviewMarkerSha(body: string): string | undefined {
   return shas.size === 1 ? [...shas][0] : undefined;
 }
 
+const UNSPLIT_BLOCKING_FINDING = 'Every blocking finding of the latest Taskcell review (answer each one it lists)';
+
 /** Blocking findings of a bot review: its structured blocking (high/critical or regression) findings, else those in its Markdown. */
 export function reviewBlockingFindings(body: string): string[] {
   // The completion warning (a reviewer that stated its verdict but never signalled completion) does not hide the verdict.
@@ -545,12 +547,13 @@ export function reviewBlockingFindings(body: string): string[] {
       current?.push(line);
     }
     if (current) findings.push(oneLine(current.join(' ')));
-    return findings;
+    // The alert may come from a phrase no single line carries: still one item to answer, as the hand-off assumes.
+    return findings.length > 0 ? findings : [UNSPLIT_BLOCKING_FINDING];
   }
   if (!blockingVerdict) return [];
   const prose = proseBlockingFindings(body);
   // A blocking verdict whose findings cannot be told apart still has to be answered, as one item.
-  return prose.length > 0 ? prose : ['Every blocking finding of the latest Taskcell review (answer each one it lists)'];
+  return prose.length > 0 ? prose : [UNSPLIT_BLOCKING_FINDING];
 }
 
 /** The latest completed bot review of the current head: exact bot logins only (classifyAuthor, not the substring isBotLogin), exactly one marker SHA, the head's. */
