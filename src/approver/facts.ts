@@ -1,6 +1,7 @@
 import { isReviewHeading } from '../core/labels.js';
 import { defaultGhRunner } from '../tasks/github.js';
 import type { GhRunner } from '../tasks/github.js';
+import { extractFindings } from '../structured/findings.js';
 import { extractReviewVerdict, unwrapSummaryAlert, VERDICT_WITHOUT_COMPLETION_NOTE } from '../runners/review-prompt.js';
 import { soleReviewMarkerSha, soleReviewRunStampSha } from '../runners/pr-review.js';
 import type { ApproverPolicy, CheckFact, PrFacts, ReviewFacts } from './types.js';
@@ -220,7 +221,13 @@ export function collectReviewFacts(pr: PrFacts, policy: ApproverPolicy, opts: { 
   ) {
     return { verdict: null, sha: null, author: null };
   }
-  return { verdict: extractReviewVerdict(selected.peeled) ?? null, sha: selected.sha, author: selected.author };
+  let regression = false;
+  try {
+    regression = extractFindings(selected.body).findings.some((f) => f.regression === true);
+  } catch {
+    // No parseable findings block: nothing to read.
+  }
+  return { verdict: extractReviewVerdict(selected.peeled) ?? null, sha: selected.sha, author: selected.author, ...(regression ? { regression } : {}) };
 }
 
 export { defaultGhRunner };

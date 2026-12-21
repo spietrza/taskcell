@@ -22,6 +22,10 @@ export const VERDICT_INSTRUCTION =
 export const LIBRARY_API_FINDING_INSTRUCTION =
   'Tag a finding `library-api` when it is a wrong, deprecated or non-existent third-party API, option or config key, or wrong claim about library or runtime behaviour.';
 
+/** A regression always blocks, whatever the repo's own guidelines rate it; the host also forces the verdict (forceRegressionVerdict). */
+export const REGRESSION_INSTRUCTION =
+  'A finding that removes or weakens something that works on the base branch (a behaviour, a check, a supported input) is a regression and is always blocking, at any severity and whatever the repository guidelines say, unless the issue or PR description states that removal as its purpose or it closes a security hole; it is fixed in this PR, never a follow-up. In the structured findings JSON, give EVERY finding, at any severity, `"regression": true` or `"regression": false`.';
+
 export type ReviewVerdict = 'clean' | 'blocking';
 export type ReviewRisk = 'low' | 'medium' | 'high';
 
@@ -96,7 +100,7 @@ export function reviewOutcomeUsable(outcome: { text: string }): boolean {
 export function hasBlockingFinding(verdictText: string): boolean {
   try {
     const { findings } = extractFindings(verdictText);
-    return findings.some((f) => f.severity === 'high' || f.severity === 'critical');
+    return findings.some((f) => f.severity === 'high' || f.severity === 'critical' || f.regression === true);
   } catch {
     // No structured findings block — scan prose for severity keywords.
     return /\b(critical|high[- ]severity)\b/i.test(verdictText) || /^[ \t]*(?:[-*]\s*)?\[(high|critical)\]/im.test(verdictText);

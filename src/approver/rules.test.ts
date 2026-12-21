@@ -63,6 +63,10 @@ describe('decide — one rule at a time', () => {
     const facts = cleanFacts({ review: { verdict: 'blocking', sha: 'head', author: 'bot' } });
     expect(decide(facts, policy, 's').rulesFired).toContain('review-blocking');
   });
+  it('regression escalates even with a clean verdict', () => {
+    const facts = cleanFacts({ review: { verdict: 'clean', sha: 'head', author: 'bot', regression: true } });
+    expect(decide(facts, policy, 's').rulesFired).toContain('regression');
+  });
   it('review-incomplete', () => {
     const facts = cleanFacts({ review: { verdict: null, sha: 'head', author: 'bot' } });
     expect(decide(facts, policy, 's').rulesFired).toContain('review-incomplete');

@@ -258,3 +258,25 @@ function containProse(prose: string): string {
     })
     .join('\n');
 }
+
+/** Rewrites a NO BLOCKING FINDINGS verdict line to BLOCKING. */
+export function withBlockingVerdict(text: string): string {
+  return text.trimStart().replace(VERDICT_RE, (m) => m.replace(/NO BLOCKING FINDINGS/i, 'BLOCKING'));
+}
+
+/**
+ * A finding with `"regression": true` always blocks: a reply that states NO BLOCKING FINDINGS is rewritten to BLOCKING and
+ * a line names the first such finding (by its rendered `F` id). Unparseable or regression-free findings leave the text as is.
+ */
+export function forceRegressionVerdict(text: string): string {
+  let findings: Finding[];
+  try {
+    findings = extractFindings(text).findings;
+  } catch {
+    return text;
+  }
+  const hit = numberedFindings(findings).find((n) => n.finding.regression === true);
+  if (hit === undefined || extractReviewVerdict(text) !== 'clean') return text;
+  const note = `Verdict forced to BLOCKING: finding ${hit.id} (${oneLine(hit.finding.title)}) is a regression, and a regression always blocks.`;
+  return `${withBlockingVerdict(text)}\n\n${note}`;
+}
