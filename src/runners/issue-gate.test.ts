@@ -185,7 +185,8 @@ const outcome = (over: Partial<GateOutcome> = {}): GateOutcome => ({
   outcomes: [], gatePassed: true, implementerDone: true, verifyCmd: 'true', gateDiff: '', reviewerSkipped: false,
   reviewUnavailable: false, weakened: [], verifySkippedRounds: 0, verifyReusedRounds: 0, verifyStepNotes: [], budgetSpentBeforeReview: false, frozenBeforeReview: false, reviewRepairSkippedForBudget: false, ...over,
 });
-const decide = (g: GateOutcome, o: Partial<{ untrustedManifestDropped: boolean; visualProofFailed: boolean }> = {}): ReturnType<typeof deliveryDecision> =>
+const stillBlocking = [{ name: 'reviewer', result: { completed: true, finalText: '- [high] src/a.ts:3 loses data' } }] as unknown as GateOutcome['outcomes'];
+const decide = (g: GateOutcome, o: Partial<{ untrustedManifestDropped: boolean; visualProofFailed: boolean; blockedHandoff: boolean }> = {}): ReturnType<typeof deliveryDecision> =>
   deliveryDecision(g, undefined, { untrustedManifestDropped: false, visualProofFailed: false, ...o });
 
 describe('deliveryDecision', () => {
@@ -201,14 +202,18 @@ describe('deliveryDecision', () => {
     expect(decide(outcome(g), o)).toMatchObject({ partial: true, draft: true });
   });
 
-  it.each<[string, Partial<GateOutcome>, Partial<{ visualProofFailed: boolean }>]>([
+  it.each<[string, Partial<GateOutcome>, Partial<{ visualProofFailed: boolean; blockedHandoff: boolean }>]>([
     ['no verify command', { verifyCmd: undefined as unknown as string }, {}],
     ['failed visual proof', {}, { visualProofFailed: true }],
     ['unavailable re-review', { reviewUnavailable: true }, {}],
     ['budget spent before review', { budgetSpentBeforeReview: true }, {}],
     ['frozen before review', { frozenBeforeReview: true }, {}],
-    ['completed review still blocking', { outcomes: [{ name: 'reviewer', result: { completed: true, finalText: '- [high] src/a.ts:3 loses data' } }] as unknown as GateOutcome['outcomes'] }, {}],
+    ['completed review still blocking', { outcomes: stillBlocking }, { blockedHandoff: true }],
   ])('is a draft but not partial: %s', (_n, g, o) => {
     expect(decide(outcome(g), o)).toMatchObject({ partial: false, draft: true });
+  });
+
+  it('keeps a still-blocking review ready for review when the host has no revise hand-off (GitLab, white-label)', () => {
+    expect(decide(outcome({ outcomes: stillBlocking }))).toMatchObject({ partial: false, draft: false });
   });
 });

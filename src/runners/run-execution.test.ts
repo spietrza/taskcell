@@ -569,6 +569,18 @@ describe('executeIssueRun: verdict publishing', () => {
     expect(body.indexOf('Review:')).toBeGreaterThan(body.indexOf('## Proof of work'));
   });
 
+  it.each([
+    ['a host without the revise hand-off (GitLab)', {}],
+    ['a white-label run', { commitAuthor: { name: 'A', email: 'a@x' } }],
+  ])('keeps a still-blocking, verification-green PR ready for review on %s', async (name, extra) => {
+    const f = fakes(true);
+    if (name.includes('GitLab')) delete f.host.prepareBlockedHandoff;
+    await dirtyTree(f);
+    const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING + '\n<promise>COMPLETE</promise>' } : {}));
+    await run(f, { ...verifyDeps, ...extra }, [], { stages: STAGES, agent });
+    expect(f.targets[0]).toMatchObject({ draft: false });
+  });
+
   it('a white-label run posts no verdict and no link-back', async () => {
     const f = fakes(true);
     await dirtyTree(f);

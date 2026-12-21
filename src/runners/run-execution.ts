@@ -478,7 +478,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // the diff the gate already checked (`gateDiff`, the final one — the loop re-runs the gate after
     // every repair) and the real PR body — '' is accurate here, not a placeholder: no PR exists yet,
     // so there is genuinely no human-authored body text to check prBody items against.
-    const { partial, draft, delivered } = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed });
+    const { partial, draft, delivered } = deliveryDecision(g, manifest, { untrustedManifestDropped, visualProofFailed, blockedHandoff: !whiteLabel && host.prepareBlockedHandoff !== undefined });
     const prBodyGapBlock = prBodyGapWarningBlock(delivered.missingPrBody);
     const deviationBlock = (manifest?.steps ?? []).length > 0 ? renderDeviationTable(implementerDeviationTable(outcomes)) : '';
     // The implementer's in-run justification lines ride along, so the reviewers see and judge them (and revise-pr carries them).

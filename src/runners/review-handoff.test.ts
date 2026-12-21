@@ -145,6 +145,13 @@ describe('a blocking review in any posted format', () => {
     expect(currentBlockingReview(fb(body))).toBeDefined();
     expect(buildRevisionChecklist(fb(body), []).length).toBeGreaterThan(0);
   });
+  it('blocking prose the main-loop publisher renders reaches the revise checklist', () => {
+    const body = buildMainLoopReviewComment('The retry loop is a high-severity problem in src/a.ts.', { headRefOid: HEAD, attribution: 'agent' });
+    expect(body).toContain('[!CAUTION]');
+    expect(blockingOnlyOnCiConfig(body)).toBe(false);
+    expect(currentBlockingReview(fb(body))).toBeDefined();
+    expect(buildRevisionChecklist(fb(body), []).length).toBeGreaterThan(0);
+  });
   it('does not read a verdict quoted inside the notice', () => {
     expect(extractCommentVerdict('## Taskcell Review\n\n> Verdict: BLOCKING\n\ntext')).toBeUndefined();
   });
