@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('../core/metrics-branch.js', () => ({
-  readBranchMetrics: async () => JSON.stringify({
-    evt: 'run_complete', taskId: 't', ts: '2026-01-01T00:00:01Z', stage: 'implementer',
-    costUsd: 1, inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, durationMs: 1000,
-  }),
+  readBranchMetrics: async () => [
+    { evt: 'run_complete', taskId: 't', ts: '2026-01-01T00:00:01Z', stage: 'implementer', costUsd: 1, inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, durationMs: 1000 },
+    { evt: 'assigned', taskId: 't', ts: '2026-01-01T00:00:01Z' },
+  ].map((l) => JSON.stringify(l)).join('\n'),
 }));
 vi.mock('../hub/app-config.js', async (importOriginal) => ({ ...(await importOriginal<object>()), readAppConfig: vi.fn(async () => null) }));
 vi.mock('../hub/hub-gh.js', () => ({ hubIdentity: vi.fn() }));
@@ -50,6 +50,17 @@ describe('stats review authors', () => {
     });
     expect(await authorsFor(['--outcomes', '--since', '1d'])).toBeUndefined();
     expect(JSON.parse(vi.mocked(console.log).mock.calls[0]?.[0])).toMatchObject({ rows: [{ taskId: 't' }] });
+  });
+
+  it('keeps assignments near the --since cutoff when the hub lookup takes time (default --json)', async () => {
+    const now = Date.parse('2026-01-02T00:00:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.mocked(hubIdentity).mockImplementation(async () => {
+      clock.mockReturnValue(now + 2000);
+      return undefined;
+    });
+    expect(await authorsFor(['--since', '1d'])).toBeUndefined();
+    expect(JSON.parse(vi.mocked(console.log).mock.calls[0]?.[0])).toMatchObject({ assignments: { assigned: 1 } });
   });
 
   it('passes no extra author when hubIdentity rejects or returns undefined', async () => {

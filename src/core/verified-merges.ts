@@ -28,6 +28,7 @@ interface PrView {
   baseRefName?: string;
   reviews?: Array<{ author?: { login?: string } | null; body?: string | null; state?: string; submittedAt?: string }> | null;
 }
+interface RestReview { user?: { login?: string; type?: string } | null; body?: string | null; state?: string; submitted_at?: string }
 interface PrCommit { sha: string; parents?: Array<{ sha: string }> }
 interface Compare { status?: string; files?: Array<{ filename: string; previous_filename?: string }> }
 
@@ -98,6 +99,17 @@ export async function verifiedMergeReport(repoSlug: string, prUrls: readonly str
     }
     const mergedHeadSha = view.headRefOid;
     if (view.state !== 'MERGED' || mergedHeadSha === undefined) continue;
+    // `gh pr view` (GraphQL) names an App's review by its bare slug, which a user can register: a `<slug>[bot]`
+    // author is matched on the REST reviews instead, where only a Bot actor carries that login.
+    if (reviewAuthors?.some((a) => a.endsWith('[bot]')) === true) {
+      try {
+        const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${repoSlug}/pulls/${ref.number}/reviews`])) as RestReview[][];
+        const bots = pages.flat().filter((r) => r.user?.type === 'Bot').map((r) => ({ author: { login: r.user?.login ?? '' }, body: r.body ?? '', state: r.state ?? '', submittedAt: r.submitted_at ?? '' }));
+        view.reviews = [...(view.reviews ?? []), ...bots];
+      } catch {
+        // REST reviews unreadable: only the `gh pr view` reviews count.
+      }
+    }
     const review = lastPublishedReview(view, reviewAuthors);
     let verified = false;
     if (review?.clean === true) {

@@ -114,7 +114,7 @@ export async function statsCommand(cmd: StatsCommand): Promise<void> {
   const merges = parseBaseMerges(text);
   const conflicts = merges.length > 0 ? aggregateConflicts(merges) : undefined;
   if (cmd.json) {
-    console.log(JSON.stringify({ ...report, assignments: assignmentReport(text, cmd.since !== undefined ? parseSince(cmd.since) : undefined), modelPicks: modelPickReport(text), credentials: credentialReport(text), verifySteps: verifyStepReport(text), lessons, ...(leadTime !== undefined ? { leadTime } : {}), ...(interventions !== undefined ? { interventions } : {}), ...(verifiedMerges !== undefined ? { verifiedMerges } : {}), ...(conflicts !== undefined ? { conflicts } : {}) }, null, 2));
+    console.log(JSON.stringify({ ...report, assignments: assignmentReport(text, cmd.since !== undefined ? parseSince(cmd.since) : undefined, now), modelPicks: modelPickReport(text), credentials: credentialReport(text), verifySteps: verifyStepReport(text), lessons, ...(leadTime !== undefined ? { leadTime } : {}), ...(interventions !== undefined ? { interventions } : {}), ...(verifiedMerges !== undefined ? { verifiedMerges } : {}), ...(conflicts !== undefined ? { conflicts } : {}) }, null, 2));
     return;
   }
   if (records.length === 0) {
