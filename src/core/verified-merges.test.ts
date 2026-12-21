@@ -90,25 +90,34 @@ describe('verifiedMergeReport', () => {
 
   it('counts a file both sides edited only when the merge combines exactly the two sides\' changed lines', async () => {
     const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
-    // The merge's diffs carry the other side's lines under different hunk headers and context.
-    const baseHunk = '@@ -1,2 +1,2 @@\n ctx\n-old1\n+new1';
+    // The merge's diffs carry the other side's lines under different context, moved by the lines this side added before them.
+    const baseHunk = '@@ -1,2 +1,3 @@\n ctx\n-old1\n+new1\n+more1';
     const prHunk = '@@ -9,2 +9,2 @@\n ctx\n-old9\n+new9';
-    const inMerge = (hunk: string): string => hunk.replace(/@@.*@@/, '@@ -20,4 +22,4 @@').replace(' ctx', ' other');
-    const run = async (fromOwnPatch: string | undefined, prSidePatch: string | null = prHunk, fromBasePatch = inMerge(prHunk)): Promise<boolean | undefined> => {
+    const ownMerge = baseHunk.replace(' ctx', ' other');
+    const baseMerge = '@@ -10,2 +11,2 @@\n other\n-old9\n+new9';
+    const run = async (fromOwnPatch: string | undefined, prSidePatch: string | null = prHunk, fromBasePatch = baseMerge, basePatch = baseHunk): Promise<boolean | undefined> => {
       const compares = baseMergeCompares(['b.ts', 'c.ts'], ['a.ts', 'c.ts'], ['c.ts'], {
-        base: { 'c.ts': baseHunk },
+        base: { 'c.ts': basePatch },
         ...(prSidePatch === null ? {} : { pr: { 'c.ts': prSidePatch } }),
         ...(fromOwnPatch === undefined ? {} : { fromOwn: { 'c.ts': fromOwnPatch } }),
         fromBase: { 'c.ts': fromBasePatch },
       });
       return (await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, compares))).rows[0]?.verified;
     };
-    expect(await run(inMerge(baseHunk))).toBe(true);
-    expect(await run(`${inMerge(baseHunk)}\n+extra`)).toBe(false);
+    expect(await run(ownMerge)).toBe(true);
+    expect(await run(`${ownMerge}\n+extra`)).toBe(false);
     expect(await run(undefined)).toBe(false);
-    expect(await run(inMerge(baseHunk), null)).toBe(false);
+    expect(await run(ownMerge, null)).toBe(false);
     // All four patches present; the diff against the base parent has a same-length mismatch with the PR side's lines.
-    expect(await run(inMerge(baseHunk), prHunk, inMerge(prHunk).replace('+new9', '+bad9'))).toBe(false);
+    expect(await run(ownMerge, prHunk, baseMerge.replace('+new9', '+bad9'))).toBe(false);
+    // The PR side's lines, but not where a clean merge puts them.
+    expect(await run(ownMerge, prHunk, baseMerge.replace('@@ -10,2 +11,2 @@', '@@ -20,2 +21,2 @@'))).toBe(false);
+    // Both sides inserted different lines at one place and the merge kept both: each merge diff is exactly the other
+    // side's addition, but the edits overlap, so the result is a hand resolution, not a clean merge.
+    const insert = (l: string): string => `@@ -4,2 +4,3 @@\n a\n+${l}\n b`;
+    expect(await run(insert('base'), insert('pr'), insert('pr'), insert('base'))).toBe(false);
+    // Edits on adjacent lines conflict in git, so they stay unverified too.
+    expect(await run('@@ -4,1 +4,1 @@\n-x4\n+y4', '@@ -5,1 +5,1 @@\n-x5\n+y5', '@@ -5,1 +5,1 @@\n-x5\n+y5', '@@ -4,1 +4,1 @@\n-x4\n+y4')).toBe(false);
     // Both sides made the same edit and the merge keeps it: absent from the merge's own comparisons, so it stays verified.
     const identical = baseMergeCompares(['b.ts'], ['a.ts'], ['c.ts']);
     expect((await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, identical))).rows[0]?.verified).toBe(true);
