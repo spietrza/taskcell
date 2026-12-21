@@ -1,4 +1,5 @@
-import { LARGE_DIFF_LINES, diffLineCount, outputTail, reviewOutcomeUsable } from './review-prompt.js';
+import { LARGE_DIFF_LINES, diffLineCount, extractReviewVerdict, hasBlockingFinding, outputTail, reviewOutcomeUsable } from './review-prompt.js';
+import { findingsClassified, hasRawBlockingItem } from '../structured/findings.js';
 
 export interface ReviewOutcome {
   text: string;
@@ -59,7 +60,28 @@ export async function runReviewPasses(
   id: string,
 ): Promise<ReviewPassResult> {
   let outcome = await review({ isRetry: false });
-  if (reviewOutcomeUsable(outcome)) return { kind: 'usable', outcome };
+  if (reviewOutcomeUsable(outcome)) {
+    if (findingsClassified(outcome.text)) return { kind: 'usable', outcome };
+    // Every finding must carry a boolean `regression`. Pass 1 is published as an incomplete review (forceRegressionVerdict
+    // publishes its findings as a validated record and forces a clean verdict to BLOCKING) unless one retry fixes it. A pass 1
+    // with blockers (a BLOCKING verdict, a high/critical finding, a `"regression": true`) is never retried: no check proves a retry keeps each of them.
+    const firstPass: ReviewPassResult = { kind: 'usable', outcome: { ...outcome, completed: false } };
+    if (extractReviewVerdict(outcome.text) === 'blocking' || hasBlockingFinding(outcome.text) || hasRawBlockingItem(outcome.text)) {
+      log(`${id}: pass 1 has blockers and a findings block that fails validation or leaves a finding unclassified -> publishing pass 1 as incomplete`);
+      return firstPass;
+    }
+    log(`${id}: pass 1 has a findings block that fails validation or leaves a finding without a boolean "regression" -> retry`);
+    let retry: ReviewOutcome;
+    try {
+      retry = await review({ isRetry: true });
+    } catch (err) {
+      log(`${id}: classification retry failed (${err instanceof Error ? err.message : String(err)}) -> publishing pass 1 as incomplete`);
+      return firstPass;
+    }
+    if (reviewOutcomeUsable(retry) && findingsClassified(retry.text)) return { kind: 'usable', outcome: retry };
+    log(`${id}: retry left a finding unclassified -> publishing pass 1 as incomplete`);
+    return firstPass;
+  }
   // The discarded reply goes to the log: without it an incomplete pass is undiagnosable (#405).
   log(`${id}: pass 1 ended without a verdict; output tail:\n${outcomeLogTail(outcome)}`);
   log(`${id}: incomplete -> retry (verdict first, larger budget)`);

@@ -501,6 +501,15 @@ describe('reviewPullRequest round cap', () => {
     expect(out.verdict).toBe('blocking');
     expect(r3.created).toHaveLength(0);
   });
+
+  it('past the cap a finding rated non-blocking before but now flagged a regression still blocks and is not filed', async () => {
+    const earlier = cleanBody(finding({ severity: 'medium' }));
+    const r = makeGh([earlier, earlier, earlier]);
+    const fresh = [{ title: 'Empty names crash', blocking: true, basis: 'regression', finding: 1 }];
+    const out = await reviewPullRequest('12', { repoSlug: 'o/r', gh: r.gh, force: true, reviewer: review([prevRow('Empty names crash', { blocking: false })], fresh, finding({ regression: true })) });
+    expect(out.verdict).toBe('blocking');
+    expect(r.created).toHaveLength(0);
+  });
 });
 
 describe('round cap finding identity', () => {

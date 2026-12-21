@@ -58,6 +58,7 @@ export function decide(facts: ApproverFacts, policy: ApproverPolicy, seedInput: 
   if (facts.review.sha === null) fire('review-missing');
   else if (!reviewValid) fire('review-stale');
   if (facts.review.verdict === 'blocking') fire('review-blocking');
+  if (facts.review.regression === true) fire('regression');
   if (facts.review.sha !== null && facts.review.verdict === null) fire('review-incomplete');
 
   if (facts.diff.mergeTreeHeadClean === false) fire('merge-conflict');

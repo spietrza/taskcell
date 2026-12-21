@@ -67,6 +67,8 @@ export interface ReviewFacts {
   verdict: ReviewVerdictValue;
   sha: string | null;
   author: string | null;
+  /** Some finding in the selected review's findings JSON has `"regression": true`; absent = none. */
+  regression?: boolean;
 }
 
 export interface DiffFacts {
