@@ -144,6 +144,20 @@ describe('hub command modules', () => {
       await expect(dispatchRpc(ctx, 'save_instance_account', args('E'))).resolves.toMatchObject({ accepted: true });
     });
 
+    test('a rename or disable made while a replacement token is being checked survives the replacement', async () => {
+      const ctx = await setup();
+      const { id } = (await dispatchRpc(ctx, 'save_instance_account', { provider: 'claude', name: 'Old', type: 'api-key', value: 'v1' })) as { id: string };
+      let release = (): void => {};
+      const gate = new Promise<void>((r) => (release = r));
+      ctx.checkClaudeCredential = async () => (await gate, 'accepted');
+      const replacement = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'Old', type: 'api-key', value: 'v2', enabled: true });
+      await dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'New', type: 'api-key', enabled: false });
+      release();
+      await replacement;
+      const stored = await (ctx.userCredentials as { store: { accounts(s: string): Promise<{ name: string; enabled: boolean; value: string }[]> } }).store.accounts('instance');
+      expect(stored).toEqual([expect.objectContaining({ name: 'New', enabled: false, value: 'v2' })]);
+    });
+
     test('user account RPCs are refused while per-user credentials are off', async () => {
       const ctx = await setup();
       await expect(dispatchRpc(ctx, 'save_user_account', { provider: 'claude', name: 'A', type: 'api-key', value: 'v' }, member)).rejects.toThrow(/turned off/);

@@ -66,7 +66,7 @@ export function parseAccountInput(args: Record<string, unknown>): AccountInput &
 }
 
 /** Per-scope tail of account saves: the probe is a slow network call, so without this a slower earlier save could land after a later one. */
-const saveTails = new Map<string, { tail: Promise<unknown>; pending: number }>();
+const saveTails = new Map<string, { tail: Promise<unknown>; pending: number; edits: Map<string, number> }>();
 /** Saves waiting in one scope at most: more is a 400, not a growing queue of held secrets. */
 const MAX_PENDING_SAVES = 4;
 
@@ -80,14 +80,26 @@ function checkedAccountSave(
   const input = parseAccountInput(args);
   const { value } = input;
   // A metadata-only save (rename, disable) applies at once: never queued behind a probe, never refused for a full queue.
-  if (value === undefined) return put(input).then((id) => ({ id }));
-  const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0 };
+  // It is counted against its account so a replacement submitted earlier and still being checked does not write over it.
+  if (value === undefined) {
+    return put(input).then((id) => {
+      const edits = saveTails.get(scope)?.edits;
+      edits?.set(id, (edits.get(id) ?? 0) + 1);
+      return { id };
+    });
+  }
+  const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0, edits: new Map<string, number>() };
   if (queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
+  const { id: targetId } = input;
+  const editsAtSubmit = targetId === undefined ? 0 : (queue.edits.get(targetId) ?? 0);
   const run = async (): Promise<{ id: string; accepted?: true; warning?: string }> => {
     const check = ctx.checkClaudeCredential ?? checkClaudeCredential;
     const verdict = await check(input.type, value);
     if (verdict === 'refused') throw new BadRequestError('Claude refused this token — it may have been copied incompletely. Nothing was saved; copy it again in full and retry.');
-    const id = await put(input);
+    // The account was renamed or toggled after this replacement was submitted: keep that edit, replace only the secret.
+    const edited = targetId !== undefined && (queue.edits.get(targetId) ?? 0) !== editsAtSubmit;
+    const { name: _name, enabled: _enabled, ...secretOnly } = input;
+    const id = await put(edited ? secretOnly : input);
     return verdict === 'accepted'
       ? { id, accepted: true }
       : { id, warning: 'Saved, but Claude did not confirm the token (the check was inconclusive). A bad paste would only show as a 401 when a run starts.' };
