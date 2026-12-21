@@ -368,11 +368,14 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
     .filter((c) => isTrustedBotLogin(c.author?.login ?? '') && (c.body ?? '').includes('## Revision Summary') && (c.createdAt ?? '') >= since)
     .map((c) => c.body ?? '');
   const head = view.headRefOid ?? '';
-  // A revision answered on this very head (no push): a Revision Summary by the factory's own identity whose revision marker names it.
+  // A revision answered on this very head (no push): a Revision Summary by the factory's own identity whose revision marker
+  // names it. `gh pr view` reports an App as its bare slug, which a user can register: the REST read must confirm a Bot actor.
   const reviser = new Set([FACTORY_REVIEW_AUTHOR, ...ownFactoryBot(target.repoSlug, view)].map(bareLogin));
-  const revisedAtHead = head !== '' && (view.comments ?? []).some((c) =>
-    reviser.has(bareLogin(c.author?.login ?? '')) && (c.body ?? '').includes('## Revision Summary') && (c.createdAt ?? '') >= since &&
-    parseMarkers<{ head: string }>('revision', c.body ?? '').some((m) => m.head === head));
+  const isHeadSummary = (login: string, body: string, createdAt: string): boolean =>
+    head !== '' && reviser.has(bareLogin(login)) && body.includes('## Revision Summary') && createdAt >= since &&
+    parseMarkers<{ head: string }>('revision', body).some((m) => m.head === head);
+  const revisedAtHead = (view.comments ?? []).some((c) => isHeadSummary(c.author?.login ?? '', c.body ?? '', c.createdAt ?? '')) &&
+    ((await restIssueComments(target, gh, log)) ?? []).some((c) => c.user?.type === 'Bot' && isHeadSummary(c.user.login ?? '', c.body ?? '', c.created_at ?? ''));
   // Same head: nothing changed since, so the since-diff is empty (a re-label re-review must not accept new blocking findings).
   let sinceDiff: string | undefined = previousSha === head ? '' : undefined;
   let changedFiles: string[] | undefined;
@@ -412,6 +415,19 @@ async function fetchReReviewContext(target: PullRequestReviewTarget, view: GhPul
 
 const bareLogin = (login: string): string => login.toLowerCase().replace(/^app\//, '').replace(/\[bot\]$/, '');
 
+type RestComment = { user?: { login?: string; type?: string } | null; body?: string | null; created_at?: string | null };
+
+/** The PR's comments from REST, which (unlike `gh pr view`) carries each author's actor type; undefined when unreadable. */
+async function restIssueComments(target: PullRequestReviewTarget, gh: GhRunner, log?: (line: string) => void): Promise<RestComment[] | undefined> {
+  try {
+    const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${target.repoSlug}/issues/${target.number}/comments?per_page=100`])) as unknown;
+    return Array.isArray(pages) ? pages.flatMap((page): RestComment[] => (Array.isArray(page) ? (page as RestComment[]) : [])) : [];
+  } catch (error) {
+    log?.(`review-pr ${target.repoSlug}#${target.number}: comments unreadable (${error instanceof Error ? error.message : String(error)})`);
+    return undefined;
+  }
+}
+
 /**
  * The follow-up records an out-of-scope answer may rest on, verified by the host itself: the hidden record in a Revision
  * Summary posted since the previous review by the factory's own identity (the shared workflow login or this factory PR's
@@ -427,15 +443,8 @@ async function verifiedFollowUps(target: PullRequestReviewTarget, view: GhPullRe
   const out: Record<string, FollowUpPayload> = {};
   // The REST read only matters when some summary carries a record: skip it otherwise.
   if (!(view.comments ?? []).some((c) => isSummary(c.author?.login ?? '', c.body ?? '', c.createdAt ?? ''))) return out;
-  type RestComment = { user?: { login?: string; type?: string } | null; body?: string | null; created_at?: string | null };
-  let comments: RestComment[];
-  try {
-    const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${target.repoSlug}/issues/${target.number}/comments?per_page=100`])) as unknown;
-    comments = Array.isArray(pages) ? pages.flatMap((page): RestComment[] => (Array.isArray(page) ? (page as RestComment[]) : [])) : [];
-  } catch (error) {
-    log?.(`review-pr ${target.repoSlug}#${target.number}: comments unreadable, no follow-ups (${error instanceof Error ? error.message : String(error)})`);
-    return out;
-  }
+  const comments = await restIssueComments(target, gh, log);
+  if (comments === undefined) return out;
   for (const c of comments) {
     const author = bareLogin(c.user?.login ?? '');
     const body = c.body ?? '';

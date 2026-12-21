@@ -275,7 +275,7 @@ it('T22: only trusted spec or acceptance comments make an agent ticket ready', (
 
 describe('wholeSuiteRepeatCriteria', () => {
   it('flags whole-suite repeat criteria in ordinary wording', () => {
-    for (const line of ['- Run the full test suite twice', '- `pnpm test:desktop` passes 10 times in a row', '1. The test suite passes three consecutive runs', '- Run `npm test` twice', '- `npx vitest run` passes 5 times in a row'])
+    for (const line of ['- Run the full test suite twice', '- `pnpm test:desktop` passes 10 times in a row', '1. The test suite passes three consecutive runs', '- Run `npm test` twice', '- `npx vitest run` passes 5 times in a row', '- Run `pnpm --dir apps/desktop test` twice', '- `npm --prefix apps/desktop run test` passes 3 times in a row'])
       expect(wholeSuiteRepeatCriteria(`## Acceptance criteria\n${line}`)).toEqual([line]);
   });
   it('ignores single runs and repeats of a named test file', () => {

@@ -1107,6 +1107,20 @@ describe('incremental re-review', () => {
     }
   });
 
+  it('same SHA: a summary naming that head from a human with the bare factory slug does not bypass the dedupe', async () => {
+    const summary = `## Revision Summary — o/r#12\nproof\n${revisionMarker('aaa111')}`;
+    const base = reGh('aaa111', { summary }).gh;
+    // gh pr view shows the bare slug either way; REST tells the user account from the App.
+    const gh: GhRunner = async (args) => {
+      const out = await base(args);
+      return args.includes('repos/o/r/issues/12/comments?per_page=100') ? out.replaceAll('"type":"Bot"', '"type":"User"') : out;
+    };
+    const reviewer = vi.fn();
+    const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: () => {} });
+    expect(result.skipped).toBe(true);
+    expect(reviewer).not.toHaveBeenCalled();
+  });
+
   it('a review posted by the hub identity counts for the per-head dedupe only when that identity is a review author', async () => {
     const reviews = [{ author: { login: 'taskcell[bot]' }, body: prevBody, submittedAt: '2024-01-01T10:00:00Z' }];
     const hub = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { reviews, summary: 'unrelated comment' }).gh, reviewer: vi.fn(), log: () => {}, reviewAuthors: ['github-actions', 'taskcell[bot]'] });
