@@ -37,6 +37,20 @@ export function hasRegressionFlag(text: string): boolean {
   }
 }
 
+/** Any raw finding item (valid or not) that blocks: `"regression": true` or a high/critical severity. Reads items one by one, so a malformed sibling cannot hide one. */
+export function hasRawBlockingItem(text: string): boolean {
+  try {
+    const raw: unknown = extractJson(text, 'findings', z.unknown());
+    const items: unknown = Array.isArray(raw) ? raw : (raw as { findings?: unknown } | null)?.findings;
+    return Array.isArray(items) && items.some((f) => {
+      const item = f as { regression?: unknown; severity?: unknown } | null;
+      return item?.regression === true || item?.severity === 'high' || item?.severity === 'critical';
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A new review's <findings> block must parse and give every finding a boolean `regression`. False when it does not, or when
  * the block never closes (a truncated reply); true when it does or there is no block at all (the schema itself stays
