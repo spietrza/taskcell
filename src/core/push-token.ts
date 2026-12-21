@@ -67,6 +67,11 @@ function appKeyOf(env: NodeJS.ProcessEnv): string | undefined {
   return raw === undefined ? undefined : unescapePem(raw);
 }
 
+/** True when the taskcell GitHub App is configured, so PRs open under its bot login (barring a failed mint). */
+export function appConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!env.TASKCELL_APP_CLIENT_ID && appKeyOf(env) !== undefined;
+}
+
 function apiBase(env: NodeJS.ProcessEnv): string {
   return (env.GITHUB_API_URL || DEFAULT_API).replace(/\/+$/, '');
 }

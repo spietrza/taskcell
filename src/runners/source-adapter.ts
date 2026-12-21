@@ -213,6 +213,8 @@ export interface ReviewHost {
    * `taskcell:needs-human-review`, written with the push credential). Never throws; a host without revise omits it.
    */
   prepareBlockedHandoff?(prUrl: string, commentBody: string): Promise<(() => Promise<boolean>) | undefined>;
+  /** True when the PR this host opens is factory-authored and the hand-off has its push PAT: only then may a blocked PR be forced to draft. */
+  blockedHandoffReady?(): boolean;
 }
 
 const none = async (): Promise<void> => undefined;

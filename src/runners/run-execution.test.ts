@@ -91,6 +91,7 @@ function fakes(openPr = false, cli: 'gh' | 'glab' = 'gh'): Fakes {
       return openPr ? { kind: 'new-pr', ...pr, cli, runner } : { kind: 'local-branch' };
     },
     prepareBlockedHandoff: vi.fn(async () => undefined),
+    blockedHandoffReady: () => true,
     publishVerdict: vi.fn(async () => {}),
     addFailureLabel: vi.fn(async () => {}),
     addGateConfigLabel: vi.fn(async () => {}),
@@ -572,13 +573,16 @@ describe('executeIssueRun: verdict publishing', () => {
   it.each([
     ['a host without the revise hand-off (GitLab)', {}],
     ['a white-label run', { commitAuthor: { name: 'A', email: 'a@x' } }],
+    ['a PAT-only GitHub setup (the PR opens as the human)', {}],
   ])('keeps a still-blocking, verification-green PR ready for review on %s', async (name, extra) => {
     const f = fakes(true);
     if (name.includes('GitLab')) delete f.host.prepareBlockedHandoff;
+    if (name.includes('PAT-only')) f.host.blockedHandoffReady = () => false;
     await dirtyTree(f);
     const { agent } = scriptedAgent((input) => (isReview(input) ? { finalText: BLOCKING + '\n<promise>COMPLETE</promise>' } : {}));
     await run(f, { ...verifyDeps, ...extra }, [], { stages: STAGES, agent });
     expect(f.targets[0]).toMatchObject({ draft: false });
+    if (f.host.prepareBlockedHandoff) expect(f.host.prepareBlockedHandoff).not.toHaveBeenCalled();
   });
 
   it('a white-label run posts no verdict and no link-back', async () => {

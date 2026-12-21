@@ -27,7 +27,7 @@ import type { GhRunner } from '../tasks/github.js';
 import type { ProviderChoice } from '../agents/registry.js';
 import type { FanOutOutcome } from '../pipeline/fan-out.js';
 import type { SecretBlock } from '../core/secret-scan.js';
-import { tokenProviderFor } from '../core/push-token.js';
+import { appConfigured, tokenProviderFor } from '../core/push-token.js';
 import { prepareBlockedHandoff } from './review-handoff.js';
 import type { RunIssueDeps, RunIssueResult, Tracker, ReviewHost, ProofFailureKind } from './source-adapter.js';
 
@@ -63,6 +63,8 @@ export function githubReviewHost(repoPath: string, gh: GhRunner = defaultGhRunne
       return prepareBlockedHandoff(prUrl, commentBody, (args, env, opts) =>
         gh(args, args[0] === 'label' || args[1] === 'edit' ? { ...env, GH_TOKEN: token } : env, opts));
     },
+    // PAT-only, the PR opens as the PAT's human and the hand-off would skip it; without a PAT there is no hand-off.
+    blockedHandoffReady: () => appConfigured() && !!readEnv('TASKCELL_PUSH_TOKEN'),
   };
 }
 
