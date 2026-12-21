@@ -118,6 +118,10 @@ describe('verifiedMergeReport', () => {
     expect(await run(insert('base'), insert('pr'), insert('pr'), insert('base'))).toBe(false);
     // Edits on adjacent lines conflict in git, so they stay unverified too.
     expect(await run('@@ -4,1 +4,1 @@\n-x4\n+y4', '@@ -5,1 +5,1 @@\n-x5\n+y5', '@@ -5,1 +5,1 @@\n-x5\n+y5', '@@ -4,1 +4,1 @@\n-x4\n+y4')).toBe(false);
+    // Replacements of lines 2 and 4 with line 3 unchanged between them merge cleanly.
+    const line2 = '@@ -1,3 +1,3 @@\n a\n-b\n+B\n c';
+    const line4 = '@@ -3,3 +3,3 @@\n c\n-d\n+D\n e';
+    expect(await run(line2, line4, line4, line2)).toBe(true);
     // Both sides made the same edit and the merge keeps it: absent from the merge's own comparisons, so it stays verified.
     const identical = baseMergeCompares(['b.ts'], ['a.ts'], ['c.ts']);
     expect((await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, identical))).rows[0]?.verified).toBe(true);

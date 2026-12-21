@@ -47,34 +47,69 @@ const sameSha = (a: string, b: string): boolean => a.startsWith(b) || b.startsWi
 
 /** A `+`/`-` line of a patch and the old-side line it removes, or the old-side line it is inserted before. */
 interface Change { line: string; at: number }
+/** A run of changed lines with no context between them: it replaces old-side lines [start, end) and adds `delta` lines net. */
+interface Block { start: number; end: number; delta: number; changes: Change[] }
 
-/** The changed lines of a compare `patch`, in order, with their old-side positions; `@@` headers and context lines only move the position. */
-function changes(patch: string): Change[] {
-  const out: Change[] = [];
+/** The edit blocks of a compare `patch`, in order, in old-side (merge-base) positions; `@@` headers and context lines only move the position. */
+function blocks(patch: string): Block[] {
+  const out: Block[] = [];
   let at = 0;
+  let cur: Block | undefined;
+  const open = (): Block => {
+    if (cur === undefined) out.push((cur = { start: at, end: at, delta: 0, changes: [] }));
+    return cur;
+  };
   for (const line of patch.split('\n')) {
     const hunk = /^@@ -(\d+)(?:,(\d+))?/.exec(line);
     // `-s,0` names the line the insertion follows.
-    if (hunk !== null) at = Number(hunk[1]) + (hunk[2] === '0' ? 1 : 0);
-    else if (line.startsWith('-')) out.push({ line, at: at++ });
-    else if (line.startsWith('+')) out.push({ line, at });
-    else if (line.startsWith(' ')) at++;
+    if (hunk !== null) {
+      at = Number(hunk[1]) + (hunk[2] === '0' ? 1 : 0);
+      cur = undefined;
+    } else if (line.startsWith('-')) {
+      const b = open();
+      b.changes.push({ line, at: at++ });
+      b.end = at;
+      b.delta--;
+    } else if (line.startsWith('+')) {
+      const b = open();
+      b.changes.push({ line, at });
+      b.delta++;
+    } else if (line.startsWith(' ')) {
+      at++;
+      cur = undefined;
+    }
   }
   return out;
 }
 
-/** `side`'s changes at their positions once `other` (disjoint from them) is applied: moved by the lines `other` adds or removes before them. */
-const shifted = (side: readonly Change[], other: readonly Change[]): Change[] =>
-  side.map((c) => ({ line: c.line, at: c.at + other.filter((o) => o.at < c.at).reduce((n, o) => n + (o.line.startsWith('+') ? 1 : -1), 0) }));
+/**
+ * `side`'s changes at their positions once `other` is applied, moved by the lines `other`'s earlier blocks add or
+ * remove; undefined unless every block of one side has at least one unchanged merge-base line between it and every
+ * block of the other. Both lists are ordered, so one pass with a cumulative offset suffices.
+ */
+function shifted(side: readonly Block[], other: readonly Block[]): Change[] | undefined {
+  const out: Change[] = [];
+  let k = 0;
+  let offset = 0;
+  for (const b of side) {
+    while (k < other.length && other[k]!.end < b.start) offset += other[k++]!.delta;
+    if (k < other.length && other[k]!.start <= b.end) return undefined;
+    for (const c of b.changes) out.push({ line: c.line, at: c.at + offset });
+  }
+  return out;
+}
 
-const sameChanges = (x: readonly Change[] | undefined, y: readonly Change[]): boolean => x !== undefined && x.length === y.length && x.every((c, k) => c.line === y[k]!.line && c.at === y[k]!.at);
+const sameChanges = (x: readonly Block[] | undefined, y: readonly Change[] | undefined): boolean => {
+  const xs = x?.flatMap((b) => b.changes);
+  return xs !== undefined && y !== undefined && xs.length === y.length && xs.every((c, k) => c.line === y[k]!.line && c.at === y[k]!.at);
+};
 
 /**
  * Whether the merged head follows `reviewedSha` only by merges of the base branch: the PR's commit list ends at the
  * merged head, every commit after the reviewed one is a two-parent merge whose first parent is the previous commit and
  * whose second parent is already on the base branch, and every file the merge leaves differing from a parent is one a
  * clean merge resolves without a content merge: changed on one side only, with that side's version taken. A file both
- * sides changed counts only when the merge combined disjoint edits: the two sides' changes sit at least one unchanged
+ * sides changed counts only when the merge combined disjoint edits: the two sides' edit blocks sit at least one unchanged
  * line apart in the merge base, and the merge's diff against each parent has exactly the other side's changed lines (the
  * `+`/`-` lines of the compare `patch`) at their positions moved by this side's edits; a missing patch, overlapping or
  * adjacent edits, or any mismatch keeps the row unverified.
@@ -85,12 +120,12 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
   const compare = async (a: string, b: string): Promise<Compare> => JSON.parse(await gh(['api', `repos/${slug}/compare/${a}...${b}`])) as Compare;
   // A rename touches both paths: counting only its destination would let a base rename hide dropped edits to the source.
   // GitHub caps a compare's `files` at 300 for the whole comparison: a capped or missing list may omit an edit, so it reads as unknown.
-  // Each path maps to its changed lines with their positions, or undefined when unknown (no patch, or a rename).
-  const names = async (a: string, b: string): Promise<Map<string, Change[] | undefined> | undefined> => {
+  // Each path maps to its edit blocks, or undefined when unknown (no patch, or a rename).
+  const names = async (a: string, b: string): Promise<Map<string, Block[] | undefined> | undefined> => {
     const files = (await compare(a, b)).files;
     if (files === undefined || files.length >= COMPARE_FILES_CAP) return undefined;
-    return new Map(files.flatMap((f): Array<[string, Change[] | undefined]> => f.previous_filename === undefined
-      ? [[f.filename, f.patch === undefined ? undefined : changes(f.patch)]]
+    return new Map(files.flatMap((f): Array<[string, Block[] | undefined]> => f.previous_filename === undefined
+      ? [[f.filename, f.patch === undefined ? undefined : blocks(f.patch)]]
       : [[f.filename, undefined], [f.previous_filename, undefined]]));
   };
   for (let j = i + 1; j < commits.length; j++) {
@@ -108,15 +143,15 @@ async function onlyBaseMerges(slug: string, base: string, commits: readonly PrCo
     if (baseSide === undefined || prSide === undefined || fromOwn === undefined || fromBase === undefined) return false;
     const takesBase = (f: string): boolean => baseSide.has(f) && !prSide.has(f) && !fromBase.has(f);
     const keepsPr = (f: string): boolean => prSide.has(f) && !baseSide.has(f) && !fromOwn.has(f);
-    // A file both sides changed is accepted when the merge only combined disjoint edits (at least one unchanged line
-    // apart): its diff against each parent is exactly the other side's changes, moved by this side's edits before them.
+    // A file both sides changed is accepted when the merge only combined disjoint edits (blocks at least one unchanged
+    // merge-base line apart): its diff against each parent is exactly the other side's changes, moved by this side's edits before them.
     const combines = (f: string): boolean => {
       const b = baseSide.get(f);
       const p = prSide.get(f);
-      if (b === undefined || p === undefined || !b.every((x) => p.every((y) => Math.abs(x.at - y.at) >= 2))) return false;
+      if (b === undefined || p === undefined) return false;
       return sameChanges(fromOwn.get(f), shifted(b, p)) && sameChanges(fromBase.get(f), shifted(p, b));
     };
-    if ([...fromOwn.keys(), ...fromBase.keys()].some((f) => !takesBase(f) && !keepsPr(f) && !combines(f))) return false;
+    if ([...new Set([...fromOwn.keys(), ...fromBase.keys()])].some((f) => !takesBase(f) && !keepsPr(f) && !combines(f))) return false;
   }
   return true;
 }
