@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import { execa } from 'execa';
 import { VERDICT_STAGES, beginRun, diffPaths, listRuns, readRun, runsRoot, setRunTrigger, persistBaseMerge, persistDecisionProbe, persistRunRecord, persistStageOutcomes, replaceRunSummary } from './run-store.js';
 import { STAGE } from '../pipeline/pipeline.js';
-import { parseMetrics } from './stats.js';
+import { aggregateMetrics, parseMetrics } from './stats.js';
+import { mergeAttempts } from './run-metric.js';
 import { buildTrace } from './run-trace.js';
 import { renderStepSummary } from './step-summary.js';
 import type { RunResult } from './types.js';
@@ -230,6 +231,14 @@ describe('beginRun — writing', () => {
     const { model: _m, ...unreported } = result;
     await beginRun(repo, 'revise-o-r-7', TS).writeStages([{ name: 'implementer', model: 'sonnet', result: { ...unreported, taskId: 'revise-o-r-7' } }], { runKind: 'revise' });
     expect(await metricOf()).toMatchObject({ runKind: 'revise', attempts: 1, model: 'sonnet', requestedModel: 'sonnet' });
+    const api: RunResult = { ...unreported, taskId: 'revise-o-r-9', costUsd: 1, billing: 'api' };
+    const sub: RunResult = { ...api, costUsd: 2.5, billing: 'subscription' };
+    for (const folded of [mergeAttempts(api, sub), mergeAttempts(sub, api)]) {
+      await beginRun(repo, 'revise-o-r-9', TS).writeStages([{ name: 'implementer', model: 'sonnet', result: folded }], { runKind: 'revise' });
+      const stored = await metricOf();
+      expect(stored).toMatchObject({ model: 'sonnet', modelCosts: [{ model: 'sonnet', costUsd: 1 }] });
+      expect(aggregateMetrics(parseMetrics(JSON.stringify(stored))).costByModel).toMatchObject([{ model: 'sonnet', actualUsd: 1 }]);
+    }
   });
 
   it('oneMetricLine folds a retried review into one line and keeps a record per pass', async () => {
