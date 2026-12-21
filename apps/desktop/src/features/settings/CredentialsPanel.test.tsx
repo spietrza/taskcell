@@ -100,6 +100,7 @@ test('a failing caller_capabilities leaves the panel on the status alone', async
 
 test('accounts: add sends the secret once and clears the field; the secret is never pre-filled', async () => {
   asUser({ enabled: true, admin: true, names: [] });
+  stub({ save_instance_account: () => ({ id: 'n', accepted: true }) });
   instanceAccounts = [accountOf(1)];
   render(<CredentialsPanel />);
   await screen.findByLabelText('Name of Key 1');
@@ -110,6 +111,56 @@ test('accounts: add sends the secret once and clears the field; the secret is ne
   fireEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]!);
   await waitFor(() => expect(spy).toHaveBeenCalledWith('save_instance_account', { provider: 'claude', name: 'Team', type: 'api-key', value: 'sk-ant-x' }));
   await waitFor(() => expect(secret.value).toBe(''));
+  expect(await screen.findByText(/Claude accepted the token/)).toBeTruthy();
+});
+
+test('accounts: an earlier refusal that settles after a later acceptance is not shown beside it', async () => {
+  asUser({ enabled: true, admin: true, names: [] });
+  let refuse = (): void => {};
+  stub({
+    save_instance_account: (a) => a.value === 'bad'
+      ? new Promise((_, reject) => (refuse = () => reject(new Error('Claude refused this token'))))
+      : { id: 'n', accepted: true },
+  });
+  render(<CredentialsPanel />);
+  const secret = await screen.findByLabelText('Instance Anthropic accounts secret');
+  const add = (v: string): void => {
+    fireEvent.change(screen.getByLabelText('Instance Anthropic accounts name'), { target: { value: v } });
+    fireEvent.change(secret, { target: { value: v } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]!);
+  };
+  add('bad');
+  add('good');
+  expect(await screen.findByText(/Claude accepted the token/)).toBeTruthy();
+  refuse();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(screen.queryByText(/Claude refused this token/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Claude accepted the token/)).toBeTruthy();
+});
+
+test('accounts: an older hub that answers only an id is never reported as accepted', async () => {
+  asUser({ enabled: true, admin: true, names: [] });
+  render(<CredentialsPanel />);
+  const secret = await screen.findByLabelText('Instance Anthropic accounts secret');
+  fireEvent.change(screen.getByLabelText('Instance Anthropic accounts name'), { target: { value: 'Team' } });
+  fireEvent.change(secret, { target: { value: 'sk-ant-x' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]!);
+  await waitFor(() => expect((secret as HTMLInputElement).value).toBe(''));
+  expect(screen.queryByText(/Claude accepted the token/)).not.toBeInTheDocument();
+});
+
+test('accounts: a refused replacement still shows after an unrelated reorder succeeds while it is pending', async () => {
+  asUser({ enabled: true, admin: true, names: [] });
+  instanceAccounts = [accountOf(1), accountOf(2)];
+  let refuse = (): void => {};
+  stub({ save_instance_account: () => new Promise((_, reject) => (refuse = () => reject(new Error('Claude refused this token')))) });
+  render(<CredentialsPanel />);
+  fireEvent.change(await screen.findByLabelText('Replace secret of Key 1'), { target: { value: 'bad' } });
+  fireEvent.click(screen.getByLabelText('Replace secret for Key 1'));
+  fireEvent.click(screen.getByLabelText('Move Key 2 up'));
+  await waitFor(() => expect(spy).toHaveBeenCalledWith('reorder_instance_accounts', { ids: ['a2', 'a1'] }));
+  refuse();
+  expect(await screen.findByText(/Claude refused this token/)).toBeTruthy();
 });
 
 test('accounts: toggle, reorder and remove call the hub with ids only', async () => {
