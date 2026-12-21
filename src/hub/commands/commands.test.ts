@@ -127,14 +127,19 @@ describe('hub command modules', () => {
 
     test('a scope holds at most four pending saves; the queue empties once they settle', async () => {
       const ctx = await setup();
+      const { id } = (await dispatchRpc(ctx, 'save_instance_account', { provider: 'claude', name: 'Old', type: 'api-key', value: 'v' })) as { id: string };
       let release = (): void => {};
       const gate = new Promise<void>((r) => (release = r));
       ctx.checkClaudeCredential = async () => (await gate, 'accepted');
       const args = (name: string) => ({ provider: 'claude', name, type: 'api-key', value: 'v' });
       const queued = ['A', 'B', 'C', 'D'].map((n) => dispatchRpc(ctx, 'save_instance_account', args(n)));
       await expect(dispatchRpc(ctx, 'save_instance_account', args('E'))).rejects.toThrow(/Too many account saves/);
+      // A disable carries no secret: it is never refused for a full probe queue.
+      const disable = dispatchRpc(ctx, 'save_instance_account', { id, provider: 'claude', name: 'Old', type: 'api-key', enabled: false });
       release();
-      await Promise.all(queued);
+      await Promise.all([...queued, disable]);
+      const stored = await (ctx.userCredentials as { store: { accounts(s: string): Promise<{ id: string; enabled: boolean }[]> } }).store.accounts('instance');
+      expect(stored.find((a) => a.id === id)?.enabled).toBe(false);
       await expect(dispatchRpc(ctx, 'save_instance_account', args('E'))).resolves.toMatchObject({ accepted: true });
     });
 

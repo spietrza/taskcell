@@ -79,7 +79,8 @@ function checkedAccountSave(
 ): Promise<{ id: string; accepted?: true; warning?: string }> {
   const input = parseAccountInput(args);
   const queue = saveTails.get(scope) ?? { tail: Promise.resolve(), pending: 0 };
-  if (queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
+  // Only a new secret is held for a probe: a rename or disable is never refused for a full queue.
+  if (input.value !== undefined && queue.pending >= MAX_PENDING_SAVES) throw new BadRequestError('Too many account saves are still being checked; wait for them to finish and retry.');
   const run = async (): Promise<{ id: string; accepted?: true; warning?: string }> => {
     if (input.value === undefined) return { id: await put(input) };
     const check = ctx.checkClaudeCredential ?? checkClaudeCredential;

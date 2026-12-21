@@ -114,6 +114,30 @@ test('accounts: add sends the secret once and clears the field; the secret is ne
   expect(await screen.findByText(/Claude accepted the token/)).toBeTruthy();
 });
 
+test('accounts: an earlier refusal that settles after a later acceptance is not shown beside it', async () => {
+  asUser({ enabled: true, admin: true, names: [] });
+  let refuse = (): void => {};
+  stub({
+    save_instance_account: (a) => a.value === 'bad'
+      ? new Promise((_, reject) => (refuse = () => reject(new Error('Claude refused this token'))))
+      : { id: 'n', accepted: true },
+  });
+  render(<CredentialsPanel />);
+  const secret = await screen.findByLabelText('Instance Anthropic accounts secret');
+  const add = (v: string): void => {
+    fireEvent.change(screen.getByLabelText('Instance Anthropic accounts name'), { target: { value: v } });
+    fireEvent.change(secret, { target: { value: v } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add account' })[0]!);
+  };
+  add('bad');
+  add('good');
+  expect(await screen.findByText(/Claude accepted the token/)).toBeTruthy();
+  refuse();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(screen.queryByText(/Claude refused this token/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Claude accepted the token/)).toBeTruthy();
+});
+
 test('accounts: an older hub that answers only an id is never reported as accepted', async () => {
   asUser({ enabled: true, admin: true, names: [] });
   render(<CredentialsPanel />);

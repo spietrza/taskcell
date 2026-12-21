@@ -55,24 +55,25 @@ function AccountsSection({
   const [ack, setAck] = useState(false);
   const [acks, setAcks] = useState<Record<string, boolean>>({});
   const [edits, setEdits] = useState<Record<string, { name: string; secret: string }>>({});
-  // One outcome, from the latest save only: an earlier, slower save never overwrites or joins a later one's.
+  // One outcome, from the latest submission only (each `run` takes a number; `save` reads it): an earlier, slower one never overwrites or joins a later one's notice or error.
   const [notice, setNotice] = useState<{ accepted: true } | { warning: string } | undefined>();
   const latestSave = useRef(0);
   const [error, setError] = useState<string | undefined>();
   const save = async (args: SaveArgs): Promise<void> => {
-    const me = ++latestSave.current;
+    const me = latestSave.current;
     const { accepted, warning } = await onSave(args);
     if (me !== latestSave.current) return;
     // Acceptance only when the hub says so: an older hub answers `{ id }` without checking.
     setNotice(warning !== undefined ? { warning } : accepted === true ? { accepted: true } : undefined);
   };
   const run = async (fn: () => Promise<void>): Promise<void> => {
+    const me = ++latestSave.current;
     setNotice(undefined);
     setError(undefined);
     try {
       await fn();
     } catch (e) {
-      setError(String(e));
+      if (me === latestSave.current) setError(String(e));
     }
   };
   const draft = accountWriteErrors(accounts, undefined, { provider: 'claude', name: name.trim(), type, enabled: true });
