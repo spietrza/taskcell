@@ -17,7 +17,7 @@ const files = (...names: string[]): { status: string; files: Array<{ filename: s
   }),
 });
 
-interface Pr { head: string; reviews: object[]; commits?: unknown[]; commitsFail?: boolean }
+interface Pr { head: string; reviews: object[]; restReviews?: object[]; commits?: unknown[]; commitsFail?: boolean }
 
 /** Fake GitHub: `pr view`, the PR's commit list and `compare` answers keyed `a...b`. */
 function fakeGh(prs: Record<number, Pr>, compares: Record<string, unknown> = {}): GhRunner {
@@ -27,6 +27,8 @@ function fakeGh(prs: Record<number, Pr>, compares: Record<string, unknown> = {})
       return JSON.stringify({ state: 'MERGED', headRefOid: pr.head, baseRefName: 'main', reviews: pr.reviews, comments: [] });
     }
     const path = args.at(-1) ?? '';
+    const restReviews = /pulls\/(\d+)\/reviews$/.exec(path);
+    if (restReviews !== null) return JSON.stringify([prs[Number(restReviews[1])]!.restReviews ?? []]);
     const commits = /pulls\/(\d+)\/commits$/.exec(path);
     if (commits !== null) {
       const pr = prs[Number(commits[1])]!;
@@ -143,6 +145,21 @@ describe('verifiedMergeReport', () => {
     });
     const r = await verifiedMergeReport('o/r', [url(5)], gh);
     expect(r.rows[0]).toMatchObject({ reviewedSha: 'abc5555', clean: false, verified: false });
+  });
+
+  it('counts the hub App review (bare slug in gh pr view, Bot `<slug>[bot]` over REST) only when it is passed as a review author', async () => {
+    const later = '2026-01-02T00:00:00Z';
+    // GraphQL shape: the App's review under its bare slug.
+    const graphql = { ...review('abc6666', 'Verdict: NO BLOCKING FINDINGS', later), author: { login: 'taskcell-app' } };
+    const rest = (type: string): object => ({ user: { login: 'taskcell-app[bot]', type }, state: 'COMMENTED', submitted_at: later, body: (review('abc6666') as { body: string }).body });
+    const prs = (type: string): Record<number, Pr> => ({ 6: { head: 'abc6666', reviews: [review('abc5555', 'Verdict: BLOCKING'), graphql], restReviews: [rest(type)] } });
+    const withHub = await verifiedMergeReport('o/r', [url(6)], fakeGh(prs('Bot')), ['github-actions', 'taskcell-app[bot]']);
+    expect(withHub.rows[0]).toMatchObject({ reviewedSha: 'abc6666', clean: true, verified: true });
+    const without = await verifiedMergeReport('o/r', [url(6)], fakeGh(prs('Bot')));
+    expect(without.rows[0]).toMatchObject({ reviewedSha: 'abc5555', clean: false });
+    // A user account named like the App counts neither by its bare slug nor as a non-Bot REST actor.
+    const spoofed = await verifiedMergeReport('o/r', [url(6)], fakeGh(prs('User')), ['github-actions', 'taskcell-app[bot]']);
+    expect(spoofed.rows[0]).toMatchObject({ reviewedSha: 'abc5555', clean: false });
   });
 
   it('ignores PRs of other repositories', async () => {
