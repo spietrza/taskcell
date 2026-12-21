@@ -55,6 +55,20 @@ describe('watch-shared', () => {
     expect(runner).toHaveBeenCalledOnce();
   });
 
+  it('triageAgentRun still delegates when the repeated-runs triage note fails to post', async () => {
+    const task = { id: '1', title: 't', description: '## Acceptance criteria\n- Run the full test suite twice', labels: [], comments: [] } as unknown as Task;
+    const comment = vi.fn(async () => { throw new Error('403'); });
+    const runner = vi.fn(async () => ({ prUrl: 'u' }));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(triageAgentRun('1', { fetch: async () => task }, runner, { comment, toNeedsInfo: vi.fn(async () => undefined) })).resolves.toEqual({ prUrl: 'u' });
+    } finally {
+      err.mockRestore();
+    }
+    expect(comment).toHaveBeenCalledOnce();
+    expect(runner).toHaveBeenCalledOnce();
+  });
+
   it('triageAgentRun records assigned + stopped when triage sends the ticket to needs info', async () => {
     const repo = await mkdtemp(join(tmpdir(), 'vg-triage-'));
     try {

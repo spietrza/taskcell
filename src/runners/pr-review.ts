@@ -728,7 +728,8 @@ export async function reviewPullRequest(ref: string, deps: ReviewPullRequestDeps
   const id = `${target.repoSlug}#${target.number}`;
   // Not for --out (publish:false): that caller asked for a file and must get one. Not when forced (re-label).
   // A follow-up an earlier round could not file is retried even on a reviewed head: that review withheld its clean verdict for it.
-  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid && (pr.roundCapPending ?? []).length === 0) {
+  // So is a head a revision answered since without a push (proof in the PR notes, out-of-scope answers): its Revision Summary asks for the re-review.
+  if (deps.publish !== false && deps.force !== true && pr.reReview !== undefined && pr.headRefOid !== '' && pr.reReview.previousSha === pr.headRefOid && (pr.roundCapPending ?? []).length === 0 && pr.reReview.revisionSummaries.length === 0) {
     deps.log?.(`review-pr ${id}: already reviewed at ${pr.headRefOid.slice(0, 7)}`);
     return { pr, commentBody: '', skipped: true };
   }

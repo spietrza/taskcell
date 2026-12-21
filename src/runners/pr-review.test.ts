@@ -1075,7 +1075,7 @@ describe('incremental re-review', () => {
   });
 
   it('same SHA as the last review: no reviewer run, nothing posted', async () => {
-    const { calls, gh } = reGh('aaa111');
+    const { calls, gh } = reGh('aaa111', { summary: 'unrelated comment' });
     const reviewer = vi.fn();
     const logs: string[] = [];
     const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: (l) => logs.push(l) });
@@ -1085,9 +1085,16 @@ describe('incremental re-review', () => {
     expect(logs).toContain('review-pr o/r#12: already reviewed at aaa111');
   });
 
+  it('same SHA with a Revision Summary since the last review (proof-only round): re-reviews', async () => {
+    const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
+    const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111').gh, reviewer, log: () => {} });
+    expect(result.skipped).toBeUndefined();
+    expect(reviewer).toHaveBeenCalled();
+  });
+
   it('a review posted by the hub identity counts for the per-head dedupe only when that identity is a review author', async () => {
     const reviews = [{ author: { login: 'taskcell[bot]' }, body: prevBody, submittedAt: '2024-01-01T10:00:00Z' }];
-    const hub = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { reviews }).gh, reviewer: vi.fn(), log: () => {}, reviewAuthors: ['github-actions', 'taskcell[bot]'] });
+    const hub = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { reviews, summary: 'unrelated comment' }).gh, reviewer: vi.fn(), log: () => {}, reviewAuthors: ['github-actions', 'taskcell[bot]'] });
     expect(hub.skipped).toBe(true);
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
     const ci = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { reviews }).gh, reviewer, log: () => {} });

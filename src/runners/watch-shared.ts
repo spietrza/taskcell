@@ -191,7 +191,10 @@ export async function triageAgentRun(
   const suiteRepeats = wholeSuiteRepeatCriteria(task.description);
   if (suiteRepeats.length > 0) {
     // Flag, don't park: the agent proves a repeated-runs criterion on the affected test file(s), not the whole suite.
-    await action.comment(`Triage note: this criterion asks for repeated runs of a whole suite, which cannot finish inside the sandbox:\n${suiteRepeats.map((l) => `> ${l}`).join('\n')}\nThe run will prove it with N runs of the affected test file(s) and record each result in the PR body; edit the criterion to name those file(s) if you want something different.`);
+    // Best effort: a failed note must not stop an otherwise ready issue from running.
+    await action.comment(`Triage note: this criterion asks for repeated runs of a whole suite, which cannot finish inside the sandbox:\n${suiteRepeats.map((l) => `> ${l}`).join('\n')}\nThe run will prove it with N runs of the affected test file(s) and record each result in the PR body; edit the criterion to name those file(s) if you want something different.`).catch((err: unknown) => {
+      console.error(`taskcell: triage note failed for ${id}:`, failureReason(err));
+    });
   }
   return runner(id, assigned);
 }

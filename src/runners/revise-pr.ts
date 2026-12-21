@@ -1228,12 +1228,34 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
             await stepSummary('no-changes');
             return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
           }
-          if (checklist.length > 0) {
-            // Proof-only round: publish the recorded notes (e.g. repeated-run results) even though blockers stay open.
-            if (deps.out === undefined && roundNotes !== undefined) {
-              const updated = withPrNotes(pr.body, roundNotes.block);
-              if (updated !== pr.body) await forge.setBody(updated);
+          // Proof-only round: new notes (e.g. repeated-run results) answer the blockers on the unchanged head, so the
+          // body is updated and the re-review requested; the reviewer judges the proof (a Revision Summary since its
+          // last review makes the same head eligible again).
+          if (checklist.length > 0 && roundNotes !== undefined && withPrNotes(pr.body, roundNotes.block) !== pr.body) {
+            if (deps.out === undefined) {
+              await forge.setBody(withPrSummary(withPrNotes(pr.body, roundNotes.block), roundSummary));
+              await carrySummary();
+              const followUps = await resolveFollowUps();
+              await forge.comment(buildRevisionSummary({
+                repoSlug: forge.repoSlug,
+                number: forge.number,
+                headRefOid: pr.headRefOid,
+                commitSha: pr.headRefOid,
+                addressed: [],
+                deferred: [],
+                verification: { typecheck: 'unknown', test: 'unknown' },
+                whiteLabel,
+                checklist: followUps.checklist,
+                followUps: followUps.records,
+              }));
+              await handBackLabels(forge, log);
+              await forge.requestReReview(log);
             }
+            log(`revise-pr ${id}: proof recorded in the PR notes -> re-review on the unchanged head`);
+            await stepSummary('no-changes');
+            return { pr, ignoredFeedback, addressed: 0, committed: false, pushed: false, undrafted: false };
+          }
+          if (checklist.length > 0) {
             return await failOpenItems(`Revision pushed nothing although ${checklist.length} blocking item(s) were open:\n${checklistAnswers.map(({ text, answer }, i) => `${i + 1}. ${text} — ${answer.status}: ${answer.detail}`).join('\n')}`);
           }
           // Notes-only round: nothing is pushed, but a changed notes section still replaces the old one in place.
