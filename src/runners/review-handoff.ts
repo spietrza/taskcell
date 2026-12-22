@@ -98,11 +98,13 @@ export async function prepareBlockedHandoff(prUrl: string, commentBody: string, 
 }
 
 type HandoffReview = Pick<ReviewPullRequestResult, 'commentBody' | 'verdict' | 'skipped'> & {
-  pr: Pick<ReviewPullRequestResult['pr'], 'repoSlug' | 'number' | 'author' | 'headRefName' | 'headRefOid' | 'isCrossRepository' | 'labels'>;
+  pr: Pick<ReviewPullRequestResult['pr'], 'repoSlug' | 'number' | 'author' | 'headRefName' | 'headRefOid' | 'isCrossRepository' | 'labels' | 'reReview'>;
 };
 
 const isRouting = (label: string): boolean => /^(?:taskcell|vanguard):/.test(label) || label === NEEDS_REVISION_LABEL || currentLabel(label) !== label || label === 'ready for taskcell review';
 const routingOf = (labels: readonly string[]): string => labels.filter(isRouting).map(currentLabel).sort().join('\n');
+
+const DISAGREEMENT_NOTICE = 'The reviewer and the reviser disagree on the same head: a revision answered the blocking findings without pushing, and the re-review still blocks. Not handing this back to revise; a human must decide. A new push, or a manual `needs revision` label, starts another round.';
 
 /**
  * After a posted `Verdict: BLOCKING` on a factory PR (same-repo factory branch, bot author), adds `needs revision`.
@@ -118,33 +120,46 @@ export async function handOffBlockingReview(result: HandoffReview, gh: GhRunner,
   const id = `${pr.repoSlug}#${pr.number}`;
   if (result.verdict !== 'blocking' || result.skipped === true || pr.headRefOid === '') return false;
   if (!isFactoryAuthored(pr)) return false;
-  if (blockingOnlyOnCiConfig(result.commentBody)) {
+  // The reviewer and the reviser disagree on this head: the review re-ran on the head it last reviewed only because a
+  // no-change Revision Summary by the factory's own identity answered it (the review's own read: its review authors, every
+  // comment page), and it still blocks. Ahead of the CI-config return: that disagreement goes to a human too.
+  const stop = pr.reReview?.revisedAtHead === true && pr.reReview.previousSha === pr.headRefOid;
+  if (!stop && blockingOnlyOnCiConfig(result.commentBody)) {
     log(`review-pr ${id}: blocking findings are all on CI config -> no revise hand-off`);
     return false;
   }
   try {
-    const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
-    const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
-    const capAt = revisionCapNoticeAt(fb, opts);
-    const resetAt = revisionBudgetResetAt(fb, opts);
-    if (capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
-      log(`review-pr ${id}: revise already refused this head at its cap -> left for a human`);
-      return false;
-    }
-    // A spent budget (counted as revise counts it, with the caller's cap) gets no label: revise would only refuse it.
-    // Unreadable cap: label anyway, revise decides. A reset only revise's wider trust sees errs toward a human.
-    const cap = maxRounds ?? (await reviseMaxRounds(gh, pr.repoSlug));
-    if (cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
-      log(`review-pr ${id}: revision budget spent -> left for a human`);
-      return false;
+    // A stop needs none of the budget reads: an unreadable budget must not keep the disagreement from a human.
+    if (!stop) {
+      const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
+      const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
+      const capAt = revisionCapNoticeAt(fb, opts);
+      const resetAt = revisionBudgetResetAt(fb, opts);
+      if (capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
+        log(`review-pr ${id}: revise already refused this head at its cap -> left for a human`);
+        return false;
+      }
+      // A spent budget (counted as revise counts it, with the caller's cap) gets no label: revise would only refuse it.
+      // Unreadable cap: label anyway, revise decides. A reset only revise's wider trust sees errs toward a human.
+      const cap = maxRounds ?? (await reviseMaxRounds(gh, pr.repoSlug));
+      if (cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
+        log(`review-pr ${id}: revision budget spent -> left for a human`);
+        return false;
+      }
     }
     // Create the label first: the freshness check below must be the last read before the PR edit.
-    const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], pr.repoSlug, gh, [NEEDS_REVISION_LABEL]);
+    const [label = NEEDS_REVISION_LABEL] = await resolveAdds([stop ? GITHUB_REVIEW_LABEL : NEEDS_REVISION_LABEL], pr.repoSlug, gh, [stop ? GITHUB_REVIEW_LABEL : NEEDS_REVISION_LABEL]);
     const extra = draftOnly ? await resolveAdds([GITHUB_REVIEW_LABEL], pr.repoSlug, gh, [GITHUB_REVIEW_LABEL]) : [];
     const now = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', pr.repoSlug, '--json', 'headRefOid,labels,isDraft'])) as GhPullRequestView;
     if (draftOnly && !now.isDraft) return false;
     if (now.headRefOid !== pr.headRefOid || routingOf(labelNames(now.labels)) !== routingOf(pr.labels)) {
       log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
+      return false;
+    }
+    if (stop) {
+      await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
+      await gh(['pr', 'comment', String(pr.number), '--repo', pr.repoSlug, '--body', DISAGREEMENT_NOTICE]);
+      log(`review-pr ${id}: blocking re-review on a head revise answered without a push -> needs-human-review`);
       return false;
     }
     await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', [label, ...extra].join(',')]);

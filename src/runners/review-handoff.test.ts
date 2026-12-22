@@ -7,7 +7,7 @@ import { blockingOnlyOnCiConfig, prepareBlockedHandoff, handOffBlockingReview, o
 import { githubReviewHost } from './github.js';
 import { buildMainLoopReviewComment, buildPullRequestReviewComment } from './pr-review.js';
 import { extractCommentVerdict } from './review-prompt.js';
-import { buildRevisionChecklist, currentBlockingReview } from './pr-feedback.js';
+import { buildRevisionChecklist, currentBlockingReview, revisionMarker } from './pr-feedback.js';
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { PullRequestForReview, ReviewPullRequestResult } from './pr-review.js';
 
@@ -319,5 +319,114 @@ describe('handOffBlockedPr', () => {
     const ci = buildMainLoopReviewComment('<findings>{"findings":[{"severity":"high","kind":"correctness","title":"Leaks a secret","evidence":".github/workflows/ci.yml:3"}]}</findings>', { headRefOid: HEAD, attribution: 'agent' });
     expect(await handOffBlockedPr(URL, ci, gh, log)).toBe(false);
     expect(edits).toEqual([]);
+  });
+});
+
+describe('handOffBlockingReview after a no-change round on the same head', () => {
+  const OTHER = 'b'.repeat(40);
+  const NOTICE = /reviewer and the reviser disagree on the same head/;
+  // What the review read itself: the head it last reviewed, and whether a factory no-change summary answered it since.
+  const reReview = (previousSha: string, revisedAtHead: boolean): Partial<PullRequestForReview> => ({ reReview: { previousBody: '', previousSha, revisionSummaries: [], ...(revisedAtHead ? { revisedAtHead } : {}) } });
+  const mutations = (calls: string[][]): string[][] => calls.filter((c) => c[0] === 'pr' && (c[1] === 'edit' || c[1] === 'comment'));
+  const expectStop = (calls: string[][]): void => {
+    const m = mutations(calls);
+    expect(m.map((c) => c[1])).toEqual(['edit', 'comment']);
+    expect(m[0]).toContain('taskcell:needs-human-review');
+    expect(m.flat()).not.toContain('needs revision');
+    expect(m[1]!.join(' ')).toMatch(NOTICE);
+  };
+
+  it('stops after the first re-review: human-review label and one disagreement comment, no needs revision', async () => {
+    const { gh, calls } = ghFor();
+    expect(await handOffBlockingReview(result(reReview(HEAD, true)), gh, () => undefined)).toBe(false);
+    expectStop(calls);
+  });
+  it('runs the whole sequence on one PR: hand-off, stop with no revise trigger left, a manual round, stop again, then a new head resumes', async () => {
+    // One PR shared by every step: its head, labels and comment records, read and written as the review, the hand-off and revise do.
+    const pr = { head: HEAD, labels: ['taskcell:needs-human-review'], records: [] as Array<{ kind: 'review' | 'summary' | 'notice'; head: string }> };
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        const comments = pr.records.filter((r) => r.kind !== 'review').map((r, i) => ({ author: { login: 'github-actions' }, body: r.kind === 'summary' ? `## Revision Summary\n\n${revisionMarker(r.head)}` : 'The reviewer and the reviser disagree on the same head', createdAt: `2024-01-0${i + 1}T00:00:00Z` }));
+        return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: pr.head, commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: comments } } } } });
+      }
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ isDraft: true, headRefOid: pr.head, labels: pr.labels.map((name) => ({ name })) });
+      if (args[0] === 'pr' && args[1] === 'edit') pr.labels.push(...args[args.indexOf('--add-label') + 1]!.split(',').filter((l) => !pr.labels.includes(l)));
+      if (args[0] === 'pr' && args[1] === 'comment' && NOTICE.test(args.join(' '))) pr.records.push({ kind: 'notice', head: pr.head });
+      return '';
+    };
+    // The review: its previous review's head, and whether a no-change summary on this head followed it (what fetchReReviewContext reads).
+    const review = async (): Promise<boolean> => {
+      const last = pr.records.map((r) => r.kind).lastIndexOf('review');
+      const previous = pr.records[last];
+      const revisedAtHead = previous !== undefined && pr.records.slice(last + 1).some((r) => r.kind === 'summary' && r.head === pr.head);
+      const res = result({ headRefOid: pr.head, labels: [...pr.labels], ...(previous !== undefined ? reReview(previous.head, revisedAtHead) : {}) });
+      pr.records.push({ kind: 'review', head: pr.head });
+      return handOffBlockingReview(res, gh, () => undefined, 5);
+    };
+    // Revise runs only on its trigger label, answers without a push, and leaves the PR for review.
+    const revise = (): boolean => {
+      if (!pr.labels.includes('needs revision')) return false;
+      pr.labels = pr.labels.filter((l) => l !== 'needs revision');
+      pr.records.push({ kind: 'summary', head: pr.head });
+      return true;
+    };
+    const notices = (): number => pr.records.filter((r) => r.kind === 'notice').length;
+
+    expect(await review()).toBe(true);
+    expect(revise()).toBe(true);
+    // The re-review on the same head still blocks: escalated, and nothing left that starts revise automatically.
+    expect(await review()).toBe(false);
+    expect(pr.labels).toContain('taskcell:needs-human-review');
+    expect(pr.labels).not.toContain('needs revision');
+    expect(notices()).toBe(1);
+    expect(revise()).toBe(false);
+    // A maintainer labels `needs revision`: the round runs, again without a push, and the re-review stops again.
+    pr.labels.push('needs revision');
+    expect(revise()).toBe(true);
+    expect(await review()).toBe(false);
+    expect(pr.labels).not.toContain('needs revision');
+    expect(notices()).toBe(2);
+    // A new push: the next blocking review hands off to revise as usual.
+    pr.head = OTHER;
+    expect(await review()).toBe(true);
+    expect(pr.labels).toContain('needs revision');
+    expect(notices()).toBe(2);
+  });
+  it('escalates a stop even when the revision budget cannot be read', async () => {
+    const { gh: base, calls } = ghFor();
+    const gh: GhRunner = async (args, ...r) => {
+      if (args[0] === 'api' && args[1] === 'graphql') throw new Error('graphql down');
+      return base(args, ...r);
+    };
+    expect(await handOffBlockingReview(result(reReview(HEAD, true)), gh, () => undefined)).toBe(false);
+    expectStop(calls);
+  });
+  it('resumes the normal loop on a new head', async () => {
+    const { gh, calls } = ghFor({ head: OTHER });
+    expect(await handOffBlockingReview(result({ headRefOid: OTHER, ...reReview(HEAD, false) }), gh, () => undefined)).toBe(true);
+    expect(mutations(calls).flat()).toContain('needs revision');
+  });
+  it('does not stop on a summary for a head other than the one last reviewed', async () => {
+    const { gh } = ghFor();
+    expect(await handOffBlockingReview(result(reReview(OTHER, true)), gh, () => undefined)).toBe(true);
+  });
+  it('escalates a stop whose remaining blocking findings are all on CI config; without a stop those are still no hand-off', async () => {
+    const ci = blocking('`.github/workflows/ci.yml` leaks a secret');
+    const stopped = ghFor();
+    expect(await handOffBlockingReview(result(reReview(HEAD, true), ci), stopped.gh, () => undefined)).toBe(false);
+    expectStop(stopped.calls);
+    const plain = ghFor();
+    expect(await handOffBlockingReview(result(reReview(HEAD, false), ci), plain.gh, () => undefined)).toBe(false);
+    expect(mutations(plain.calls)).toEqual([]);
+  });
+  it('mutates nothing when the head moved before the stop', async () => {
+    const { gh, calls } = ghFor({ head: OTHER });
+    expect(await handOffBlockingReview(result(reReview(HEAD, true)), gh, () => undefined)).toBe(false);
+    expect(mutations(calls)).toEqual([]);
+  });
+  it('mutates nothing when the routing labels changed before the stop', async () => {
+    const { gh, calls } = ghFor({ labels: ['needs revision'] });
+    expect(await handOffBlockingReview(result(reReview(HEAD, true)), gh, () => undefined)).toBe(false);
+    expect(mutations(calls)).toEqual([]);
   });
 });
