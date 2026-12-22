@@ -3658,6 +3658,13 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(parseFollowUpMarkers(summary(ghCalls))).toEqual(['F1', 'F2'].map((finding) => ({ finding, review: findingsDigest(botReview.body), issue: 99, pr: 7, head: 'deadbeef', criterion: 'The CLI prints the version' })));
     expect(reReview(ghCalls)).toBe(true);
   });
+  it('a manual needs revision on a head a no-change round already answered still runs a round and re-requests the review', async () => {
+    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, linkedIssue: true, botReview: true, prLabels: ['needs revision'] });
+    await expect(result).resolves.toMatchObject({ pushed: false });
+    expect(summary(ghCalls)).toContain('## Revision Summary');
+    expect(reReview(ghCalls)).toBe(true);
+  });
+
 
   it('keeps a dispute plain when its follow-up issue cannot be created', async () => {
     const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, issueCreate: 'fail', linkedIssue: true, botReview: true });

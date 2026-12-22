@@ -7,7 +7,9 @@ import { isFactoryBranch } from '../worktree/manager.js';
 import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
 import { labelNames } from './review-prompt.js';
 import { GITHUB_REVIEW_LABEL } from '../github-labels.js';
-import { parsePullRequestUrl, soleReviewMarkerSha } from './pr-review.js';
+import { FACTORY_REVIEW_AUTHOR, parsePullRequestUrl, soleReviewMarkerSha } from './pr-review.js';
+import { parseMarkers } from '../core/comment-ledger.js';
+import type { PullRequestFeedback } from './pr-feedback.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { GhPullRequestView, ReviewPullRequestResult } from './pr-review.js';
 
@@ -104,6 +106,26 @@ type HandoffReview = Pick<ReviewPullRequestResult, 'commentBody' | 'verdict' | '
 const isRouting = (label: string): boolean => /^(?:taskcell|vanguard):/.test(label) || label === NEEDS_REVISION_LABEL || currentLabel(label) !== label || label === 'ready for taskcell review';
 const routingOf = (labels: readonly string[]): string => labels.filter(isRouting).map(currentLabel).sort().join('\n');
 
+const DISAGREEMENT_NOTICE = 'The reviewer and the reviser disagree on the same head: a revision answered the blocking findings without pushing, and the re-review still blocks. Not handing this back to revise; a human must decide. A new push, or a manual `needs revision` label, starts another round.';
+const bareLogin = (login: string): string => login.toLowerCase().replace(/\[bot\]$/, '');
+
+/**
+ * The reviewer and the reviser disagree on this head: a factory review of the head is followed by a no-change Revision
+ * Summary (its revision marker names the head, which a pushed round's does not) by the factory's own identity, and this
+ * re-review blocks again. `alreadyPosted`: the notice already follows that summary, so a forced re-review adds no second one.
+ */
+function disagreesOnHead(items: PullRequestFeedback['items'], pr: HandoffReview['pr']): { alreadyPosted: boolean } | undefined {
+  const reviser = new Set(['github-actions', ...openerAppSlugs(pr.author)]);
+  const factory = (i: PullRequestFeedback['items'][number]): boolean => i.authorIsBot === true && reviser.has(bareLogin(i.author));
+  const reviews = items.filter((i) => i.source === 'review' && bareLogin(i.author) === FACTORY_REVIEW_AUTHOR && soleReviewMarkerSha(i.body) === pr.headRefOid);
+  const summaries = items
+    .filter((i) => i.source === 'comment' && factory(i) && i.body.includes('## Revision Summary') && parseMarkers<{ head: string }>('revision', i.body).some((m) => m.head === pr.headRefOid))
+    .filter((i) => reviews.some((r) => r.createdAt <= i.createdAt));
+  const last = summaries.map((i) => i.createdAt).sort().at(-1);
+  if (last === undefined) return undefined;
+  return { alreadyPosted: items.some((i) => i.source === 'comment' && factory(i) && i.body === DISAGREEMENT_NOTICE && i.createdAt >= last) };
+}
+
 /**
  * After a posted `Verdict: BLOCKING` on a factory PR (same-repo factory branch, bot author), adds `needs revision`.
  * Revise owns the round cap and budget (it hands an at-cap PR back with a notice); this skips a PR revise already
@@ -125,26 +147,33 @@ export async function handOffBlockingReview(result: HandoffReview, gh: GhRunner,
   try {
     const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
     const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
+    const stop = disagreesOnHead(fb.items, pr);
     const capAt = revisionCapNoticeAt(fb, opts);
     const resetAt = revisionBudgetResetAt(fb, opts);
-    if (capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
+    if (!stop && capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
       log(`review-pr ${id}: revise already refused this head at its cap -> left for a human`);
       return false;
     }
     // A spent budget (counted as revise counts it, with the caller's cap) gets no label: revise would only refuse it.
     // Unreadable cap: label anyway, revise decides. A reset only revise's wider trust sees errs toward a human.
     const cap = maxRounds ?? (await reviseMaxRounds(gh, pr.repoSlug));
-    if (cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
+    if (!stop && cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
       log(`review-pr ${id}: revision budget spent -> left for a human`);
       return false;
     }
     // Create the label first: the freshness check below must be the last read before the PR edit.
-    const [label = NEEDS_REVISION_LABEL] = await resolveAdds([NEEDS_REVISION_LABEL], pr.repoSlug, gh, [NEEDS_REVISION_LABEL]);
+    const [label = NEEDS_REVISION_LABEL] = await resolveAdds([stop ? GITHUB_REVIEW_LABEL : NEEDS_REVISION_LABEL], pr.repoSlug, gh, [stop ? GITHUB_REVIEW_LABEL : NEEDS_REVISION_LABEL]);
     const extra = draftOnly ? await resolveAdds([GITHUB_REVIEW_LABEL], pr.repoSlug, gh, [GITHUB_REVIEW_LABEL]) : [];
     const now = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', pr.repoSlug, '--json', 'headRefOid,labels,isDraft'])) as GhPullRequestView;
     if (draftOnly && !now.isDraft) return false;
     if (now.headRefOid !== pr.headRefOid || routingOf(labelNames(now.labels)) !== routingOf(pr.labels)) {
       log(`review-pr ${id}: head or routing labels changed during the review -> no revise hand-off`);
+      return false;
+    }
+    if (stop) {
+      await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
+      if (!stop.alreadyPosted) await gh(['pr', 'comment', String(pr.number), '--repo', pr.repoSlug, '--body', DISAGREEMENT_NOTICE]);
+      log(`review-pr ${id}: blocking re-review on a head revise answered without a push -> needs-human-review`);
       return false;
     }
     await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', [label, ...extra].join(',')]);

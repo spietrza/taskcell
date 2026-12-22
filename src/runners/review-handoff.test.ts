@@ -7,7 +7,7 @@ import { blockingOnlyOnCiConfig, prepareBlockedHandoff, handOffBlockingReview, o
 import { githubReviewHost } from './github.js';
 import { buildMainLoopReviewComment, buildPullRequestReviewComment } from './pr-review.js';
 import { extractCommentVerdict } from './review-prompt.js';
-import { buildRevisionChecklist, currentBlockingReview } from './pr-feedback.js';
+import { buildRevisionChecklist, currentBlockingReview, revisionMarker } from './pr-feedback.js';
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { PullRequestForReview, ReviewPullRequestResult } from './pr-review.js';
 
@@ -319,5 +319,71 @@ describe('handOffBlockedPr', () => {
     const ci = buildMainLoopReviewComment('<findings>{"findings":[{"severity":"high","kind":"correctness","title":"Leaks a secret","evidence":".github/workflows/ci.yml:3"}]}</findings>', { headRefOid: HEAD, attribution: 'agent' });
     expect(await handOffBlockedPr(URL, ci, gh, log)).toBe(false);
     expect(edits).toEqual([]);
+  });
+});
+
+describe('handOffBlockingReview after a no-change round on the same head', () => {
+  const OTHER = 'b'.repeat(40);
+  const NOTICE = /reviewer and the reviser disagree on the same head/;
+  const review = (head: string, at: string): unknown => ({ author: { login: 'github-actions', __typename: 'Bot' }, body: buildPullRequestReviewComment('Verdict: BLOCKING\n\nRisk: low — x\n\n## Blocking\n\n- `src/a.ts:3` loses data', head), submittedAt: at });
+  const summary = (head: string, at: string, login = 'github-actions', bot = true): unknown => ({ author: { login, ...(bot ? { __typename: 'Bot' } : {}) }, body: `## Revision Summary\n\n${revisionMarker(head)}`, createdAt: at });
+  const ghWith = (reviews: unknown[], comments: unknown[], liveHead = HEAD): { gh: GhRunner; calls: string[][] } => {
+    const calls: string[][] = [];
+    const base = ghFor({ head: liveHead }).gh;
+    const gh: GhRunner = async (args, ...r) => {
+      calls.push(args);
+      if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: HEAD, commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: reviews }, comments: { nodes: comments } } } } });
+      return base(args, ...r);
+    };
+    return { gh, calls };
+  };
+  const mutations = (calls: string[][]): string[][] => calls.filter((c) => c[0] === 'pr' && (c[1] === 'edit' || c[1] === 'comment'));
+  // review 1 (blocking) -> revise answers without a push -> review 2 on the same head is blocking again.
+  const answered = [[review(HEAD, '2024-01-01T00:00:00Z'), review(HEAD, '2024-01-03T00:00:00Z')], [summary(HEAD, '2024-01-02T00:00:00Z')]] as const;
+
+  it('stops after the first re-review: human-review label and one disagreement comment, no needs revision', async () => {
+    const { gh, calls } = ghWith([...answered[0]], [...answered[1]]);
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
+    const m = mutations(calls);
+    expect(m.map((c) => c[1])).toEqual(['edit', 'comment']);
+    expect(m[0]).toContain('taskcell:needs-human-review');
+    expect(m.flat()).not.toContain('needs revision');
+    expect(m[1]!.join(' ')).toMatch(NOTICE);
+  });
+  it('hands off normally after the first blocking review (no summary yet)', async () => {
+    const { gh, calls } = ghWith([review(HEAD, '2024-01-01T00:00:00Z')], []);
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    expect(mutations(calls).flat()).toContain('needs revision');
+  });
+  it('resumes the normal loop on a new head: the old head\'s summary does not stop it', async () => {
+    const newHead = OTHER;
+    const { gh } = ghWith([...answered[0], review(newHead, '2024-01-04T00:00:00Z')], [...answered[1]], newHead);
+    expect(await handOffBlockingReview(result({ headRefOid: newHead }), gh, () => undefined)).toBe(true);
+  });
+  it('does not stop on a summary from an untrusted author, a non-Bot one, or one with no earlier review of the head', async () => {
+    for (const [reviews, comments] of [
+      [answered[0], [summary(HEAD, '2024-01-02T00:00:00Z', 'someone')]],
+      [answered[0], [summary(HEAD, '2024-01-02T00:00:00Z', 'github-actions', false)]],
+      [[review(HEAD, '2024-01-05T00:00:00Z')], answered[1]],
+    ] as const) {
+      const { gh } = ghWith([...reviews], [...comments]);
+      expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(true);
+    }
+  });
+  it('a forced re-review of the stopped head adds the label but not a second comment', async () => {
+    const { gh, calls } = ghWith([...answered[0]], [...answered[1], { author: { login: 'github-actions', __typename: 'Bot' }, body: 'The reviewer and the reviser disagree on the same head: a revision answered the blocking findings without pushing, and the re-review still blocks. Not handing this back to revise; a human must decide. A new push, or a manual `needs revision` label, starts another round.', createdAt: '2024-01-03T00:00:01Z' }]);
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
+    expect(mutations(calls).map((c) => c[1])).toEqual(['edit']);
+  });
+  it('mutates nothing when the head moved before the stop', async () => {
+    const { gh, calls } = ghWith([...answered[0]], [...answered[1]], OTHER);
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
+    expect(mutations(calls)).toEqual([]);
+  });
+  it('mutates nothing when the routing labels changed before the stop', async () => {
+    const base = ghWith([...answered[0]], [...answered[1]]);
+    const gh: GhRunner = async (args, ...r) => (args[0] === 'pr' && args[1] === 'view' && args.includes('headRefOid,labels,isDraft') ? JSON.stringify({ isDraft: true, headRefOid: HEAD, labels: [{ name: 'needs revision' }] }) : base.gh(args, ...r));
+    expect(await handOffBlockingReview(result(), gh, () => undefined)).toBe(false);
+    expect(mutations(base.calls)).toEqual([]);
   });
 });
