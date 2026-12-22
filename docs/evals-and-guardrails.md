@@ -82,3 +82,30 @@ Implement and revise prompts tell the agent: before using a library API, option 
 The PR and MR review prompts list `library-api` as a finding category: wrong, deprecated or non-existent third-party API, option or config key, or wrong claim about library or runtime behaviour. Tagging makes the failure class measurable. Revisit if `library-api` findings exceed 5% of findings, or produce a blocking finding, within 30 days of release.
 
 Fetched third-party docs (Context7 and similar) are deliberately not used: the sandbox egress allowlist does not permit them, and fetched text is untrusted content that can carry prompt injection.
+
+## Cross-repository benchmark
+
+`pnpm eval --benchmark --bench-models claude/claude-opus-5-5,codex/gpt-6-sol [--bench-corpus <file>] [--json]`
+
+Replays a fixed corpus (`src/evals/benchmark/corpus.ts`) of real upstream fixes from two repos. Each task pins the
+repo, the base commit (the fix's parent) and an acceptance check: the fix commit's test file, a normalized repository-relative path read as a regular-file blob from
+the pinned Git tree (never a checkout, never shown to the agent) and run with `node --test` in a sandbox. A failed check re-prompts the agent with the
+output, up to 2 times; the re-prompts are the reported review rounds. The report lists, per model, resolve rate,
+cost and review rounds, plus the corpus version and content hash. Bump `version` on any corpus edit.
+
+The verdict does not come from the agent's sandbox: the agent's tree is committed and graded in a fresh sandbox with
+no model credentials (the grader runs the install itself, then kills every process it left). The `node --test` runner,
+a trusted reporter that tags its summary with a nonce passed on stdin, and the test process running the pinned
+acceptance file and its assertions all run as root. The agent's code never loads there: a preloaded module hook swaps
+every non-builtin import for a proxy, the real module loads in a separate process dropped to the run user, and the
+proxy calls it synchronously over IPC, getting back only structured-cloned values (and handles for returned functions).
+That code picks its own return values, but cannot patch the assertions, read the nonce or the reporter, signal the
+runner or write its output, so neither its test output nor its exit code can forge the verdict. A check passes only if
+the run succeeds and at least one test of the file ran with none failing, so a name filter that matches nothing never
+resolves a task.
+
+`pnpm eval --benchmark --bench-validate` proves the corpus itself, in the same credential-free grading sandbox: at its base
+commit every acceptance file must load, run at least one test and fail one in a test body (a failing setup hook does
+not count); at the fix it must pass. A failed checkout, install or
+test run is reported as a problem, never as the base failing (needs network; run it after any corpus edit).
+Progress logs go to stderr, so `--json` stdout is one document.
