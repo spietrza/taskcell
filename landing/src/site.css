@@ -605,3 +605,5 @@ p { max-width: 62ch; }
 /* ---------- withdraw page (withdraw/index.html) ---------- */
 .check { display: flex; gap: 12px; align-items: flex-start; font-size: 16px; }
 .check input { margin-top: 4px; width: 20px; height: 20px; flex: none; }
+.stats .unmeasured b { font-size: clamp(1.25rem, 1rem + 1vw, 1.75rem); letter-spacing: -0.02em; color: var(--muted); }
+.prs { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; font-size: 15px; }
