@@ -364,8 +364,8 @@ const index = [
   // hero
   ['<section class="hero wrap" aria-label="Introduction">', '<section class="hero wrap" aria-label="Wstęp">'],
   ['<h1><span class="dim">Cards in.</span> <span>PRs <em>out.</em></span></h1>', '<h1><span class="dim">Karta wchodzi.</span> <span>PR <em>wychodzi.</em></span></h1>'],
-  ['Taskcell is a self-hosted, self-improving software factory. Every card is built in its own sealed sandbox cell, has to pass your gates and a review, and lands as a pull request. You pick a model for each stage: one writes the code, another reviews it. A change that breaks working code fails the Taskcell review. You merge.',
-    'Taskcell to samodoskonaląca się fabryka oprogramowania, którą uruchamiasz u siebie. Każda karta powstaje we własnej, zamkniętej komórce sandbox, musi przejść twoje bramki i recenzję, a potem trafia do ciebie jako pull request. Model wybierasz na każdy etap: jeden pisze kod, inny go recenzuje. Zmiana, która psuje działający kod, nie przechodzi recenzji Taskcell. Scalasz ty.'],
+  ['Taskcell is a self-hosted, self-improving software factory. Every card is built in its own sealed sandbox cell, has to pass your gates and a review, and lands as a pull request. You pick a model for each stage: one writes the code, another reviews it. When the Taskcell review finds that a change breaks working code, its verdict is blocking. You merge.',
+    'Taskcell to samodoskonaląca się fabryka oprogramowania, którą uruchamiasz u siebie. Każda karta powstaje we własnej, zamkniętej komórce sandbox, musi przejść twoje bramki i recenzję, a potem trafia do ciebie jako pull request. Model wybierasz na każdy etap: jeden pisze kod, inny go recenzuje. Gdy recenzja Taskcell wykryje, że zmiana psuje działający kod, jej werdykt jest blokujący. Scalasz ty.'],
   ['>Get it on GitHub</a>', '>Pobierz z GitHuba</a>'],
   ['>Check your repository</a>', '>Sprawdź swoje repozytorium</a>'],
   ['Open source, MIT. Your machine, your AI plan. Or let us run it for you: <a href="#pricing">hosting from €14 a month</a>.',
