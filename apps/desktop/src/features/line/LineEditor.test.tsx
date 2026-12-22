@@ -36,14 +36,13 @@ const handlers = (): HubCallHandlers => ({
 });
 
 beforeEach(() => {
-  write.mockClear();
-  read.mockResolvedValue({});
+  // Reset call history and any unconsumed one-shot responses, then reapply the defaults.
+  read.mockReset().mockResolvedValue({});
+  write.mockReset().mockResolvedValue(undefined);
+  history.mockReset().mockResolvedValue([]);
   stubHubCalls(handlers());
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  window.history.replaceState(null, '', '/');
-});
+afterEach(() => vi.restoreAllMocks());
 
 const open = async (cfg: Record<string, unknown> = {}) => {
   read.mockResolvedValueOnce(cfg);
@@ -194,7 +193,6 @@ test('on a phone no station is preselected; a tap opens its panel and scrolls it
     expect(scroll).toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();
-    window.history.replaceState(null, '', '/');
   }
 });
 
