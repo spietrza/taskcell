@@ -587,8 +587,8 @@ export function applyReReviewRules(
     return r !== undefined && (findings ?? []).some((g) => g !== f && sameFinding(g, r));
   };
   // The rows each exempt finding holds open (it may be one of them, reclassified), resolved once per finding: the rows that
-  // name it by position; else, when no row (previous or new) names it, its one unpositioned same-title row not still reported
-  // as another finding, or among several only those whose recorded finding it is exactly (none when no recorded finding is).
+  // name it by position; else, when no row (previous or new) names it, the unpositioned same-title rows whose recorded
+  // finding it is exactly. A title alone never transfers the exemption (none when no recorded finding matches).
   // A row tied to a different finding is judged on its own.
   const exemptOwners = new Set<(typeof parsed.previous)[number]>();
   for (const [j, g] of (findings ?? []).entries()) {
@@ -596,11 +596,8 @@ export function applyReReviewRules(
     const sameTitle = parsed.previous.filter((p) => titleKey(p.title) === titleKey(g.title));
     const named = sameTitle.filter((p) => posOf(p) === j + 1);
     const unpositioned = [...parsed.previous, ...parsed.new].some((p) => posOf(p) === j + 1) ? [] : sameTitle.filter((p) => posOf(p) === undefined);
-    // The lone row only when it was the one same-title row: a row left alone by filtering out a sibling (positioned or still
-    // reported) is not this finding's.
-    const free = sameTitle.length === 1 && unpositioned.length === 1 ?unpositioned.filter((p) => !reportedElsewhere(p, g)) : [];
     const exact = unpositioned.filter((p) => { const r = recorded.get(p.id); return r !== undefined && sameFinding(r, g); });
-    for (const p of [...named, ...free, ...exact]) exemptOwners.add(p);
+    for (const p of [...named, ...exact]) exemptOwners.add(p);
   }
   const capActive = roundPast;
   const reviewBodies = [...(ctx.earlier ?? []).map((e) => e.body), ctx.previousBody ?? ''];
@@ -698,6 +695,17 @@ export function applyReReviewRules(
   // A current finding continues the cleared row it matches exactly, else the first unclaimed one with its title.
   const unclaimed = [...cleared];
   const priorClaimed = new Set<string>();
+  // Exact matches are reserved first, with the same precedence as the pass below (position, then identity): a title
+  // fallback never takes the row that is a sibling's exact match.
+  const reserved = new Set<(typeof cleared)[number]>();
+  const pool = [...cleared];
+  for (const [i, f] of (findings ?? []).entries()) {
+    if (!cappedAt(i + 1)) continue;
+    const linkedIds = parsed.previous.filter((p) => p.finding === i + 1).map((p) => p.id);
+    const tied = pool.findIndex((c) => linkedIds.includes(c.id));
+    const hit = tied >= 0 ? tied : pool.findIndex((c) => identity(c.info) === identity(f));
+    if (hit >= 0) reserved.add(pool.splice(hit, 1)[0]!);
+  }
   for (const [i, f] of (findings ?? []).entries()) {
     if (!cappedAt(i + 1)) continue;
     // The rows the re-reviewer tied to this finding by its position ("finding"): its identity across rounds.
@@ -706,10 +714,13 @@ export function applyReReviewRules(
     const exact = tied >= 0 ? tied : unclaimed.findIndex((c) => identity(c.info) === identity(f));
     // By title only when one row has it: with same-title siblings a reworded finding is not tied to an already-filed one.
     // A row named by position to another finding is that finding's: never a title match.
-    const sameTitle = unclaimed.flatMap((c, j) => (c.pos === undefined && [c.rowTitle, c.info.title].some((t) => titleKey(t) === titleKey(f.title)) ? [j] : []));
+    // Reserved rows still count as siblings, so a title shared with an exact match stays ambiguous in either order.
+    const titled = (c: (typeof cleared)[number]): boolean => c.pos === undefined && [c.rowTitle, c.info.title].some((t) => titleKey(t) === titleKey(f.title));
+    const siblings = cleared.filter((c) => titled(c) && (reserved.has(c) || unclaimed.includes(c))).length;
+    const sameTitle = unclaimed.flatMap((c, j) => (titled(c) && !reserved.has(c) ? [j] : []));
     // A finding a row (previous or new) names by position is that row's: never tied to another by title.
     const named = linked.length > 0 || parsed.new.some((n) => n.finding === i + 1);
-    const at = exact >= 0 ? exact : !named && sameTitle.length === 1 ? sameTitle[0]! : -1;
+    const at = exact >= 0 ? exact : !named && siblings === 1 && sameTitle.length === 1 ? sameTitle[0]! : -1;
     const info = at >= 0 ? unclaimed.splice(at, 1)[0]!.info : { title: f.title, evidence: f.evidence };
     // Its stable identity: the finding the previous review recorded under the row tied to it, else under the one open row
     // with its title (the reviewer reuses row ids) whose recorded finding is not still reported as-is. Its follow-up is
