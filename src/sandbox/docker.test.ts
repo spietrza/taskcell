@@ -117,7 +117,8 @@ async function pullTestImage(image: string, attempts = 4): Promise<void> {
   for (let i = 1; i <= attempts; i++) {
     const r = await execa('docker', ['pull', image], { reject: false, all: true, timeout: 30_000 });
     if (r.exitCode === 0) return;
-    lastError = String(r.all ?? r.stderr ?? '').trim();
+    // Execa's message names the timeout/exit reason and includes the captured output.
+    lastError = (r.message ?? String(r.all ?? r.stderr ?? '')).trim();
     if (i < attempts) await new Promise((resolve) => setTimeout(resolve, 2000 * 2 ** (i - 1)));
   }
   throw new Error(`could not pull test image ${image} after ${attempts} attempts: ${lastError}`);
