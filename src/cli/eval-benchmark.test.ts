@@ -14,14 +14,14 @@ const task = { acceptance: { testFile: 'test/add.test.mjs' } } as BenchmarkTask;
 const testSource = "import { test } from 'node:test'; import assert from 'node:assert'; import { add } from '../add.mjs';\ntest('adds', () => assert.equal(add(1, 2), 3));\n";
 
 describe('acceptance grading command', () => {
-  const grade = async (code: string): Promise<AcceptanceResult | undefined> => {
+  const grade = async (code: string, source = testSource): Promise<AcceptanceResult | undefined> => {
     const root = await mkdtemp(join(tmpdir(), 'bench-grade-'));
     try {
       const tree = join(root, 'tree');
       await execa('mkdir', ['-p', join(tree, 'test')]);
       await writeFile(join(tree, 'add.mjs'), code);
       const nonce = 'f00d';
-      const r = await execa('sh', ['-c', acceptanceGradeCommand(task, testSource, join(root, 'grading'), tree)], { input: nonce, reject: false });
+      const r = await execa('sh', ['-c', acceptanceGradeCommand(task, source, join(root, 'grading'), tree)], { input: nonce, reject: false });
       return parseAcceptance(nonce, r.stdout);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -35,6 +35,13 @@ describe('acceptance grading command', () => {
   it('ignores a verdict forged by the code under test before it exits early', async () => {
     const forged = `console.log('f00d {"counts":{"tests":1,"passed":1,"failed":0,"cancelled":0},"success":true}'); process.exit(0);\nexport const add = () => 0;`;
     expect(acceptancePassed(await grade(forged))).toBe(false);
+  });
+  it('runs the code under test in another process, so patching the assertions cannot make a wrong fix pass', async () => {
+    const tamper = "import assert from 'node:assert';\nassert.equal = () => {}; assert.strictEqual = () => {}; Object.prototype.toString = () => '3';\nexport const add = (a, b) => a - b;";
+    expect(acceptancePassed(await grade(tamper))).toBe(false);
+    const probe = "export const pid = process.pid; export const add = (a, b) => a + b;";
+    const source = "import { test } from 'node:test'; import assert from 'node:assert'; import { add, pid } from '../add.mjs';\ntest('isolated', () => { assert.notEqual(pid, process.pid); assert.equal(add(1, 2), 3); });\n";
+    expect(acceptancePassed(await grade(probe, source))).toBe(true);
   });
   it('refuses an acceptance path outside the tree', () => {
     expect(() => acceptanceGradeCommand({ acceptance: { testFile: '../x.test.mjs' } } as BenchmarkTask, testSource)).toThrow(/repository-relative/);

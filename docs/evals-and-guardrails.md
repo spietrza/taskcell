@@ -94,12 +94,15 @@ output, up to 2 times; the re-prompts are the reported review rounds. The report
 cost and review rounds, plus the corpus version and content hash. Bump `version` on any corpus edit.
 
 The verdict does not come from the agent's sandbox: the agent's tree is committed and graded in a fresh sandbox with
-no model credentials (the grader runs the install itself, then kills every process it left). The `node --test` runner
-and a trusted reporter that tags its summary with a nonce passed on stdin run as root; each test process drops to the
-run user before the acceptance file or the code under test loads, so that code cannot read the nonce or the reporter,
-signal the runner or rewrite the root-owned acceptance file, and its test output or exit code cannot forge the verdict. A check passes only if the run succeeds and at least one test of the file ran with none
-failing, so a name filter that matches nothing never resolves a task. The test still executes the agent's code in the
-same process as its assertions; a deliberately adversarial change can subvert any in-process test.
+no model credentials (the grader runs the install itself, then kills every process it left). The `node --test` runner,
+a trusted reporter that tags its summary with a nonce passed on stdin, and the test process running the pinned
+acceptance file and its assertions all run as root. The agent's code never loads there: a preloaded module hook swaps
+every non-builtin import for a proxy, the real module loads in a separate process dropped to the run user, and the
+proxy calls it synchronously over IPC, getting back only structured-cloned values (and handles for returned functions).
+That code picks its own return values, but cannot patch the assertions, read the nonce or the reporter, signal the
+runner or write its output, so neither its test output nor its exit code can forge the verdict. A check passes only if
+the run succeeds and at least one test of the file ran with none failing, so a name filter that matches nothing never
+resolves a task.
 
 `pnpm eval --benchmark --bench-validate` proves the corpus itself, in the same credential-free grading sandbox: at its base
 commit every acceptance file must load, run at least one test and fail one in a test body (a failing setup hook does

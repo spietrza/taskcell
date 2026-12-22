@@ -69,21 +69,83 @@ export default async function* (source) {
 }
 `;
 
-/**
- * Preloaded (`--import`) into each `node --test` child before the test file or any code under test loads. In grading
- * the runner and its reporter run as root; the child first drops to the owner of the tree under test (never root), so
- * the code under test cannot read the nonce or the root-only reporter dir, nor signal or trace the runner.
- */
-export const ACCEPTANCE_GUARD = `import { statSync } from 'node:fs';
-if (process.env.NODE_TEST_CONTEXT !== undefined) {
-  const { uid, gid } = statSync('.');
-  if (uid === 0) throw new Error('acceptance: refusing to run the code under test as root');
-  if (process.getuid() !== uid) {
-    process.setgroups([gid]);
-    process.setgid(gid);
-    process.setuid(uid);
+/** Runs in a separate process, as the owner of the tree under test: imports the candidate's modules and serves calls on them over IPC. */
+const CANDIDATE_SERVER = `const handles = [];
+const wrap = (v, self) => (typeof v === 'function' ? { fn: handles.push([v, self]) - 1 } : { value: v });
+process.on('message', async ({ op, h, key, args, url }) => {
+  try {
+    if (op === 'import') {
+      const ns = await import(url);
+      process.send({ fn: handles.push([ns]) - 1, names: Object.keys(ns) });
+    } else if (op === 'get') process.send(wrap(handles[h][0][key], handles[h][0]));
+    else process.send(wrap(Reflect.apply(handles[h][0], handles[h][1], args)));
+  } catch (error) {
+    process.send({ error });
   }
-  if (process.getuid() !== uid || process.geteuid() !== uid) throw new Error('acceptance: could not drop privileges');
+});
+process.on('disconnect', () => process.exit());
+`;
+
+/** Worker thread of the trusted test process: relays each blocking call to the candidate process and wakes the caller with the reply. */
+const ISOLATE_WORKER = `const { workerData: { port, lock, server, options } } = require('node:worker_threads');
+const { spawn } = require('node:child_process');
+const child = spawn(process.execPath, ['--input-type=module', '-e', server], options);
+let pending = false;
+const reply = (m) => { if (!pending) return; pending = false; port.postMessage(m); Atomics.store(lock, 0, 1); Atomics.notify(lock, 0); };
+port.on('message', (req) => { pending = true; try { child.send(req); } catch (error) { reply({ error }); } });
+child.on('message', reply);
+child.on('exit', () => reply({ error: new Error('acceptance: the code under test exited') }));
+child.on('error', (error) => reply({ error }));
+`;
+
+/**
+ * Preloaded (`--import`) into the `node --test` child, which runs the pinned acceptance file and its assertions as a
+ * trusted process. Every other module (the candidate's code and whatever it imports) is replaced by a proxy: the real
+ * module loads in a separate process, dropped to the owner of the tree under test (never root) when grading as root,
+ * and the proxy calls it synchronously over IPC. Only structured-cloned values, and handles for returned functions,
+ * cross back: the candidate picks its own return values but cannot reach the assertions, the runner or the reporter.
+ */
+export const ACCEPTANCE_ISOLATE = `import { statSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { MessageChannel, Worker, receiveMessageOnPort } from 'node:worker_threads';
+if (process.env.NODE_TEST_CONTEXT !== undefined) {
+  const testUrl = pathToFileURL(process.argv[1]).href;
+  const { uid, gid } = statSync('.');
+  const root = process.getuid() === 0;
+  if (root && uid === 0) throw new Error('acceptance: refusing to run the code under test as root');
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_OPTIONS;
+  const options = { cwd: process.cwd(), env, serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'], ...(root ? { uid, gid } : {}) };
+  const lock = new Int32Array(new SharedArrayBuffer(4));
+  const { port1, port2 } = new MessageChannel();
+  port1.unref();
+  new Worker(${JSON.stringify(ISOLATE_WORKER)}, { eval: true, workerData: { port: port2, lock, server: ${JSON.stringify(CANDIDATE_SERVER)}, options }, transferList: [port2] }).unref();
+  const call = (req) => {
+    Atomics.store(lock, 0, 0);
+    port1.postMessage(req);
+    Atomics.wait(lock, 0, 0);
+    const res = receiveMessageOnPort(port1)?.message;
+    if (res === null || typeof res !== 'object') throw new Error('acceptance: no reply from the code under test');
+    if ('error' in res) throw res.error;
+    return res;
+  };
+  const value = (res) => (Number.isInteger(res.fn) ? handle(res.fn) : res.value);
+  const handle = (h) => new Proxy(() => {}, {
+    apply: (_, __, args) => value(call({ op: 'call', h, args })),
+    get: (_, key) => (typeof key === 'string' ? value(call({ op: 'get', h, key })) : undefined),
+  });
+  globalThis[Symbol.for('taskcell.acceptance')] = (h, key) => value(call({ op: 'get', h, key }));
+  registerHooks({
+    load(url, context, next) {
+      if (url === testUrl || url.startsWith('node:')) return next(url, context);
+      const { fn, names } = call({ op: 'import', url });
+      if (!Number.isInteger(fn) || !Array.isArray(names) || !names.every((n) => typeof n === 'string')) throw new Error('acceptance: bad module reply');
+      const source = names.map((n, i) => 'const v' + i + ' = globalThis[Symbol.for("taskcell.acceptance")](' + fn + ', ' + JSON.stringify(n) + ');\\nexport { v' + i + ' as ' + JSON.stringify(n) + ' };\\n');
+      return { format: 'module', source: source.join(''), shortCircuit: true };
+    },
+  });
 }
 `;
 

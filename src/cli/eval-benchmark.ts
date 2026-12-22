@@ -11,7 +11,7 @@ import { shellQuote } from '../agents/shell.js';
 import { estimatedCostUsd } from '../core/run-metric.js';
 import { trustedTestCommand } from '../evals/agentic-runner.js';
 import { BENCHMARK_CORPUS } from '../evals/benchmark/corpus.js';
-import { ACCEPTANCE_GUARD, ACCEPTANCE_REPORTER, acceptanceNodeArgs, acceptancePassed, baseFailureProblem, formatBenchmarkReport, isRepoRelativePath, parseAcceptance, parseBenchmarkCorpus, runBenchmark } from '../evals/benchmark.js';
+import { ACCEPTANCE_ISOLATE, ACCEPTANCE_REPORTER, acceptanceNodeArgs, acceptancePassed, baseFailureProblem, formatBenchmarkReport, isRepoRelativePath, parseAcceptance, parseBenchmarkCorpus, runBenchmark } from '../evals/benchmark.js';
 import type { AcceptanceResult, BenchmarkCorpus, BenchmarkRun, BenchmarkRunner, BenchmarkTask } from '../evals/benchmark.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
@@ -77,7 +77,7 @@ const stderrLogger = pino({ level: 'info' }, pino.destination(2));
 
 /** Where the feedback run's reporter is written in the agent's sandbox: outside the tree under test. */
 const REPORTER_PATH = '/tmp/taskcell-acceptance/reporter.mjs';
-/** Root-only (0700) dir holding the grading reporter and privilege-dropping guard. */
+/** Root-only (0700) dir holding the grading reporter and the isolating preload. */
 export const GRADING_DIR = '/tmp/taskcell-grading';
 
 const writeFileCommand = (content: string, path: string): string => `printf %s ${shellQuote(Buffer.from(content).toString('base64'))} | base64 -d > ${shellQuote(path)}`;
@@ -88,20 +88,21 @@ function acceptanceFiles(task: BenchmarkTask, testSource: string): Record<string
 }
 
 /**
- * The grading command, run as root in a sandbox with no model credentials. The runner and its reporter (holding the
- * stdin nonce) run as root from the root-only `dir`; every test child preloads the guard, which drops it to the owner
- * of `cwd` before the acceptance file or any code under test loads. That code then cannot read the nonce or `dir`,
- * signal or trace the runner, or rewrite the root-owned acceptance file.
+ * The grading command, run as root in a sandbox with no model credentials. The runner, its reporter (holding the stdin
+ * nonce) and the test child running the pinned acceptance file and its assertions all run as root from the root-only
+ * `dir`. The test child preloads {@link ACCEPTANCE_ISOLATE}, so the code under test loads only in a separate process
+ * dropped to the owner of `cwd` and is called across IPC: it cannot patch the assertions, read the nonce or `dir`,
+ * signal or trace the runner, or write the runner's output.
  */
 export function acceptanceGradeCommand(task: BenchmarkTask, testSource: string, dir = GRADING_DIR, cwd = '/workspace'): string {
   const reporter = `${dir}/reporter.mjs`;
-  const guard = `${dir}/guard.mjs`;
+  const isolate = `${dir}/isolate.mjs`;
   return [
     `umask 077 && rm -rf -- ${shellQuote(dir)} && mkdir -- ${shellQuote(dir)}`,
     writeFileCommand(ACCEPTANCE_REPORTER, reporter),
-    writeFileCommand(ACCEPTANCE_GUARD, guard),
+    writeFileCommand(ACCEPTANCE_ISOLATE, isolate),
     'umask 022',
-    trustedTestCommand(acceptanceFiles(task, testSource), cwd, [`--import=${guard}`, ...acceptanceNodeArgs(task, reporter)]),
+    trustedTestCommand(acceptanceFiles(task, testSource), cwd, [`--import=${isolate}`, ...acceptanceNodeArgs(task, reporter)]),
   ].join(' && ');
 }
 
@@ -163,7 +164,7 @@ async function withSandbox<T>(choice: AgentSessionOptions['choice'], dir: string
 /**
  * A sandbox for grading and corpus validation: no agent session, no model credentials or preflight, `dir` copied to
  * `/workspace` and the task installed. It may setuid (SETUID/SETGID), so {@link acceptanceGradeCommand}'s test children
- * can drop from root to the run user. Every process the install left behind is killed before `fn` runs.
+ * can start the code under test as the run user. Every process the install left behind is killed before `fn` runs.
  */
 async function withGradingSandbox<T>(dir: string, task: BenchmarkTask, fn: (sandbox: IsolatedSandboxProvider) => Promise<T>): Promise<T> {
   const closers: Array<() => Promise<void>> = [];
