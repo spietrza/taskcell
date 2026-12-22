@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCredentialService, ForbiddenError } from './credentials.js';
 import { BadRequestError } from '../sidecar/sidecar.js';
-import { startSlackAnswers } from './slack-socket.js';
+import { startSlackAnswers, type SlackAnswerConfig } from './slack-socket.js';
 import { takeSlackAppToken } from './slack.js';
 import type { RpcContext } from './rpc.js';
 
@@ -51,6 +51,7 @@ const ev = (extra: Record<string, unknown> = {}, id = 'Ev1'): unknown => ({
 });
 
 let posts: { method: string; body: Record<string, unknown> }[];
+let markerAt: number | undefined; // notes posted when the drain marker's caller was looked up
 let notesDone: number; // thread notes whose response the client has read, i.e. the reply that posted it is done
 let configDir: string;
 const fetchImpl = (async (url: string, init: RequestInit) => {
@@ -68,15 +69,17 @@ const fetchImpl = (async (url: string, init: RequestInit) => {
 }) as unknown as typeof fetch;
 const notes = (): string[] => posts.filter((p) => p.method === 'chat.postMessage').map((p) => String(p.body.text));
 const user = { id: 'h1', email: 'a@b.c', name: 'A' };
-// Queue an unmapped reply last on `thread` (the thread the tested replies are on) and wait until its note is done: a thread runs its replies one at a time, so every earlier one is done too.
-// `before` is how many notes the tested replies post: the marker's is the one after them, so a real note can never stand in for it.
-const drain = async (ws: FakeWS, before = 0, thread = '1.2'): Promise<void> => {
-  ws.push(ev({ user: 'U9', thread_ts: thread }, 'drain'));
+// Queue a marker reply last on `thread` (the thread the tested replies are on) and wait until its own note is done. A thread runs its replies one
+// at a time, so the marker's caller lookup (`markerAt`) starts only once every earlier reply is done, and the one note after it is the marker's.
+const drain = async (ws: FakeWS, thread = '1.2'): Promise<void> => {
+  markerAt = undefined;
+  ws.push(ev({ user: 'UD', thread_ts: thread }, 'drain'));
   await vi.waitFor(() => {
-    expect(notes()).toHaveLength(before + 1);
-    expect(notesDone).toBe(before + 1);
+    expect(markerAt).toBeDefined();
+    expect(notes()).toHaveLength(markerAt! + 1);
+    expect(notesDone).toBe(markerAt! + 1);
   });
-  posts.pop();
+  expect(posts.pop()!.body.thread_ts).toBe(thread);
 };
 // An event that is dropped before it queues any work: wait for the thread lookup it makes (if any) to finish, then for the microtasks after it.
 const flush = async (): Promise<void> => {
@@ -87,10 +90,16 @@ const flush = async (): Promise<void> => {
 
 let handles: { close(): void }[] = [];
 const start = (over: Record<string, unknown> = {}): { close(): void } => {
+  const of = (over.ofRegistration ?? (async (r: { userId: string }) => (r.userId === 'h1' ? { user, owner: false } : undefined))) as SlackAnswerConfig['ofRegistration'];
   const h = startSlackAnswers({
-    appToken: 'xapp-1', botToken: 'xoxb-1', channel: 'C1', users: 'U1=h1', configDir, ctx: {} as RpcContext,
-    ofRegistration: async (r) => (r.userId === 'h1' ? { user, owner: false } : undefined),
+    appToken: 'xapp-1', botToken: 'xoxb-1', channel: 'C1', users: 'U1=h1,UD=drain', configDir, ctx: {} as RpcContext,
     fetchImpl, WebSocketImpl: FakeWS as unknown as typeof WebSocket, backoffStartMs: 5, ...over,
+    // The drain marker: record where its note will land, then answer as unmapped so it posts exactly one note.
+    ofRegistration: async (r) => {
+      if (r.userId !== 'drain') return of(r);
+      markerAt = notes().length;
+      return undefined;
+    },
   });
   handles.push(h);
   return h;
@@ -103,6 +112,7 @@ beforeEach(async () => {
   FakeWS.all = [];
   posts = [];
   notesDone = 0;
+  markerAt = undefined;
   dispatch.mockReset();
   dispatch.mockResolvedValue(null);
   configDir = await mkdtemp(join(tmpdir(), 'slack-sock-'));
@@ -133,7 +143,7 @@ describe('slack answers', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev({ user: 'U9' }));
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(dispatch).not.toHaveBeenCalled();
     expect(notes()).toHaveLength(1);
     h.close();
@@ -143,7 +153,7 @@ describe('slack answers', () => {
     const h = start({ ofRegistration: async () => undefined });
     await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(dispatch).not.toHaveBeenCalled();
     expect(notes()).toHaveLength(1);
     h.close();
@@ -154,7 +164,7 @@ describe('slack answers', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(notes()).toEqual([msg]);
     expect(posts.find((p) => p.method === 'chat.postMessage')!.body).toMatchObject({ channel: 'C1', thread_ts: '1.2' });
@@ -173,7 +183,7 @@ describe('slack answers', () => {
     await ready();
     FakeWS.all[0]!.push(ev({}, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'again' }, 'B'));
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(notes()).toEqual(['already answered']);
     h.close();
@@ -183,7 +193,7 @@ describe('slack answers', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev({ thread_ts: '5.6' }));
-    await drain(FakeWS.all[0]!, 0, '5.6');
+    await drain(FakeWS.all[0]!, '5.6');
     expect(dispatch.mock.calls[0]![2]).toMatchObject({ repoPath: '/r', id: 'hub-2' });
     h.close();
   });
@@ -193,7 +203,7 @@ describe('slack answers', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(notes()).toHaveLength(1);
     expect(notes()[0]).not.toContain('secret');
     h.close();
@@ -204,7 +214,7 @@ describe('slack answers', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(notes()).toHaveLength(1);
     expect(notes()[0]).toContain('no access');
     expect(notes()[0]).not.toContain('ghp_aaaa');
@@ -241,8 +251,7 @@ describe('slack answers', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev(extra));
-    if (extra.thread_ts === undefined || extra.thread_ts === '9.9') await flush();
-    else await drain(FakeWS.all[0]!);
+    await flush();
     expect(lookups.threads).toEqual(extra.thread_ts === '9.9' ? ['9.9'] : []);
     expect(dispatch).not.toHaveBeenCalled();
     expect(notes()).toEqual([]);
@@ -310,7 +319,7 @@ describe('slack answers: isolation and redaction', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(notes()).toEqual(['a [path] b [path] c [path] d [path] e [path] f']);
     h.close();
   });
@@ -335,16 +344,18 @@ describe('slack answers: isolation and redaction', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(notes().join(' ')).not.toMatch(/srv|etc/);
     h.close();
   });
 
   test('replies in one thread run in order', async () => {
     const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
     dispatch.mockImplementation(async (_c: unknown, _m: string, a: { body: string }) => {
       order.push(`start ${a.body}`);
-      await new Promise((r) => setTimeout(r, a.body === 'one' ? 30 : 0));
+      if (a.body === 'one') await gate;
       order.push(`end ${a.body}`);
       return null;
     });
@@ -352,7 +363,11 @@ describe('slack answers: isolation and redaction', () => {
     await ready();
     FakeWS.all[0]!.push(ev({ text: 'one' }, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'two' }, 'B'));
-    await vi.waitFor(() => expect(order).toHaveLength(4));
+    await vi.waitFor(() => expect(order).toEqual(['start one']));
+    await flush(); // had 'two' not waited for 'one', it would have looked up its thread and dispatched by now
+    expect(order).toEqual(['start one']);
+    release();
+    await drain(FakeWS.all[0]!);
     expect(order).toEqual(['start one', 'end one', 'start two', 'end two']);
     h.close();
   });
@@ -362,7 +377,7 @@ describe('slack answers: isolation and redaction', () => {
     const h = start();
     await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!, 1);
+    await drain(FakeWS.all[0]!);
     expect(notes()).toEqual(['cannot read [path] or [path]']);
     h.close();
   });
