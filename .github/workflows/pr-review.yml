@@ -57,7 +57,7 @@ on:
         type: string
         default: .vanguard-src/skills
       revise-workflow:
-        description: 'File name of your revise caller (e.g. taskcell-revise.yml), dispatched with inputs `pr` and `expected_head` when a blocking review hands a factory PR to revise. It must declare both workflow_dispatch inputs, and VANGUARD_PUSH_TOKEN should be allowed to dispatch it (Actions: write); a refused dispatch falls back to the label re-fire. The label stays on the PR, and revise skips the round if the head moved since the review. Empty = re-fire the `needs revision` label instead (remove and re-add with the PAT).'
+        description: 'File name of your revise caller (e.g. taskcell-revise.yml), dispatched with inputs `pr` and `expected_head` when a blocking review hands a factory PR to revise. It must declare both workflow_dispatch inputs. Dispatching needs the TASKCELL_DISPATCH_TOKEN secret (a token with Actions: write only); without it, or when GitHub refuses the dispatch, the step falls back to the label re-fire. The label stays on the PR, and revise skips the round if the head moved since the review. Empty = re-fire the `needs revision` label instead (remove and re-add with the PAT).'
         type: string
         default: ''
       revise-authors:
@@ -76,6 +76,10 @@ on:
       # Optional PAT of an allowed actor: re-fires `needs revision` on a factory PR left blocked by its review, so
       # revise starts (a label written with github.token starts no workflow). Never reaches the review step.
       VANGUARD_PUSH_TOKEN:
+        required: false
+      # Optional token used only to dispatch the revise workflow (`revise-workflow`): Actions read and write on
+      # this repo and nothing else, so the push token never needs Actions access. Never reaches the review step.
+      TASKCELL_DISPATCH_TOKEN:
         required: false
 
 # The job declares its permissions: a ceiling on what the caller grants. A caller must grant at least these
@@ -284,6 +288,7 @@ jobs:
         if: ${{ always() }}
         env:
           PUSH_TOKEN: ${{ secrets.VANGUARD_PUSH_TOKEN }}
+          DISPATCH_TOKEN: ${{ secrets.TASKCELL_DISPATCH_TOKEN }}
           HANDOFF_FILE: ${{ runner.temp }}/taskcell-handoff
           REVISE_WORKFLOW: ${{ inputs.revise-workflow }}
           REVISE_AUTHORS: ${{ inputs.revise-authors }}
@@ -296,6 +301,10 @@ jobs:
           fi
           if [ -n "$REVISE_WORKFLOW" ] && ! [[ "$REVISE_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]]; then
             echo "::warning::revise-workflow '$REVISE_WORKFLOW' is not a workflow file name; re-firing the label instead"
+            REVISE_WORKFLOW=""
+          fi
+          if [ -n "$REVISE_WORKFLOW" ] && [ -z "$DISPATCH_TOKEN" ]; then
+            echo "::notice::revise-workflow is set but TASKCELL_DISPATCH_TOKEN is not; re-firing the label instead"
             REVISE_WORKFLOW=""
           fi
           # A JSON string ('"octocat"') would make the membership test below a substring match; only an array counts.
@@ -324,11 +333,11 @@ jobs:
             # itself skips the round if the head moves before it runs. Only for authors the revise caller accepts
             # (case-insensitive, like the caller's contains() gate).
             if [ -n "$REVISE_WORKFLOW" ] && jq -e --arg a "$author" 'map(ascii_downcase) | index($a | ascii_downcase) != null' <<<"$REVISE_AUTHORS" >/dev/null; then
-              if err=$(GH_TOKEN="$PUSH_TOKEN" gh workflow run "$REVISE_WORKFLOW" --repo "$GITHUB_REPOSITORY" -f pr="$pr" -f expected_head="$sha" 2>&1); then
+              if err=$(GH_TOKEN="$DISPATCH_TOKEN" gh workflow run "$REVISE_WORKFLOW" --repo "$GITHUB_REPOSITORY" -f pr="$pr" -f expected_head="$sha" 2>&1); then
                 echo "#$pr: $REVISE_WORKFLOW dispatched for $sha"
                 continue
               fi
-              # Only a refusal (HTTP 4xx, e.g. a PAT without Actions: write) proves nothing was dispatched; anything
+              # Only a refusal (HTTP 4xx, e.g. a dispatch token without Actions: write) proves nothing was dispatched; anything
               # else (a timeout) may have gone through, so the label stays for a human rather than risk two rounds.
               if ! grep -q 'HTTP 4[0-9][0-9]' <<<"$err"; then
                 echo "::warning::#$pr: dispatch of $REVISE_WORKFLOW failed ($err); needs revision left for a human"
