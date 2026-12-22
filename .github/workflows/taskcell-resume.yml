@@ -6,23 +6,33 @@ name: Taskcell Resume
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # Off the top and half of the hour: GitHub delays or drops busy-minute schedules (#1898, 4 of 48 ran in a day).
+    - cron: '7,37 * * * *'
   workflow_dispatch:
   # Closing an issue can unblock `vanguard:waiting` dependents (#769); scheduled runs are often
   # delayed or dropped, so sweep right away. The sweep is idempotent and runs main's code only.
   issues:
     types: [closed]
+  # Any finished factory run sweeps too, so held work does not wait on the best-effort schedule (#1898).
+  # workflow_run always runs this file and its checkout from the default branch, never the triggering run's code.
+  workflow_run:
+    workflows: [Taskcell Implement, Taskcell Revise, Taskcell PR Review]
+    types: [completed]
 
 permissions:
   contents: read
 
-concurrency:
-  group: taskcell-resume-${{ github.repository }}
-  cancel-in-progress: false
-
 jobs:
   resume:
-    if: github.event_name == 'schedule' || github.event_name == 'issues' || github.actor == 'spietrza'
+    # A skipped factory run (an unrelated label or PR) did no work: no sweep for it. Failed runs still sweep.
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'issues' ||
+      (github.event_name == 'workflow_dispatch' && github.actor == 'spietrza') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'skipped')
+    # Job-level: a skipped event never joins the group, so it cannot replace a pending sweep.
+    concurrency:
+      group: taskcell-resume-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
