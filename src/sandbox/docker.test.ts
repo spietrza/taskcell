@@ -109,13 +109,20 @@ const hasDocker = ((): boolean => {
 const suite = hasDocker ? describe : describe.skip;
 
 const TEST_IMAGE = 'alpine:3.20';
+const INSPECT_TIMEOUT_MS = 10_000;
+// Each attempt gets the 120 s download window the first `docker run` test had before the pre-pull.
+const PULL_TIMEOUT_MS = 120_000;
+const PULL_ATTEMPTS = 3;
+// Inspect (10 s) + 3 pulls (360 s) + backoff (2 s + 4 s) = 376 s; round up for slack.
+const PULL_HOOK_TIMEOUT_MS = 400_000;
 
 /** Pull once up front, retrying with backoff: a registry hiccup is one clear failure, not one per `docker run`. */
-async function pullTestImage(image: string, attempts = 4): Promise<void> {
-  if ((await execa('docker', ['image', 'inspect', image], { reject: false })).exitCode === 0) return;
+async function pullTestImage(image: string, attempts = PULL_ATTEMPTS): Promise<void> {
+  const inspect = await execa('docker', ['image', 'inspect', image], { reject: false, timeout: INSPECT_TIMEOUT_MS });
+  if (inspect.exitCode === 0) return;
   let lastError = '';
   for (let i = 1; i <= attempts; i++) {
-    const r = await execa('docker', ['pull', image], { reject: false, all: true, timeout: 30_000 });
+    const r = await execa('docker', ['pull', image], { reject: false, all: true, timeout: PULL_TIMEOUT_MS });
     if (r.exitCode === 0) return;
     // Execa's message names the timeout/exit reason and includes the captured output.
     lastError = (r.message ?? String(r.all ?? r.stderr ?? '')).trim();
@@ -262,7 +269,7 @@ suite('DockerSandboxProvider', () => {
 
   beforeAll(async () => {
     await pullTestImage(TEST_IMAGE);
-  }, 180_000);
+  }, PULL_HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
     await sb.destroy();
