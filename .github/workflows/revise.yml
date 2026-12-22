@@ -64,6 +64,10 @@ on:
         description: 'Verification command for the gate (TASKCELL_VERIFY_CMD). Empty = auto-detect from package.json.'
         type: string
         default: ''
+      expected-head:
+        description: 'Reviewed head SHA (--expected-head, 40 hex). When set and the PR head has moved since, revise posts nothing, pushes nothing and leaves `needs revision`. Empty = always run the round (a manual label).'
+        type: string
+        default: ''
       max-rounds:
         description: 'How many revise rounds a PR gets before it is handed to a human (--max-rounds), 1-5. Raise it only from a trusted caller that explicitly wants more automatic revisions; the round history on the PR is kept, never reset.'
         type: string
@@ -207,6 +211,7 @@ jobs:
           IN_SANDBOX_MEMORY_MB: ${{ inputs.sandbox-memory-mb }}
           IN_SKILLS: ${{ inputs.skills }}
           IN_MAX_ROUNDS: ${{ inputs.max-rounds }}
+          IN_EXPECTED_HEAD: ${{ inputs.expected-head }}
           TASKCELL_VERIFY_CMD: ${{ inputs.verify-cmd }}
           IN_COMMENT_AUTHORS: ${{ inputs.comment-authors }}
         run: |
@@ -214,6 +219,8 @@ jobs:
           # Bounded on purpose: more rounds is an explicit caller choice, never unlimited retries.
           [[ "$IN_MAX_ROUNDS" =~ ^[1-5]$ ]] || { echo "::error::max-rounds must be an integer from 1 to 5, got '$IN_MAX_ROUNDS'"; exit 1; }
           args=(revise-pr "$IN_NUMBER" --github-repo "$GITHUB_REPOSITORY" --repo "$GITHUB_WORKSPACE" --max-rounds "$IN_MAX_ROUNDS")
+          [ -z "$IN_EXPECTED_HEAD" ] || [[ "$IN_EXPECTED_HEAD" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "::error::expected-head must be a 40-character hex SHA, got '$IN_EXPECTED_HEAD'"; exit 1; }
+          [ -n "$IN_EXPECTED_HEAD" ] && args+=(--expected-head "$IN_EXPECTED_HEAD")
           comment_authors=$(jq -r 'join(",")' <<<"$IN_COMMENT_AUTHORS")
           [ -n "$comment_authors" ] && args+=(--comment-authors "$comment_authors")
           [ -n "$IN_SKILLS" ] && args+=(--skills "$IN_SKILLS")

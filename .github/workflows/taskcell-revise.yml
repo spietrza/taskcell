@@ -8,6 +8,8 @@ on:
   workflow_dispatch:
     inputs:
       pr: { description: "PR number", required: true }
+      # Set by the review hand-off (pr-review.yml `revise-workflow`): the head it reviewed. Empty for a manual run.
+      expected_head: { description: "Reviewed head SHA (optional)", required: false, default: "" }
 
 permissions: {} # each job declares what it needs (OpenSSF Scorecard Token-Permissions)
 
@@ -33,6 +35,7 @@ jobs:
       # PR comments count as change requests; not in the sender gate above, so cannot start a run.
       comment-authors: '["95987-AP"]'
       number: ${{ github.event.pull_request.number || inputs.pr }}
+      expected-head: ${{ inputs.expected_head || '' }}
       llm-proxy: true
       upload-run-records: true
       persist-metrics: true
