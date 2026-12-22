@@ -85,6 +85,8 @@ jobs:
       CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
       # Spietrza's PAT: re-fires `needs revision` after a blocking review so revise starts (sender gate in taskcell-revise.yml).
       VANGUARD_PUSH_TOKEN: ${{ secrets.VANGUARD_PUSH_TOKEN }}
+      # Actions-only token for dispatching revise with the reviewed SHA (revise-workflow above). Unset = label re-fire.
+      TASKCELL_DISPATCH_TOKEN: ${{ secrets.TASKCELL_DISPATCH_TOKEN }}
 
   # Pushes the review's metrics (uploaded by the review job as an artifact) to the metrics branch. A job of its
   # own with contents: write: the review job, which runs the model on untrusted PR text, keeps contents: read.
