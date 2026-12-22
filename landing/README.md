@@ -98,4 +98,6 @@ The `#scorecard` section reads `src/scorecard.json`, which `gen-scorecard.mjs` w
 taskcell stats --outcomes --json --since 30d --branch taskcell-metrics --github-repo spietrza/taskcell | node gen-scorecard.mjs
 ```
 
+A metric stays `null` whenever it cannot be scoped to this repository or read in full: `assigned` always (assignment events carry no repository), and every merge-based count and rate when any PR's state could not be read on GitHub (`unknown`).
+
 The job (a weekly `schedule` plus `workflow_dispatch`, `contents: write`, read-only `GH_TOKEN`) runs that, commits `landing/src/scorecard.json` to `main` and redeploys. It is CI config, so a maintainer adds it by hand. `scorecard-check.mjs` tests the generator.

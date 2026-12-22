@@ -24,6 +24,21 @@ const own = buildScorecard({
   summary: { assigned: 3, merged: 2, failed: 0, failedUnchecked: 0, verified: { count: 1, of: 2, read: 2 }, autonomous: { count: 1, of: 2, read: 2, classified: 1 }, reviewRuns: { prs: 2, runs: 3 } },
 });
 // Every PR read but one unclassified: the autonomous rate is a lower bound, so not published.
-assert.deepEqual(own.metrics, { assigned: 3, merged: 2, verifiedRate: 0.5, autonomousRate: null, revertRate: 0, reviewRunsPerPr: 1.5 });
+assert.deepEqual(own.metrics, { assigned: null, merged: 2, verifiedRate: 0.5, autonomousRate: null, revertRate: 0, reviewRunsPerPr: 1.5 });
 assert.equal(buildScorecard({}).metrics.merged, null);
+
+// An assignment with no outcome row (stopped before any run) may be another repository's: assigned is never published.
+const ownRows = [{ taskId: 'a', prUrl: pr(5), outcome: 'merged' }];
+const ownSummary = { assigned: 5, merged: 1, failed: 0, failedUnchecked: 0, verified: { count: 1, of: 1, read: 1 }, autonomous: { count: 1, of: 1, read: 1, classified: 1 }, reviewRuns: { prs: 1, runs: 1 } };
+assert.deepEqual(buildScorecard({ rows: ownRows, summary: ownSummary }).metrics, { assigned: null, merged: 1, verifiedRate: 1, autonomousRate: 1, revertRate: 0, reviewRunsPerPr: 1 });
+
+// A partial lookup failure: one PR unread, so merges, rates and the revert rate are not published, only the confirmed links.
+const unreadMetrics = { assigned: null, merged: null, verifiedRate: null, autonomousRate: null, revertRate: null, reviewRunsPerPr: null };
+const partial = buildScorecard({ rows: [...ownRows, { taskId: 'b', prUrl: pr(6), outcome: 'unknown' }], summary: ownSummary });
+assert.deepEqual(partial.metrics, unreadMetrics);
+assert.deepEqual(partial.pullRequests, [{ number: 5, url: pr(5) }]);
+// A total lookup failure: no merge is confirmed, and zero merges is not published.
+const total = buildScorecard({ rows: [{ taskId: 'a', prUrl: pr(5), outcome: 'unknown' }, { taskId: 'b', prUrl: pr(6), outcome: 'unknown' }], summary: { ...ownSummary, merged: 0, verified: { count: 0, of: 0, read: 0 }, autonomous: { count: 0, of: 0, read: 0, classified: 0 }, reviewRuns: { prs: 0, runs: 0 } } });
+assert.deepEqual(total.metrics, unreadMetrics);
+assert.deepEqual(total.pullRequests, []);
 console.log('scorecard ok');

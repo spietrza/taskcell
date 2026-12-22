@@ -25,8 +25,10 @@ export function buildScorecard(report, now = new Date()) {
   const numbers = [...distinct(repoMerged)].sort((a, b) => b - a);
   const failed = distinct(repoMerged.filter((r) => r.failure !== undefined)).size;
   const failedUnchecked = distinct(repoMerged.filter((r) => r.failureUnchecked === true)).size;
-  const merged = typeof s.merged === 'number' ? numbers.length : null;
-  // assigned and review runs are not split by repository in the summary: published only when every run is this repo's.
+  // A PR whose state GitHub did not return (outcome unknown) may be a merge, a revert or a reviewed merge: every count over merges is then incomplete.
+  const unread = rows.some((r) => r.outcome === 'unknown' && r.prUrl !== undefined);
+  const merged = typeof s.merged === 'number' && !unread ? numbers.length : null;
+  // Review runs are not split by repository in the summary: published only when every run is this repo's.
   const onlyRepo = merged !== null && s.merged === merged && rows.every((r) => r.prUrl === undefined || isRepo(r));
   const pullRequests = numbers.map((number) => ({ number, url: `https://github.com/${REPO}/pull/${number}` }));
   return {
@@ -34,10 +36,11 @@ export function buildScorecard(report, now = new Date()) {
     repo: REPO,
     days: DAYS,
     metrics: {
-      assigned: onlyRepo && typeof s.assigned === 'number' ? s.assigned : null,
+      // Assignment events carry no repository (an assignment can stop before any run or PR), so their count cannot be scoped to this repo.
+      assigned: null,
       merged,
-      verifiedRate: rate(s.verified),
-      autonomousRate: rate(s.autonomous),
+      verifiedRate: merged === null ? null : rate(s.verified),
+      autonomousRate: merged === null ? null : rate(s.autonomous),
       revertRate: merged && failedUnchecked === 0 ? round(failed / merged) : null,
       reviewRunsPerPr: onlyRepo && s.reviewRuns?.prs > 0 ? Math.round((s.reviewRuns.runs / s.reviewRuns.prs) * 100) / 100 : null,
     },
