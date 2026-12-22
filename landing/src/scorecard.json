@@ -1,0 +1,14 @@
+{
+  "generatedAt": null,
+  "repo": "spietrza/taskcell",
+  "days": 30,
+  "metrics": {
+    "assigned": null,
+    "merged": null,
+    "verifiedRate": null,
+    "autonomousRate": null,
+    "revertRate": null,
+    "reviewRunsPerPr": null
+  },
+  "pullRequests": []
+}
