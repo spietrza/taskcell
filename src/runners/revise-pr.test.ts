@@ -567,6 +567,54 @@ describe('runRevisePullRequest secret gate', () => {
   });
 });
 
+describe('runRevisePullRequest expected head', () => {
+  const sha = 'a'.repeat(40);
+  const other = 'b'.repeat(40);
+  const labels = [{ name: 'needs revision' }, { name: 'vanguard:revising' }];
+
+  async function runWith(prHead: string, fbHead: string, expectedHead: string | undefined, actionable = false): Promise<{ ghCalls: string[][]; logs: string[]; result: Awaited<ReturnType<typeof runRevisePullRequest>> }> {
+    const ghCalls: string[][] = [];
+    const logs: string[] = [];
+    const gh: GhRunner = async (args) => {
+      ghCalls.push(args);
+      if (args[0] === 'pr' && args[1] === 'view' && args.includes('--json') && args.some((a) => a.includes('headRefName'))) return makePrViewJson({ headRefOid: prHead, labels });
+      if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
+      // No threads: an equal head proceeds to "no actionable feedback" without any write. Actionable feedback
+      // (the mismatch cases) makes a fall-through observable: the round would go on to unstubbed gh calls.
+      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson({ headRefOid: fbHead, ...(actionable ? {} : { reviewThreads: { nodes: [] } }) });
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    };
+    const result = await runRevisePullRequest('7', { repoPath: repo, repoSlug: 'o/r', gh, provider: 'claude', ...(expectedHead !== undefined ? { expectedHead } : {}), log: (l) => logs.push(l) });
+    return { ghCalls, logs, result };
+  }
+  const writes = (calls: string[][]): boolean => calls.some((a) => a[0] === 'pr' && ['edit', 'comment', 'ready'].includes(a[1] ?? '') || a[0] === 'api' && a.includes('POST'));
+
+  it('a moved PR head skips the round: no write, no label removal, one log line', async () => {
+    const { ghCalls, logs, result } = await runWith(other, other, sha, true);
+    expect(result).toMatchObject({ addressed: 0, committed: false, pushed: false });
+    expect(logs.filter((l) => l.includes('head moved since the review'))).toHaveLength(1);
+    expect(writes(ghCalls)).toBe(false);
+  });
+
+  it('a head that moved between the metadata and feedback reads skips the round', async () => {
+    const { ghCalls, logs } = await runWith(sha, other, sha, true);
+    expect(logs.filter((l) => l.includes('head moved since the review'))).toHaveLength(1);
+    expect(writes(ghCalls)).toBe(false);
+  });
+
+  it('a matching 40-character head (any case) runs the round', async () => {
+    const { logs } = await runWith(sha, sha, sha.toUpperCase());
+    expect(logs.some((l) => l.includes('head moved'))).toBe(false);
+    expect(logs.some((l) => l.includes('no actionable feedback'))).toBe(true);
+  });
+
+  it('no expected head runs the round as before', async () => {
+    const { logs } = await runWith(sha, sha, undefined);
+    expect(logs.some((l) => l.includes('head moved'))).toBe(false);
+    expect(logs.some((l) => l.includes('no actionable feedback'))).toBe(true);
+  });
+});
+
 describe('runRevisePullRequest happy path', () => {
   it.each([
     { name: 'T11: applies only trusted feedback in a mixed round', feedbackAuthors: undefined },
@@ -625,6 +673,7 @@ describe('runRevisePullRequest happy path', () => {
       _pushRunner: pushRunner,
       _baseBranch: 'feature-branch',
       provider: 'claude',
+      expectedHead: 'deadbeef',
       ...(feedbackAuthors !== undefined ? (asCommenters === true ? { commentAuthors: feedbackAuthors } : { feedbackAuthors }) : {}),
       log: (line) => logs.push(line),
     });
@@ -871,6 +920,37 @@ describe('runRevisePullRequest happy path', () => {
 
     expect(calls.find((args) => args[1] === 'review')?.join(' ')).toContain('Cannot revise:');
     expect(calls.find((args) => args[1] === 'edit')).toContain('taskcell:needs-human-review');
+  });
+
+  it('with an expected head, a head that moved after the API reads skips silently and keeps the labels', async () => {
+    await execa('git', ['remote', 'add', 'origin', repo], { cwd: repo });
+    const calls: string[][] = [];
+    const logs: string[] = [];
+    const gh: GhRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === 'repo' && args[1] === 'view') return JSON.stringify({ defaultBranchRef: { name: 'main' } });
+      // Both API reads agree with the expected head; origin's feature-branch is elsewhere, so the fetch sees the move.
+      if (args[0] === 'pr' && args[1] === 'view') return makePrViewJson();
+      if (args[0] === 'api' && args[1] === 'graphql') return makeFeedbackJson();
+      return '';
+    };
+
+    const result = await runRevisePullRequest('7', {
+      repoPath: repo,
+      repoSlug: 'o/r',
+      gh,
+      _sandbox: makeSandbox(),
+      _agent: agentThatCompletes([]),
+      _worktrees: new WorktreeManager(repo),
+      _pushRunner: async () => '',
+      provider: 'claude',
+      expectedHead: 'deadbeef',
+      log: (l) => logs.push(l),
+    });
+
+    expect(result).toMatchObject({ addressed: 0, committed: false, pushed: false });
+    expect(logs.filter((l) => l.includes('head moved since the review'))).toHaveLength(1);
+    expect(calls.some((args) => args[1] === 'review' || args[1] === 'edit' || args[1] === 'comment')).toBe(false);
   });
 
   it('revises the PR head, not main, when the head branch name starts with "+"', async () => {

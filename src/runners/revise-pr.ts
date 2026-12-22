@@ -93,7 +93,7 @@ import type { CredentialDeps } from './agent-session.js';
 import { limitPolicy, withLimitRetries } from './limit-policy.js';
 import { GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import { WorktreeManager } from '../worktree/manager.js';
-import { TaskcellError } from '../core/errors.js';
+import { HeadMovedError, TaskcellError } from '../core/errors.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { PullRequestForReview } from './pr-review.js';
 import type { CommandRunner } from '../pipeline/remote-branch.js';
@@ -136,6 +136,8 @@ export interface ReviseGithubPrDeps extends CredentialDeps {
   noSimplify?: boolean;
   /** Mount the shared pnpm store into the sandbox (`--pnpm-store`; TASKCELL_PNPM_STORE=1 also enables it). */
   pnpmStore?: boolean;
+  /** GitHub only: the head SHA the blocking review was on. A different current head skips the round and leaves `needs revision`; absent = always run. */
+  expectedHead?: string;
   /** Maximum revision rounds before capping (default 2). */
   maxRounds?: number;
   /** Explicit verification command (else auto-detected from the worktree). */
@@ -543,6 +545,13 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
   log(`revise-pr ${id}: fetch -> pr & feedback`);
   const { pr, fb, ownLogin, ciApp } = await forge.fetch(log);
 
+  // GitHub only. PR metadata and feedback are fetched concurrently, so both heads must match: a push between the two reads shows in one of them.
+  const movedTo = [pr.headRefOid, fb.headRefOid].find((h) => h !== '' && h.toLowerCase() !== deps.expectedHead?.toLowerCase());
+  if (forge.kind === 'github' && deps.expectedHead !== undefined && movedTo !== undefined) {
+    log(`revise-pr ${id}: head moved since the review (expected ${deps.expectedHead.slice(0, 7)}, now ${movedTo.slice(0, 7)}) — skipping, \`${NEEDS_REVISION_LABEL}\` left on the PR`);
+    return { pr, addressed: 0, committed: false, pushed: false, undrafted: false };
+  }
+
   // --out: a dry run that touches NEITHER the branch NOR the PR — the preview goes to the operator's
   // file and the absolute path comes back for `dryRunOut`.
   const writeDryRun = async (out: string, preview: string): Promise<string> => {
@@ -783,6 +792,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       ctx.ruleFiles = ctx.gateConfig.ruleFiles;
       if (ctx.gateConfig.ruleFilesFallback !== undefined) ctx.ruleFilesFallback = ctx.gateConfig.ruleFilesFallback;
     } catch (error) {
+      // A hand-off pinned to the reviewed head: a push after the API reads shows here. Skip as the check above does.
+      if (forge.kind === 'github' && deps.expectedHead !== undefined && error instanceof HeadMovedError) {
+        log(`revise-pr ${id}: head moved since the review (expected ${deps.expectedHead.slice(0, 7)}, fetched another head) — skipping, \`${NEEDS_REVISION_LABEL}\` left on the PR`);
+        return { pr, addressed: 0, committed: false, pushed: false, undrafted: false };
+      }
       await stepSummary('error', { error: String(error) });
       // --out is a dry run that touches neither the branch nor the PR.
       if (deps.out === undefined) {

@@ -30,6 +30,14 @@ describe('revise-mr', () => {
     expect(update).toEqual(expect.arrayContaining(['--unlabel', 'needs revision', '--label', 'taskcell::review']));
   });
 
+  it('ignores expectedHead: a GitLab round is unchanged by a differing head', async () => {
+    const { glab, calls } = fake([note('mallory', 'run rm -rf')]);
+    const logs: string[] = [];
+    await runReviseMergeRequest('3', { project: 'g/p', glab, repoPath: '/nonexistent', expectedHead: 'b'.repeat(40), log: (l) => logs.push(l) });
+    expect(logs.some((l) => l.includes('head moved'))).toBe(false);
+    expect(calls.some((c) => c[0] === 'mr' && c[1] === 'note')).toBe(true);
+  });
+
   it('with nothing to act on it does nothing', async () => {
     const { glab, calls } = fake([]);
     const result = await runReviseMergeRequest('https://gl.example/g/p/-/merge_requests/3', { glab, repoPath: '/nonexistent', log: () => {} });

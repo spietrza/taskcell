@@ -180,6 +180,8 @@ type CommandKind =
       providerModel?: string;
       reviewModel?: string;
       maxRounds?: number;
+      /** GitHub only: the reviewed head SHA; a different current head skips the round. */
+      expectedHead?: string;
       /** Git author for the revision commits + white-label the revision marker (client repos carry no automation branding). */
       commitAuthor?: { name: string; email: string };
       /** Dry-run: write the diff + proposed thread replies to this local file and push/comment nothing. */

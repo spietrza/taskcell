@@ -171,6 +171,7 @@ export const COMMANDS = [
   command('revise-pr', 'Apply human review feedback on a Taskcell draft PR (or GitLab MR) and hand it back ready to merge.', ['repo', 'github-repo', 'gitlab-project', 'github', 'feedback-authors', 'comment-authors', 'provider', 'fallback-provider', 'fallback-model', 'provider-model', 'review-model', 'usage-cap', 'egress', 'llm-proxy', 'skills', 'commit-author', 'out'], {
     'github-pr': str('<n>', 'PR number (or pass the PR as a positional)'),
     'max-rounds': str('<n>', 'Maximum revision rounds'),
+    'expected-head': str('<sha>', 'GitHub only: the reviewed head (40 hex chars); skip the round, leaving `needs revision`, when the PR head has moved'),
   }, { out: { help: 'Dry-run: write the diff and proposed thread replies to this file; push and comment nothing' } }, '<PR ref>'),
   command('watch-prs', 'Poll GitHub PRs by label and run the non-blocking review loop.', [...REVIEW_SHARED, 'github-repo', 'label', 'reviewing-label', 'reviewed-label', 'author', 'concurrency', 'interval', 'once', 'feedback-authors', 'pr', 'pinned-only'], {}, {
     pr: { help: 'Also review this PR even if the label scan misses it' },

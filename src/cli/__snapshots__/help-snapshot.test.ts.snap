@@ -415,6 +415,7 @@ exports[`--help output > revise-pr help is unchanged 1`] = `
     --out <file>                                              Dry-run: write the diff and proposed thread replies to this file; push and comment nothing
     --github-pr <n>                                           PR number (or pass the PR as a positional)
     --max-rounds <n>                                          Maximum revision rounds
+    --expected-head <sha>                                     GitHub only: the reviewed head (40 hex chars); skip the round, leaving \`needs revision\`, when the PR head has moved
     --help                                                    Print help for this command"
 `;
 
@@ -822,6 +823,7 @@ taskcell revise-pr <PR ref> [options]
     --out <file>                                              Dry-run: write the diff and proposed thread replies to this file; push and comment nothing
     --github-pr <n>                                           PR number (or pass the PR as a positional)
     --max-rounds <n>                                          Maximum revision rounds
+    --expected-head <sha>                                     GitHub only: the reviewed head (40 hex chars); skip the round, leaving \`needs revision\`, when the PR head has moved
     --help                                                    Print help for this command
 
 taskcell watch-prs [options]

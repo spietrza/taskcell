@@ -1,4 +1,4 @@
-import { parseFeedbackAuthors, parseLimit } from './flags.js';
+import { parseExpectedHead, parseFeedbackAuthors, parseLimit } from './flags.js';
 import type { ParseCtx } from './flags.js';
 import type { Command } from './args.js';
 
@@ -13,6 +13,7 @@ export function parseRevisePrCommand(ctx: ParseCtx): Command {
       : positionals[1];
   if (prRef === undefined) return { kind: 'help' };
   const maxRounds = parseLimit(values['max-rounds']);
+  const expectedHead = parseExpectedHead(values['expected-head']);
   const feedbackAuthors = parseFeedbackAuthors(values['feedback-authors']);
   const commentAuthors = parseFeedbackAuthors(values['comment-authors']);
   return {
@@ -32,6 +33,7 @@ export function parseRevisePrCommand(ctx: ParseCtx): Command {
     ...(typeof values['provider-model'] === 'string' ? { providerModel: values['provider-model'] } : {}),
     ...(typeof values['review-model'] === 'string' ? { reviewModel: values['review-model'] } : {}),
     ...(maxRounds !== undefined ? { maxRounds } : {}),
+    ...(expectedHead !== undefined ? { expectedHead } : {}),
     ...(commitAuthor !== undefined ? { commitAuthor } : {}),
     ...(typeof values.out === 'string' ? { out: values.out } : {}),
   };
