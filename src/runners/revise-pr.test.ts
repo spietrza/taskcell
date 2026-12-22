@@ -3584,7 +3584,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     };
   }
 
-  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean; verifyCmd?: string; stalledTool?: string } = {}): Promise<{ executed: string[]; ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
+  async function run(text: string, opts: { noChange?: boolean; laterStagesOnly?: boolean; stop?: string; firstAttempt?: { text: string; stop: string; resumeThrows?: boolean | 'rate-limit' }; noChecklist?: boolean; prLabels?: string[]; failLabelEdit?: boolean; repoLabels?: string[]; content?: string; priorRound?: boolean; stopped?: boolean; issueCreate?: 'fail'; linkedIssue?: boolean; botReview?: boolean; verifyCmd?: string; stalledTool?: string } = {}): Promise<{ executed: string[]; ghCalls: string[][]; ghEnvs: Array<Record<string, string> | undefined>; pushes: string[][]; prompt: string; inputs: AgentRunInput[]; logs: string[]; result: Promise<unknown> }> {
     const logs: string[] = [];
     const ghEnvs: Array<Record<string, string> | undefined> = [];
     const ghCalls: string[][] = [];
@@ -3601,7 +3601,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
       if (isPrDiffRead(args)) return 'diff --git a/fix.txt';
       if (args[0] === 'api' && args[1] === 'graphql') {
         const query = args.find((a) => a.startsWith('query=')) ?? '';
-        if (query.includes('reviewThreads')) return makeFeedbackJson({ comments: { nodes: [...(opts.priorRound === true ? [{ author: { login: 'github-actions' }, body: revisionMarker('deadbeef'), createdAt: '2024-01-09T00:00:00Z' }] : []), ...(opts.botReview === true ? [botReview] : opts.noChecklist === true ? [{ ...findingsComment, body: 'Please rename the helper.' }] : [findingsComment])] } });
+        if (query.includes('reviewThreads')) return makeFeedbackJson({ comments: { nodes: [...(opts.stopped === true ? stoppedState : []), ...(opts.priorRound === true ? [{ author: { login: 'github-actions' }, body: revisionMarker('deadbeef'), createdAt: '2024-01-09T00:00:00Z' }] : []), ...(opts.botReview === true ? [botReview] : opts.noChecklist === true ? [{ ...findingsComment, body: 'Please rename the helper.' }] : [findingsComment])] } });
         return JSON.stringify({ data: {} });
       }
       return '';
@@ -3643,6 +3643,12 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     ] })}</findings>`, 'deadbeef'),
     createdAt: '2024-01-11T10:02:00Z',
   };
+  // A PR the hand-off stopped: review of the head, a no-change Revision Summary on it, a re-review still blocking (botReview), the disagreement notice.
+  const stoppedState = [
+    { ...botReview, createdAt: '2024-01-08T00:00:00Z' },
+    { author: { login: 'github-actions' }, body: `## Revision Summary\n\nAnswered without a push.\n\n${revisionMarker('deadbeef')}`, createdAt: '2024-01-09T00:00:00Z' },
+    { author: { login: 'github-actions' }, body: 'The reviewer and the reviser disagree on the same head: a revision answered the blocking findings without pushing, and the re-review still blocks. Not handing this back to revise; a human must decide. A new push, or a manual `needs revision` label, starts another round.', createdAt: '2024-01-11T10:03:00Z' },
+  ];
   const oos = '<checklist_answers>\n1. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Handle empty input\n2. DISPUTED: OUT OF SCOPE — criterion: "The CLI prints the version" — follow-up: Add an empty-input test\n</checklist_answers>';
 
   it('a dispute-only round files the follow-ups, posts the summary with their links and records, and requests the re-review', async () => {
@@ -3659,7 +3665,7 @@ describe('runRevisePullRequest blocking-item checklist', () => {
     expect(reReview(ghCalls)).toBe(true);
   });
   it('a manual needs revision on a head a no-change round already answered still runs a round and re-requests the review', async () => {
-    const { ghCalls, result } = await run(oos, { noChange: true, priorRound: true, linkedIssue: true, botReview: true, prLabels: ['needs revision'] });
+    const { ghCalls, result } = await run(oos, { noChange: true, stopped: true, linkedIssue: true, botReview: true, prLabels: ['needs revision', 'taskcell:needs-human-review'] });
     await expect(result).resolves.toMatchObject({ pushed: false });
     expect(summary(ghCalls)).toContain('## Revision Summary');
     expect(reReview(ghCalls)).toBe(true);

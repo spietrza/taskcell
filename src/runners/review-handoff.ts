@@ -7,9 +7,7 @@ import { isFactoryBranch } from '../worktree/manager.js';
 import { DEFAULT_MAX_ROUNDS, countRevisionRoundsFromFeedback, fetchPullRequestFeedback, revisionBudgetResetAt, revisionCapNoticeAt, reviewBlockingFindings } from './pr-feedback.js';
 import { labelNames } from './review-prompt.js';
 import { GITHUB_REVIEW_LABEL } from '../github-labels.js';
-import { FACTORY_REVIEW_AUTHOR, parsePullRequestUrl, soleReviewMarkerSha } from './pr-review.js';
-import { parseMarkers } from '../core/comment-ledger.js';
-import type { PullRequestFeedback } from './pr-feedback.js';
+import { parsePullRequestUrl, soleReviewMarkerSha } from './pr-review.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { GhPullRequestView, ReviewPullRequestResult } from './pr-review.js';
 
@@ -100,31 +98,13 @@ export async function prepareBlockedHandoff(prUrl: string, commentBody: string, 
 }
 
 type HandoffReview = Pick<ReviewPullRequestResult, 'commentBody' | 'verdict' | 'skipped'> & {
-  pr: Pick<ReviewPullRequestResult['pr'], 'repoSlug' | 'number' | 'author' | 'headRefName' | 'headRefOid' | 'isCrossRepository' | 'labels'>;
+  pr: Pick<ReviewPullRequestResult['pr'], 'repoSlug' | 'number' | 'author' | 'headRefName' | 'headRefOid' | 'isCrossRepository' | 'labels' | 'reReview'>;
 };
 
 const isRouting = (label: string): boolean => /^(?:taskcell|vanguard):/.test(label) || label === NEEDS_REVISION_LABEL || currentLabel(label) !== label || label === 'ready for taskcell review';
 const routingOf = (labels: readonly string[]): string => labels.filter(isRouting).map(currentLabel).sort().join('\n');
 
 const DISAGREEMENT_NOTICE = 'The reviewer and the reviser disagree on the same head: a revision answered the blocking findings without pushing, and the re-review still blocks. Not handing this back to revise; a human must decide. A new push, or a manual `needs revision` label, starts another round.';
-const bareLogin = (login: string): string => login.toLowerCase().replace(/\[bot\]$/, '');
-
-/**
- * The reviewer and the reviser disagree on this head: a factory review of the head is followed by a no-change Revision
- * Summary (its revision marker names the head, which a pushed round's does not) by the factory's own identity, and this
- * re-review blocks again. `alreadyPosted`: the notice already follows that summary, so a forced re-review adds no second one.
- */
-function disagreesOnHead(items: PullRequestFeedback['items'], pr: HandoffReview['pr']): { alreadyPosted: boolean } | undefined {
-  const reviser = new Set(['github-actions', ...openerAppSlugs(pr.author)]);
-  const factory = (i: PullRequestFeedback['items'][number]): boolean => i.authorIsBot === true && reviser.has(bareLogin(i.author));
-  const reviews = items.filter((i) => i.source === 'review' && bareLogin(i.author) === FACTORY_REVIEW_AUTHOR && soleReviewMarkerSha(i.body) === pr.headRefOid);
-  const summaries = items
-    .filter((i) => i.source === 'comment' && factory(i) && i.body.includes('## Revision Summary') && parseMarkers<{ head: string }>('revision', i.body).some((m) => m.head === pr.headRefOid))
-    .filter((i) => reviews.some((r) => r.createdAt <= i.createdAt));
-  const last = summaries.map((i) => i.createdAt).sort().at(-1);
-  if (last === undefined) return undefined;
-  return { alreadyPosted: items.some((i) => i.source === 'comment' && factory(i) && i.body === DISAGREEMENT_NOTICE && i.createdAt >= last) };
-}
 
 /**
  * After a posted `Verdict: BLOCKING` on a factory PR (same-repo factory branch, bot author), adds `needs revision`.
@@ -140,14 +120,17 @@ export async function handOffBlockingReview(result: HandoffReview, gh: GhRunner,
   const id = `${pr.repoSlug}#${pr.number}`;
   if (result.verdict !== 'blocking' || result.skipped === true || pr.headRefOid === '') return false;
   if (!isFactoryAuthored(pr)) return false;
-  if (blockingOnlyOnCiConfig(result.commentBody)) {
+  // The reviewer and the reviser disagree on this head: the review re-ran on the head it last reviewed only because a
+  // no-change Revision Summary by the factory's own identity answered it (the review's own read: its review authors, every
+  // comment page), and it still blocks. Ahead of the CI-config return: that disagreement goes to a human too.
+  const stop = pr.reReview?.revisedAtHead === true && pr.reReview.previousSha === pr.headRefOid;
+  if (!stop && blockingOnlyOnCiConfig(result.commentBody)) {
     log(`review-pr ${id}: blocking findings are all on CI config -> no revise hand-off`);
     return false;
   }
   try {
     const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
     const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
-    const stop = disagreesOnHead(fb.items, pr);
     const capAt = revisionCapNoticeAt(fb, opts);
     const resetAt = revisionBudgetResetAt(fb, opts);
     if (!stop && capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
@@ -172,7 +155,7 @@ export async function handOffBlockingReview(result: HandoffReview, gh: GhRunner,
     }
     if (stop) {
       await gh(['pr', 'edit', String(pr.number), '--repo', pr.repoSlug, '--add-label', label]);
-      if (!stop.alreadyPosted) await gh(['pr', 'comment', String(pr.number), '--repo', pr.repoSlug, '--body', DISAGREEMENT_NOTICE]);
+      await gh(['pr', 'comment', String(pr.number), '--repo', pr.repoSlug, '--body', DISAGREEMENT_NOTICE]);
       log(`review-pr ${id}: blocking re-review on a head revise answered without a push -> needs-human-review`);
       return false;
     }

@@ -27,7 +27,8 @@ import {
 import type { GhRunner } from '../tasks/github.js';
 import type { PullRequestForReview } from './pr-review.js';
 import { followUpMarker, mergeOnlyMarker, REREVIEW_MALFORMED_NOTE } from './re-review.js';
-import { revisionMarker } from './pr-feedback.js';
+import { DEFAULT_MAX_ROUNDS, revisionMarker } from './pr-feedback.js';
+import { handOffBlockingReview } from './review-handoff.js';
 
 /** The review diff read: pinned to the head via compare (base...sha), or `gh pr diff` when there is no head SHA. */
 const isPrDiffRead = (args: readonly string[]): boolean => (args[0] === 'pr' && args[1] === 'diff') || (args[0] === 'api' && (args[1] ?? '').includes('/compare/ba5e000...'));
@@ -1128,6 +1129,32 @@ describe('incremental re-review', () => {
     const reviewer = vi.fn().mockResolvedValue({ text: 'Verdict: NO BLOCKING FINDINGS', completed: true });
     const ci = await reviewPullRequest('12', { repoSlug: 'o/r', gh: reGh('aaa111', { reviews }).gh, reviewer, log: () => {} });
     expect(ci.skipped).toBeUndefined();
+  });
+
+  it('a hub re-review of a head a no-change round answered (summary past the first comment page) escalates instead of handing back', async () => {
+    const reviews = [{ author: { login: 'taskcell[bot]' }, body: prevBody, submittedAt: '2024-01-01T10:00:00Z' }];
+    const summary = `## Revision Summary — o/r#12\nproof\n${revisionMarker('aaa111')}`;
+    const base = reGh('aaa111', { reviews, summary }).gh;
+    const filler = Array.from({ length: 100 }, (_, i) => ({ user: { login: 'alice', type: 'User' }, body: `c${i}`, created_at: '2024-01-01T11:00:00Z' }));
+    const mutations: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      if (args.includes('repos/o/r/issues/12/comments?per_page=100')) return JSON.stringify([filler, ...(JSON.parse(await base(args)) as unknown[])]);
+      if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: 'aaa111', commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: [] } } } } });
+      if (args[0] === 'label') return '';
+      if (args[0] === 'pr' && (args[1] === 'edit' || args[1] === 'comment')) {
+        mutations.push(args);
+        return '';
+      }
+      return base(args);
+    };
+    const reviewer = vi.fn().mockResolvedValue({ text: `Verdict: BLOCKING\n${rereview({ previous: [prevRow('not resolved')], new: [] })}`, completed: true });
+    const result = await reviewPullRequest('12', { repoSlug: 'o/r', gh, reviewer, log: () => {}, reviewAuthors: ['github-actions', 'taskcell[bot]'] });
+    expect(result.verdict).toBe('blocking');
+    const factoryPr = { ...result, pr: { ...result.pr, author: 'app/github-actions', headRefName: 'chore/taskcell-gh-o-r-12-x' } };
+    expect(await handOffBlockingReview(factoryPr, gh, () => {}, DEFAULT_MAX_ROUNDS)).toBe(false);
+    expect(mutations.map((m) => m[1])).toEqual(['edit', 'comment']);
+    expect(mutations.flat()).toContain('taskcell:needs-human-review');
+    expect(mutations.flat()).not.toContain('needs revision');
   });
 
   it('falls back to the full diff when the since-diff cannot be fetched', async () => {
