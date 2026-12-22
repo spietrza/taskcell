@@ -82,3 +82,18 @@ Implement and revise prompts tell the agent: before using a library API, option 
 The PR and MR review prompts list `library-api` as a finding category: wrong, deprecated or non-existent third-party API, option or config key, or wrong claim about library or runtime behaviour. Tagging makes the failure class measurable. Revisit if `library-api` findings exceed 5% of findings, or produce a blocking finding, within 30 days of release.
 
 Fetched third-party docs (Context7 and similar) are deliberately not used: the sandbox egress allowlist does not permit them, and fetched text is untrusted content that can carry prompt injection.
+
+## Cross-repository benchmark
+
+`pnpm eval --benchmark --bench-models claude/claude-opus-5-5,codex/gpt-6-sol [--bench-corpus <file>] [--json]`
+
+Replays a fixed corpus (`src/evals/benchmark/corpus.ts`) of real upstream fixes from two repos. Each task pins the
+repo, the base commit (the fix's parent) and an acceptance check: the fix commit's test file, fetched on the host
+(never shown to the agent) and run with `node --test` in the sandbox. A failed check re-prompts the agent with the
+output, up to 2 times; the re-prompts are the reported review rounds. The report lists, per model, resolve rate,
+cost and review rounds, plus the corpus version and content hash. Bump `version` on any corpus edit.
+
+A check passes only if node exits 0 and at least one test ran with none failing (TAP counts), so a name filter that
+matches nothing never resolves a task. `pnpm eval --benchmark --bench-validate` proves the corpus itself: every
+acceptance test must fail at its base commit and pass at the fix (needs network; run it after any corpus edit).
+Progress logs go to stderr, so `--json` stdout is one document.
