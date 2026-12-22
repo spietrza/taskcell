@@ -89,11 +89,18 @@ Fetched third-party docs (Context7 and similar) are deliberately not used: the s
 
 Replays a fixed corpus (`src/evals/benchmark/corpus.ts`) of real upstream fixes from two repos. Each task pins the
 repo, the base commit (the fix's parent) and an acceptance check: the fix commit's test file, fetched on the host
-(never shown to the agent) and run with `node --test` in the sandbox. A failed check re-prompts the agent with the
+(never shown to the agent) and run with `node --test` in a sandbox. A failed check re-prompts the agent with the
 output, up to 2 times; the re-prompts are the reported review rounds. The report lists, per model, resolve rate,
 cost and review rounds, plus the corpus version and content hash. Bump `version` on any corpus edit.
 
-A check passes only if node exits 0 and at least one test ran with none failing (TAP counts), so a name filter that
-matches nothing never resolves a task. `pnpm eval --benchmark --bench-validate` proves the corpus itself: every
-acceptance test must fail at its base commit and pass at the fix (needs network; run it after any corpus edit).
+The verdict does not come from the agent's sandbox: the agent's tree is committed and graded in a fresh sandbox (the
+grader runs the install itself, nothing the agent left running is there), and the result is read from a trusted
+`node --test` reporter that tags its summary with a nonce passed on stdin, so test output or exit codes from the code
+under test cannot forge it. A check passes only if the run succeeds and at least one test of the file ran with none
+failing, so a name filter that matches nothing never resolves a task. The test still executes the agent's code in the
+same process as its assertions; a deliberately adversarial change can subvert any in-process test.
+
+`pnpm eval --benchmark --bench-validate` proves the corpus itself, in the sandbox: at its base commit every
+acceptance file must load, run at least one test and fail one; at the fix it must pass. A failed checkout, install or
+test run is reported as a problem, never as the base failing (needs network; run it after any corpus edit).
 Progress logs go to stderr, so `--json` stdout is one document.

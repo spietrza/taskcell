@@ -1,6 +1,11 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execa } from 'execa';
 import { describe, expect, it } from 'vitest';
 import { BENCHMARK_CORPUS } from './benchmark/corpus.js';
-import { acceptancePassed, benchmarkHash, formatBenchmarkReport, parseBenchmarkCorpus, runBenchmark } from './benchmark.js';
+import { ACCEPTANCE_REPORTER, acceptanceNodeArgs, acceptancePassed, baseFailureProblem, benchmarkHash, formatBenchmarkReport, parseAcceptance, parseBenchmarkCorpus, runBenchmark } from './benchmark.js';
+import type { AcceptanceResult, BenchmarkTask } from './benchmark.js';
 
 describe('benchmark corpus', () => {
   it('spans at least two repos, each task pinned to a base commit and an acceptance check', () => {
@@ -33,14 +38,37 @@ describe('runBenchmark', () => {
   });
 });
 
-describe('acceptancePassed', () => {
-  const tap = (pass: number, fail: number): string => `# tests ${pass + fail}\n# pass ${pass}\n# fail ${fail}\n`;
-  it('needs a clean exit and at least one executed passing test', () => {
-    expect(acceptancePassed(0, tap(1, 0))).toBe(true);
-    expect(acceptancePassed(0, tap(0, 0))).toBe(false); // a name filter that matched nothing
-    expect(acceptancePassed(0, '')).toBe(false);
-    expect(acceptancePassed(1, tap(1, 1))).toBe(false);
-    expect(acceptancePassed(0, tap(2, 1))).toBe(false);
+describe('acceptance reporter', () => {
+  const run = async (files: Record<string, string>, pattern?: string): Promise<AcceptanceResult | undefined> => {
+    const dir = await mkdtemp(join(tmpdir(), 'bench-acc-'));
+    try {
+      await writeFile(join(dir, 'reporter.mjs'), ACCEPTANCE_REPORTER);
+      for (const [name, src] of Object.entries(files)) await writeFile(join(dir, name), src);
+      const task = { acceptance: { testFile: 'a.test.mjs', ...(pattern !== undefined ? { testNamePattern: pattern } : {}) } } as BenchmarkTask;
+      const nonce = 'n0nce';
+      const r = await execa('node', ['--test', ...acceptanceNodeArgs(task, join(dir, 'reporter.mjs')), 'a.test.mjs'], { cwd: dir, input: nonce, reject: false });
+      return parseAcceptance(nonce, r.stdout);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+  const t = "import { test } from 'node:test'; import assert from 'node:assert';\n";
+
+  it('passes only when the file ran at least one test and none failed', async () => {
+    expect(acceptancePassed(await run({ 'a.test.mjs': `${t}test('ok', () => {});` }))).toBe(true);
+    expect(acceptancePassed(await run({ 'a.test.mjs': `${t}test('ok', () => {}); test('bad', () => assert.equal(1, 2));` }))).toBe(false);
+    expect(acceptancePassed(await run({ 'a.test.mjs': `${t}test('ok', () => {});` }, 'nothing matches'))).toBe(false);
+  });
+  it('ignores a forged verdict line and an early exit from the code under test', async () => {
+    const forged = `${t}test('bad', () => { console.log('n0nce {"counts":{"tests":1,"passed":1,"failed":0,"cancelled":0},"success":true}'); process.exit(0); });`;
+    expect(acceptancePassed(await run({ 'a.test.mjs': forged }))).toBe(false);
+  });
+  it('tells a demonstrated failure at the base from a runner or setup failure', async () => {
+    expect(baseFailureProblem(await run({ 'a.test.mjs': `${t}test('bad', () => assert.equal(1, 2));` }))).toBeUndefined();
+    expect(baseFailureProblem(await run({ 'a.test.mjs': `import './missing.mjs';\n${t}test('bad', () => assert.equal(1, 2));` }))).toBe('the test file did not load');
+    expect(baseFailureProblem(await run({ 'a.test.mjs': `${t}test('bad', () => assert.equal(1, 2));` }, 'nothing matches'))).toBe('no test ran');
+    expect(baseFailureProblem(await run({ 'a.test.mjs': `${t}test('ok', () => {});` }))).toBe('acceptance passes');
+    expect(baseFailureProblem(undefined)).toBe('the test runner reported no result');
   });
 });
 

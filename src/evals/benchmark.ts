@@ -42,15 +42,63 @@ export interface BenchmarkProgress {
 
 export type BenchmarkRunner = (model: string, task: BenchmarkTask, progress: BenchmarkProgress) => Promise<BenchmarkRun>;
 
-/** The `node --test` flags the acceptance check runs with: TAP output carries the executed-test counts parsed below. */
-export function acceptanceNodeArgs(task: BenchmarkTask): string[] {
-  return ['--test-reporter=tap', ...(task.acceptance.testNamePattern !== undefined ? [`--test-name-pattern=${task.acceptance.testNamePattern}`] : [])];
+/**
+ * Trusted `node --test` reporter, loaded by the test runner's parent process before any test file runs. It reads a
+ * one-time nonce from stdin (drained before the code under test starts, so that code cannot learn it) and prints one
+ * nonce-tagged line: the acceptance file's own counts (absent when the file never loaded) and the run's success.
+ */
+export const ACCEPTANCE_REPORTER = `import { readFileSync } from 'node:fs';
+const nonce = readFileSync(0, 'utf8').trim();
+export default async function* (source) {
+  let counts;
+  let success = false;
+  for await (const e of source) {
+    if (e.type !== 'test:summary') continue;
+    if (e.data.file !== undefined) counts = e.data.counts;
+    else success = e.data.success;
+  }
+  yield nonce + ' ' + JSON.stringify({ counts, success }) + '\\n';
+}
+`;
+
+/** What the trusted reporter saw. `counts` covers the acceptance file's own tests; undefined = the file never ran (e.g. a broken import). */
+export interface AcceptanceResult {
+  counts?: { tests: number; passed: number; failed: number; cancelled: number };
+  success: boolean;
 }
 
-/** Passed only when node exited 0 AND at least one test ran and none failed: a filter matching nothing is not a pass. */
-export function acceptancePassed(exitCode: number | undefined, stdout: string): boolean {
-  const count = (name: string): number => Number(new RegExp(`^# ${name} (\\d+)`, 'm').exec(stdout)?.[1] ?? 0);
-  return exitCode === 0 && count('pass') >= 1 && count('fail') === 0;
+/** The `node --test` flags: TAP on stderr (feedback for the agent), the trusted reporter's verdict on stdout. */
+export function acceptanceNodeArgs(task: BenchmarkTask, reporterPath: string): string[] {
+  return [
+    '--test-reporter=tap', '--test-reporter-destination=stderr', `--test-reporter=${reporterPath}`, '--test-reporter-destination=stdout',
+    ...(task.acceptance.testNamePattern !== undefined ? [`--test-name-pattern=${task.acceptance.testNamePattern}`] : []),
+  ];
+}
+
+/** The reporter's line for `nonce`; undefined when there is none (the runner crashed or was killed before reporting). */
+export function parseAcceptance(nonce: string, stdout: string): AcceptanceResult | undefined {
+  const line = stdout.split('\n').findLast((l) => l.startsWith(`${nonce} `));
+  if (line === undefined) return undefined;
+  try {
+    return JSON.parse(line.slice(nonce.length + 1)) as AcceptanceResult;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Passed only when the run succeeded AND at least one test of the file ran and none failed: a filter matching nothing is not a pass. */
+export function acceptancePassed(r: AcceptanceResult | undefined): boolean {
+  return r?.success === true && r.counts !== undefined && r.counts.passed >= 1 && r.counts.failed === 0 && r.counts.cancelled === 0;
+}
+
+/** Why a base-commit run does not demonstrate the issue; undefined = it does (the file loaded, its tests ran and one failed). */
+export function baseFailureProblem(r: AcceptanceResult | undefined): string | undefined {
+  if (r === undefined) return 'the test runner reported no result';
+  if (r.counts === undefined) return 'the test file did not load';
+  if (r.counts.tests === 0) return 'no test ran';
+  if (r.counts.cancelled > 0) return 'tests were cancelled';
+  if (r.counts.failed === 0) return 'acceptance passes';
+  return undefined;
 }
 
 export interface ModelResult {
