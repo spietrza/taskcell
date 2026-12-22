@@ -14,7 +14,7 @@ import { assertStatePath, ensureStateDir, stateDir } from './state-path.js';
 import { createLogger } from './logger.js';
 import { installSignalCleanup, trackSandbox, untrackSandbox } from './cleanup.js';
 import { acquireSandboxSlot, releaseSandboxSlot } from './concurrency.js';
-import { SandboxError, WorkflowGuardError, WorktreeError } from './errors.js';
+import { HeadMovedError, SandboxError, WorkflowGuardError, WorktreeError } from './errors.js';
 import { DEFAULT_BASE_BRANCH, assertSafeBaseBranch, redactGitError, resolveRemoteBaseRef } from './base-branch.js';
 import type { GateConfig, RuleFilesMode } from '../context/gate-config.js';
 import { exportWorkspace, isCiConfigPath } from '../sandbox/copy-back.js';
@@ -198,7 +198,7 @@ async function resolveStartRef(opts: PrepareOptions, log: TaskcellLogger): Promi
     // Belt-and-braces against the same-named-branch substitution above: even same-repo, FETCH_HEAD must
     // be exactly the PR's own head SHA, not a stale or diverged copy of the ref by that name.
     if (sha !== start.headRefOid) {
-      throw new WorktreeError(`Cannot start ${opts.taskId} from origin/${start.prHead}: fetched ${sha}, expected PR head ${start.headRefOid}`);
+      throw new HeadMovedError(`Cannot start ${opts.taskId} from origin/${start.prHead}: fetched ${sha}, expected PR head ${start.headRefOid}`);
     }
     return sha;
   }

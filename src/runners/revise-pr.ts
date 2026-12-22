@@ -93,7 +93,7 @@ import type { CredentialDeps } from './agent-session.js';
 import { limitPolicy, withLimitRetries } from './limit-policy.js';
 import { GITHUB_REVIEW_LABEL } from '../github-labels.js';
 import { WorktreeManager } from '../worktree/manager.js';
-import { TaskcellError } from '../core/errors.js';
+import { HeadMovedError, TaskcellError } from '../core/errors.js';
 import type { GhRunner } from '../tasks/github.js';
 import type { PullRequestForReview } from './pr-review.js';
 import type { CommandRunner } from '../pipeline/remote-branch.js';
@@ -792,6 +792,11 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       ctx.ruleFiles = ctx.gateConfig.ruleFiles;
       if (ctx.gateConfig.ruleFilesFallback !== undefined) ctx.ruleFilesFallback = ctx.gateConfig.ruleFilesFallback;
     } catch (error) {
+      // A hand-off pinned to the reviewed head: a push after the API reads shows here. Skip as the check above does.
+      if (forge.kind === 'github' && deps.expectedHead !== undefined && error instanceof HeadMovedError) {
+        log(`revise-pr ${id}: head moved since the review (expected ${deps.expectedHead.slice(0, 7)}, fetched another head) — skipping, \`${NEEDS_REVISION_LABEL}\` left on the PR`);
+        return { pr, addressed: 0, committed: false, pushed: false, undrafted: false };
+      }
       await stepSummary('error', { error: String(error) });
       // --out is a dry run that touches neither the branch nor the PR.
       if (deps.out === undefined) {
