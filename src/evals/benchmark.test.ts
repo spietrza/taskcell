@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { execa } from 'execa';
 import { describe, expect, it } from 'vitest';
 import { BENCHMARK_CORPUS } from './benchmark/corpus.js';
-import { ACCEPTANCE_REPORTER, acceptanceNodeArgs, acceptancePassed, baseFailureProblem, benchmarkHash, formatBenchmarkReport, parseAcceptance, parseBenchmarkCorpus, runBenchmark } from './benchmark.js';
+import { ACCEPTANCE_REPORTER, acceptanceNodeArgs, acceptancePassed, baseFailureProblem, benchmarkHash, formatBenchmarkReport, isRepoRelativePath, parseAcceptance, parseBenchmarkCorpus, runBenchmark } from './benchmark.js';
 import type { AcceptanceResult, BenchmarkTask } from './benchmark.js';
 
 describe('benchmark corpus', () => {
@@ -18,6 +18,11 @@ describe('benchmark corpus', () => {
   });
   it('rejects a task without a pinned commit', () => {
     expect(() => parseBenchmarkCorpus(JSON.stringify({ version: '1', tasks: [{ id: 'a', repo: 'o/r', baseCommit: 'main', issue: 'i', acceptance: {} }] }))).toThrow(/invalid task/);
+  });
+  it('rejects an acceptance path that is not normalized and repository-relative', () => {
+    const task = (testFile: string): string => JSON.stringify({ version: '1', tasks: [{ ...BENCHMARK_CORPUS.tasks[0], acceptance: { ...BENCHMARK_CORPUS.tasks[0]!.acceptance, testFile } }] });
+    for (const p of ['../x.js', 'a/../../x.js', '/etc/passwd', './a.js', 'a//b.js', '']) expect(() => parseBenchmarkCorpus(task(p))).toThrow(/invalid task/);
+    expect(isRepoRelativePath('test/a.test.js')).toBe(true);
   });
 });
 
@@ -68,6 +73,8 @@ describe('acceptance reporter', () => {
     expect(baseFailureProblem(await run({ 'a.test.mjs': `import './missing.mjs';\n${t}test('bad', () => assert.equal(1, 2));` }))).toBe('the test file did not load');
     expect(baseFailureProblem(await run({ 'a.test.mjs': `${t}test('bad', () => assert.equal(1, 2));` }, 'nothing matches'))).toBe('no test ran');
     expect(baseFailureProblem(await run({ 'a.test.mjs': `${t}test('ok', () => {});` }))).toBe('acceptance passes');
+    const hook = "import { beforeEach } from 'node:test';\nbeforeEach(() => { throw new Error('setup'); });\n";
+    expect(baseFailureProblem(await run({ 'a.test.mjs': `${t}${hook}test('bad', () => assert.equal(1, 2));` }))).toBe('a setup hook failed');
     expect(baseFailureProblem(undefined)).toBe('the test runner reported no result');
   });
 });

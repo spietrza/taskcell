@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 
 /** One fixed task: a real fix from a public repo, replayed from the commit before it. */
 export interface BenchmarkTask {
@@ -52,19 +53,52 @@ const nonce = readFileSync(0, 'utf8').trim();
 export default async function* (source) {
   let counts;
   let success = false;
+  let hookFailures = 0;
+  let bodyFailures = 0;
   for await (const e of source) {
+    if (e.type === 'test:fail') {
+      const type = e.data.details?.error?.failureType;
+      if (type === 'hookFailed') hookFailures++;
+      else if (type === 'testCodeFailure') bodyFailures++;
+    }
     if (e.type !== 'test:summary') continue;
     if (e.data.file !== undefined) counts = e.data.counts;
     else success = e.data.success;
   }
-  yield nonce + ' ' + JSON.stringify({ counts, success }) + '\\n';
+  yield nonce + ' ' + JSON.stringify({ counts, success, hookFailures, bodyFailures }) + '\\n';
 }
 `;
+
+/**
+ * Preloaded (`--import`) into each `node --test` child before the test file or any code under test loads. In grading
+ * the runner and its reporter run as root; the child first drops to the owner of the tree under test (never root), so
+ * the code under test cannot read the nonce or the root-only reporter dir, nor signal or trace the runner.
+ */
+export const ACCEPTANCE_GUARD = `import { statSync } from 'node:fs';
+if (process.env.NODE_TEST_CONTEXT !== undefined) {
+  const { uid, gid } = statSync('.');
+  if (uid === 0) throw new Error('acceptance: refusing to run the code under test as root');
+  if (process.getuid() !== uid) {
+    process.setgroups([gid]);
+    process.setgid(gid);
+    process.setuid(uid);
+  }
+  if (process.getuid() !== uid || process.geteuid() !== uid) throw new Error('acceptance: could not drop privileges');
+}
+`;
+
+/** A normalized repository-relative file path: not absolute, no empty, `.` or `..` segment. */
+export function isRepoRelativePath(p: string): boolean {
+  return !p.includes('\0') && !p.startsWith('/') && posix.normalize(p) === p && p.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+}
 
 /** What the trusted reporter saw. `counts` covers the acceptance file's own tests; undefined = the file never ran (e.g. a broken import). */
 export interface AcceptanceResult {
   counts?: { tests: number; passed: number; failed: number; cancelled: number };
   success: boolean;
+  /** Failures of a hook and of a test's own body (its assertions), across the run. */
+  hookFailures?: number;
+  bodyFailures?: number;
 }
 
 /** The `node --test` flags: TAP on stderr (feedback for the agent), the trusted reporter's verdict on stdout. */
@@ -98,6 +132,8 @@ export function baseFailureProblem(r: AcceptanceResult | undefined): string | un
   if (r.counts.tests === 0) return 'no test ran';
   if (r.counts.cancelled > 0) return 'tests were cancelled';
   if (r.counts.failed === 0) return 'acceptance passes';
+  if ((r.hookFailures ?? 0) > 0) return 'a setup hook failed';
+  if ((r.bodyFailures ?? 0) === 0) return 'no test body failed';
   return undefined;
 }
 
@@ -173,7 +209,7 @@ export function parseBenchmarkCorpus(text: string): BenchmarkCorpus {
   if (typeof raw.version !== 'string' || !Array.isArray(raw.tasks)) throw new Error('benchmark corpus: expected {version, tasks[]}');
   for (const t of raw.tasks) {
     if (typeof t?.id !== 'string' || typeof t.repo !== 'string' || !/^[0-9a-f]{40}$/.test(t.baseCommit ?? '') || typeof t.issue !== 'string' ||
-      !/^[0-9a-f]{40}$/.test(t.acceptance?.fixCommit ?? '') || typeof t.acceptance?.testFile !== 'string') {
+      !/^[0-9a-f]{40}$/.test(t.acceptance?.fixCommit ?? '') || typeof t.acceptance?.testFile !== 'string' || !isRepoRelativePath(t.acceptance.testFile)) {
       throw new Error(`benchmark corpus: invalid task ${JSON.stringify((t as { id?: unknown } | undefined)?.id)}`);
     }
   }

@@ -11,11 +11,16 @@ import { shellQuote } from '../agents/shell.js';
 import { estimatedCostUsd } from '../core/run-metric.js';
 import { trustedTestCommand } from '../evals/agentic-runner.js';
 import { BENCHMARK_CORPUS } from '../evals/benchmark/corpus.js';
-import { ACCEPTANCE_REPORTER, acceptanceNodeArgs, acceptancePassed, baseFailureProblem, formatBenchmarkReport, parseAcceptance, parseBenchmarkCorpus, runBenchmark } from '../evals/benchmark.js';
+import { ACCEPTANCE_GUARD, ACCEPTANCE_REPORTER, acceptanceNodeArgs, acceptancePassed, baseFailureProblem, formatBenchmarkReport, isRepoRelativePath, parseAcceptance, parseBenchmarkCorpus, runBenchmark } from '../evals/benchmark.js';
 import type { AcceptanceResult, BenchmarkCorpus, BenchmarkRun, BenchmarkRunner, BenchmarkTask } from '../evals/benchmark.js';
 import { openRunEnvironment } from '../runners/run-environment.js';
 import { openAgentSession } from '../runners/agent-session.js';
 import type { AgentSession, AgentSessionOptions } from '../runners/agent-session.js';
+import { DockerSandboxProvider, sandboxImage } from '../sandbox/docker.js';
+import { egressEnv } from '../sandbox/egress-proxy.js';
+import { resolveSandboxProfile } from '../sandbox/limits.js';
+import { startSandboxContext } from '../sandbox/sandbox-context.js';
+import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 import { parseBenchModel } from './eval-reviewer-bench.js';
 import type { Command } from './args.js';
 
@@ -31,10 +36,21 @@ export interface BenchmarkDeps {
   fetchFile?: (repo: string, commit: string, path: string) => Promise<string>;
 }
 
+/**
+ * The pinned blob at `path` in `commit`'s tree, read from git objects and never from a checkout: `path` must be a
+ * normalized repository-relative path naming a regular file (not a symlink, submodule or directory).
+ */
 async function gitFile(repo: string, commit: string, path: string): Promise<string> {
-  const dir = await checkoutAt(repo, commit);
+  if (!isRepoRelativePath(path)) throw new Error(`acceptance file ${JSON.stringify(path)} is not a normalized repository-relative path`);
+  const dir = await mkdtemp(join(tmpdir(), 'taskcell-benchmark-'));
   try {
-    return await readFile(join(dir, path), 'utf8');
+    const git = (...args: string[]) => execa('git', ['-C', dir, ...args], { stripFinalNewline: false });
+    await git('init', '-q', '--bare');
+    await git('fetch', '-q', '--depth', '1', `https://github.com/${repo}.git`, commit);
+    const entry = (await git('ls-tree', '-z', commit, '--', path)).stdout;
+    const [head, blob] = /^(?:100644|100755) blob ([0-9a-f]{40,64})\t/.exec(entry) ?? [];
+    if (blob === undefined || entry !== `${head}${path}\0`) throw new Error(`acceptance file ${path} is not a regular file at ${commit.slice(0, 7)}`);
+    return (await git('cat-file', 'blob', blob)).stdout;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -59,26 +75,74 @@ async function checkoutAt(repo: string, commit: string): Promise<string> {
 /** Progress logs go to stderr: stdout carries only the report, so `--json` stays one parseable document. */
 const stderrLogger = pino({ level: 'info' }, pino.destination(2));
 
-/** Where the trusted reporter is written in a sandbox: outside the tree under test. */
+/** Where the feedback run's reporter is written in the agent's sandbox: outside the tree under test. */
 const REPORTER_PATH = '/tmp/taskcell-acceptance/reporter.mjs';
+/** Root-only (0700) dir holding the grading reporter and privilege-dropping guard. */
+export const GRADING_DIR = '/tmp/taskcell-grading';
+
+const writeFileCommand = (content: string, path: string): string => `printf %s ${shellQuote(Buffer.from(content).toString('base64'))} | base64 -d > ${shellQuote(path)}`;
+
+function acceptanceFiles(task: BenchmarkTask, testSource: string): Record<string, string> {
+  if (!isRepoRelativePath(task.acceptance.testFile)) throw new Error(`acceptance file ${JSON.stringify(task.acceptance.testFile)} is not a normalized repository-relative path`);
+  return { [task.acceptance.testFile]: testSource };
+}
 
 /**
- * Run `task`'s acceptance check in `sandbox` on `/workspace` (or a throwaway copy of it) and read the verdict from the trusted
- * reporter's nonce-tagged line. The nonce goes in on stdin, so code under test cannot print a matching line.
+ * The grading command, run as root in a sandbox with no model credentials. The runner and its reporter (holding the
+ * stdin nonce) run as root from the root-only `dir`; every test child preloads the guard, which drops it to the owner
+ * of `cwd` before the acceptance file or any code under test loads. That code then cannot read the nonce or `dir`,
+ * signal or trace the runner, or rewrite the root-owned acceptance file.
  */
-async function runAcceptance(sandbox: RunContext['sandbox'], task: BenchmarkTask, testSource: string, copy = false): Promise<{ result?: AcceptanceResult; output: string }> {
+export function acceptanceGradeCommand(task: BenchmarkTask, testSource: string, dir = GRADING_DIR, cwd = '/workspace'): string {
+  const reporter = `${dir}/reporter.mjs`;
+  const guard = `${dir}/guard.mjs`;
+  return [
+    `umask 077 && rm -rf -- ${shellQuote(dir)} && mkdir -- ${shellQuote(dir)}`,
+    writeFileCommand(ACCEPTANCE_REPORTER, reporter),
+    writeFileCommand(ACCEPTANCE_GUARD, guard),
+    'umask 022',
+    trustedTestCommand(acceptanceFiles(task, testSource), cwd, [`--import=${guard}`, ...acceptanceNodeArgs(task, reporter)]),
+  ].join(' && ');
+}
+
+/**
+ * Run `task`'s acceptance check in `sandbox` and read the verdict from the trusted reporter's nonce-tagged line; the
+ * nonce goes in on stdin, so code under test cannot print a matching line. `grade`: the privilege-separated
+ * {@link acceptanceGradeCommand} on `/workspace` (a grading sandbox only). Otherwise feedback for the agent, run in its
+ * own sandbox on a throwaway copy so the acceptance file never lands in the tree the agent edits.
+ */
+async function runAcceptance(sandbox: IsolatedSandboxProvider, task: BenchmarkTask, testSource: string, grade: boolean): Promise<{ result?: AcceptanceResult; output: string }> {
   const nonce = randomBytes(16).toString('hex');
-  const reporter = `mkdir -p -- ${shellQuote(dirname(REPORTER_PATH))} && printf %s ${shellQuote(Buffer.from(ACCEPTANCE_REPORTER).toString('base64'))} | base64 -d > ${shellQuote(REPORTER_PATH)}`;
-  const check = trustedTestCommand({ [task.acceptance.testFile]: testSource }, copy ? '"$d"' : '/workspace', acceptanceNodeArgs(task, REPORTER_PATH));
-  // A copy run uses a throwaway copy so the acceptance file never lands in the tree the agent edits.
-  const command = copy ? `${reporter} && d=$(mktemp -d) && cp -a /workspace/. "$d" && (${check}); s=$?; rm -rf -- "$d"; exit $s` : `${reporter} && ${check}`;
-  const r = await sandbox.exec(command, { input: nonce, timeoutMs: 120_000, loginShell: false });
+  let command: string;
+  if (grade) {
+    command = acceptanceGradeCommand(task, testSource);
+  } else {
+    const reporter = `mkdir -p -- ${shellQuote(dirname(REPORTER_PATH))} && ${writeFileCommand(ACCEPTANCE_REPORTER, REPORTER_PATH)}`;
+    const check = trustedTestCommand(acceptanceFiles(task, testSource), '"$d"', acceptanceNodeArgs(task, REPORTER_PATH));
+    command = `${reporter} && d=$(mktemp -d) && cp -a /workspace/. "$d" && (${check}); s=$?; rm -rf -- "$d"; exit $s`;
+  }
+  const r = await sandbox.exec(command, { input: nonce, timeoutMs: 120_000, loginShell: false, ...(grade ? { user: '0' } : {}) });
   const result = parseAcceptance(nonce, r.stdout);
   return { ...(result !== undefined ? { result } : {}), output: `${r.stdout}\n${r.stderr}` };
 }
 
+async function install(sandbox: IsolatedSandboxProvider, task: BenchmarkTask): Promise<void> {
+  if (task.install === undefined) return;
+  const r = await sandbox.exec(`cd /workspace && ${task.install}`, { timeoutMs: 300_000, loginShell: false });
+  if (r.exitCode !== 0) throw new Error(`install failed (exit ${r.exitCode}): ${`${r.stdout}\n${r.stderr}`.slice(-1000)}`);
+}
+
+/** Run every closer, last first, even when one throws; rethrow the first failure. */
+async function closeAll(closers: Array<() => Promise<void>>): Promise<void> {
+  let failure: unknown;
+  for (const close of closers.reverse()) {
+    try { await close(); } catch (e) { failure ??= e; }
+  }
+  if (failure !== undefined) throw failure;
+}
+
 /**
- * Open a fresh sandbox on `dir`'s `main`, run the task's install there and pass it to `fn`; every resource is released
+ * Open the agent's sandbox on `dir`'s `main`, run the task's install there and pass it to `fn`; every resource is released
  * after, even when an earlier close throws (the first failure is rethrown). A failed install is an error, not a result.
  */
 async function withSandbox<T>(choice: AgentSessionOptions['choice'], dir: string, taskId: string, task: BenchmarkTask, fn: (ctx: RunContext, session: AgentSession) => Promise<T>): Promise<T> {
@@ -89,17 +153,39 @@ async function withSandbox<T>(choice: AgentSessionOptions['choice'], dir: string
     const session = await openAgentSession({ choice, repoPath: dir, ...(env.auth !== undefined ? { auth: env.auth } : {}), sandboxContext: env.sandbox });
     closers.push(() => session.close());
     const ctx = await session.prepare({ taskId, localRepoPath: dir, baseBranch: 'main', start: 'base', logger: stderrLogger });
-    if (task.install !== undefined) {
-      const r = await ctx.sandbox.exec(`cd /workspace && ${task.install}`, { timeoutMs: 300_000, loginShell: false });
-      if (r.exitCode !== 0) throw new Error(`install failed (exit ${r.exitCode}): ${`${r.stdout}\n${r.stderr}`.slice(-1000)}`);
-    }
+    await install(ctx.sandbox, task);
     return await fn(ctx, session);
   } finally {
-    let failure: unknown;
-    for (const close of closers.reverse()) {
-      try { await close(); } catch (e) { failure ??= e; }
-    }
-    if (failure !== undefined) throw failure;
+    await closeAll(closers);
+  }
+}
+
+/**
+ * A sandbox for grading and corpus validation: no agent session, no model credentials or preflight, `dir` copied to
+ * `/workspace` and the task installed. It may setuid (SETUID/SETGID), so {@link acceptanceGradeCommand}'s test children
+ * can drop from root to the run user. Every process the install left behind is killed before `fn` runs.
+ */
+async function withGradingSandbox<T>(dir: string, task: BenchmarkTask, fn: (sandbox: IsolatedSandboxProvider) => Promise<T>): Promise<T> {
+  const closers: Array<() => Promise<void>> = [];
+  try {
+    const context = await startSandboxContext({ egress: true, llmProxy: false });
+    closers.push(() => context.destroy());
+    const profile = resolveSandboxProfile(process.env);
+    const sandbox = new DockerSandboxProvider({
+      image: sandboxImage(),
+      ...(context.network !== undefined ? { network: context.network } : {}),
+      ...(context.proxyUrl !== undefined ? { env: egressEnv(context.proxyUrl) } : {}),
+      profile: { ...profile, security: { ...profile.security, capAdd: [...profile.security.capAdd, 'SETUID', 'SETGID'] } },
+    });
+    closers.push(() => sandbox.destroy());
+    await sandbox.start();
+    await sandbox.copyIn(dir, '/workspace');
+    await install(sandbox, task);
+    // As the run user: signals every other process it owns, so nothing can swap the acceptance file once root writes it.
+    await sandbox.exec('kill -9 -1; kill -9 -1; true', { loginShell: false });
+    return await fn(sandbox);
+  } finally {
+    await closeAll(closers);
   }
 }
 
@@ -126,7 +212,7 @@ function makeRunner(deps: BenchmarkDeps): BenchmarkRunner {
           progress.costUsd += result.costUsd ?? estimatedCostUsd(result) ?? 0;
           if (progress.reviewRounds >= BENCHMARK_MAX_ROUNDS) break;
           // Feedback only: this runs beside the agent's own processes, so the verdict comes from the fresh sandbox below.
-          const tests = await runAcceptance(ctx.sandbox, task, testSource, true);
+          const tests = await runAcceptance(ctx.sandbox, task, testSource, false);
           if (acceptancePassed(tests.result)) break;
           progress.reviewRounds++;
           prompt = `The acceptance checks for this task fail. Fix the code so they pass.\n\nTask: ${task.issue}\n\nOutput:\n${tests.output.slice(-4000)}\n\nWhen done, write <promise>COMPLETE</promise>.`;
@@ -135,7 +221,7 @@ function makeRunner(deps: BenchmarkDeps): BenchmarkRunner {
       });
       // Graded in a fresh sandbox on the agent's committed tree: nothing the agent left running or installed is there,
       // the grader runs the install itself, and the verdict is the trusted reporter's nonce-tagged line.
-      const resolved = await withSandbox({ provider }, dir, `benchmark-${task.id}-grade`, task, async (ctx) => acceptancePassed((await runAcceptance(ctx.sandbox, task, testSource)).result));
+      const resolved = await withGradingSandbox(dir, task, async (sandbox) => acceptancePassed((await runAcceptance(sandbox, task, testSource, true)).result));
       return { resolved, costUsd: progress.costUsd, reviewRounds: progress.reviewRounds };
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -158,7 +244,7 @@ export async function validateBenchmarkCorpus(corpus: BenchmarkCorpus, deps: Ben
       try {
         const dir = await checkoutAt(task.repo, commit);
         try {
-          const { result } = await withSandbox({}, dir, `benchmark-validate-${task.id}-${label}`, task, async (ctx) => runAcceptance(ctx.sandbox, task, testSource));
+          const { result } = await withGradingSandbox(dir, task, async (sandbox) => runAcceptance(sandbox, task, testSource, true));
           problem = label === 'base' ? baseFailureProblem(result) : acceptancePassed(result) ? undefined : 'acceptance fails';
         } finally {
           await rm(dir, { recursive: true, force: true });
