@@ -58,6 +58,7 @@ interface Fixture {
   lookups: Promise<unknown>[];
   pending: Promise<unknown>[]; // every lookup, dispatch and Slack call the case started
   releases: (() => void)[]; // gates a hung mock waits on, opened in teardown
+  closing: boolean; // teardown started: a gate created from now on is already open
   handles: { close(): void }[];
   dispatch: Mock;
   fetchImpl: typeof fetch;
@@ -70,7 +71,7 @@ const newFixture = async (): Promise<Fixture> => {
   await writeFile(join(configDir, 'slack-threads.json'), JSON.stringify({ '/r|hub-1|asking': { channel: 'C1', ts: '1.2', repoPath: '/r', id: 'hub-1', kind: 'card' }, '/r|hub-2|a|b|c': { channel: 'C1', ts: '5.6', repoPath: '/r', id: 'hub-2', kind: 'card' } }));
   const sockets: FakeWS[] = [];
   const f: Fixture = {
-    configDir, sockets, posts: [], markerAt: undefined, notesDone: 0, threads: [], lookups: [], pending: [], releases: [], handles: [],
+    configDir, sockets, posts: [], markerAt: undefined, notesDone: 0, threads: [], lookups: [], pending: [], releases: [], closing: false, handles: [],
     WS: class extends FakeWS {
       constructor(url: string) {
         super(url);
@@ -151,14 +152,15 @@ const start = (over: Record<string, unknown> = {}): { close(): void } => {
   f.handles.push(h);
   return h;
 };
-// A mock that hangs until the case ends.
-const hang = (): Promise<null> => new Promise((r) => fx.releases.push(() => r(null)));
+// A mock that hangs until the case ends; once teardown has started it no longer hangs, so late work cannot block settle().
+const hang = (f = fx): Promise<null> => (f.closing ? Promise.resolve(null) : new Promise((r) => f.releases.push(() => r(null))));
 
 beforeEach(async () => {
   fx = await newFixture();
 });
 afterEach(async () => {
   const f = fx;
+  f.closing = true;
   f.handles.forEach((h) => h.close());
   f.releases.forEach((r) => r());
   await settle(f);
@@ -265,14 +267,15 @@ describe('slack answers', () => {
   });
 
   test('close() during a pending connect opens no socket', async () => {
-    let release!: () => void;
+    const f = fx;
     let gated = false;
-    const gate = new Promise<void>((r) => (release = r));
-    const slow = (async (url: string, init: RequestInit) => {
+    const gate = hang(f); // fixture-owned, so teardown opens it even if the case fails before release()
+    const release = f.releases.at(-1)!;
+    const slow = ((url: string, init: RequestInit) => f.track((async () => {
       gated = true;
       await gate;
-      return fx.fetchImpl(url, init);
-    }) as unknown as typeof fetch;
+      return f.fetchImpl(url, init);
+    })())) as unknown as typeof fetch;
     const h = start({ fetchImpl: slow });
     await vi.waitFor(() => expect(gated).toBe(true));
     h.close();
