@@ -294,7 +294,7 @@ jobs:
             echo "::notice::no VANGUARD_PUSH_TOKEN: needs revision was added with github.token, which starts no revise run"
             exit 0
           fi
-          if [ -n "$REVISE_WORKFLOW" ] && ! [[ "$REVISE_WORKFLOW" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]]; then
+          if [ -n "$REVISE_WORKFLOW" ] && ! [[ "$REVISE_WORKFLOW" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$ ]]; then
             echo "::warning::revise-workflow '$REVISE_WORKFLOW' is not a workflow file name; re-firing the label instead"
             REVISE_WORKFLOW=""
           fi
