@@ -51,6 +51,22 @@ describe('revisePrCommand', () => {
     expect(revisePullRequest).toHaveBeenCalledWith('7', expect.objectContaining({ fallbackProvider: 'codex', fallbackModel: 'gpt-5' }));
   });
 
+  it('forwards --expected-head to a GitHub runner but not to a GitLab one', async () => {
+    const sha = 'a'.repeat(40);
+    const revisePullRequest = vi.fn(async (): Promise<ReviseGithubPrResult> => makeResult());
+    await revisePrCommand(makeCmd({ expectedHead: sha }), { revisePullRequest });
+    expect(revisePullRequest).toHaveBeenCalledWith('7', expect.objectContaining({ expectedHead: sha }));
+    const mr = vi.fn(async (): Promise<ReviseGithubPrResult> => makeResult());
+    await revisePrCommand(makeCmd({ expectedHead: sha, gitlabProject: 'g/p' }), { revisePullRequest: mr });
+    expect(mr).toHaveBeenCalledWith('7', expect.not.objectContaining({ expectedHead: sha }));
+  });
+
+  it('omits expectedHead when not given (manual label always runs)', async () => {
+    const revisePullRequest = vi.fn(async (): Promise<ReviseGithubPrResult> => makeResult());
+    await revisePrCommand(makeCmd(), { revisePullRequest });
+    expect(revisePullRequest).toHaveBeenCalledWith('7', expect.not.objectContaining({ expectedHead: expect.anything() }));
+  });
+
   it('forwards --provider-model to the runner', async () => {
     const revisePullRequest = vi.fn(async (): Promise<ReviseGithubPrResult> => makeResult());
     await revisePrCommand(makeCmd({ providerModel: 'sonnet' }), { revisePullRequest });

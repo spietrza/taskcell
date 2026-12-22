@@ -38,6 +38,7 @@ export async function revisePrCommand(cmd: RevisePrCommand, deps: RevisePrComman
     ...(cmd.providerModel !== undefined ? { providerModel: cmd.providerModel } : {}),
     ...(cmd.reviewModel !== undefined ? { reviewModel: cmd.reviewModel } : {}),
     ...(cmd.maxRounds !== undefined ? { maxRounds: cmd.maxRounds } : {}),
+    ...(cmd.expectedHead !== undefined && !gitlab ? { expectedHead: cmd.expectedHead } : {}),
     ...(cmd.commitAuthor !== undefined ? { commitAuthor: cmd.commitAuthor } : {}),
     ...(cmd.out !== undefined ? { out: cmd.out } : {}),
     ...(cmd.skillsDir !== undefined ? { skillsDir: cmd.skillsDir } : {}),

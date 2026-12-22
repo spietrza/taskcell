@@ -143,6 +143,13 @@ export function parseLimit(raw: string | boolean | undefined): number | undefine
   return Number.isFinite(limit) && limit >= 1 ? Math.min(Math.floor(limit), Number.MAX_SAFE_INTEGER) : undefined;
 }
 
+/** `--expected-head` value: a 40-hex commit SHA (lower-cased), or undefined when absent. Throws (as a caught string) on a malformed value. */
+export function parseExpectedHead(raw: string | boolean | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !/^[0-9a-fA-F]{40}$/.test(raw)) throw `Invalid --expected-head "${String(raw)}". Use a 40-character hex commit SHA.`;
+  return raw.toLowerCase();
+}
+
 /** `--max-drop` value: a finite number of percentage points, or undefined when absent/malformed. */
 export function parseMaxDrop(raw: string | boolean | undefined): number | undefined {
   const maxDrop = Number(raw);

@@ -88,6 +88,14 @@ describe('parseCli revise-pr', () => {
     expect(cmd.kind === 'revise-pr' && 'maxRounds' in cmd).toBe(false);
   });
 
+  it('parses --expected-head as 40 hex chars and omits it otherwise', () => {
+    const sha = 'AbCdEf0123456789aBcDeF0123456789abcdef01';
+    const cmd = parseCli(['revise-pr', '7', '--github-repo', 'o/r', '--expected-head', sha], '/work');
+    expect(cmd.kind === 'revise-pr' && cmd.expectedHead).toBe(sha.toLowerCase());
+    expect(parseCli(['revise-pr', '7', '--github-repo', 'o/r'], '/work')).not.toHaveProperty('expectedHead');
+    expect(() => parseCli(['revise-pr', '7', '--github-repo', 'o/r', '--expected-head', 'abc'], '/work')).toThrow();
+  });
+
   it('parses --llm-proxy', () => {
     const cmd = parseCli(['revise-pr', '7', '--github-repo', 'o/r', '--llm-proxy'], '/work');
     expect(cmd.kind === 'revise-pr' && cmd.llmProxy).toBe(true);
