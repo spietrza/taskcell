@@ -9,13 +9,18 @@ const review = (sha: string, verdict = 'Verdict: NO BLOCKING FINDINGS', at = '20
 });
 const commit = (sha: string, ...parents: string[]): { sha: string; parents: Array<{ sha: string }> } => ({ sha, parents: parents.map((p) => ({ sha: p })) });
 /** `old.ts>new.ts` is a rename. */
-const files = (...names: string[]): { status: string; files: Array<{ filename: string; previous_filename?: string }> } => ({
+const files = (...names: string[]): { status: string; files: Array<{ filename: string; previous_filename?: string; patch?: string }> } => ({
   status: 'ahead',
   files: names.map((n) => {
     const [from, to] = n.split('>');
     return to === undefined ? { filename: n } : { filename: to, previous_filename: from! };
   }),
 });
+/** `files` with a patch for each name in `patches`. */
+const withPatches = (patches: Record<string, string>, ...names: string[]): ReturnType<typeof files> => {
+  const f = files(...names);
+  return { ...f, files: f.files.map((x) => (x.filename in patches ? { ...x, patch: patches[x.filename]! } : x)) };
+};
 
 interface Pr { head: string; reviews: object[]; restReviews?: object[]; commits?: unknown[]; commitsFail?: boolean }
 
@@ -42,12 +47,13 @@ function fakeGh(prs: Record<number, Pr>, compares: Record<string, unknown> = {})
 }
 
 // The base side changed b.ts (and c.ts), the PR side a.ts (and c.ts); a clean merge takes the base's b.ts and keeps the PR's a.ts.
-const baseMergeCompares = (fromOwn: string[], fromBase: string[] = ['a.ts'], both: string[] = []): Record<string, unknown> => ({
+// `patches` optionally gives per-file patches for each comparison.
+const baseMergeCompares = (fromOwn: string[], fromBase: string[] = ['a.ts'], both: string[] = [], patches: Partial<Record<'base' | 'pr' | 'fromOwn' | 'fromBase', Record<string, string>>> = {}): Record<string, unknown> => ({
   'bad1111...main': { status: 'ahead', files: [] },
-  'abc1111...bad1111': files('b.ts', ...both),
-  'bad1111...abc1111': files('a.ts', ...both),
-  'abc1111...fed1111': files(...fromOwn),
-  'bad1111...fed1111': files(...fromBase),
+  'abc1111...bad1111': withPatches(patches.base ?? {}, 'b.ts', ...both),
+  'bad1111...abc1111': withPatches(patches.pr ?? {}, 'a.ts', ...both),
+  'abc1111...fed1111': withPatches(patches.fromOwn ?? {}, ...fromOwn),
+  'bad1111...fed1111': withPatches(patches.fromBase ?? {}, ...fromBase),
 });
 
 describe('verifiedMergeReport', () => {
@@ -80,6 +86,45 @@ describe('verifiedMergeReport', () => {
     expect(both.rows[0]?.verified).toBe(false);
     const offBase = await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, { ...baseMergeCompares(['b.ts']), 'bad1111...main': { status: 'diverged' } }));
     expect(offBase.rows[0]?.verified).toBe(false);
+  });
+
+  it('counts a file both sides edited only when the merge combines exactly the two sides\' changed lines', async () => {
+    const pr: Pr = { head: 'fed1111', reviews: [review('abc1111')], commits: [commit('abc1111', 'eee0000'), commit('fed1111', 'abc1111', 'bad1111')] };
+    // The merge's diffs carry the other side's lines under different context, moved by the lines this side added before them.
+    const baseHunk = '@@ -1,2 +1,3 @@\n ctx\n-old1\n+new1\n+more1';
+    const prHunk = '@@ -9,2 +9,2 @@\n ctx\n-old9\n+new9';
+    const ownMerge = baseHunk.replace(' ctx', ' other');
+    const baseMerge = '@@ -10,2 +11,2 @@\n other\n-old9\n+new9';
+    const run = async (fromOwnPatch: string | undefined, prSidePatch: string | null = prHunk, fromBasePatch = baseMerge, basePatch = baseHunk): Promise<boolean | undefined> => {
+      const compares = baseMergeCompares(['b.ts', 'c.ts'], ['a.ts', 'c.ts'], ['c.ts'], {
+        base: { 'c.ts': basePatch },
+        ...(prSidePatch === null ? {} : { pr: { 'c.ts': prSidePatch } }),
+        ...(fromOwnPatch === undefined ? {} : { fromOwn: { 'c.ts': fromOwnPatch } }),
+        fromBase: { 'c.ts': fromBasePatch },
+      });
+      return (await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, compares))).rows[0]?.verified;
+    };
+    expect(await run(ownMerge)).toBe(true);
+    expect(await run(`${ownMerge}\n+extra`)).toBe(false);
+    expect(await run(undefined)).toBe(false);
+    expect(await run(ownMerge, null)).toBe(false);
+    // All four patches present; the diff against the base parent has a same-length mismatch with the PR side's lines.
+    expect(await run(ownMerge, prHunk, baseMerge.replace('+new9', '+bad9'))).toBe(false);
+    // The PR side's lines, but not where a clean merge puts them.
+    expect(await run(ownMerge, prHunk, baseMerge.replace('@@ -10,2 +11,2 @@', '@@ -20,2 +21,2 @@'))).toBe(false);
+    // Both sides inserted different lines at one place and the merge kept both: each merge diff is exactly the other
+    // side's addition, but the edits overlap, so the result is a hand resolution, not a clean merge.
+    const insert = (l: string): string => `@@ -4,2 +4,3 @@\n a\n+${l}\n b`;
+    expect(await run(insert('base'), insert('pr'), insert('pr'), insert('base'))).toBe(false);
+    // Edits on adjacent lines conflict in git, so they stay unverified too.
+    expect(await run('@@ -4,1 +4,1 @@\n-x4\n+y4', '@@ -5,1 +5,1 @@\n-x5\n+y5', '@@ -5,1 +5,1 @@\n-x5\n+y5', '@@ -4,1 +4,1 @@\n-x4\n+y4')).toBe(false);
+    // Replacements of lines 2 and 4 with line 3 unchanged between them merge cleanly.
+    const line2 = '@@ -1,3 +1,3 @@\n a\n-b\n+B\n c';
+    const line4 = '@@ -3,3 +3,3 @@\n c\n-d\n+D\n e';
+    expect(await run(line2, line4, line4, line2)).toBe(true);
+    // Both sides made the same edit and the merge keeps it: absent from the merge's own comparisons, so it stays verified.
+    const identical = baseMergeCompares(['b.ts'], ['a.ts'], ['c.ts']);
+    expect((await verifiedMergeReport('o/r', [url(3)], fakeGh({ 3: pr }, identical))).rows[0]?.verified).toBe(true);
   });
 
   it('verifies a base rename of a file the PR left alone, not one of the reviewed file, whether the merge keeps or drops the edit', async () => {
