@@ -1,6 +1,15 @@
 # Taskcell
 
-> Taskcell is a self-hosted, open-source (MIT) software factory. Label an issue or move a card, and Taskcell builds it in a sealed Docker sandbox cell, runs your gates and a review, and opens a pull request. You merge. It runs on your machine or server with the AI subscription or API keys you already have.
+> Taskcell is a self-hosted, self-improving, open-source (MIT) software factory. Label an issue or move a card, and Taskcell builds it in a sealed Docker sandbox cell, runs your gates and a review, and opens a pull request. You merge. It runs on your machine or server with the AI subscription or API keys you already have.
+
+## The four claims
+
+- **Self-hosted**: runs on your machine or server; open source, MIT.
+- **Self-improving**: Taskcell builds Taskcell; recurring failures become issues and the factory implements the fixes through its own pipeline.
+- **Independently verified**: every change goes through a separate review stage before it reaches you, and you can configure that stage to use a different model family than the one that writes the code (`--review-provider`).
+- **Measurably autonomous**: `taskcell stats --outcomes --github-repo <owner/repo>` reports merge rate, cost per merged pull request and review rounds for your own factory (https://github.com/spietrza/taskcell/blob/main/docs/cli.md).
+
+Regression rule: when the Taskcell review finds that something which worked on the base branch stops working, that finding is always blocking and is fixed in the same pull request. Whether a blocking review also stops the merge depends on your branch protection. In the default shadow-mode setup Taskcell does not merge automatically; you merge.
 
 ## How it works
 

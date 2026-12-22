@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Taskcell: a self-hosted software factory</title>
-<meta name="description" content="Taskcell turns issues into pull requests on your own machine. Every card is built in a sealed Docker cell, has to pass your gates and a review by a model you pick, and lands as a PR. You merge. Open source, MIT.">
+<title>Taskcell: a self-hosted, self-improving software factory</title>
+<meta name="description" content="Taskcell is the self-improving software factory: it turns issues into pull requests on your own machine. Every card is built in a sealed Docker cell, has to pass your gates and a review by a model you pick, and lands as a PR. You merge. Open source, MIT.">
 <link rel="canonical" href="https://taskcell.dev/">
 <link rel="alternate" hreflang="en" href="https://taskcell.dev/">
 <link rel="alternate" hreflang="pl" href="https://taskcell.dev/pl/">
@@ -13,8 +13,8 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Taskcell">
 <meta property="og:url" content="https://taskcell.dev/">
-<meta property="og:title" content="Taskcell: cards in, PRs out">
-<meta property="og:description" content="A self-hosted software factory. Every card is built in a sealed Docker cell, passes your gates and a review by a model you pick, and lands as a pull request. You merge.">
+<meta property="og:title" content="Taskcell: the self-improving software factory. Cards in, PRs out">
+<meta property="og:description" content="The self-improving software factory, self-hosted. Every card is built in a sealed Docker cell, passes your gates and a review by a model you pick, and lands as a pull request. You merge.">
 <meta property="og:image" content="https://taskcell.dev/img/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -56,7 +56,7 @@
 <section class="hero wrap" aria-label="Introduction">
   <div class="hero-copy">
     <h1><span class="dim">Cards in.</span> <span>PRs <em>out.</em></span></h1>
-    <p class="lede">Taskcell is a self-hosted software factory. Every card is built in its own sealed sandbox cell, has to pass your gates and a review, and lands as a pull request. You pick a model for each stage: one writes the code, another reviews it. You merge.</p>
+    <p class="lede">Taskcell is a self-hosted, self-improving software factory. Every card is built in its own sealed sandbox cell, has to pass your gates and a review, and lands as a pull request. You pick a model for each stage: one writes the code, another reviews it. When the Taskcell review finds that a change breaks working code, its verdict is blocking. You merge.</p>
     <div class="cta">
       <a class="btn" href="https://github.com/spietrza/taskcell">Get it on GitHub</a>
       <a class="btn ghost" href="#ready">Check your repository</a>
@@ -96,6 +96,8 @@
     <li data-reveal class="d2"><b>Self-diagnosing<small><code>taskcell retro</code> reads the run history and points out failures that keep coming back.</small></b></li>
     <li data-reveal class="d1"><b>Self-improving<small>Recurring failures become issues, and the factory implements the fixes through its own pipeline.</small></b></li>
     <li data-reveal class="d2"><b>Independent verification<small>A reviewer from another model family checks the code. On Taskcell itself, Claude writes it and Codex reviews it.</small></b></li>
+    <li data-reveal class="d1"><b>Regressions block review<small>When the Taskcell review finds that something which worked on the base branch stops working, the finding is always blocking and is fixed in the same pull request. Whether that also blocks the merge button is up to your branch protection.</small></b></li>
+    <li data-reveal class="d2"><b>Measurably autonomous<small><code>taskcell stats --outcomes --github-repo &lt;owner/repo&gt;</code> reports merge rate, cost per merged pull request and review rounds for your own factory. <a href="https://github.com/spietrza/taskcell/blob/main/docs/cli.md">CLI docs</a>.</small></b></li>
   </ul>
   <div class="example" data-reveal>
     <p class="eyebrow">Self-improvement in action</p>
