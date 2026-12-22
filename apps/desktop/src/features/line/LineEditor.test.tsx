@@ -36,8 +36,10 @@ const handlers = (): HubCallHandlers => ({
 });
 
 beforeEach(() => {
-  write.mockClear();
-  read.mockResolvedValue({});
+  // Reset call history and any unconsumed one-shot responses, then reapply the defaults.
+  read.mockReset().mockResolvedValue({});
+  write.mockReset().mockResolvedValue(undefined);
+  history.mockReset().mockResolvedValue([]);
   stubHubCalls(handlers());
 });
 afterEach(() => vi.restoreAllMocks());
@@ -155,19 +157,15 @@ test('history shows the token-auth placeholder as "you (local hub)"', async () =
 
 test('a station deep link opens Card with the Auto-run setup; a never-switched hub board is off', async () => {
   window.history.replaceState(null, '', '/?screen=settings&section=line&station=card');
-  try {
-    await open({ taskSource: 'hub' });
-    expect(screen.getByRole('button', { name: /Card/ })).toHaveAttribute('aria-pressed', 'true');
-    expect(await screen.findByTestId('line-auto-run')).toHaveTextContent('Auto-run: off');
-    fireEvent.click(screen.getByRole('button', { name: 'Set up auto-run' }));
-    // A hub board opens straight on the Local hub switch, its only way to run by itself.
-    expect(await screen.findByRole('switch', { name: 'Run this project on the local hub' })).not.toBeChecked();
-    // Picking another station names it in the address, so a reload stays there.
-    fireEvent.click(screen.getByRole('button', { name: /Gates/ }));
-    expect(new URLSearchParams(window.location.search).get('station')).toBe('gates');
-  } finally {
-    window.history.replaceState(null, '', '/');
-  }
+  await open({ taskSource: 'hub' });
+  expect(screen.getByRole('button', { name: /Card/ })).toHaveAttribute('aria-pressed', 'true');
+  await waitFor(() => expect(screen.getByTestId('line-auto-run')).toHaveTextContent('Auto-run: off'));
+  fireEvent.click(screen.getByRole('button', { name: 'Set up auto-run' }));
+  // A hub board opens straight on the Local hub switch, its only way to run by itself.
+  expect(await screen.findByRole('switch', { name: 'Run this project on the local hub' })).not.toBeChecked();
+  // Picking another station names it in the address, so a reload stays there.
+  fireEvent.click(screen.getByRole('button', { name: /Gates/ }));
+  expect(new URLSearchParams(window.location.search).get('station')).toBe('gates');
 });
 
 test('Set up auto-run keeps the hub\'s factory gate: refused, it is disabled with the reason', async () => {
@@ -178,7 +176,6 @@ test('Set up auto-run keeps the hub\'s factory gate: refused, it is disabled wit
     await waitFor(() => expect(screen.getByRole('button', { name: 'Set up auto-run' })).toBeDisabled());
     expect(screen.getByRole('button', { name: 'Set up auto-run' })).toHaveAttribute('title', 'members cannot');
   } finally {
-    window.history.replaceState(null, '', '/');
     vi.mocked(ipc.callerCapabilities).mockResolvedValue({ mutationsAllowed: true } as Awaited<ReturnType<typeof ipc.callerCapabilities>>);
   }
 });
@@ -186,7 +183,7 @@ test('Set up auto-run keeps the hub\'s factory gate: refused, it is disabled wit
 test('on a phone no station is preselected; a tap opens its panel and scrolls it into view', async () => {
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   const scroll = vi.fn();
-  Element.prototype.scrollIntoView = scroll;
+  vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(scroll);
   try {
     await open();
     expect(screen.queryAllByRole('button', { pressed: true })).toHaveLength(0);
@@ -196,7 +193,6 @@ test('on a phone no station is preselected; a tap opens its panel and scrolls it
     expect(scroll).toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();
-    window.history.replaceState(null, '', '/');
   }
 });
 
