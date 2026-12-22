@@ -57,7 +57,7 @@ on:
         type: string
         default: .vanguard-src/skills
       revise-workflow:
-        description: 'File name of your revise caller (e.g. taskcell-revise.yml), dispatched with inputs `pr` and `expected_head` when a blocking review hands a factory PR to revise. It must declare both workflow_dispatch inputs, and VANGUARD_PUSH_TOKEN must be allowed to dispatch it (Actions: write). The label stays on the PR, and revise skips the round if the head moved since the review. Empty = re-fire the `needs revision` label instead (remove and re-add with the PAT).'
+        description: 'File name of your revise caller (e.g. taskcell-revise.yml), dispatched with inputs `pr` and `expected_head` when a blocking review hands a factory PR to revise. It must declare both workflow_dispatch inputs, and VANGUARD_PUSH_TOKEN should be allowed to dispatch it (Actions: write); a refused dispatch falls back to the label re-fire. The label stays on the PR, and revise skips the round if the head moved since the review. Empty = re-fire the `needs revision` label instead (remove and re-add with the PAT).'
         type: string
         default: ''
       revise-authors:
@@ -300,10 +300,23 @@ jobs:
           fi
           # A JSON string ('"octocat"') would make the membership test below a substring match; only an array counts.
           jq -e 'type == "array" and all(type == "string")' <<<"$REVISE_AUTHORS" >/dev/null 2>&1 || REVISE_AUTHORS='[]'
+          # Prints "<head>\t<true|false>\t<author>" for a PR. REST, not `gh pr view`: the author login must be in the
+          # event form ("name[bot]") the caller gate uses.
+          pr_state() { gh api "repos/$GITHUB_REPOSITORY/pulls/$1" --jq '[.head.sha, (.labels|map(.name)|index("needs revision") != null), .user.login] | @tsv'; }
+          # Remove and re-add with the PAT so the event's sender passes the revise sender gate. A failed re-add puts
+          # the label back with github.token, so the request is never dropped, only left for a human.
+          refire() {
+            GH_TOKEN="$PUSH_TOKEN" gh pr edit "$1" --repo "$GITHUB_REPOSITORY" --remove-label 'needs revision' || { echo "::warning::#$1: push token could not edit labels"; return; }
+            if GH_TOKEN="$PUSH_TOKEN" gh pr edit "$1" --repo "$GITHUB_REPOSITORY" --add-label 'needs revision'; then
+              echo "#$1: needs revision re-fired with the push token"
+            else
+              gh pr edit "$1" --repo "$GITHUB_REPOSITORY" --add-label 'needs revision'
+              echo "::warning::#$1: re-fire failed; label restored with github.token (no revise run)"
+            fi
+          }
           sort -u "$HANDOFF_FILE" | while read -r pr sha; do
             [[ "$pr" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
-            # REST, not `gh pr view`: the author login must be in the event form ("name[bot]") the caller gate uses.
-            now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '[.head.sha, (.labels|map(.name)|index("needs revision") != null), .user.login] | @tsv') || continue
+            now=$(pr_state "$pr") || continue
             IFS=$'\t' read -r head labelled author <<<"$now"
             # Skip a PR whose head moved since the review, or whose label revise or a human has already taken.
             [ "$head" = "$sha" ] && [ "$labelled" = "true" ] || { echo "#$pr: head moved or label gone -> not re-fired"; continue; }
@@ -311,21 +324,21 @@ jobs:
             # itself skips the round if the head moves before it runs. Only for authors the revise caller accepts
             # (case-insensitive, like the caller's contains() gate).
             if [ -n "$REVISE_WORKFLOW" ] && jq -e --arg a "$author" 'map(ascii_downcase) | index($a | ascii_downcase) != null' <<<"$REVISE_AUTHORS" >/dev/null; then
-              if GH_TOKEN="$PUSH_TOKEN" gh workflow run "$REVISE_WORKFLOW" --repo "$GITHUB_REPOSITORY" -f pr="$pr" -f expected_head="$sha"; then
+              if err=$(GH_TOKEN="$PUSH_TOKEN" gh workflow run "$REVISE_WORKFLOW" --repo "$GITHUB_REPOSITORY" -f pr="$pr" -f expected_head="$sha" 2>&1); then
                 echo "#$pr: $REVISE_WORKFLOW dispatched for $sha"
-              else
-                # No fallback re-fire: the dispatch may have been accepted, and the state read above may be stale.
-                echo "::warning::#$pr: could not dispatch $REVISE_WORKFLOW; needs revision left for a human"
+                continue
               fi
-              continue
+              # Only a refusal (HTTP 4xx, e.g. a PAT without Actions: write) proves nothing was dispatched; anything
+              # else (a timeout) may have gone through, so the label stays for a human rather than risk two rounds.
+              if ! grep -q 'HTTP 4[0-9][0-9]' <<<"$err"; then
+                echo "::warning::#$pr: dispatch of $REVISE_WORKFLOW failed ($err); needs revision left for a human"
+                continue
+              fi
+              echo "::warning::#$pr: dispatch of $REVISE_WORKFLOW refused; re-firing the label instead"
+              # Re-read: the PR may have moved or lost its label while the dispatch was attempted.
+              now=$(pr_state "$pr") || continue
+              IFS=$'\t' read -r head labelled author <<<"$now"
+              [ "$head" = "$sha" ] && [ "$labelled" = "true" ] || { echo "#$pr: head moved or label gone -> not re-fired"; continue; }
             fi
-            # Remove and re-add with the PAT so the event's sender passes the revise sender gate. A failed re-add puts
-            # the label back with github.token, so the request is never dropped, only left for a human.
-            GH_TOKEN="$PUSH_TOKEN" gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --remove-label 'needs revision' || { echo "::warning::#$pr: push token could not edit labels"; continue; }
-            if GH_TOKEN="$PUSH_TOKEN" gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --add-label 'needs revision'; then
-              echo "#$pr: needs revision re-fired with the push token"
-            else
-              gh pr edit "$pr" --repo "$GITHUB_REPOSITORY" --add-label 'needs revision'
-              echo "::warning::#$pr: re-fire failed; label restored with github.token (no revise run)"
-            fi
+            refire "$pr"
           done
