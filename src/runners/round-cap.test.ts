@@ -523,14 +523,16 @@ describe('round cap finding identity', () => {
     const r = applyReReviewRules(reply(rows, [], security), { sinceDiff: '', previousBody: reviewBody(ordinary, security), round: 6 });
     expect(extractReviewVerdict(r.text)).toBe('blocking');
     expect(r.capped).toEqual([{ title: 'Same title', evidence: 'ordinary evidence' }]);
+    const after = extractFindings(r.text.slice(r.text.indexOf('<findings>'))).findings;
+    expect(after.map((x) => [x.kind, x.severity])).toEqual([['security', 'high']]);
     expect(r.text).toContain('F1: Same title | not resolved | Past the review round cap');
   });
 
-  it('still holds an unpositioned row when the exempt finding is not claimed by another row', () => {
+  it('does not hand an unpositioned same-title row to the exempt finding by title alone', () => {
     const security = f('security evidence', { kind: 'security' });
     const r = applyReReviewRules(reply([prevRow('Same title')], [], security), { sinceDiff: '', previousBody: reviewBody(f('ordinary evidence')), round: 6 });
     expect(extractReviewVerdict(r.text)).toBe('blocking');
-    expect(r.capped).toEqual([]);
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'ordinary evidence' }]);
   });
 
   it('an out-of-range position names no finding: an open regression row keeps blocking its title', () => {
@@ -692,5 +694,24 @@ describe('round cap finding identity, stable row identity', () => {
     const r = applyReReviewRules(reply(rows, [], f('defect one'), f('unrelated security', { kind: 'security' })), { sinceDiff: '', previousBody: reviewBody(f('defect one'), f('defect two')), round: 6 });
     expect(extractReviewVerdict(r.text)).toBe('blocking');
     expect(r.text).toContain('F2: Same title | not resolved | Past the review round cap');
+  });
+
+  it.each([[false], [true]])('an exact match is reserved before a title match, whatever the order (reversed: %s)', (rev) => {
+    const a = finding({ evidence: 'exact evidence' });
+    const b = finding({ evidence: 'reworded evidence' });
+    const r = applyReReviewRules(reply([prevRow('Empty names crash')], [], ...(rev ? [b, a] : [a, b])), { sinceDiff: '', previousBody: reviewBody(a), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('clean');
+    expect(r.capped.map((c) => c.evidence).sort()).toEqual(['exact evidence', 'reworded evidence']);
+  });
+
+  it('a lone same-title row recording a different defect does not inherit a security exemption', () => {
+    const ordinary = finding({ title: 'Same title', evidence: 'absent ordinary defect' });
+    const security = finding({ title: 'Same title', kind: 'security', evidence: 'secret leaks' });
+    const r = applyReReviewRules(reply([prevRow('Same title')], [], security), { sinceDiff: '', previousBody: reviewBody(ordinary), round: 6 });
+    expect(extractReviewVerdict(r.text)).toBe('blocking');
+    expect(r.text).toContain('F1: Same title | not resolved | Past the review round cap');
+    expect(r.capped).toEqual([{ title: 'Same title', evidence: 'absent ordinary defect' }]);
+    const after = extractFindings(r.text.slice(r.text.indexOf('<findings>'))).findings;
+    expect(after.map((x) => [x.kind, x.severity])).toEqual([['security', 'high']]);
   });
 });
