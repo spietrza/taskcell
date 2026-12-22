@@ -89,3 +89,13 @@ The Worker needs five secrets, set with `pnpm dlx wrangler@4 secret put <NAME>` 
 The checkout requires the terms box (`consent_collection[terms_of_service]=required`, terms URL set in the Stripe account) and shows the consent text next to it: the buyer asks for the service to start within the 14-day withdrawal period and, for the pass, acknowledges losing the right of withdrawal (`CONSENT_TEXT` in `checkout.js`, English and Polish by `lang`). The session metadata names the text shown (`consent_scope`, `consent_lang`); the webhook records a consent only for an accepted box with that marker, takes its time from the `checkout.session.completed` event (kept in `consents`, so a delayed payment does not move it), stores it with the order (`consent_at`, `consent_scope`) and emails the buyer a confirmation of it. A payment event that arrives before its completion event records the order without the time, and the completion event fills it in and sends the email. Stripe Checkout keeps its own UI language (no `locale` is forced). `/withdraw/` (EN and PL, `withdraw.js`) takes the order email and checkout session id, stores one row per order in `withdrawals` for a manual refund, rate-limits attempts per hashed address (`rate_limits`) and emails a confirmation. Both emails go through Resend (`mail.js`, secret `RESEND_API_KEY`), from `billing@taskcell.dev`, with an idempotency key per email (`consent-<session>`, `withdrawal-<session>`) so a retry is not delivered twice. One that Resend does not accept is resent by the Worker's 15-minute cron, 15 minutes after the failure and doubling per failure up to once a day, until it is accepted. Apply the new columns and tables in `orders.sql` to the existing database before deploying.
 
 `node withdraw-check.mjs` covers the withdrawal and `node stripe-webhook-check.mjs` (part of `pnpm run check`) covers the signature, the repeated delivery and the single credit, matched by email.
+
+## Factory scorecard
+
+The `#scorecard` section reads `src/scorecard.json`, which `gen-scorecard.mjs` writes from the factory's outcome summary; never edit it by hand. The committed file is an empty seed (every metric `null`, shown as "not measured yet") until the scheduled job first runs it:
+
+```
+taskcell stats --outcomes --json --since 30d --branch taskcell-metrics --github-repo spietrza/taskcell | node gen-scorecard.mjs
+```
+
+The job (a weekly `schedule` plus `workflow_dispatch`, `contents: write`, read-only `GH_TOKEN`) runs that, commits `landing/src/scorecard.json` to `main` and redeploys. It is CI config, so a maintainer adds it by hand. `scorecard-check.mjs` tests the generator.
