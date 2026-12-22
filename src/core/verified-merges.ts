@@ -26,15 +26,17 @@ interface PrView {
   state?: string;
   headRefOid?: string;
   baseRefName?: string;
-  reviews?: Array<{ author?: { login?: string } | null; body?: string | null; state?: string; submittedAt?: string }> | null;
+  reviews?: Array<{ author?: { login?: string } | null; body?: string | null; state?: string; submittedAt?: string; id?: string; restId?: number }> | null;
 }
-interface RestReview { user?: { login?: string; type?: string } | null; body?: string | null; state?: string; submitted_at?: string }
+interface RestReview { id?: number; node_id?: string; user?: { login?: string; type?: string } | null; body?: string | null; state?: string; submitted_at?: string }
 interface PrCommit { sha: string; parents?: Array<{ sha: string }> }
 interface Compare { status?: string; files?: Array<{ filename: string; previous_filename?: string; patch?: string }> }
 
 /** The last independent review verdict (the same selection as the re-review baseline and the approver): its marker head SHA and whether it was clean. */
 export function lastPublishedReview(view: PrView, reviewAuthors: readonly string[] = [FACTORY_REVIEW_AUTHOR]): { sha: string; clean: boolean } | undefined {
-  const last = factoryReviews(view, reviewAuthors).sort((x, y) => x.submittedAt.localeCompare(y.submittedAt)).at(-1);
+  // Same-second reviews: order by REST review id (submission order), whichever author posted them; stable sorts keep the rest.
+  const ordered = { reviews: [...(view.reviews ?? [])].sort((x, y) => (x.submittedAt ?? '').localeCompare(y.submittedAt ?? '') || (x.restId ?? 0) - (y.restId ?? 0)) };
+  const last = factoryReviews(ordered, reviewAuthors).sort((x, y) => x.submittedAt.localeCompare(y.submittedAt)).at(-1);
   if (last === undefined) return undefined;
   const sha = soleReviewMarkerSha(last.body);
   return sha === undefined ? undefined : { sha, clean: extractCommentVerdict(last.body.replace(VERDICT_WITHOUT_COMPLETION_NOTE, '')) === 'clean' };
@@ -178,8 +180,11 @@ export async function verifiedMergeReport(repoSlug: string, prUrls: readonly str
     if (reviewAuthors?.some((a) => a.endsWith('[bot]')) === true) {
       try {
         const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', `repos/${repoSlug}/pulls/${ref.number}/reviews`])) as RestReview[][];
-        const bots = pages.flat().filter((r) => r.user?.type === 'Bot').map((r) => ({ author: { login: r.user?.login ?? '' }, body: r.body ?? '', state: r.state ?? '', submittedAt: r.submitted_at ?? '' }));
-        view.reviews = [...(view.reviews ?? []), ...bots];
+        const all = pages.flat();
+        const bots = all.filter((r) => r.user?.type === 'Bot').map((r) => ({ author: { login: r.user?.login ?? '' }, body: r.body ?? '', state: r.state ?? '', submittedAt: r.submitted_at ?? '', ...(r.id !== undefined ? { restId: r.id } : {}) }));
+        // `gh pr view` reviews carry the GraphQL node id, which REST echoes as `node_id`: that gives them a comparable review id.
+        const restIds = new Map(all.flatMap((r) => (r.node_id !== undefined && r.id !== undefined ? [[r.node_id, r.id] as const] : [])));
+        view.reviews = [...(view.reviews ?? []).map((r) => { const restId = r.id === undefined ? undefined : restIds.get(r.id); return restId === undefined ? r : { ...r, restId }; }), ...bots];
       } catch {
         // REST reviews unreadable: only the `gh pr view` reviews count.
       }

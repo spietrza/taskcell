@@ -207,6 +207,20 @@ describe('verifiedMergeReport', () => {
     expect(spoofed.rows[0]).toMatchObject({ reviewedSha: 'abc5555', clean: false });
   });
 
+  it('on a submittedAt tie the later-submitted review wins, hub or workflow', async () => {
+    const at = '2026-01-02T00:00:00Z';
+    const body = (sha: string, verdict: string): string => (review(sha, verdict) as { body: string }).body;
+    const workflowGql = { ...review('abc1111', 'Verdict: BLOCKING', at), id: 'W' };
+    const workflowRest = (id: number): object => ({ id, node_id: 'W', user: { login: 'github-actions[bot]', type: 'Bot' }, state: 'COMMENTED', submitted_at: at, body: body('abc1111', 'Verdict: BLOCKING') });
+    const hubRest = (id: number): object => ({ id, node_id: 'H', user: { login: 'taskcell-app[bot]', type: 'Bot' }, state: 'COMMENTED', submitted_at: at, body: body('abc2222', 'Verdict: NO BLOCKING FINDINGS') });
+    const run = async (workflowId: number, hubId: number): Promise<unknown> => {
+      const prs: Record<number, Pr> = { 7: { head: 'abc2222', reviews: [workflowGql], restReviews: [workflowRest(workflowId), hubRest(hubId)] } };
+      return (await verifiedMergeReport('o/r', [url(7)], fakeGh(prs), ['github-actions', 'taskcell-app[bot]'])).rows[0];
+    };
+    expect(await run(1, 2)).toMatchObject({ reviewedSha: 'abc2222', clean: true });
+    expect(await run(2, 1)).toMatchObject({ reviewedSha: 'abc1111', clean: false });
+  });
+
   it('ignores PRs of other repositories', async () => {
     const r = await verifiedMergeReport('o/r', [url(1), url(2, 'x/y')], fakeGh({ 1: { head: 'abc1111', reviews: [review('abc1111')] } }));
     expect(r.merged).toBe(1);
