@@ -7,7 +7,7 @@ import { blockingOnlyOnCiConfig, prepareBlockedHandoff, handOffBlockingReview, o
 import { githubReviewHost } from './github.js';
 import { buildMainLoopReviewComment, buildPullRequestReviewComment } from './pr-review.js';
 import { extractCommentVerdict } from './review-prompt.js';
-import { buildRevisionChecklist, currentBlockingReview } from './pr-feedback.js';
+import { buildRevisionChecklist, currentBlockingReview, revisionMarker } from './pr-feedback.js';
 import type { PullRequestFeedback } from './pr-feedback.js';
 import type { PullRequestForReview, ReviewPullRequestResult } from './pr-review.js';
 
@@ -341,18 +341,65 @@ describe('handOffBlockingReview after a no-change round on the same head', () =>
     expect(await handOffBlockingReview(result(reReview(HEAD, true)), gh, () => undefined)).toBe(false);
     expectStop(calls);
   });
-  it('runs the whole sequence: hand-off, stop, and after a manual needs revision and another no-change round, stop again', async () => {
-    const first = ghFor();
-    expect(await handOffBlockingReview(result(), first.gh, () => undefined)).toBe(true);
-    expect(mutations(first.calls).flat()).toContain('needs revision');
-    // Revise answers without a push; the review re-runs on the same head and still blocks.
-    const second = ghFor({ rounds: 1 });
-    expect(await handOffBlockingReview(result(reReview(HEAD, true)), second.gh, () => undefined)).toBe(false);
-    expectStop(second.calls);
-    // A human labels `needs revision`; revise again answers without a push (budget spent by now) and the review blocks again.
-    const third = ghFor({ rounds: 2 });
-    expect(await handOffBlockingReview(result(reReview(HEAD, true)), third.gh, () => undefined)).toBe(false);
-    expectStop(third.calls);
+  it('runs the whole sequence on one PR: hand-off, stop with no revise trigger left, a manual round, stop again, then a new head resumes', async () => {
+    // One PR shared by every step: its head, labels and comment records, read and written as the review, the hand-off and revise do.
+    const pr = { head: HEAD, labels: ['taskcell:needs-human-review'], records: [] as Array<{ kind: 'review' | 'summary' | 'notice'; head: string }> };
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        const comments = pr.records.filter((r) => r.kind !== 'review').map((r, i) => ({ author: { login: 'github-actions' }, body: r.kind === 'summary' ? `## Revision Summary\n\n${revisionMarker(r.head)}` : 'The reviewer and the reviser disagree on the same head', createdAt: `2024-01-0${i + 1}T00:00:00Z` }));
+        return JSON.stringify({ data: { repository: { pullRequest: { isDraft: false, headRefOid: pr.head, commits: { nodes: [] }, reviewThreads: { nodes: [] }, reviews: { nodes: [] }, comments: { nodes: comments } } } } });
+      }
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ isDraft: true, headRefOid: pr.head, labels: pr.labels.map((name) => ({ name })) });
+      if (args[0] === 'pr' && args[1] === 'edit') pr.labels.push(...args[args.indexOf('--add-label') + 1]!.split(',').filter((l) => !pr.labels.includes(l)));
+      if (args[0] === 'pr' && args[1] === 'comment' && NOTICE.test(args.join(' '))) pr.records.push({ kind: 'notice', head: pr.head });
+      return '';
+    };
+    // The review: its previous review's head, and whether a no-change summary on this head followed it (what fetchReReviewContext reads).
+    const review = async (): Promise<boolean> => {
+      const last = pr.records.map((r) => r.kind).lastIndexOf('review');
+      const previous = pr.records[last];
+      const revisedAtHead = previous !== undefined && pr.records.slice(last + 1).some((r) => r.kind === 'summary' && r.head === pr.head);
+      const res = result({ headRefOid: pr.head, labels: [...pr.labels], ...(previous !== undefined ? reReview(previous.head, revisedAtHead) : {}) });
+      pr.records.push({ kind: 'review', head: pr.head });
+      return handOffBlockingReview(res, gh, () => undefined, 5);
+    };
+    // Revise runs only on its trigger label, answers without a push, and leaves the PR for review.
+    const revise = (): boolean => {
+      if (!pr.labels.includes('needs revision')) return false;
+      pr.labels = pr.labels.filter((l) => l !== 'needs revision');
+      pr.records.push({ kind: 'summary', head: pr.head });
+      return true;
+    };
+    const notices = (): number => pr.records.filter((r) => r.kind === 'notice').length;
+
+    expect(await review()).toBe(true);
+    expect(revise()).toBe(true);
+    // The re-review on the same head still blocks: escalated, and nothing left that starts revise automatically.
+    expect(await review()).toBe(false);
+    expect(pr.labels).toContain('taskcell:needs-human-review');
+    expect(pr.labels).not.toContain('needs revision');
+    expect(notices()).toBe(1);
+    expect(revise()).toBe(false);
+    // A maintainer labels `needs revision`: the round runs, again without a push, and the re-review stops again.
+    pr.labels.push('needs revision');
+    expect(revise()).toBe(true);
+    expect(await review()).toBe(false);
+    expect(pr.labels).not.toContain('needs revision');
+    expect(notices()).toBe(2);
+    // A new push: the next blocking review hands off to revise as usual.
+    pr.head = OTHER;
+    expect(await review()).toBe(true);
+    expect(pr.labels).toContain('needs revision');
+    expect(notices()).toBe(2);
+  });
+  it('escalates a stop even when the revision budget cannot be read', async () => {
+    const { gh: base, calls } = ghFor();
+    const gh: GhRunner = async (args, ...r) => {
+      if (args[0] === 'api' && args[1] === 'graphql') throw new Error('graphql down');
+      return base(args, ...r);
+    };
+    expect(await handOffBlockingReview(result(reReview(HEAD, true)), gh, () => undefined)).toBe(false);
+    expectStop(calls);
   });
   it('resumes the normal loop on a new head', async () => {
     const { gh, calls } = ghFor({ head: OTHER });

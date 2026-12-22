@@ -129,20 +129,23 @@ export async function handOffBlockingReview(result: HandoffReview, gh: GhRunner,
     return false;
   }
   try {
-    const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
-    const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
-    const capAt = revisionCapNoticeAt(fb, opts);
-    const resetAt = revisionBudgetResetAt(fb, opts);
-    if (!stop && capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
-      log(`review-pr ${id}: revise already refused this head at its cap -> left for a human`);
-      return false;
-    }
-    // A spent budget (counted as revise counts it, with the caller's cap) gets no label: revise would only refuse it.
-    // Unreadable cap: label anyway, revise decides. A reset only revise's wider trust sees errs toward a human.
-    const cap = maxRounds ?? (await reviseMaxRounds(gh, pr.repoSlug));
-    if (!stop && cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
-      log(`review-pr ${id}: revision budget spent -> left for a human`);
-      return false;
+    // A stop needs none of the budget reads: an unreadable budget must not keep the disagreement from a human.
+    if (!stop) {
+      const fb = await fetchPullRequestFeedback({ repoSlug: pr.repoSlug, number: pr.number }, gh, log);
+      const opts = { botLogins: [...openerAppSlugs(pr.author).map((slug) => `${slug}[bot]`), ...(pr.author.startsWith('app/') ? [] : [pr.author])] };
+      const capAt = revisionCapNoticeAt(fb, opts);
+      const resetAt = revisionBudgetResetAt(fb, opts);
+      if (capAt !== undefined && capAt > fb.headCommittedDate && resetAt === undefined) {
+        log(`review-pr ${id}: revise already refused this head at its cap -> left for a human`);
+        return false;
+      }
+      // A spent budget (counted as revise counts it, with the caller's cap) gets no label: revise would only refuse it.
+      // Unreadable cap: label anyway, revise decides. A reset only revise's wider trust sees errs toward a human.
+      const cap = maxRounds ?? (await reviseMaxRounds(gh, pr.repoSlug));
+      if (cap !== undefined && countRevisionRoundsFromFeedback(fb, opts, resetAt) >= cap) {
+        log(`review-pr ${id}: revision budget spent -> left for a human`);
+        return false;
+      }
     }
     // Create the label first: the freshness check below must be the last read before the PR edit.
     const [label = NEEDS_REVISION_LABEL] = await resolveAdds([stop ? GITHUB_REVIEW_LABEL : NEEDS_REVISION_LABEL], pr.repoSlug, gh, [stop ? GITHUB_REVIEW_LABEL : NEEDS_REVISION_LABEL]);
