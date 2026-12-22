@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { execa, execaSync } from 'execa';
 import { chmod, mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -107,6 +107,21 @@ const hasDocker = ((): boolean => {
 })();
 
 const suite = hasDocker ? describe : describe.skip;
+
+const TEST_IMAGE = 'alpine:3.20';
+
+/** Pull once up front, retrying with backoff: a registry hiccup is one clear failure, not one per `docker run`. */
+async function pullTestImage(image: string, attempts = 4): Promise<void> {
+  if ((await execa('docker', ['image', 'inspect', image], { reject: false })).exitCode === 0) return;
+  let lastError = '';
+  for (let i = 1; i <= attempts; i++) {
+    const r = await execa('docker', ['pull', image], { reject: false, all: true, timeout: 30_000 });
+    if (r.exitCode === 0) return;
+    lastError = String(r.all ?? r.stderr ?? '').trim();
+    if (i < attempts) await new Promise((resolve) => setTimeout(resolve, 2000 * 2 ** (i - 1)));
+  }
+  throw new Error(`could not pull test image ${image} after ${attempts} attempts: ${lastError}`);
+}
 
 describe('refreshSandboxClaudeCli', () => {
   restoresSandboxImageEnv();
@@ -242,7 +257,11 @@ describe('isBenignTarExit', () => {
 });
 
 suite('DockerSandboxProvider', () => {
-  const sb = new DockerSandboxProvider({ image: 'alpine:3.20', workdir: '/workspace' });
+  const sb = new DockerSandboxProvider({ image: TEST_IMAGE, workdir: '/workspace' });
+
+  beforeAll(async () => {
+    await pullTestImage(TEST_IMAGE);
+  }, 180_000);
 
   afterAll(async () => {
     await sb.destroy();
