@@ -10,6 +10,16 @@ import type { RpcContext } from './rpc.js';
 
 const dispatch = vi.hoisted(() => vi.fn());
 vi.mock('./rpc.js', () => ({ dispatchRpc: dispatch }));
+const lookups = vi.hoisted(() => ({ threads: [] as string[], pending: [] as Promise<unknown>[] }));
+vi.mock('./slack.js', async (orig) => {
+  const m = await orig<typeof import('./slack.js')>();
+  return { ...m, findSlackThread: (...a: Parameters<typeof m.findSlackThread>): ReturnType<typeof m.findSlackThread> => {
+    lookups.threads.push(a[2]);
+    const p = m.findSlackThread(...a);
+    lookups.pending.push(p);
+    return p;
+  } };
+});
 
 class FakeWS {
   static all: FakeWS[] = [];
@@ -35,7 +45,7 @@ class FakeWS {
   }
 }
 
-const tick = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const ready = (): Promise<void> => vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
 const ev = (extra: Record<string, unknown> = {}, id = 'Ev1'): unknown => ({
   envelope_id: `e-${id}`, type: 'events_api', payload: { event_id: id, event: { type: 'message', channel: 'C1', thread_ts: '1.2', user: 'U1', text: 'yes', ts: '1.3', ...extra } },
 });
@@ -58,24 +68,38 @@ const fetchImpl = (async (url: string, init: RequestInit) => {
 }) as unknown as typeof fetch;
 const notes = (): string[] => posts.filter((p) => p.method === 'chat.postMessage').map((p) => String(p.body.text));
 const user = { id: 'h1', email: 'a@b.c', name: 'A' };
-// Queue an unmapped reply last on the thread and wait until its note is done: a thread runs its replies one at a time, so every earlier one is done too.
-const drain = async (ws: FakeWS): Promise<void> => {
-  ws.push(ev({ user: 'U9' }, 'drain'));
+// Queue an unmapped reply last on `thread` (the thread the tested replies are on) and wait until its note is done: a thread runs its replies one at a time, so every earlier one is done too.
+// `before` is how many notes the tested replies post: the marker's is the one after them, so a real note can never stand in for it.
+const drain = async (ws: FakeWS, before = 0, thread = '1.2'): Promise<void> => {
+  ws.push(ev({ user: 'U9', thread_ts: thread }, 'drain'));
   await vi.waitFor(() => {
-    expect(notes().at(-1)).toMatch(/not mapped to a hub user/);
-    expect(notesDone).toBe(notes().length);
+    expect(notes()).toHaveLength(before + 1);
+    expect(notesDone).toBe(before + 1);
   });
   posts.pop();
 };
+// An event that is dropped before it queues any work: wait for the thread lookup it makes (if any) to finish, then for the microtasks after it.
+const flush = async (): Promise<void> => {
+  await new Promise((r) => setImmediate(r));
+  await Promise.all(lookups.pending);
+  await new Promise((r) => setImmediate(r));
+};
 
-const start = (over: Record<string, unknown> = {}): { close(): void } =>
-  startSlackAnswers({
+let handles: { close(): void }[] = [];
+const start = (over: Record<string, unknown> = {}): { close(): void } => {
+  const h = startSlackAnswers({
     appToken: 'xapp-1', botToken: 'xoxb-1', channel: 'C1', users: 'U1=h1', configDir, ctx: {} as RpcContext,
     ofRegistration: async (r) => (r.userId === 'h1' ? { user, owner: false } : undefined),
     fetchImpl, WebSocketImpl: FakeWS as unknown as typeof WebSocket, backoffStartMs: 5, ...over,
   });
+  handles.push(h);
+  return h;
+};
 
 beforeEach(async () => {
+  handles = [];
+  lookups.threads = [];
+  lookups.pending = [];
   FakeWS.all = [];
   posts = [];
   notesDone = 0;
@@ -84,14 +108,17 @@ beforeEach(async () => {
   configDir = await mkdtemp(join(tmpdir(), 'slack-sock-'));
   await writeFile(join(configDir, 'slack-threads.json'), JSON.stringify({ '/r|hub-1|asking': { channel: 'C1', ts: '1.2', repoPath: '/r', id: 'hub-1', kind: 'card' }, '/r|hub-2|a|b|c': { channel: 'C1', ts: '5.6', repoPath: '/r', id: 'hub-2', kind: 'card' } }));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  handles.forEach((h) => h.close());
+  vi.restoreAllMocks();
+});
 
 describe('slack answers', () => {
   test('a mapped user\'s reply dispatches reply_needs_you with a non-owner caller', async () => {
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!);
     expect(dispatch).toHaveBeenCalledTimes(1);
     const [ctx, cmd, args, caller] = dispatch.mock.calls[0]!;
     expect(cmd).toBe('reply_needs_you');
@@ -104,9 +131,9 @@ describe('slack answers', () => {
 
   test('unmapped user: no answer, one note', async () => {
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev({ user: 'U9' }));
-    await tick();
+    await drain(FakeWS.all[0]!, 1);
     expect(dispatch).not.toHaveBeenCalled();
     expect(notes()).toHaveLength(1);
     h.close();
@@ -114,9 +141,9 @@ describe('slack answers', () => {
 
   test('a gone hub user counts as unmapped', async () => {
     const h = start({ ofRegistration: async () => undefined });
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!, 1);
     expect(dispatch).not.toHaveBeenCalled();
     expect(notes()).toHaveLength(1);
     h.close();
@@ -125,9 +152,9 @@ describe('slack answers', () => {
   test.each(['repository is not visible to you', 'this hub does not accept writes', 'hub-1 is not waiting for an answer'])('a refusal (%s) becomes one thread note', async (msg) => {
     dispatch.mockRejectedValue(new BadRequestError(msg));
     const h = start();
-    await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await drain(FakeWS.all[0]!);
+    await drain(FakeWS.all[0]!, 1);
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(notes()).toEqual([msg]);
     expect(posts.find((p) => p.method === 'chat.postMessage')!.body).toMatchObject({ channel: 'C1', thread_ts: '1.2' });
@@ -143,10 +170,10 @@ describe('slack answers', () => {
       return null;
     });
     const h = start();
-    await vi.waitFor(() => expect(FakeWS.all).toHaveLength(1));
+    await ready();
     FakeWS.all[0]!.push(ev({}, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'again' }, 'B'));
-    await drain(FakeWS.all[0]!);
+    await drain(FakeWS.all[0]!, 1);
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(notes()).toEqual(['already answered']);
     h.close();
@@ -154,9 +181,9 @@ describe('slack answers', () => {
 
   test('a reason containing | still resolves to the right repoPath and id', async () => {
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev({ thread_ts: '5.6' }));
-    await tick();
+    await drain(FakeWS.all[0]!, 0, '5.6');
     expect(dispatch.mock.calls[0]![2]).toMatchObject({ repoPath: '/r', id: 'hub-2' });
     h.close();
   });
@@ -164,9 +191,9 @@ describe('slack answers', () => {
   test('an internal error is not posted to the channel', async () => {
     dispatch.mockRejectedValue(new Error('ENOENT /secret/path'));
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!, 1);
     expect(notes()).toHaveLength(1);
     expect(notes()[0]).not.toContain('secret');
     h.close();
@@ -175,9 +202,9 @@ describe('slack answers', () => {
   test('a forbidden refusal posts the hub message, redacted', async () => {
     dispatch.mockRejectedValue(new ForbiddenError('no access, token ghp_' + 'a'.repeat(36)));
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!, 1);
     expect(notes()).toHaveLength(1);
     expect(notes()[0]).toContain('no access');
     expect(notes()[0]).not.toContain('ghp_aaaa');
@@ -186,21 +213,24 @@ describe('slack answers', () => {
 
   test('close() during a pending connect opens no socket', async () => {
     let release!: () => void;
+    let gated = false;
     const gate = new Promise<void>((r) => (release = r));
     const slow = (async (url: string, init: RequestInit) => {
+      gated = true;
       await gate;
       return fetchImpl(url, init);
     }) as unknown as typeof fetch;
     const h = start({ fetchImpl: slow });
-    await tick();
+    await vi.waitFor(() => expect(gated).toBe(true));
     h.close();
     release();
-    await tick();
+    await vi.waitFor(() => expect(posts.map((p) => p.method)).toEqual(['apps.connections.open']));
+    await new Promise((r) => setImmediate(r));
     expect(FakeWS.all).toHaveLength(0);
   });
 
   test.each([
-    ['bot message', { bot_id: 'B1' }],
+    ['bot message', { bot_id: 'B1' } as Record<string, unknown>],
     ['edit', { subtype: 'message_changed' }],
     ['delete', { subtype: 'message_deleted' }],
     ['other channel', { channel: 'C2' }],
@@ -209,9 +239,11 @@ describe('slack answers', () => {
     ['empty text', { text: '  ' }],
   ])('ignores %s', async (_n, extra) => {
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev(extra));
-    await tick();
+    if (extra.thread_ts === undefined || extra.thread_ts === '9.9') await flush();
+    else await drain(FakeWS.all[0]!);
+    expect(lookups.threads).toEqual(extra.thread_ts === '9.9' ? ['9.9'] : []);
     expect(dispatch).not.toHaveBeenCalled();
     expect(notes()).toEqual([]);
     h.close();
@@ -219,26 +251,25 @@ describe('slack answers', () => {
 
   test('caps the answer at 10000 characters', async () => {
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev({ text: 'x'.repeat(20000) }));
-    await tick();
+    await drain(FakeWS.all[0]!);
     expect(dispatch.mock.calls[0]![2].body).toHaveLength(10000);
     h.close();
   });
 
   test('acks envelopes, ignores duplicate event_ids, reconnects after a disconnect', async () => {
     const h = start();
-    await tick();
+    await ready();
     const first = FakeWS.all[0]!;
     first.push(ev({}, 'D'));
     first.push(ev({}, 'D'));
-    await tick();
-    expect(first.sent).toEqual([JSON.stringify({ envelope_id: 'e-D' }), JSON.stringify({ envelope_id: 'e-D' })]);
+    await drain(first);
+    expect(first.sent).toEqual(['D', 'D', 'drain'].map((id) => JSON.stringify({ envelope_id: `e-${id}` })));
     expect(dispatch).toHaveBeenCalledTimes(1);
     first.push({ type: 'disconnect', reason: 'refresh_requested' });
-    await tick(60);
+    await vi.waitFor(() => expect(FakeWS.all).toHaveLength(2));
     expect(first.closed).toBe(true);
-    expect(FakeWS.all).toHaveLength(2);
     expect(posts.filter((p) => p.method === 'apps.connections.open')).toHaveLength(2);
     h.close();
   });
@@ -257,31 +288,29 @@ describe('slack answers: isolation and redaction', () => {
   test('a hung reply does not block a reply in another thread', async () => {
     dispatch.mockImplementation(async (_c: unknown, _m: string, a: { id: string }) => (a.id === 'hub-1' ? new Promise(() => undefined) : null));
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev({}, 'A'));
     FakeWS.all[0]!.push(ev({ thread_ts: '5.6' }, 'B'));
-    await tick();
-    expect(dispatch.mock.calls.map((c) => c[2].id).sort()).toEqual(['hub-1', 'hub-2']);
+    await vi.waitFor(() => expect(dispatch.mock.calls.map((c) => c[2].id).sort()).toEqual(['hub-1', 'hub-2']));
     h.close();
   });
 
   test('a hung reply releases its own thread after the timeout', async () => {
     dispatch.mockImplementationOnce(() => new Promise(() => undefined));
     const h = start({ replyTimeoutMs: 20 });
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev({}, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'again' }, 'B'));
-    await tick(80);
-    expect(dispatch).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
     h.close();
   });
 
   test('stripPaths covers single-segment, file://, drive, UNC and spaced paths', async () => {
     dispatch.mockRejectedValue(new BadRequestError('a /workspace b file:///etc/x c C:/srv/r d \\\\host\\share\\f e /Users/John Smith/repo f'));
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!, 1);
     expect(notes()).toEqual(['a [path] b [path] c [path] d [path] e [path] f']);
     h.close();
   });
@@ -289,12 +318,14 @@ describe('slack answers: isolation and redaction', () => {
   test('a reply that timed out while its caller was looked up is not dispatched afterwards', async () => {
     let release: () => void = () => undefined;
     const slow = new Promise<void>((r) => { release = r; });
-    const h = start({ replyTimeoutMs: 20, ofRegistration: async () => { await slow; return { user, owner: false }; } });
-    await tick();
+    let lookedUp = 0;
+    const h = start({ replyTimeoutMs: 20, ofRegistration: async () => { lookedUp++; await slow; return { user, owner: false }; } });
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick(60);
+    await vi.waitFor(() => expect(lookedUp).toBe(1));
+    await drain(FakeWS.all[0]!); // queued behind the reply, so it runs only once the timeout released the thread
     release();
-    await tick();
+    await new Promise((r) => setImmediate(r));
     expect(dispatch).not.toHaveBeenCalled();
     h.close();
   });
@@ -302,9 +333,9 @@ describe('slack answers: isolation and redaction', () => {
   test('stripPaths covers paths after a dot: ../, ./ and a name ending in a dot', async () => {
     dispatch.mockRejectedValue(new BadRequestError('a ../../srv/hub/repos/x b foo./etc/passwd c 1./srv/a d ./srv/hub/x'));
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!, 1);
     expect(notes().join(' ')).not.toMatch(/srv|etc/);
     h.close();
   });
@@ -318,10 +349,10 @@ describe('slack answers: isolation and redaction', () => {
       return null;
     });
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev({ text: 'one' }, 'A'));
     FakeWS.all[0]!.push(ev({ text: 'two' }, 'B'));
-    await tick(120);
+    await vi.waitFor(() => expect(order).toHaveLength(4));
     expect(order).toEqual(['start one', 'end one', 'start two', 'end two']);
     h.close();
   });
@@ -329,9 +360,9 @@ describe('slack answers: isolation and redaction', () => {
   test('the note posted to the channel has no absolute paths', async () => {
     dispatch.mockRejectedValue(new BadRequestError("cannot read /home/hub/repos/x/.git/config or C:\\srv\\repo\\a.txt"));
     const h = start();
-    await tick();
+    await ready();
     FakeWS.all[0]!.push(ev());
-    await tick();
+    await drain(FakeWS.all[0]!, 1);
     expect(notes()).toEqual(['cannot read [path] or [path]']);
     h.close();
   });
