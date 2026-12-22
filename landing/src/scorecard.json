@@ -7,7 +7,8 @@
     "merged": null,
     "verifiedRate": null,
     "autonomousRate": null,
-    "revertRate": null
+    "revertRate": null,
+    "reviewRunsPerPr": null
   },
   "pullRequests": []
 }
