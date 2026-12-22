@@ -714,4 +714,21 @@ describe('round cap finding identity, stable row identity', () => {
     const after = extractFindings(r.text.slice(r.text.indexOf('<findings>'))).findings;
     expect(after.map((x) => [x.kind, x.severity])).toEqual([['security', 'high']]);
   });
+
+  it.each([[false], [true]])('a reserved row keeps the same-title ambiguity for a reworded sibling (reversed: %s)', (rev) => {
+    const rows = [prevRow('Same title', { id: 'F1' }), prevRow('Same title', { id: 'F2' })];
+    const a = f('defect a');
+    const b = f('defect b, reworded');
+    const r = applyReReviewRules(reply(rows, [], ...(rev ? [a, b] : [b, a])), { sinceDiff: '', previousBody: reviewBody(a, f('defect c')), round: 6 });
+    expect(r.capped.map((c) => c.evidence).sort()).toEqual(['defect a', 'defect b, reworded', 'defect c']);
+  });
+
+  it.each([[false], [true]])('the reservation takes the positioned row first, as the matching pass does (reversed: %s)', (rev) => {
+    const rows = [prevRow('Same title', { id: 'F1' }), prevRow('Same title', { id: 'F2', finding: 1 }), prevRow('Same title', { id: 'F3' })];
+    const x = f('defect x');
+    const y = f('defect y');
+    const b = f('defect b, reworded');
+    const r = applyReReviewRules(reply(rows, [], ...(rev ? [x, y, b] : [x, b, y])), { sinceDiff: '', previousBody: reviewBody(x, y, y), round: 6 });
+    expect(r.capped.map((c) => c.evidence).sort()).toContain('defect b, reworded');
+  });
 });
