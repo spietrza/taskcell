@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.17.19](https://github.com/spietrza/taskcell/compare/v1.17.18...v1.17.19) (2026-12-22)
+
+
+### Features
+
+* A title match can consume a sibling’s exact match (spietrza/taskcell[#1844](https://github.com/spietrza/taskcell/issues/1844)) ([#1891](https://github.com/spietrza/taskcell/issues/1891)) ([b4d3ba5](https://github.com/spietrza/taskcell/commit/b4d3ba55ef31ab75ad9719b5e967214bc9f3c20b))
+* Flaky test: docker.test.ts fails as a whole when Docker Hub refuses the alpine pull (spietrza/taskcell[#1903](https://github.com/spietrza/taskcell/issues/1903)) ([#1907](https://github.com/spietrza/taskcell/issues/1907)) ([e6b2217](https://github.com/spietrza/taskcell/commit/e6b22175bd1a39aadd07859038e463cecc5ac0ee))
+* Flaky test: hub/slack-socket.test.ts 'slack answers' fails on CI (spietrza/taskcell[#1807](https://github.com/spietrza/taskcell/issues/1807)) ([#1904](https://github.com/spietrza/taskcell/issues/1904)) ([4f2a3d4](https://github.com/spietrza/taskcell/commit/4f2a3d4fad3cfe827faa68aee84f71f786691875))
+* Flaky test: LineEditor.test.tsx asserts Auto-run text while it still reads 'Reading…' (spietrza/taskcell[#1902](https://github.com/spietrza/taskcell/issues/1902)) ([#1905](https://github.com/spietrza/taskcell/issues/1905)) ([9fab005](https://github.com/spietrza/taskcell/commit/9fab005cedbcafa114ab647045372e5d5ee2abae))
+* Revise and review loop forever on an unchanged head after a no-change round (spietrza/taskcell[#1897](https://github.com/spietrza/taskcell/issues/1897)) ([#1901](https://github.com/spietrza/taskcell/issues/1901)) ([d168a5a](https://github.com/spietrza/taskcell/commit/d168a5a98b386e7e0f93f0304914805432cc3c41))
+* Revise: verify the reviewed head before answering a hand-off label (spietrza/taskcell[#1742](https://github.com/spietrza/taskcell/issues/1742)) ([#1895](https://github.com/spietrza/taskcell/issues/1895)) ([fe6ea3b](https://github.com/spietrza/taskcell/commit/fe6ea3b548d340a5b8ea764bb26fece03f92d3c0))
+* Verified-merge stats: hub and workflow reviews with the same timestamp pick the wrong verdict (spietrza/taskcell[#1878](https://github.com/spietrza/taskcell/issues/1878)) ([#1893](https://github.com/spietrza/taskcell/issues/1893)) ([78f02a3](https://github.com/spietrza/taskcell/commit/78f02a37181974da76554497a87d90614d031577))
+
+
+### Miscellaneous
+
+* pin release 1.17.19 ([84999b2](https://github.com/spietrza/taskcell/commit/84999b2f57a9c51b4a68047624bf88cf911f571f))
+
 ## [1.17.18](https://github.com/spietrza/taskcell/compare/v1.17.17...v1.17.18) (2026-12-22)
 
 
