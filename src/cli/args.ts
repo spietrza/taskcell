@@ -368,6 +368,12 @@ type CommandKind =
       benchModels?: string;
       /** With --reviewer-bench: dataset file or URL (default: the pinned data/v2 file). */
       benchDataset?: string;
+      /** Run the cross-repo benchmark (--bench-models picks the models). */
+      benchmark?: boolean;
+      /** With --benchmark: corpus file (default: the committed corpus). */
+      benchCorpus?: string;
+      /** With --benchmark: validate the corpus (fails at base, passes at fix) instead of running models. */
+      benchValidate?: boolean;
       repoPath: string;
       limit?: number;
       /** Also write the drafted candidates to this scratch path (refused if under src/evals/corpus/). */

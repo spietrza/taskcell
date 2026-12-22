@@ -37,7 +37,7 @@ const baseChecks = async (cwd: string): Promise<Record<string, string>> => {
  * files with `node --test`. The fixture's package.json test script is never consulted, so editing it changes nothing.
  * `cwd` is a shell word (quoted by the caller) naming the tree to test; default the workspace itself.
  */
-export const trustedTestCommand = (files: Record<string, string>, cwd = '/workspace'): string => {
+export const trustedTestCommand = (files: Record<string, string>, cwd = '/workspace', nodeArgs: string[] = []): string => {
   const write = Object.entries(files).map(([p, content]) => {
     const dir = posix.dirname(p);
     const parts = dir.split('/').filter((d) => d !== '.' && d !== '');
@@ -48,7 +48,7 @@ export const trustedTestCommand = (files: Record<string, string>, cwd = '/worksp
     const body = shellQuote(Buffer.from(content).toString('base64'));
     return [...unlink, `rm -rf -- ${shellQuote(p)}`, `mkdir -p -- ${shellQuote(dir)}`, `printf %s ${body} | base64 -d > ${shellQuote(p)}`].join(' && ');
   });
-  return [`cd ${cwd}`, ...write, `node --test ${Object.keys(files).map(shellQuote).join(' ')}`].join(' && ');
+  return [`cd ${cwd}`, ...write, ['node --test', ...nodeArgs.map(shellQuote), ...Object.keys(files).map(shellQuote)].join(' ')].join(' && ');
 };
 
 /**
