@@ -30,20 +30,20 @@ const check = (f: Fetcher, run = runWith(), now = NOW): Promise<CliVersionReport
 
 describe('checkCliVersions', () => {
   it('reports outdated claude with the soaked release as target, and current codex', async () => {
-    const r = await check(fetcher({ '2.1.260': days(60), '2.1.346': days(5) }));
+    const r = await check(fetcher({ '2.1.260': days(60), '2.1.354': days(5) }));
     const by = Object.fromEntries(r.clis.map((c) => [c.name, c]));
-    expect(by.claude).toMatchObject({ installed: '2.1.260', latest: '2.1.346', target: '2.1.346', outdated: true, updatable: true });
+    expect(by.claude).toMatchObject({ installed: '2.1.260', latest: '2.1.354', target: '2.1.354', outdated: true, updatable: true });
     expect(by.codex).toMatchObject({ outdated: false, updatable: false });
     expect(by.cursor).toBeUndefined();
   });
 
   it('offers the newest soaked release when the newest is inside the soak', async () => {
-    const r = await check(fetcher({ '2.1.260': days(60), '2.1.321': days(10), '2.1.346': days(1) }));
-    expect(r.clis[0]).toMatchObject({ latest: '2.1.346', target: '2.1.321', outdated: true, updatable: true });
+    const r = await check(fetcher({ '2.1.260': days(60), '2.1.321': days(10), '2.1.354': days(1) }));
+    expect(r.clis[0]).toMatchObject({ latest: '2.1.354', target: '2.1.321', outdated: true, updatable: true });
   });
 
   it('shows but does not offer a release when nothing newer has soaked', async () => {
-    const r = await check(fetcher({ '2.1.260': days(60), '2.1.346': days(1) }));
+    const r = await check(fetcher({ '2.1.260': days(60), '2.1.354': days(1) }));
     expect(r.clis[0]).toMatchObject({ outdated: true, updatable: false });
     expect(r.clis[0]?.target).toBeUndefined();
     expect(r.clis[0]?.reason).toMatch(/3 days/);
@@ -62,16 +62,16 @@ describe('checkCliVersions', () => {
   });
 
   it('ignores versions that were unpublished from npm', async () => {
-    const r = await check(fetcher({ '2.1.260': days(60), '2.1.300': days(10), '2.1.346': days(5) }, undefined, ['2.1.346']));
+    const r = await check(fetcher({ '2.1.260': days(60), '2.1.300': days(10), '2.1.354': days(5) }, undefined, ['2.1.354']));
     expect(r.clis[0]).toMatchObject({ latest: '2.1.300', target: '2.1.300' });
   });
 
   it('does not cache a non-OK response, and refetches once the TTL expires', async () => {
     let ok = false;
-    const f: Fetcher = vi.fn(async () => ({ ok, json: async () => packument({ '2.1.346': days(10) }), text: async () => '' }));
+    const f: Fetcher = vi.fn(async () => ({ ok, json: async () => packument({ '2.1.354': days(10) }), text: async () => '' }));
     expect((await check(f)).clis[0]).toMatchObject({ reason: 'version lookup failed' });
     ok = true;
-    expect((await check(f)).clis[0]).toMatchObject({ latest: '2.1.346' });
+    expect((await check(f)).clis[0]).toMatchObject({ latest: '2.1.354' });
     const calls = vi.mocked(f).mock.calls.length;
     await check(f, runWith(), NOW + 59 * 60_000);
     expect(vi.mocked(f).mock.calls.length).toBe(calls);
@@ -80,7 +80,7 @@ describe('checkCliVersions', () => {
   });
 
   it('makes no lookups for a CLI that is not installed', async () => {
-    const f = fetcher({ '2.1.346': days(10) });
+    const f = fetcher({ '2.1.354': days(10) });
     const r = await check(f, async (_c, args) => ({ stdout: args[0] === 'image' ? 'sha256:1' : 'claude \ncodex \nagent \n' }));
     expect(f).not.toHaveBeenCalled();
     expect(formatCliVersions(r)).toEqual([]);
