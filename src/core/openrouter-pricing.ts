@@ -16,6 +16,10 @@ export const PRICED_MODELS = {
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.2, openRouterModel: 'anthropic/claude-sonnet-5.5' },
   'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, openRouterModel: 'anthropic/claude-opus-5.5' },
   'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, openRouterModel: 'anthropic/claude-haiku-5.5' },
+  // Claude 5.6 + Fable 5.2 — fetched 2026-12-24 from openrouter.ai/api/v1/models.
+  'claude-sonnet-5-6': { input: 2, output: 10, cacheRead: 0.1, openRouterModel: 'anthropic/claude-sonnet-5.6' },
+  'claude-opus-5-6': { input: 4, output: 20, cacheRead: 0.2, openRouterModel: 'anthropic/claude-opus-5.6' },
+  'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, openRouterModel: 'anthropic/claude-fable-5.2' },
   'claude-fable-5-1': { input: 10, output: 50, cacheRead: 0.25, openRouterModel: 'anthropic/claude-fable-5.1' },
   'claude-fable-5': { input: 10, output: 50, cacheRead: 1, openRouterModel: 'anthropic/claude-fable-5' },
   // Previous generation, still served when pinned by full id.

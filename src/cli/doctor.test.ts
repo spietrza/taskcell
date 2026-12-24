@@ -23,7 +23,7 @@ function selfHealingRunner(): { run: PreflightRunner; calls: string[] } {
   const run: PreflightRunner = async (name, args) => {
     calls.push(`${name} ${args.join(' ')}`);
     if (name === 'docker' && args[0] === 'create' && args.includes('sh')) {
-      version = '2.1.346';
+      version = '2.1.355';
       return { stdout: '' };
     }
     if (name === 'docker' && args[0] === 'run') return { stdout: `${version} (Claude Code)` };
@@ -37,7 +37,7 @@ function selfHealingRunner(): { run: PreflightRunner; calls: string[] } {
 const runner: PreflightRunner = async (name, args) => {
   if (name === 'git' && args[0] === 'rev-parse') return { stdout: '/repo' };
   if (name === 'git' && args[0] === 'remote') return { stdout: 'https://github.com/owner/repo.git' };
-  if (name === 'docker' && args[0] === 'run') return { stdout: '2.1.346 (Claude Code)' };
+  if (name === 'docker' && args[0] === 'run') return { stdout: '2.1.355 (Claude Code)' };
   if (name === 'docker') return { stdout: '' };
   if (name === 'gh' && args[0] === 'label') {
     return {
@@ -53,7 +53,7 @@ const runner: PreflightRunner = async (name, args) => {
 function versionRunner(codex: string, installs: string[], install: 'ok' | 'fail' | 'noop' = 'ok'): PreflightRunner {
   let codexNow = codex;
   return async (name, args, o) => {
-    if (name === 'docker' && args[0] === 'run' && args.includes('sh')) return { stdout: `claude 2.1.346\ncodex ${codexNow}\nagent \n` };
+    if (name === 'docker' && args[0] === 'run' && args.includes('sh')) return { stdout: `claude 2.1.355\ncodex ${codexNow}\nagent \n` };
     if (name === 'docker' && args[0] === 'create' && args.includes('sh')) {
       installs.push(args.at(-1) ?? '');
       if (install === 'fail') throw new Error('npm down');
