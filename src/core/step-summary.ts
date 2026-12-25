@@ -6,6 +6,8 @@ import { redactForPublish } from './secret-scan.js';
 import { fallbackReviewNote, isReviewStage, outcomeFailureKind } from './primary-failure.js';
 import type { SummaryOutcome } from './run-summary.js';
 
+export type FlowSource = 'input' | 'app.json' | 'built-in';
+
 /** How a run ended, as the job summary states it. */
 export type StepSummaryExit = 'completed' | 'verify-failed' | 'secret-blocked' | 'no-changes' | 'base-red' | 'error';
 
@@ -13,6 +15,8 @@ export type StepSummaryExit = 'completed' | 'verify-failed' | 'secret-blocked' |
 export interface StepSummary {
   taskId: string;
   flow: string;
+  /** Where an implement run's flow came from. */
+  flowSource?: FlowSource;
   provider: string;
   /** Model the implementer (or reviewer) ran on, when known. */
   model?: string;
@@ -89,7 +93,7 @@ export function renderStepSummary(summary: StepSummary): string {
   return [
     `### Taskcell run \`${summary.taskId}\` — ${summary.exit}`,
     '',
-    `flow \`${summary.flow}\` · provider \`${summary.provider}\`${summary.model !== undefined ? ` · model \`${summary.model}\`` : ''}`,
+    `flow \`${summary.flow}\`${summary.flowSource !== undefined ? ` (from ${summary.flowSource})` : ''} · provider \`${summary.provider}\`${summary.model !== undefined ? ` · model \`${summary.model}\`` : ''}`,
     '',
     ...table,
     ...(trailer.length > 0 ? ['', ...trailer] : []),

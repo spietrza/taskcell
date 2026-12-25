@@ -85,11 +85,11 @@ describe('classifyPath', () => {
     // Only the non-executed files need to exist: a path the rule matches is classified without an lstat.
     const root = await stage({ '.github/CODEOWNERS': '* @me\n', '.gitlab/merge_request_templates/default.md': 'tpl\n' });
     try {
-      for (const p of ['.github/workflows/ci.yml', '.github/actions/build/action.yml', '.gitlab-ci.yml', '.gitlab/ci/job.yaml', '.GITHUB/WORKFLOWS/x.yml', '.taskcell/scripts/custom.ts', '.TASKCELL/stages/x.MJS']) {
+      for (const p of ['.github/workflows/ci.yml', '.github/actions/build/action.yml', '.gitlab-ci.yml', '.gitlab/ci/job.yaml', '.GITHUB/WORKFLOWS/x.yml', '.taskcell/scripts/custom.ts', '.TASKCELL/stages/x.MJS', '.taskcell/flows', '.taskcell/flows/x.hcl', '.vanguard/flows/sub/y.hcl', '.TASKCELL/FLOWS/x.hcl']) {
         expect(await classifyPath(root, p)).toBe(CI_CONFIG_RULE);
       }
       // Non-executed files under those directories still sync back.
-      for (const p of ['.github/CODEOWNERS', '.gitlab/merge_request_templates/default.md', '.taskcell/flows/f.hcl', 'src/.taskcell/x.ts', 'src/flows/a.ts', '.taskcell/app.json']) {
+      for (const p of ['.github/CODEOWNERS', '.gitlab/merge_request_templates/default.md', 'src/.taskcell/flows/f.hcl', 'src/.taskcell/x.ts', 'src/flows/a.ts', '.taskcell/app.json']) {
         expect(await classifyPath(root, p)).toBeUndefined();
       }
     } finally {
@@ -121,7 +121,7 @@ describe('classifyPath', () => {
       expect(await classifyPath(inside, join('.taskcell', 'scripts'))).toBe(CI_CONFIG_RULE);
       // Real directories and non-code files in them still sync back.
       expect(await classifyPath(inside, '.taskcell')).toBeUndefined();
-      expect(await classifyPath(inside, join('.taskcell', 'flows', 'f.hcl'))).toBeUndefined();
+      expect(await classifyPath(inside, join('.taskcell', 'flows', 'f.hcl'))).toBe(CI_CONFIG_RULE);
     } finally {
       for (const root of [dirLink, inside]) await rm(root, { recursive: true, force: true });
     }
@@ -392,6 +392,19 @@ describe('exportWorkspace deletion sync', () => {
     }
   });
 
+  it('drops a factory edit to a flow and reports it', async () => {
+    const { base, worktree, report, changed } = await run({ '.taskcell/flows/x.hcl': 'flow "x" {}\n' }, async (sb) => {
+      await writeFile(join(sb, '.taskcell/flows/x.hcl'), 'flow "y" {}\n');
+    });
+    try {
+      expect(await readFile(join(worktree, '.taskcell/flows/x.hcl'), 'utf8')).toBe('flow "x" {}\n');
+      expect(report.dropped).toEqual(['.taskcell/flows/x.hcl']);
+      expect(changed).toEqual([]);
+    } finally {
+      await cleanup(base);
+    }
+  });
+
   it('never deletes a file that was not in the baseline (pruned names stay on the host)', async () => {
     const { base, worktree } = await run({ 'keep.txt': 'k' }, async () => undefined, { hostOnly: { 'node_modules/p/i.js': 'n' } });
     try {
@@ -491,7 +504,7 @@ describe('exportWorkspace dropped CI config comparison', () => {
 });
 
 describe('exportWorkspace ruleFiles', () => {
-  const RULES = ['CLAUDE.md', 'docs/AGENTS.md', '.claude/settings.json', '.cursor/mcp.json', '.github/CODEOWNERS', '.taskcell/flows/x.json', '.vanguard/approver.json', '.taskcell/gate-config.json', '.husky/pre-commit'];
+  const RULES = ['CLAUDE.md', 'docs/AGENTS.md', '.claude/settings.json', '.cursor/mcp.json', '.github/CODEOWNERS', '.vanguard/approver.json', '.taskcell/gate-config.json', '.husky/pre-commit'];
   const files = { 'README.md': '# r\n', 'src/a.ts': 'x\n', ...Object.fromEntries(RULES.map((p) => [p, 'changed\n'])) };
 
   const run = async (dropRuleFiles?: boolean): Promise<{ report: Awaited<ReturnType<typeof exportWorkspace>>; landed: string[] }> => {

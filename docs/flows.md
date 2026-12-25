@@ -15,8 +15,9 @@ Repo flows with code refs stay a feature, but **off by default**, and the code i
 - With refs enabled, **everything the ref module imports runs with the controller's tokens**: the ref and its whole
   transitive import graph (including `src/**` and `node_modules`) are the operator's stated trust decision. Taskcell
   does not scan or confine the imports; enable refs only for a repository whose code you trust.
-- Flow HCL (`.taskcell/flows/*.hcl`) stays factory-writable; it is a rule file (disclosed, or dropped with
-  `"ruleFiles": "drop"`). On its own it cannot execute anything: a `ref` needs a target module.
+- Flow HCL (`.taskcell/flows/**`, legacy `.vanguard/flows/**`) is **human-changed only**: copy-back holds it like CI
+  config (same `CI_CONFIG_RULE`), so a factory run cannot rewrite the flow that governs later runs. The drop is
+  reported in the PR body. The desktop editor writes the file; a human commits it in a reviewed PR.
 - Copy-back treats every JS/TS file (`.js .mjs .cjs .ts .mts .cts .jsx .tsx`) under `.taskcell/` / `.vanguard/`
   — everything a `ref` can reach, since refs are confined to `.taskcell/` by `resolveRef` — as CI config
   (`CI_CONFIG_RULE` in `src/sandbox/copy-back.ts`). Factory runs cannot land them; the drop is reported like a
@@ -27,3 +28,23 @@ Repo flows with code refs stay a feature, but **off by default**, and the code i
 - `workflowPaths()`, the approver and base-merge checks share that rule, so these paths are also held on an
   approved/merged diff.
 - Running `--flow` on a hostile clone locally remains trusted-repo-only, like `app.json`'s `runCommand`.
+
+## Picking the repository's default flow
+
+Set `flow` in `.taskcell/app.json` to a built-in name or a committed `.taskcell/flows/<name>.hcl`, and commit both
+through a reviewed PR. `.taskcell/*` is usually git-ignored, so add negations:
+
+```gitignore
+.taskcell/*
+!.taskcell/app.json
+!.taskcell/flows/
+```
+
+The GitHub watcher (`watch --source github`, which the Actions factory runs) picks each implement run's flow in this
+order, and the run summary names which one applied:
+
+1. **input**: the `flow` workflow input (`--flow` / `--plan`);
+2. **app.json**: `flow` in `app.json` as committed on the default branch;
+3. **built-in**: the standard flow.
+
+A default branch or `app.json` that cannot be read fails the run rather than falling back.

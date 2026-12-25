@@ -230,6 +230,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(incomplete !== undefined ? { egressRefusedIncomplete: incomplete } : {}),
       taskId: task.id,
       flow: flow ?? 'default',
+      ...(deps.flowSource !== undefined ? { flowSource: deps.flowSource } : {}),
       provider: agents.agent.name,
       ...(model !== undefined ? { model } : {}),
       outcomes,
