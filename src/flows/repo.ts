@@ -5,6 +5,7 @@ import { FLOWS } from '../api/capabilities.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
 import { emitFlowDoc } from './emit-doc.js';
 import { STAGE_LIBRARY } from './library.js';
+import { loopError } from './loop.js';
 import { lowerFlow } from './lower.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
 import type { FlowDoc, LoopDecl, StageDecl, StageOverrides } from './types.js';
@@ -53,7 +54,7 @@ export function flowDocError(doc: FlowDoc): string | undefined {
       return `unknown stage "${stage.name}": not in the stage library and no ref given`;
     }
   }
-  return undefined;
+  return loopError(doc.stages, doc.loops);
 }
 
 interface ScanEntry {

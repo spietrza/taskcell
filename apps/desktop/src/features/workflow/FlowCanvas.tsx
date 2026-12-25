@@ -6,8 +6,7 @@ import type { FlowDoc } from '../../ipc';
  * Stage blocks in source order (layout is DERIVED — nothing spatial enters the HCL, S5 non-goal).
  * Reorder via native HTML5 drag (no dnd dependency) plus keyboard ◀/▶ buttons; the actual move is
  * a pure reducer action, which is where reordering is tested (jsdom has no drag geometry).
- * Loops render as a read-only chip: they round-trip verbatim, editing them is deferred until
- * loops can run.
+ * Loops render as a read-only chip: they round-trip verbatim and are edited in the HCL file.
  */
 export function FlowCanvas({
   doc,

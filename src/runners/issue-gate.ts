@@ -18,7 +18,7 @@ import {
 } from '../pipeline/conformance-gate.js';
 import type { ConformanceResult, SpecManifest } from '../pipeline/conformance-gate.js';
 import { runBudgetedStages, reviewFinalDiff, sandboxComplete, STAGE } from '../pipeline/pipeline.js';
-import type { ForkOptions, PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
+import type { ForkOptions, PipelineStage, RunStagesOptions, StageOutcome } from '../pipeline/pipeline.js';
 import { hasBlockingFinding } from '../pipeline/review-publish.js';
 import { repairUntilGreen, scanRepairRescan, spentUsd } from '../pipeline/repair-gate.js';
 import type { GateResult, RepairGateOptions, RepairReservation } from '../pipeline/repair-gate.js';
@@ -33,7 +33,7 @@ import { extractTag } from '../structured/extract.js';
 import { scanOutgoingForSecrets } from './deliver-change.js';
 import { tripsSecretScan } from './pr-notes.js';
 import { stripReviewMarkers } from './review-prompt.js';
-import { MAX_REPAIR_ITERATIONS } from './run-plan.js';
+import { MAX_REPAIR_ITERATIONS, REVIEW_TIER } from './run-plan.js';
 import type { AgentSession } from './agent-session.js';
 import type { IssueRunPlan } from './run-plan.js';
 
@@ -66,7 +66,12 @@ export interface GateOutcome {
   frozenBeforeReview: boolean;
   /** The run budget was spent before the blocking review findings could be repaired. */
   reviewRepairSkippedForBudget: boolean;
+  /** A flow `loop`: the rounds that ran, why it stopped, and the stages (the reviewer aside) that never ran. */
+  loop?: { rounds: number; max: number; stopped: string; notRun?: string[] };
 }
+
+/** The run-summary line for a flow loop. */
+export const loopNote = (loop: NonNullable<GateOutcome['loop']>): string => `loop: ${loop.rounds} of ${loop.max} rounds, stopped: ${loop.stopped}${loop.notRun !== undefined ? `; stages that never ran: ${loop.notRun.join(', ')}` : ''}`;
 
 export interface GatedStagesOptions {
   task: IssueRunPlan['task'];
@@ -145,6 +150,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   let reviewRepairSkippedForBudget = false;
   let frozenBeforeReview = false;
   let gateIterations = 0;
+  let gateFeedback = '';
+  let loopRun: GateOutcome['loop'];
   let secretBlock: SecretBlock | undefined;
   const reviewerStage = pipeline.find((s) => s.name === STAGE.REVIEWER);
   // Unreported idle repair costs, shared by every repairUntilGreen call and the budget checks here.
@@ -239,6 +246,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       verifySkipped ? 'The verify command did not run this round because a cheaper check above failed; it runs once those pass.' : undefined,
       repairLessons,
     ].filter((part): part is string => part !== undefined).join('\n\n');
+    gateFeedback = feedback;
     return { pass, feedback, ...(unchangedResume ? { stop: true } : {}) };
   };
 
@@ -289,123 +297,27 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     budgetSpentBeforeReview,
     frozenBeforeReview,
     reviewRepairSkippedForBudget,
+    ...(loopRun !== undefined ? { loop: loopRun } : {}),
   });
 
-  // try/finally so the per-stage cost table is printed even when a repair call throws or the run
-  // is cancelled mid-loop — and, on the happy path, after the loop so repairs show up in it.
-  try {
-    // No budgetUsd = no run-wide cap (same as runStages); with one, every stage gets at most what is left.
-    const staged = await runBudgetedStages(ctx, pipeline, {
-      maxCostUsd: deps.maxCostUsd ?? Number.POSITIVE_INFINITY,
-      agent: agents.agent,
-      variables,
-      ...(deps.forkN !== undefined
-        ? { fork: { n: deps.forkN, complete: sandboxComplete(ctx, agents.agent), ...(opts.forkScore !== undefined ? { score: opts.forkScore } : {}) } }
-        : {}),
-      onEvent: opts.onEvent,
-      ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
-      ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
-      gateBeforeReview: async (outs) => {
-        setOutcomes(outs);
-        gatedBeforeReview = true;
-        const scanned = await scanRepairRescan({
-          scan: scanBeforeReview,
-          repair: async () => {
-            const repair = await repairUntilGreen(ctx, { ...repairOpts(), gate });
-            gatePassed = repair.passed;
-            gateIterations = repair.iterations;
-            return { passed: repair.passed, repaired: repair.iterations > 0 };
-          },
-          diff: () => ctx.wm.diff(ctx.worktreePath),
-        });
-        secretBlock = scanned.secretBlock;
-        if (scanned.secretBlock !== undefined) return { pass: false };
-        reviewerSkipped = !scanned.pass;
-        // The reviewer's freeze check and cap count the unreported idle repair cost too.
-        return { ...scanned, reservedUsd: reserved.usd };
-      },
-    });
-    setOutcomes(staged.outcomes);
-    const reviewerRan = outcomes.some((o) => o.name === STAGE.REVIEWER);
-    if (staged.status === 'frozen' && !reviewerRan) {
-      // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
-      reviewerSkipped = true;
-      frozenBeforeReview = true;
-    }
-    // Only the run budget counts, and only when the flow has a reviewer; a red gate that left the reviewer
-    // unrun with the budget spent says so too. A stage-cap freeze (onStageBudgetExceeded: 'freeze') is not
-    // the run budget, however much was spent.
-    const frozenByStageCap = staged.status === 'frozen' && staged.byRunBudget !== true;
-    if (reviewerSkipped && !frozenByStageCap && reviewerStage !== undefined && !reviewerRan && runBudgetSpent()) {
-      console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
-      budgetSpentBeforeReview = true;
-    }
-    if (secretBlock !== undefined) return result();
-    if (!gatedBeforeReview) {
-      // No reviewer stage: nothing to run the gate ahead of, so it runs on the final tree.
-      gatePassed = (await repairUntilGreen(ctx, { ...repairOpts(), gate })).passed;
-    } else if (await ctx.wm.outgoingDiff(ctx.worktreePath) !== gatedTree) {
-      // Reviewer-driven repairs changed files after the first pass: verify the final tree,
-      // so the proof stamped into the PR body is the one for what ships.
-      const final = await repairUntilGreen(ctx, { ...repairOpts(gateIterations), gate });
-      gatePassed = final.passed;
-      repairsAfterReview += final.iterations;
-    }
-    // The reviewer is report-only (#673), so nobody acts on its findings unless they are handed
-    // back here: one repair round on the implementer's own session, through the same loop, so the
-    // conformance/verify gate still has to be green after the fix. Only once the gate is green —
-    // a gate that is still red already exhausted the cap, and a partial PR declares the gap.
-    const firstReview = outcomes.find((o) => o.name === STAGE.REVIEWER);
-    if (gatePassed && firstReview !== undefined && hasBlockingFinding(firstReview.result.finalText)) {
-      const feedback = reviewRepairFeedback(firstReview.result.finalText);
-      let reported = false;
-      const reviewRepair = await repairUntilGreen(ctx, {
-        ...repairOpts(),
-        gate: async () => {
-          if (!reported) {
-            reported = true;
-            return { pass: false, feedback };
-          }
-          return gate();
-        },
-        maxIterations: 1,
-      });
-      // No repair started because the budget is spent: the gate never ran again and was green, so it stays green.
-      if (!reviewRepair.passed && reviewRepair.iterations === 0 && runBudgetSpent()) {
-        console.log(`taskcell: run budget of $${deps.maxCostUsd} spent — blocking review findings left unrepaired for ${task.id}`);
-        reviewRepairSkippedForBudget = true;
-      } else {
-        gatePassed = reviewRepair.passed;
-      }
-      repairsAfterReview += reviewRepair.iterations;
-    }
-  } finally {
-    console.log(summarizeOutcomes(outcomes));
-  }
-  // Nothing ships on a skipped or stale verify: the delivered tree needs its own verify result.
-  if (verifyCmd !== undefined) {
-    gatedTree = await ctx.wm.outgoingDiff(ctx.worktreePath);
-    if (verified?.tree !== gatedTree || verified.cmd !== verifyCmd) await verifyTree();
-    else {
-      verification = verified.result;
-      verifyReusedRounds++;
-    }
-    setGateResult();
-    if (verification !== undefined && !verification.passed) gatePassed = false;
-  }
-  console.log(`taskcell: verify rounds skipped: ${verifySkippedRounds}, reused: ${verifyReusedRounds}`);
-  console.log(`taskcell: gate ${gatePassed ? 'PASSED' : 'FAILED — declaring partial scope'} for ${task.id}`);
+  const loopStages = pipeline.filter((s) => s.loop !== undefined);
+  const loop = loopStages[0]?.loop;
+  let pipelineNow = pipeline;
+  const lastReview = (): StageOutcome | undefined => outcomes.filter((o) => o.name === STAGE.REVIEWER).at(-1);
+  /** The last review, unless it is still `prior`, i.e. the reviewer has not run since. */
+  const reviewSince = (prior: StageOutcome | undefined): StageOutcome | undefined => {
+    const last = lastReview();
+    return last !== prior ? last : undefined;
+  };
 
-  // The reviewer ran once, after the first gate. When a later repair actually resumed the implementer
-  // (repairsAfterReview > 0), the diff it reviewed no longer matches what ships (#665) — re-review the
-  // final diff so the published verdict is never stale. No repairs ⇒ the original verdict stands.
-  if (reviewerStage !== undefined && repairsAfterReview > 0) {
+  // Re-reviews the final diff and appends the verdict; an unavailable re-review never sinks the run.
+  const rereview = async (reviewer: PipelineStage): Promise<void> => {
     let rereviewed: RunResult;
     try {
       // The re-review gets only what is left of the run budget; none left = unavailable (draft), see the catch.
       const remainingUsd = deps.maxCostUsd === undefined ? undefined : roundUsd(deps.maxCostUsd - spentUsd(outcomes, reserved));
       if (remainingUsd !== undefined && remainingUsd <= 0) throw new Error(`run budget of $${deps.maxCostUsd} spent`);
-      rereviewed = await reviewFinalDiff(ctx, reviewerStage, {
+      rereviewed = await reviewFinalDiff(ctx, reviewer, {
         agent: agents.agent,
         variables,
         ...(remainingUsd !== undefined ? { maxBudgetUsd: remainingUsd } : {}),
@@ -433,10 +345,208 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     outcomes.push({
       name: STAGE.REVIEWER,
       result: rereviewed,
-      providerName: (reviewerStage.provider ?? agents.agent).name,
-      ...(reviewerStage.model !== undefined ? { model: reviewerStage.model } : {}),
+      providerName: (reviewer.provider ?? agents.agent).name,
+      ...(reviewer.model !== undefined ? { model: reviewer.model } : {}),
     });
+  };
+
+  // One pass: the stages, their gates and repairs, and the verdict on the final tree. `prior` marks a later
+  // loop round. Returns why the stage runner froze, undefined when it did not.
+  const runRound = async (prior: RunStagesOptions['prior'], feedbackStage?: string): Promise<string | undefined> => {
+    const stages = pipelineNow.map((s) => s.name === feedbackStage ? { ...s, promptTemplate: `${s.promptTemplate}\n\n{{LOOP_FEEDBACK}}` } : s);
+    gatedBeforeReview = false;
+    reviewerSkipped = false;
+    reviewUnavailable = false;
+    budgetSpentBeforeReview = false;
+    frozenBeforeReview = false;
+    reviewRepairSkippedForBudget = false;
+    repairsAfterReview = 0;
+    const priorReview = lastReview();
+    const priorOutcomes = new Set(outcomes);
+    // No budgetUsd = no run-wide cap (same as runStages); with one, every stage gets at most what is left.
+    const staged = await runBudgetedStages(ctx, stages, {
+      maxCostUsd: deps.maxCostUsd ?? Number.POSITIVE_INFINITY,
+      agent: agents.agent,
+      variables,
+      ...(prior !== undefined ? { prior } : {}),
+      ...(deps.forkN !== undefined && prior === undefined
+        ? { fork: { n: deps.forkN, complete: sandboxComplete(ctx, agents.agent), ...(opts.forkScore !== undefined ? { score: opts.forkScore } : {}) } }
+        : {}),
+      onEvent: opts.onEvent,
+      ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+      ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
+      gateBeforeReview: async (outs) => {
+        setOutcomes(outs);
+        gatedBeforeReview = true;
+        const scanned = await scanRepairRescan({
+          scan: scanBeforeReview,
+          repair: async () => {
+            const repair = await repairUntilGreen(ctx, { ...repairOpts(gateIterations), gate });
+            gatePassed = repair.passed;
+            gateIterations += repair.iterations;
+            return { passed: repair.passed, repaired: repair.iterations > 0 };
+          },
+          diff: () => ctx.wm.diff(ctx.worktreePath),
+        });
+        secretBlock = scanned.secretBlock;
+        if (scanned.secretBlock !== undefined) return { pass: false };
+        reviewerSkipped = !scanned.pass;
+        // The reviewer's freeze check and cap count the unreported idle repair cost too.
+        return { ...scanned, reservedUsd: reserved.usd };
+      },
+    });
+    setOutcomes(staged.outcomes);
+    const reviewerRan = reviewSince(priorReview) !== undefined;
+    if (staged.status === 'frozen' && !reviewerRan) {
+      // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
+      reviewerSkipped = true;
+      frozenBeforeReview = true;
+    }
+    // Only the run budget counts, and only when the flow has a reviewer; a red gate that left the reviewer
+    // unrun with the budget spent says so too. A stage-cap freeze (onStageBudgetExceeded: 'freeze') is not
+    // the run budget, however much was spent.
+    const frozenByStageCap = staged.status === 'frozen' && staged.byRunBudget !== true;
+    if (reviewerSkipped && !frozenByStageCap && reviewerStage !== undefined && !reviewerRan && runBudgetSpent()) {
+      console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
+      budgetSpentBeforeReview = true;
+    }
+    const frozen = staged.status !== 'frozen' ? undefined : frozenByStageCap ? 'stage budget cap reached' : 'run budget spent';
+    if (secretBlock !== undefined) return frozen;
+    if (!gatedBeforeReview) {
+      // No reviewer stage: nothing to run the gate ahead of, so it runs on the final tree.
+      const only = await repairUntilGreen(ctx, { ...repairOpts(gateIterations), gate });
+      gatePassed = only.passed;
+      gateIterations += only.iterations;
+    } else if (await ctx.wm.outgoingDiff(ctx.worktreePath) !== gatedTree) {
+      // Reviewer-driven repairs changed files after the first pass: verify the final tree,
+      // so the proof stamped into the PR body is the one for what ships.
+      const final = await repairUntilGreen(ctx, { ...repairOpts(gateIterations), gate });
+      gatePassed = final.passed;
+      gateIterations += final.iterations;
+      repairsAfterReview += final.iterations;
+    }
+    // The reviewer is report-only (#673), so nobody acts on its findings unless they are handed
+    // back here: one repair round on the implementer's own session, through the same loop, so the
+    // conformance/verify gate still has to be green after the fix. Only once the gate is green —
+    // a gate that is still red already exhausted the cap, and a partial PR declares the gap.
+    // A flow can list several reviewers: the first one of this round is the one repaired.
+    const firstReview = outcomes.find((o) => o.name === STAGE.REVIEWER && !priorOutcomes.has(o));
+    if (gatePassed && firstReview !== undefined && hasBlockingFinding(firstReview.result.finalText)) {
+      const feedback = reviewRepairFeedback(firstReview.result.finalText);
+      let reported = false;
+      const reviewRepair = await repairUntilGreen(ctx, {
+        ...repairOpts(),
+        gate: async () => {
+          if (!reported) {
+            reported = true;
+            return { pass: false, feedback };
+          }
+          return gate();
+        },
+        maxIterations: 1,
+      });
+      // No repair started because the budget is spent: the gate never ran again and was green, so it stays green.
+      if (!reviewRepair.passed && reviewRepair.iterations === 0 && runBudgetSpent()) {
+        console.log(`taskcell: run budget of $${deps.maxCostUsd} spent — blocking review findings left unrepaired for ${task.id}`);
+        reviewRepairSkippedForBudget = true;
+      } else {
+        gatePassed = reviewRepair.passed;
+      }
+      repairsAfterReview += reviewRepair.iterations;
+    }
+    // Nothing ships on a skipped or stale verify: the delivered tree needs its own verify result.
+    if (verifyCmd !== undefined) {
+      gatedTree = await ctx.wm.outgoingDiff(ctx.worktreePath);
+      if (verified?.tree !== gatedTree || verified.cmd !== verifyCmd) await verifyTree();
+      else {
+        verification = verified.result;
+        verifyReusedRounds++;
+      }
+      setGateResult();
+      if (verification !== undefined && !verification.passed) gatePassed = false;
+    }
+
+    // The reviewer ran once, after the first gate. When a later repair actually resumed the implementer
+    // (repairsAfterReview > 0), the diff it reviewed no longer matches what ships (#665) — re-review the
+    // final diff so the published verdict is never stale. No repairs ⇒ the original verdict stands.
+    if (reviewerStage !== undefined && repairsAfterReview > 0) await rereview(reviewerStage);
+    return frozen;
+  };
+
+  // A flow's `loop`: the whole pipeline is round one, then the loop stages repeat until the condition holds
+  // or a limit is reached. The run budget, the gate repair cap and each looped stage's own `maxTurns` are shared by
+  // all rounds. Not shared: each round may add one review-findings repair with the implementer's full turn cap, and
+  // a stage without `maxTurns` gets the default cap every round.
+  const runRounds = async (): Promise<void> => {
+    let feedbackStage: string | undefined;
+    let prior: RunStagesOptions['prior'];
+    for (let round = 1; ; round++) {
+      const priorReview = lastReview();
+      const frozen = await runRound(prior, feedbackStage);
+      if (loop === undefined || secretBlock !== undefined) return;
+      const review = reviewSince(priorReview);
+      const met = loop.until === 'verify_pass'
+        ? gatePassed && verification?.passed === true
+        : review?.result.completed === true && reviewVerdictOf(review.result.finalText).verdict === 'pass';
+      // A stage's turn cap covers all its rounds: a later round gets what is left.
+      const turnsLeft = new Map(loopStages.flatMap((s) => s.maxTurns === undefined ? [] : [
+        [s.name, s.maxTurns - outcomes.filter((o) => o.name === s.name).reduce((sum, o) => sum + (o.passTurns ?? 0), 0)] as const,
+      ]));
+      const stopped = met ? `${loop.until} met`
+        : loop.until === 'verify_pass' && verifyCmd === undefined ? 'no verify command to check verify_pass'
+        : round >= loop.max ? `max rounds reached without ${loop.until}`
+        : frozen !== undefined ? frozen
+        : runBudgetSpent() ? 'run budget spent'
+        : [...turnsLeft.values()].some((left) => left <= 0) ? 'turn limit reached'
+        : undefined;
+      if (stopped !== undefined) {
+        // A red first round ends before the reviewer, and later rounds run only the loop stages: say what was left out.
+        const notRun = pipeline.map((s) => s.name).filter((name) => name !== STAGE.REVIEWER && !outcomes.some((o) => o.name === name));
+        loopRun = { rounds: round, max: loop.max, stopped, ...(notRun.length > 0 ? { notRun } : {}) };
+        // A later round that did not reach the reviewer may have changed the tree under its verdict, or
+        // after a red first round there is no verdict yet.
+        if (reviewerStage === undefined || prior === undefined || review !== undefined) return;
+        if (!gatePassed && lastReview() === undefined) {
+          reviewerSkipped = true;
+          return;
+        }
+        secretBlock = await scanBeforeReview();
+        if (secretBlock !== undefined) return;
+        reviewerSkipped = false;
+        await rereview(reviewerStage);
+        return;
+      }
+      variables.LOOP_FEEDBACK = [
+        `This is round ${round + 1} of a loop that repeats until ${loop.until}. The previous round did not meet it. Continue from the work already in the tree.`,
+        gatePassed ? undefined : gateFeedback,
+        // Only real findings: an unavailable or incomplete review has nothing to fix.
+        loop.until === 'review_clean' && review !== undefined && reviewVerdictOf(review.result.finalText).verdict === 'changes' ? reviewRepairFeedback(review.result.finalText) : undefined,
+      ].filter(Boolean).join('\n\n');
+      // Report-only stages are never told to fix anything.
+      feedbackStage = (loopStages.find((s) => s.name === STAGE.IMPLEMENTER) ?? loopStages.find((s) => s.copyBack !== false && s.name !== STAGE.ADVERSARY && !REVIEW_TIER.has(s.name)))?.name;
+      // pipeline keeps every stage (the runner replays the ones not rerun); only the turn caps shrink.
+      pipelineNow = pipeline.map((s) => turnsLeft.has(s.name) ? { ...s, maxTurns: turnsLeft.get(s.name)! } : s);
+      prior = {
+        outcomes,
+        spentUsd: spentUsd(outcomes, reserved),
+        previousDiff: await ctx.wm.diff(ctx.worktreePath),
+        rerun: new Set(loopStages.map((s) => s.name)),
+      };
+    }
+  };
+
+  // try/finally so the per-stage cost table is printed even when a repair call throws or the run
+  // is cancelled mid-loop — and, on the happy path, after the loop so repairs show up in it.
+  try {
+    await runRounds();
+  } finally {
+    console.log(summarizeOutcomes(outcomes));
   }
+  if (secretBlock !== undefined) return result();
+  if (loopRun !== undefined) console.log(`taskcell: ${loopNote(loopRun)} for ${task.id}`);
+  console.log(`taskcell: verify rounds skipped: ${verifySkippedRounds}, reused: ${verifyReusedRounds}`);
+  console.log(`taskcell: gate ${gatePassed ? 'PASSED' : 'FAILED — declaring partial scope'} for ${task.id}`);
+
   return result();
 }
 

@@ -38,7 +38,7 @@ test.each<[string, FlowDoc]>([
   ],
   ['flow meta', doc({ meta: { owner: 'pawel', pinned: true } })],
   ['empty meta object', doc({ meta: {} })],
-  ['loops after stages', doc({ loops: [{ stages: ['planner', 'reviewer'], until: 'reviewer_pass', max: 3 }] })],
+  ['loops after stages', doc({ stages: [{ name: 'planner', overrides: {} }, { name: 'reviewer', overrides: {} }], loops: [{ stages: ['planner', 'reviewer'], until: 'review_clean', max: 3 }] })],
   ['quoting-hostile strings', doc({ label: 'a"b\\c\nd\te', stages: [{ name: 'planner', overrides: { model: 'm"x\\y' } }] })],
 ])('round-trips %s', async (_label, fixture) => {
   expect(await parseFlowHcl(emitFlowDoc(fixture))).toEqual(fixture);

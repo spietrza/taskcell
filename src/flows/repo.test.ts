@@ -195,6 +195,8 @@ describe('flowDocError (the one validity predicate)', () => {
     ['a name outside the grammar', { name: 'My Flow', label: 'L', stages: [{ name: 'planner', overrides: {} }], loops: [] }, /must be lowercase/],
     ['zero stages', { name: 'f', label: 'L', stages: [], loops: [] }, /at least one stage/],
     ['an unknown stage with no ref', { name: 'f', label: 'L', stages: [{ name: 'nope', overrides: {} }], loops: [] }, /unknown stage "nope"/],
+    ['an unknown loop until', { name: 'f', label: 'L', stages: [{ name: 'planner', overrides: {} }], loops: [{ stages: ['planner'], until: 'nope', max: 2 }] }, /allowed values: verify_pass, review_clean/],
+    ['a loop over a repeated stage', { name: 'f', label: 'L', stages: [{ name: 'implementer', overrides: {} }, { name: 'implementer', overrides: {} }], loops: [{ stages: ['implementer'], until: 'verify_pass', max: 2 }] }, /declared more than once/],
   ])('rejects %s', (_label, doc, re) => {
     expect(flowDocError(doc)).toMatch(re);
   });

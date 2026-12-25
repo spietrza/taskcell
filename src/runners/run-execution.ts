@@ -17,7 +17,7 @@ import { hasSpecTag } from '../tasks/triage.js';
 import { sandboxComplete, STAGE } from '../pipeline/pipeline.js';
 import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review-publish.js';
 import { buildMainLoopReviewComment } from './pr-review.js';
-import { runGatedStages, deliveryDecision, implementerDeviationTable } from './issue-gate.js';
+import { runGatedStages, loopNote, deliveryDecision, implementerDeviationTable } from './issue-gate.js';
 import { generateGuidedReview } from './guided-review.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
 import { proxyCredential } from '../sandbox/llm-proxy.js';
@@ -261,6 +261,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     });
     const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
     const pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
+    if (tiered.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) notes.push('loop: not run, the cheap review tier drops its only stage');
     if (tierChoice !== undefined) {
       reviewTier = tierChoice.tier;
       notes.push(`review tier: ${tierChoice.tier} (${tierChoice.reason})`);
@@ -453,6 +454,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     outcomes = g.outcomes;
     if (g.verifySkippedRounds > 0 || g.verifyReusedRounds > 0) notes.push(`verify rounds skipped: ${g.verifySkippedRounds}, reused: ${g.verifyReusedRounds}`);
     notes.push(...g.verifyStepNotes);
+    if (g.loop !== undefined) notes.push(loopNote(g.loop));
     const { implementerDone, verification, weakened, reviewRepairSkippedForBudget, budgetSpentBeforeReview } = g;
     if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
 

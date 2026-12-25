@@ -46,8 +46,8 @@ test('rejects until = user_accept (interactive gate deferred)', async () => {
 });
 
 test('parses a loop into a separate loops field', async () => {
-  const doc = await parseFlowHcl('flow "f" {\n label = "l"\n loop {\n stages = ["planner", "review"]\n until = "reviewer_pass"\n max = 3\n }\n}');
-  expect(doc.loops[0]).toEqual({ stages: ['planner', 'review'], until: 'reviewer_pass', max: 3 });
+  const doc = await parseFlowHcl('flow "f" {\n label = "l"\n stage {\n name = "planner"\n }\n stage {\n name = "reviewer"\n }\n loop {\n stages = ["planner", "reviewer"]\n until = "review_clean"\n max = 3\n }\n}');
+  expect(doc.loops[0]).toEqual({ stages: ['planner', 'reviewer'], until: 'review_clean', max: 3 });
 });
 
 test('captures a meta block verbatim without interpreting it', async () => {
@@ -91,4 +91,16 @@ test('rejects two meta blocks', async () => {
 
 test('rejects a scalar meta', async () => {
   await expect(parseFlowHcl('flow "f" {\n label = "l"\n meta = "oops"\n}')).rejects.toThrow(/meta must be a block/i);
+});
+
+const loopFlow = (loop: string): string =>
+  `flow "f" {\n label = "l"\n stage {\n name = "implementer"\n }\n stage {\n name = "reviewer"\n }\n loop {\n ${loop}\n max = 2\n }\n}`;
+
+test.each([
+  ['an unknown until', 'stages = ["implementer"]\n until = "tests_look_fine"', /allowed values: verify_pass, review_clean/],
+  ['an undeclared stage', 'stages = ["planner"]\n until = "verify_pass"', /"planner", which the flow does not declare/],
+  ['stages out of declared order', 'stages = ["reviewer", "implementer"]\n until = "verify_pass"', /out of order/],
+  ['review_clean without the reviewer', 'stages = ["implementer"]\n until = "review_clean"', /must list the reviewer stage/],
+])('rejects a loop with %s', async (_name, loop, error) => {
+  await expect(parseFlowHcl(loopFlow(loop))).rejects.toThrow(error);
 });

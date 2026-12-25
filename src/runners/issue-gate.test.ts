@@ -34,7 +34,7 @@ const result = (finalText: string, extra: object = {}): StageOutcome['result'] =
 });
 const implementer = (): StageOutcome => ({ name: 'implementer', result: result('done <promise>COMPLETE</promise>', { sessionId: 's' }) });
 const reviewer = (text: string): StageOutcome => ({ name: 'reviewer', result: result(text) });
-const BLOCKING = '<findings>[{"severity":"blocking","kind":"bug","title":"t","evidence":"e"}]</findings>';
+const BLOCKING = '<findings>{"findings":[{"severity":"high","kind":"correctness","title":"t","evidence":"e"}]}</findings>';
 
 const ctx = {
   worktreePath: '/wt',
@@ -101,6 +101,58 @@ describe('runGatedStages', () => {
     expect(h.review).toHaveBeenCalledTimes(1);
     expect(g.outcomes.filter((o) => o.name === 'reviewer').map((o) => o.result.finalText)).toEqual([BLOCKING, 're-reviewed']);
     expect(g.reviewUnavailable).toBe(false);
+  });
+
+  it('repairs the first reviewer\'s blocking findings when a second reviewer is clean', async () => {
+    stagesWith([implementer(), reviewer(BLOCKING), reviewer('No blocking issues.')]);
+    const feedback: string[] = [];
+    h.repair.mockImplementation(async (_c: unknown, o: RepairGateOptions<GateResult>) => {
+      const first = await o.gate();
+      feedback.push(first.feedback);
+      return { passed: true, iterations: first.pass ? 0 : 1, last: { pass: true, feedback: '' } };
+    });
+    const g = await runGatedStages(ctx, [...pipeline, reviewerStage], opts());
+    // The pre-review gate is green; the review-findings repair hands over the first reviewer's finding.
+    expect(feedback).toEqual(['', expect.stringContaining('An independent reviewer')]);
+    expect(h.review).toHaveBeenCalledTimes(1);
+    expect(g.outcomes.at(-1)?.result.finalText).toBe('re-reviewed');
+  });
+
+  describe('flow loop', () => {
+    const looped = [
+      { name: 'implementer', promptTemplate: 'p', loop: { until: 'review_clean', max: 3 } },
+      { name: 'reviewer', promptTemplate: 'r', loop: { until: 'review_clean', max: 3 } },
+    ] as PipelineStage[];
+    // Each round leaves a fresh reviewer outcome with the next scripted verdict.
+    const verdicts = (...texts: string[]): void => {
+      h.repair.mockResolvedValue({ passed: true, iterations: 0, last: { pass: true, feedback: '' } });
+      const queue = [...texts];
+      h.staged.mockImplementation(async (_c: unknown, _p: unknown, o: { gateBeforeReview: (outs: StageOutcome[]) => Promise<unknown> }) => {
+        await o.gateBeforeReview([implementer()]);
+        return { status: 'completed', outcomes: [implementer(), reviewer(queue.shift() ?? '')] };
+      });
+    };
+
+    it('stops once the condition holds', async () => {
+      verdicts('unsure', 'No blocking issues.');
+      const g = await runGatedStages(ctx, looped, opts());
+      expect(h.staged).toHaveBeenCalledTimes(2);
+      expect(g.loop).toEqual({ rounds: 2, max: 3, stopped: 'review_clean met' });
+    });
+
+    it('stops at max when the condition never holds', async () => {
+      verdicts('unsure', 'unsure', 'unsure', 'No blocking issues.');
+      const g = await runGatedStages(ctx, looped, opts());
+      expect(h.staged).toHaveBeenCalledTimes(3);
+      expect(g.loop).toEqual({ rounds: 3, max: 3, stopped: 'max rounds reached without review_clean' });
+    });
+
+    it('stops when a looped stage has no turns left', async () => {
+      verdicts('unsure');
+      const g = await runGatedStages(ctx, looped.map((s) => ({ ...s, maxTurns: 0 })), opts());
+      expect(h.staged).toHaveBeenCalledTimes(1);
+      expect(g.loop?.stopped).toBe('turn limit reached');
+    });
   });
 
   describe('verify scheduling', () => {
