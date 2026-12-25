@@ -14,6 +14,8 @@ export interface ReviewWatchPrimitives<T> {
   onFailure: (item: T, error: unknown) => Promise<void>;
   /** Item ids the last listReady() could not decide on; counted as failed. */
   takeListFailures?: () => string[];
+  /** A provider limit is a failure here, never a pause: the caller retries the run on a fallback provider. */
+  failOnLimit?: boolean;
 }
 
 export interface ReviewWatchTick {
@@ -92,7 +94,7 @@ export async function reviewWatchOnce<T>(
         }
         // A usage-cap pause is not a failure: the adapter parked the item, and a re-run would hit the cap again.
         // A pause whose park failed stays a failure, so `--once` goes red and the stuck label gets a look.
-        if (error instanceof UsageCapError && parked) {
+        if (error instanceof UsageCapError && parked && primitives.failOnLimit !== true) {
           opts.log?.(`${phase} ${id}: paused -> usage cap (${failureReason(error)})`);
           return { id, kind: 'paused' };
         }

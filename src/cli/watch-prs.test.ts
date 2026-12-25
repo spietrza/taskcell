@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { eventPullRequestHint, watchPrsCommand } from './watch-prs.js';
+import { ProviderLimitError } from '../core/errors.js';
+import { UsageCapError } from '../core/usage-cap.js';
 import type { Command } from './args.js';
 import type { ReviewPrCommandRunner } from './watch-prs.js';
 import type { PullRequestWatchItem, PullRequestWatchPrimitives, WatchPullRequestsLoopOptions } from '../runners/pr-watch.js';
@@ -145,6 +147,63 @@ describe('watchPrsCommand', () => {
     } finally {
       process.exitCode = previousExitCode;
     }
+  });
+});
+
+describe('watchPrsCommand on a provider limit', () => {
+  beforeEach(() => {
+    vi.stubEnv('GITHUB_EVENT_PATH', '');
+    vi.stubEnv('IN_FALLBACK_PROVIDER', 'claude');
+    vi.stubEnv('IN_FALLBACK_MODEL', '');
+    vi.stubEnv('IN_FALLBACK_OK', 'true');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** One `--once` pass over PR 12 whose review hits `error`; returns the exit code and the gh writes. */
+  async function limited(provider: 'codex' | 'claude', error: Error = new ProviderLimitError('API Error: 429 rate_limit_error')): Promise<{ exitCode: unknown; writes: string }> {
+    const writes: string[] = [];
+    const gh = async (args: string[]): Promise<string> => {
+      if (args[1] === 'list') return JSON.stringify([{ number: 12, headRefOid: 'abc', author: { login: 'dev' }, labels: ['ready for taskcell review'] }]);
+      if (args[0] === 'api') return JSON.stringify({ user: { login: 'dev' }, author_association: 'OWNER' });
+      if (args[1] === 'view') return JSON.stringify({ comments: [], reviews: [], labels: [] });
+      writes.push(args.join(' '));
+      return '';
+    };
+    const previous = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await watchPrsCommand(
+        {
+          kind: 'watch-prs', repoSlug: 'o/r', repoPath: '/repo', label: 'ready for taskcell review',
+          reviewingLabel: 'taskcell:reviewing', reviewedLabel: 'taskcell:reviewed',
+          concurrency: 1, intervalMs: 1000, once: true, egress: false, provider,
+        },
+        { gh, reviewPr: async () => { throw error; }, log: () => {} },
+      );
+      return { exitCode: process.exitCode, writes: writes.join('\n') };
+    } finally {
+      process.exitCode = previous;
+    }
+  }
+
+  it('fails with the trigger label restored when a fallback follows', async () => {
+    for (const error of [new ProviderLimitError('API Error: 429 rate_limit_error'), new UsageCapError('codex', 95, 90, new Date(Date.now() + 60_000))]) {
+      const { exitCode, writes } = await limited('codex', error);
+      expect(exitCode).toBe(1);
+      expect(writes).toContain('--add-label ready for taskcell review');
+      expect(writes).not.toContain('taskcell:rate-limited');
+    }
+  });
+
+  it('defers when the fallback is limited too', async () => {
+    const { exitCode, writes } = await limited('claude');
+    expect(writes).toContain('--add-label taskcell:rate-limited');
+    expect(exitCode).toBe(1);
+  });
+
+  it('defers when no fallback is configured', async () => {
+    vi.stubEnv('IN_FALLBACK_OK', 'false');
+    expect((await limited('codex')).writes).toContain('--add-label taskcell:rate-limited');
   });
 });
 

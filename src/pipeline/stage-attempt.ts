@@ -75,6 +75,18 @@ export interface StageAttempt {
   fellBack: boolean;
 }
 
+type AttemptFields = Pick<StageAttempt, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused' | 'primaryFailed'>;
+
+/** The attempt's fields a stage outcome records, absent ones left out. */
+export function attemptFields({ model, primaryLimitResetAt, primaryAuthRefused, primaryFailed }: AttemptFields): AttemptFields {
+  return {
+    ...(model !== undefined ? { model } : {}),
+    ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
+    ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
+    ...(primaryFailed !== undefined ? { primaryFailed } : {}),
+  };
+}
+
 /** Throws UsageCapError when `agent`'s provider is at/over the user-set usage cap. */
 export function assertUnderUsageCap(ctx: RunContext, agent: AgentProvider): void {
   enforceUsageCap(agent.name, ctx.log);

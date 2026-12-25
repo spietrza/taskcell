@@ -111,8 +111,12 @@ const { writeStages, beginRun, runStages, commitStage, publishForReview, reviewF
     // `..._args` declares the parameters the re-review is called with, so `mock.calls[0]?.[1]` (the
     // reviewer stage) is typed rather than an index into an empty tuple.
     reviewFinalDiff: vi.fn(async (..._args: unknown[]) => ({
-      taskId: 'gl-1', completed: true, exitReason: 'completed', turns: 1,
-      worktreePath: '/wt', worktreePreserved: true, finalText: 'No blocking issues.',
+      result: {
+        taskId: 'gl-1', completed: true, exitReason: 'completed', turns: 1,
+        worktreePath: '/wt', worktreePreserved: true, finalText: 'No blocking issues.',
+      },
+      agent: { name: 'claude' },
+      fellBack: false,
     })),
   };
 });
