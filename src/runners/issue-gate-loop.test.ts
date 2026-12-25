@@ -3,6 +3,7 @@ import type { RunContext, StageInput } from '../core/taskcell.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
 import type { GatedStagesOptions } from './issue-gate.js';
 import { StageTimeoutError } from '../core/errors.js';
+import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 
 // The real stage runner and repair loop; only the agent and the verify command are scripted.
 const h = vi.hoisted(() => ({ agent: vi.fn(), verify: vi.fn(), command: vi.fn() }));
@@ -105,6 +106,14 @@ describe('runGatedStages loop', () => {
     h.command.mockResolvedValue(undefined);
     const g = await runGatedStages(ctx, pipeline, opts());
     expect(g.loop).toEqual({ rounds: 1, max: 3, stopped: 'no verify command to check verify_pass' });
+  });
+
+  it('fills the narrow verify instruction into a simplifier prompt from the gate', async () => {
+    h.verify.mockResolvedValue(verified(true));
+    // No caller-set variables: only the gate, which runs before the reviewer, can fill it.
+    const stages = [pipeline[0]!, { name: 'reviewer', promptTemplate: 'review' }, { name: 'simplifier', promptTemplate: '{{NARROW_VERIFY_INSTRUCTION}}' }];
+    await runGatedStages(ctx, stages, opts());
+    expect(calls.find((c) => c.stage === 'simplifier')?.prompt).toContain(reviseVerifyInstruction('v'));
   });
 
   it('never tells a report-only reviewer to fix anything', async () => {

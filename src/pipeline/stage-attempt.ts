@@ -1,6 +1,6 @@
 import { delay } from '../core/delay.js';
 import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, isRateLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
-import { parseProviderRateLimitReset } from '../core/rate-limit-marker.js';
+import { namedProviderRateLimitReset, parseProviderRateLimitReset } from '../core/rate-limit-marker.js';
 import { runAgent } from '../core/taskcell.js';
 import { enforceUsageCap, UsageCapError } from '../core/usage-cap.js';
 import type { RunContext, StageInput } from '../core/taskcell.js';
@@ -70,6 +70,8 @@ export interface StageAttempt {
   /** The model it ran on (the fallback's when it took over). */
   model?: string;
   primaryLimitResetAt?: string;
+  /** With the primary skipped, the fallback hit a limit and its retry ran; `resetAt` only when the refusal named one. Cools nothing. */
+  fallbackLimit?: { resetAt?: string };
   primaryAuthRefused?: string;
   /** The stage's own provider failed (any cause) and the fallback ran it: that provider's name. */
   primaryFailed?: string;
@@ -77,13 +79,14 @@ export interface StageAttempt {
   fellBack: boolean;
 }
 
-type AttemptFields = Pick<StageAttempt, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused' | 'primaryFailed'>;
+type AttemptFields = Pick<StageAttempt, 'model' | 'primaryLimitResetAt' | 'fallbackLimit' | 'primaryAuthRefused' | 'primaryFailed'>;
 
 /** The attempt's fields a stage outcome records, absent ones left out. */
-export function attemptFields({ model, primaryLimitResetAt, primaryAuthRefused, primaryFailed }: AttemptFields): AttemptFields {
+export function attemptFields({ model, primaryLimitResetAt, fallbackLimit, primaryAuthRefused, primaryFailed }: AttemptFields): AttemptFields {
   return {
     ...(model !== undefined ? { model } : {}),
     ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
+    ...(fallbackLimit !== undefined ? { fallbackLimit } : {}),
     ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
     ...(primaryFailed !== undefined ? { primaryFailed } : {}),
   };
@@ -138,6 +141,7 @@ export async function attemptStage(
   // unless the fallback is the same provider and no run has failed yet.
   let usingFallback = skipPrimary;
   let primaryLimitResetAt: string | undefined;
+  let fallbackLimit: { resetAt?: string } | undefined;
   let primaryAuthRefused: string | undefined;
   let primaryFailed: string | undefined;
 
@@ -163,6 +167,7 @@ export async function attemptStage(
     agent: effectiveAgent,
     ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
     ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
+    ...(fallbackLimit !== undefined ? { fallbackLimit } : {}),
     ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
     ...(primaryFailed !== undefined ? { primaryFailed } : {}),
     fellBack: usingFallback,
@@ -199,9 +204,14 @@ export async function attemptStage(
       const sameAccountAndModel = fallback.provider.name === effectiveAgent.name && fallback.model === effectiveModel;
       const waitMs = rateLimited && sameAccountAndModel ? rateLimitResetDelayMs(err) : undefined;
       // With the primary skipped, the fallback hit this limit: its reset must not cool the primary.
-      if (!skipPrimary && isProviderLimitError(err)) {
-        primaryLimitResetAt = parseProviderRateLimitReset(err.message).toISOString();
-        req.onPrimaryLimit?.(primaryLimitResetAt);
+      if (isProviderLimitError(err)) {
+        if (skipPrimary) {
+          const resetAt = namedProviderRateLimitReset(err.message)?.toISOString();
+          fallbackLimit = resetAt !== undefined ? { resetAt } : {};
+        } else {
+          primaryLimitResetAt = parseProviderRateLimitReset(err.message).toISOString();
+          req.onPrimaryLimit?.(primaryLimitResetAt);
+        }
       }
       effectiveAgent = fallback.provider;
       effectiveModel = fallback.model;

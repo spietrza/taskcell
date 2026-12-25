@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { failureReason } from '../core/errors.js';
 import { sameLabel } from '../core/labels.js';
+import { classifyPrimaryFailure } from '../core/primary-failure.js';
 import { isRateLimitHold } from '../core/rate-limit-marker.js';
 import { githubPullRequestWatchPrimitives, parkAfterPrimaryLimit, passWithPinnedRetry, watchPullRequests } from '../runners/pr-watch.js';
 import { primaryLimitReset } from './review-fallback.js';
@@ -80,8 +81,8 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
   let limitHeld = false;
   // The primary's limit reset per PR as this process found it; undefined when an earlier call left no limit record.
   const primaryLimits = new Map<number, Date | undefined>();
-  // PRs where the primary hit a limit and this fallback attempt then failed otherwise, with the primary's reset.
-  const toPark = new Map<number, Date>();
+  // PRs where the primary hit a limit and this fallback attempt then failed without holding, with the primary's reset.
+  const toPark = new Map<number, { until: Date; fallbackLimited: boolean }>();
   const primitives = githubPullRequestWatchPrimitives({
     repoSlug: cmd.repoSlug,
     label: cmd.label,
@@ -118,12 +119,14 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
         await reviewPr(review);
         toPark.delete(item.number);
       } catch (error) {
-        // A limit here either hands over to the fallback or is parked by the watch itself.
+        const limited = classifyPrimaryFailure(error) === 'limit';
+        // Retrying cannot clear a limit, whichever wording reported it.
+        limitHeld ||= limited;
+        // A rate-limit hold either hands over to the fallback or is parked by the watch itself.
         if (isRateLimitHold(error)) {
-          limitHeld ||= failOnLimit;
           toPark.delete(item.number);
         } else if (until !== undefined) {
-          toPark.set(item.number, until);
+          toPark.set(item.number, { until, fallbackLimited: limited });
         }
         throw error;
       }
@@ -146,14 +149,19 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
     // A pinned-only run has no later sweep to retry its failed review, so the pin is retried in-run.
     const pinId = `${cmd.repoSlug}#${hintPr}`;
     const { tick, pinUnreviewed } = await passWithPinnedRetry(pass, { id: pinId, retry: cmd.pinnedOnly === true && cmd.once && hintPr !== undefined, stop: () => limitHeld }, log);
+    // A pin that failed before its review started (hint fetch, author lookup) never reached reviewOne.
+    if (hintPr !== undefined && !primaryLimits.has(hintPr) && tick?.failed.includes(pinId) === true) {
+      const until = primaryLimitReset(cmd.repoSlug, String(hintPr));
+      if (until !== undefined) toPark.set(hintPr, { until, fallbackLimited: false });
+    }
     // --once is the CI mode: a failed review must fail the step (the trigger label was restored; without
     // --pinned-only the next sweep retries) instead of reporting green with nothing posted.
     if (cmd.once && tick !== undefined && (tick.failed.length > 0 || pinUnreviewed)) process.exitCode = 1;
   } finally {
     // Parked only now, so the pinned retries above still find the trigger label.
-    for (const [number, until] of toPark) {
+    for (const [number, { until, fallbackLimited }] of toPark) {
       try {
-        await parkAfterPrimaryLimit(cmd.repoSlug, number, cmd.label, until, deps.gh, log);
+        await parkAfterPrimaryLimit(cmd.repoSlug, number, cmd.label, until, fallbackLimited, deps.gh, log);
       } catch (error) {
         log(`watch-prs[github]: ${cmd.repoSlug}#${number} not parked -> manual label check (${failureReason(error)})`);
       }

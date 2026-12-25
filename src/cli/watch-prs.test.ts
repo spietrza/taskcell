@@ -214,10 +214,12 @@ describe('watchPrsCommand on a provider limit', () => {
   };
 
   /** A pinned-only `--once` run over PR 12, with real labels so a retry sees what the last pass left. */
-  async function pinnedRun(provider: 'codex' | 'claude', reviewPr: () => Promise<void>, seeded: string[] = []): Promise<{ exitCode: unknown; labels: string[]; comments: string[] }> {
+  async function pinnedRun(provider: 'codex' | 'claude', reviewPr: () => Promise<void>, seeded: string[] = [], failing?: string): Promise<{ exitCode: unknown; labels: string[]; comments: string[] }> {
     let labels = ['ready for taskcell review'];
     const comments: string[] = [];
     const gh = async (args: string[]): Promise<string> => {
+      if (failing === 'hint fetch' && args.includes('number,title,isDraft,author,headRefOid,labels,state')) throw new Error('gh down');
+      if (failing === 'author lookup' && args[0] === 'api') throw new Error('gh down');
       if (args[0] === 'api') return JSON.stringify({ user: { login: 'dev' }, author_association: 'OWNER' });
       if (args[0] === 'label') return '[]';
       if (args[1] === 'view') return JSON.stringify({ number: 12, state: 'OPEN', headRefOid: 'abc', author: { login: 'dev' }, labels, comments: seeded.map((body) => ({ body, authorAssociation: 'OWNER', author: { login: 'dev' } })), reviews: [] });
@@ -251,7 +253,12 @@ describe('watchPrsCommand on a provider limit', () => {
     vi.stubEnv('RUNNER_TEMP', dir);
     vi.stubEnv('GITHUB_RUN_ID', '1');
     try {
-      for (const primary of [new ProviderLimitError('API Error: 429 rate_limit_error'), new UsageCapError('codex', 95, 90, new Date(Date.now() + 60_000))]) {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2030-01-01T12:00:00.000Z'));
+      for (const [primary, until] of [
+        [new ProviderLimitError('API Error: 429 rate_limit_error'), '2030-01-01T13:00:00.000Z'],
+        [new UsageCapError('codex', 95, 90, new Date('2030-01-01T12:01:00.000Z')), '2030-01-01T12:01:00.000Z'],
+      ] as const) {
         recordPrimaryFailure('o/r', '12', 'codex', primary);
         const reviewPr = vi.fn(async () => {
           recordPrimaryFailure('o/r', '12', 'claude', new Error('crash'));
@@ -262,10 +269,47 @@ describe('watchPrsCommand on a provider limit', () => {
         expect(exitCode).toBe(1);
         expect(labels).toEqual(['taskcell:rate-limited']);
         expect(comments).toHaveLength(1);
-        expect(comments[0]).toContain('taskcell-rate-limited until=');
+        expect(comments[0]).toContain(`taskcell-rate-limited until=${until} `);
+        expect(comments[0]).toContain('the fallback reviewer then failed for a reason that is not a limit');
       }
       recordPrimaryFailure('o/r', '12', 'codex', new Error('crash'));
       expect((await pinnedRun('claude', async () => { throw new Error('crash'); })).labels).toEqual(['ready for taskcell review']);
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['hint fetch', 'author lookup'])('parks the PR when the fallback fails at the %s, before its review starts', async (failing) => {
+    const dir = mkdtempSync(join(tmpdir(), 'watch-prs-'));
+    vi.stubEnv('RUNNER_TEMP', dir);
+    vi.stubEnv('GITHUB_RUN_ID', '1');
+    try {
+      recordPrimaryFailure('o/r', '12', 'codex', new ProviderLimitError('API Error: 429 rate_limit_error'));
+      const reviewPr = vi.fn(async () => {});
+      const { exitCode, labels, comments } = await pinnedRun('claude', reviewPr, [], failing);
+      expect(reviewPr).not.toHaveBeenCalled();
+      expect(exitCode).toBe(1);
+      expect(labels).toEqual(['taskcell:rate-limited']);
+      expect(comments).toHaveLength(1);
+      expect(comments[0]).toContain('the fallback reviewer then failed for a reason that is not a limit');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not retry a session limit, and parks without blaming a non-limit failure', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'watch-prs-'));
+    vi.stubEnv('RUNNER_TEMP', dir);
+    vi.stubEnv('GITHUB_RUN_ID', '1');
+    try {
+      recordPrimaryFailure('o/r', '12', 'codex', new ProviderLimitError('API Error: 429 rate_limit_error'));
+      const reviewPr = vi.fn(async () => { throw new AgentError('session limit reached'); });
+      const { exitCode, labels, comments } = await pinnedRun('claude', reviewPr);
+      expect(reviewPr).toHaveBeenCalledTimes(1);
+      expect(exitCode).toBe(1);
+      expect(labels).toEqual(['taskcell:rate-limited']);
+      expect(comments[0]).not.toContain('not a limit (see the run log)');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -282,11 +326,10 @@ describe('watchPrsCommand on a provider limit', () => {
     vi.stubEnv('GITHUB_RUN_ID', '1');
     try {
       if (primary !== undefined) recordPrimaryFailure('o/r', '12', 'claude', primary);
-      // A session limit is recorded as `limit` but is not a rate-limit hold, so the pin is retried.
+      // This process records a limit, then fails otherwise, so the pin is retried.
       const reviewPr = vi.fn(async () => {
-        const error = new AgentError('session limit reached');
-        recordPrimaryFailure('o/r', '12', 'codex', error);
-        throw error;
+        recordPrimaryFailure('o/r', '12', 'codex', new AgentError('session limit reached'));
+        throw new Error('crash');
       });
       const { exitCode, labels, comments } = await pinnedRun('codex', reviewPr);
       expect(reviewPr).toHaveBeenCalledTimes(3);

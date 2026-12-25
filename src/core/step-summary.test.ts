@@ -60,6 +60,13 @@ describe('renderStepSummary', () => {
     expect(renderStepSummary(base)).not.toContain('Egress refused');
   });
 
+  it('names a fallback limit after a skipped primary as a limit, with the reset only when known', () => {
+    const rescued = (fallbackLimit: { resetAt?: string }): string =>
+      renderStepSummary({ ...summary, outcomes: [{ name: 'reviewer', result: baseResult, providerName: 'codex', primaryFailed: 'codex', fallbackLimit }] });
+    expect(rescued({ resetAt: '2030-01-01T12:02:00.000Z' })).toContain('codex hit a usage or rate limit; it recovers when the limit resets (2030-01-01T12:02:00.000Z).');
+    expect(rescued({})).toContain('codex hit a usage or rate limit; it recovers when the limit resets.');
+  });
+
   it('says so when no stage ran and carries the error on an error exit', () => {
     const md = renderStepSummary({ taskId: 't', flow: 'default', provider: 'claude', outcomes: [], exit: 'error', error: 'boom' });
     expect(md).toContain('### Taskcell run `t` — error');

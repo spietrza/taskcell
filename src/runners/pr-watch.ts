@@ -102,12 +102,14 @@ export async function parkAfterPrimaryLimit(
   number: number,
   trigger: string,
   until: Date,
+  fallbackLimited: boolean,
   gh: GhRunner = defaultGhRunner,
   log?: (line: string) => void,
 ): Promise<void> {
   const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'labels'])) as GhPullRequestListItem;
   if (!hasLabel(labelNames(view.labels), trigger)) return;
-  await parkPullRequest(gh, { repoSlug, number }, [trigger], rateLimitedComment(until, trigger), log);
+  const note = fallbackLimited ? '' : 'The primary reviewer hit that limit; the fallback reviewer then failed for a reason that is not a limit (see the run log).\n\n';
+  await parkPullRequest(gh, { repoSlug, number }, [trigger], `${note}${rateLimitedComment(until, trigger)}`, log);
 }
 
 /**

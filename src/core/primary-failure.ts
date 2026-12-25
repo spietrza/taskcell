@@ -8,6 +8,8 @@ export type PrimaryFailureKind = 'auth' | 'limit' | 'error';
 export interface PrimaryFailure {
   provider: string;
   kind: PrimaryFailureKind;
+  /** A limit's reset (ISO), when the note should name it. */
+  until?: string | undefined;
 }
 
 /** The secret that holds each built-in provider's credential. */
@@ -24,13 +26,13 @@ export function classifyPrimaryFailure(error: unknown): PrimaryFailureKind {
 }
 
 /** One-line reason and, when known, the fix. Fixed wording: the provider's raw output may echo a credential. */
-export function primaryFailureReason({ provider, kind }: PrimaryFailure): string {
+export function primaryFailureReason({ provider, kind, until }: PrimaryFailure): string {
   if (kind === 'auth') {
     if (provider === 'codex') return 'Codex credential expired or was used elsewhere: run `codex login` and update the `CODEX_AUTH_JSON` secret.';
     const secret = CREDENTIAL_SECRET[provider];
     return `${provider} credential was refused (expired or revoked)${secret !== undefined ? `: refresh the \`${secret}\` secret.` : '.'}`;
   }
-  if (kind === 'limit') return `${provider} hit a usage or rate limit; it recovers when the limit resets.`;
+  if (kind === 'limit') return `${provider} hit a usage or rate limit; it recovers when the limit resets${until !== undefined ? ` (${until})` : ''}.`;
   return `${provider} failed (outage, bad model or other error); see the failed attempt's log.`;
 }
 
@@ -43,8 +45,9 @@ export function fallbackReviewNote(failure: PrimaryFailure, fallbackProvider?: s
 export const isReviewStage = (stage: string | undefined): boolean => stage === 'reviewer' || stage === 'pr-review' || stage === 'pr-review-retry';
 
 /** The kind a stage outcome's fallback flags describe. */
-export function outcomeFailureKind(o: { primaryAuthRefused?: string; primaryLimitResetAt?: string }): PrimaryFailureKind {
-  return o.primaryAuthRefused !== undefined ? 'auth' : o.primaryLimitResetAt !== undefined ? 'limit' : 'error';
+export function outcomeFailureKind(o: { primaryAuthRefused?: string; primaryLimitResetAt?: string; fallbackLimit?: { resetAt?: string } }): PrimaryFailureKind {
+  if (o.primaryAuthRefused !== undefined) return 'auth';
+  return o.primaryLimitResetAt !== undefined || o.fallbackLimit !== undefined ? 'limit' : 'error';
 }
 
 /** Escape a message for a workflow command (`::warning::`): the runner splits on newlines and reads `%`. */

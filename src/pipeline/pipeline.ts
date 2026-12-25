@@ -145,6 +145,8 @@ export interface StageOutcome {
   model?: string;
   /** Set when the stage's own provider hit a usage/rate limit and its fallback ran it: when that limit resets (ISO). */
   primaryLimitResetAt?: string;
+  /** Set when the primary was skipped and the fallback hit a limit before its retry ran; `resetAt` (ISO) when the refusal named one. */
+  fallbackLimit?: { resetAt?: string };
   /** Set when the stage's own provider refused its credential (expired/revoked) and its fallback ran it: that provider's name. */
   primaryAuthRefused?: string;
   /** Set when the stage's own provider failed (any cause: auth, limit, outage) and its fallback ran it: that provider's name. */
@@ -378,7 +380,7 @@ export async function runBudgetedStages(
     result: RunResult,
     providerName: string,
     stageCost: number,
-    extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused' | 'primaryFailed'>,
+    extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'fallbackLimit' | 'primaryAuthRefused' | 'primaryFailed'>,
     turns: number,
     /** False for a dropped attempt: it is recorded and charged, but hands nothing to the next stage. */
     carry = true,
