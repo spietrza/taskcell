@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunContext } from '../core/taskcell.js';
+import { ProviderLimitError } from '../core/errors.js';
+import type { RunContext, StageInput } from '../core/taskcell.js';
 import type { PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import type { RepairGateOptions, GateResult } from '../pipeline/repair-gate.js';
 import type { GateOutcome, GatedStagesOptions } from './issue-gate.js';
@@ -10,6 +11,11 @@ const h = vi.hoisted(() => ({
   review: vi.fn(),
   repair: vi.fn(),
   verify: vi.fn(),
+  agent: vi.fn(),
+}));
+vi.mock('../core/taskcell.js', async (orig) => ({
+  ...(await orig<typeof import('../core/taskcell.js')>()),
+  runAgent: h.agent,
 }));
 vi.mock('../pipeline/verify.js', async (orig) => ({
   ...(await orig<typeof import('../pipeline/verify.js')>()),
@@ -70,7 +76,7 @@ const stagesWith = (final: StageOutcome[]): void => {
 beforeEach(() => {
   vi.clearAllMocks();
   h.verify.mockResolvedValue({ command: 'true', exitCode: 0, passed: true, sha256: '', outputTail: '' });
-  h.review.mockResolvedValue(result('re-reviewed'));
+  h.review.mockResolvedValue({ result: result('re-reviewed'), agent: { name: 'claude' }, fellBack: false });
 });
 
 describe('runGatedStages', () => {
@@ -230,6 +236,44 @@ describe('runGatedStages', () => {
     const g = await runGatedStages(ctx, pipeline, opts());
     expect(g.reviewUnavailable).toBe(true);
     expect(g.outcomes.at(-1)?.result.exitReason).toBe('incomplete');
+  });
+
+  describe('re-review on a provider limit', () => {
+    const limit = (): Error => new ProviderLimitError('You have hit your usage limit (API Error: 429)');
+    const run = async (): Promise<GateOutcome> => {
+      const { reviewFinalDiff } = await vi.importActual<typeof import('../pipeline/pipeline.js')>('../pipeline/pipeline.js');
+      h.review.mockImplementation(reviewFinalDiff);
+      stagesWith([implementer(), reviewer(BLOCKING)]);
+      h.repair.mockResolvedValue({ passed: true, iterations: 1, last: { pass: true, feedback: '' } });
+      const stage = {
+        name: 'reviewer', promptTemplate: 'review', provider: { name: 'codex' }, model: 'gpt-5',
+        fallback: { provider: { name: 'claude-code' }, model: 'opus' },
+      } as unknown as PipelineStage;
+      const logged = { ...ctx, log: { warn: vi.fn(), info: vi.fn() } } as unknown as RunContext;
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      return runGatedStages(logged, [{ name: 'implementer' } as PipelineStage, stage], opts());
+    };
+    const delivery = (g: GateOutcome): ReturnType<typeof deliveryDecision> =>
+      // The scripted repair loop never runs the gate, which is what names the verify command.
+      deliveryDecision({ ...g, verifyCmd: 'true' }, undefined, { untrustedManifestDropped: false, visualProofFailed: false });
+
+    it('publishes the fallback verdict, not a draft', async () => {
+      h.agent.mockRejectedValueOnce(limit()).mockResolvedValueOnce(result('No blocking issues.'));
+      const g = await run();
+      expect(h.agent.mock.calls.map((c) => [(c[1] as StageInput).agent.name, (c[1] as StageInput).model])).toEqual([['codex', 'gpt-5'], ['claude-code', 'opus']]);
+      expect(g.reviewUnavailable).toBe(false);
+      expect(g.outcomes.at(-1)).toMatchObject({ providerName: 'claude-code', model: 'opus', primaryFailed: 'codex', result: { finalText: 'No blocking issues.' } });
+      expect(delivery(g).draft).toBe(false);
+    });
+
+    it('stays an incomplete draft when the fallback is limited too', async () => {
+      h.agent.mockRejectedValue(limit());
+      const g = await run();
+      expect(h.agent).toHaveBeenCalledTimes(2);
+      expect(g.reviewUnavailable).toBe(true);
+      expect(g.outcomes.at(-1)?.result.exitReason).toBe('incomplete');
+      expect(delivery(g).draft).toBe(true);
+    });
   });
 });
 

@@ -6,7 +6,8 @@ import { summarizeOutcomes } from '../core/run-summary.js';
 import { redactForPublish, type SecretBlock } from '../core/secret-scan.js';
 import { roundUsd } from '../core/usd.js';
 import type { RunContext } from '../core/taskcell.js';
-import type { RunResult } from '../core/types.js';
+import { attemptFields } from '../pipeline/stage-attempt.js';
+import type { StageAttempt } from '../pipeline/stage-attempt.js';
 import type { RunEvent } from '../pipeline/events.js';
 import {
   checkConformance,
@@ -312,12 +313,12 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
 
   // Re-reviews the final diff and appends the verdict; an unavailable re-review never sinks the run.
   const rereview = async (reviewer: PipelineStage): Promise<void> => {
-    let rereviewed: RunResult;
+    let attempt: Omit<StageAttempt, 'fellBack'>;
     try {
       // The re-review gets only what is left of the run budget; none left = unavailable (draft), see the catch.
       const remainingUsd = deps.maxCostUsd === undefined ? undefined : roundUsd(deps.maxCostUsd - spentUsd(outcomes, reserved));
       if (remainingUsd !== undefined && remainingUsd <= 0) throw new Error(`run budget of $${deps.maxCostUsd} spent`);
-      rereviewed = await reviewFinalDiff(ctx, reviewer, {
+      attempt = await reviewFinalDiff(ctx, reviewer, {
         agent: agents.agent,
         variables,
         ...(remainingUsd !== undefined ? { maxBudgetUsd: remainingUsd } : {}),
@@ -329,24 +330,29 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       // as a draft — a change that ships without a verdict is not ready for review.
       console.error(`taskcell: re-review of the final diff failed for ${task.id} — publishing as a draft with an incomplete review: ${redactForPublish(String(error))}`);
       reviewUnavailable = true;
-      rereviewed = {
-        taskId: runTaskId,
-        completed: false,
-        exitReason: 'incomplete',
-        turns: 0,
-        worktreePath: ctx.worktreePath,
-        worktreePreserved: true,
-        finalText: `Review unavailable: ${redactForPublish(String(error))}`,
-        ...(isStructuredProviderLimit(error) ? { stoppedBy: 'provider-limit' as const } : {}),
+      // No attempt to report: the outcome names the stage's own provider and model.
+      attempt = {
+        agent: reviewer.provider ?? agents.agent,
+        ...(reviewer.model !== undefined ? { model: reviewer.model } : {}),
+        result: {
+          taskId: runTaskId,
+          completed: false,
+          exitReason: 'incomplete',
+          turns: 0,
+          worktreePath: ctx.worktreePath,
+          worktreePreserved: true,
+          finalText: `Review unavailable: ${redactForPublish(String(error))}`,
+          ...(isStructuredProviderLimit(error) ? { stoppedBy: 'provider-limit' as const } : {}),
+        },
       };
     }
     // Appended, never swapped in over the first review: both reviews' cost and turns stay in the
     // stats table, and the published verdict reads the LAST reviewer outcome.
     outcomes.push({
       name: STAGE.REVIEWER,
-      result: rereviewed,
-      providerName: (reviewer.provider ?? agents.agent).name,
-      ...(reviewer.model !== undefined ? { model: reviewer.model } : {}),
+      result: attempt.result,
+      providerName: attempt.agent.name,
+      ...attemptFields(attempt),
     });
   };
 

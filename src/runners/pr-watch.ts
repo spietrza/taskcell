@@ -53,6 +53,8 @@ export interface GitHubPullRequestWatchOptions {
   log?: (line: string) => void;
   gh?: GhRunner;
   reviewOne: (item: PullRequestWatchItem) => Promise<void>;
+  /** A fallback provider reviews next: a provider limit restores the trigger label and fails instead of holding. */
+  failOnLimit?: boolean;
 }
 
 interface GhPullRequestListItem {
@@ -227,6 +229,7 @@ export function githubPullRequestWatchPrimitives(opts: GitHubPullRequestWatchOpt
   const gh = opts.gh ?? defaultGhRunner;
   let listFailures: string[] = [];
   return {
+    ...(opts.failOnLimit === true ? { failOnLimit: true } : {}),
     takeListFailures: () => listFailures,
     listReady: async () => {
       // A trigger label renamed from `vanguard` to `taskcell`: list under both spellings, so a PR still carrying the old one runs.
@@ -301,7 +304,7 @@ export function githubPullRequestWatchPrimitives(opts: GitHubPullRequestWatchOpt
         add: [opts.reviewedLabel],
       }, opts.log).then(() => {}),
     onFailure: async (item, error) => {
-      if (isRateLimitHold(error)) {
+      if (isRateLimitHold(error) && opts.failOnLimit !== true) {
         const hold = rateLimitHold(error, opts.label);
         await editPullRequestLabels(gh, item.repoSlug, item.number, {
           remove: [opts.reviewingLabel],

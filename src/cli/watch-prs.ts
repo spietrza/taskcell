@@ -53,6 +53,16 @@ export interface WatchPrsCommandDeps {
   log?: (line: string) => void;
 }
 
+/**
+ * True when the reusable workflow (pr-review.yml) re-runs this command on a fallback provider after a non-zero
+ * exit. Read from the review step's env; false on the fallback attempt itself, which holds on a limit.
+ */
+function fallbackFollows(cmd: WatchPrsCommand, env: NodeJS.ProcessEnv): boolean {
+  const provider = env.IN_FALLBACK_PROVIDER;
+  if (env.IN_FALLBACK_OK !== 'true' || !provider) return false;
+  return cmd.provider !== provider || (cmd.reviewModel ?? '') !== (env.IN_FALLBACK_MODEL ?? '');
+}
+
 /** Poll GitHub pull requests by label and run Taskcell's non-blocking review on each claimed PR. */
 export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsCommandDeps = {}): Promise<void> {
   const log = deps.log ?? console.log;
@@ -69,6 +79,7 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
     reviewingLabel: cmd.reviewingLabel,
     reviewedLabel: cmd.reviewedLabel,
     log,
+    ...(fallbackFollows(cmd, process.env) ? { failOnLimit: true } : {}),
     ...(hintPr !== undefined ? { hintPr } : {}),
     ...(cmd.pinnedOnly === true ? { pinnedOnly: true } : {}),
     ...(cmd.author !== undefined ? { author: cmd.author } : {}),

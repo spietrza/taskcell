@@ -5,8 +5,8 @@ import { hostGitArgs } from '../worktree/host-git.js';
 import { runAgent } from '../core/taskcell.js';
 import { mergeAttempts } from '../core/run-metric.js';
 import { forkAndSelect } from './fork-select.js';
-import { assertUnderUsageCap, attemptStage, followUpOverrides, stageInput } from './stage-attempt.js';
-import type { StageInputOverrides } from './stage-attempt.js';
+import { assertUnderUsageCap, attemptFields, attemptStage, followUpOverrides, stageInput } from './stage-attempt.js';
+import type { StageAttempt, StageInputOverrides } from './stage-attempt.js';
 import { buildXmlPrompt } from '../context/xml-prompt.js';
 import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 import { diffForPrompt, neutralizePromptTags } from '../context/escape.js';
@@ -543,12 +543,7 @@ export async function runBudgetedStages(
       stageCost = roundUsd(result.costUsd ?? 0);
     }
 
-    recordOutcome(stage, result, effectiveAgent.name, stageCost, {
-      ...(attempt.model !== undefined ? { model: attempt.model } : {}),
-      ...(attempt.primaryLimitResetAt !== undefined ? { primaryLimitResetAt: attempt.primaryLimitResetAt } : {}),
-      ...(attempt.primaryAuthRefused !== undefined ? { primaryAuthRefused: attempt.primaryAuthRefused } : {}),
-      ...(attempt.primaryFailed !== undefined ? { primaryFailed: attempt.primaryFailed } : {}),
-    }, attempt.result.turns);
+    recordOutcome(stage, result, effectiveAgent.name, stageCost, attemptFields(attempt), attempt.result.turns);
 
     // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
     if (isFiniteCap && stageCost >= effectiveCap) {
@@ -728,16 +723,16 @@ export interface ReviewFinalDiffOptions {
  * the repair loop resumed the implementer after the pipeline's own reviewer already ran, so the diff
  * the stored verdict describes no longer matches what ships (#665). Report-only like the stage itself:
  * `stage.copyBack` is honored, so a reviewer stage still cannot land edits from this call either.
+ * A provider failure takes the stage's fallback, as for the first review.
  */
 export async function reviewFinalDiff(
   ctx: RunContext,
   stage: PipelineStage,
   opts: ReviewFinalDiffOptions,
-): Promise<RunResult> {
+): Promise<StageAttempt> {
   const agent = stage.provider ?? opts.agent;
-  assertUnderUsageCap(ctx, agent);
   const diff = await ctx.wm.diff(ctx.worktreePath);
-  return runAgent(ctx, stageInput(stage, agent, {
+  const input = stageInput(stage, agent, {
     variables: {
       ...(opts.variables ?? {}),
       PREVIOUS_DIFF: diffForPrompt(diff),
@@ -748,7 +743,8 @@ export async function reviewFinalDiff(
     ...instructionRefFor(ctx, stage.name),
     ...(opts.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-  }));
+  });
+  return attemptStage(ctx, stage, { agent, input, primaryDown: false, ...(opts.signal !== undefined ? { signal: opts.signal } : {}) });
 }
 
 /**
