@@ -162,7 +162,7 @@ const DROPPED_CI_LISTED = 20;
  * they are reduced to a plain charset that cannot add markdown or HTML.
  */
 export function droppedCiPathsNote(paths: Iterable<string> = []): string {
-  return droppedNote('changes to CI config', paths);
+  return droppedNote('changes to CI config or flows', paths);
 }
 
 /** Same as droppedCiPathsNote, for rule files dropped under gate-config `ruleFiles: "drop"`. */

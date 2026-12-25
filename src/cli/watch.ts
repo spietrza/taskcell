@@ -4,7 +4,7 @@ import { configuredLabel, readAppConfig } from '../hub/app-config.js';
 import { CliUsageError } from '../core/errors.js';
 import { DEFAULT_GITHUB_AGENT_LABEL } from '../core/labels.js';
 import { watchLinear, watchGithub, watchGithubProject, watchLinearLoopV1, watchGithubLoopV1, watchGitlab, watchGitlabLoopV1, watchJira, watchJiraLoopV1 } from '../runners/watch.js';
-import { githubDepsFromEnv } from '../runners/github.js';
+import { githubDepsFromEnv, repoDefaultFlow } from '../runners/github.js';
 import { gitlabDepsFromEnv } from '../runners/gitlab.js';
 import { jiraDepsFromEnv } from '../runners/jira.js';
 import { JiraTaskFetcher, defaultJiraRequest, jiraConfigFromEnv } from '../tasks/jira.js';
@@ -211,7 +211,8 @@ export async function watchGithubSource(
   ctx: SandboxContext,
   signal: AbortSignal,
 ): Promise<void> {
-  const deps = await buildGithubDeps(cmd, auth, ctx);
+  const built = await buildGithubDeps(cmd, auth, ctx);
+  const deps = { ...built, repoDefaultFlow: () => repoDefaultFlow(cmd.repoPath, built.repoSlug) };
 
   // Loop v1: activated when --spec-label is supplied. parseCli guarantees --agent-label and
   // --needs-info-label accompany it.

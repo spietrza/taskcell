@@ -912,6 +912,21 @@ describe('runSourcedIssue', () => {
     }
   });
 
+  it.each([
+    ['no input takes the repo default', {}, 'plan', 'app.json'],
+    ['input beats the repo default', { flow: 'default' }, 'default', 'input'],
+    ['no repo default is the built-in flow', { repoDefaultFlow: async () => undefined }, 'default', 'built-in'],
+  ])('flow choice: %s', async (_name, extra, flow, source) => {
+    const log = vi.spyOn(console, 'log');
+    const events: RunEvent[] = [];
+    runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
+    await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow: async () => 'plan', onEvent: (e) => events.push(e), ...extra }, fakeAdapter([], STAGES));
+    const runStart = events.find((e) => e.type === 'run-start');
+    expect(runStart !== undefined && 'flow' in runStart ? runStart.flow : undefined).toBe(flow);
+    expect(log).toHaveBeenCalledWith(`taskcell: group/project#1 flow ${flow} (from ${source})`);
+    log.mockRestore();
+  });
+
   it('persists stage outcomes WITH pr.prUrl on the committed path', async () => {
     const adapter = fakeAdapter([], STAGES);
     await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter);

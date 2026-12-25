@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execa } from 'execa';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 vi.mock('../tasks/github.js', async (importOriginal) => ({
@@ -9,7 +10,7 @@ vi.mock('../tasks/github.js', async (importOriginal) => ({
 }));
 import { addPrFailureLabel, addPrGateLabel } from '../tasks/github.js';
 import { publishReviewVerdict } from '../pipeline/review-publish.js';
-import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives, vouchGuard, VouchRejectedError } from './github.js';
+import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives, vouchGuard, VouchRejectedError, repoDefaultFlow } from './github.js';
 import { GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
 import type { RunGithubIssueDeps } from './github.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -31,6 +32,32 @@ function makeGh(failOn?: (args: string[]) => boolean): { gh: GhRunner; calls: st
 }
 
 const task: Task = { id: 'owner/repo#7', title: 't', description: '', labels: [], children: [], comments: [] };
+
+describe('repoDefaultFlow', () => {
+  it('reads app.json from the default branch, not the checkout', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'vg-gh-flow-'));
+    const origin = join(root, 'origin');
+    const clone = join(root, 'clone');
+    const git = (cwd: string, ...args: string[]) => execa('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
+    const gh: GhRunner = async () => JSON.stringify({ defaultBranchRef: { name: 'trunk' } });
+    try {
+      await mkdir(join(origin, '.taskcell'), { recursive: true });
+      await git(origin, 'init', '-b', 'trunk');
+      await git(origin, 'commit', '--allow-empty', '-m', 'empty');
+      await git(root, 'clone', origin, clone);
+      expect(await repoDefaultFlow(clone, 'o/r', gh)).toBeUndefined();
+
+      await writeFile(join(origin, '.taskcell', 'app.json'), '{"flow":"mine"}');
+      await git(origin, 'add', '.');
+      await git(origin, 'commit', '-m', 'flow');
+      await mkdir(join(clone, '.taskcell'), { recursive: true });
+      await writeFile(join(clone, '.taskcell', 'app.json'), '{"flow":"local"}');
+      expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('githubTracker', () => {
   it('signalSecretBlock creates the secret-blocked label before adding it, and posts the masked comment', async () => {

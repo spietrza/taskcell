@@ -1,6 +1,10 @@
 import { readEnv } from '../core/env.js';
+import { resolveRemoteBaseRef } from '../core/base-branch.js';
+import { showStateFile } from '../core/state-path.js';
+import { configuredFlow } from '../hub/app-config.js';
+import type { AppConfig } from '../hub/app-config.js';
 import { execa } from 'execa';
-import { GitHubTaskFetcher, linkPullRequest, addPrFailureLabel, addPrGateLabel, editGithubLabels, commentGithubIssue, defaultGhRunner, isTrustedIssueAuthor } from '../tasks/github.js';
+import { GitHubTaskFetcher, linkPullRequest, addPrFailureLabel, addPrGateLabel, editGithubLabels, commentGithubIssue, defaultGhRunner, isTrustedIssueAuthor, githubDefaultBranch } from '../tasks/github.js';
 import { describeIgnoredAuthor } from '../tasks/comment-trust.js';
 import { applyDependencyGate } from '../tasks/dependencies.js';
 import { createOverlapChecker, overlapHoldMs } from '../tasks/overlap.js';
@@ -66,6 +70,24 @@ export function githubReviewHost(repoPath: string, gh: GhRunner = defaultGhRunne
     // PAT-only, the PR opens as the PAT's human and the hand-off would skip it; without a PAT there is no hand-off.
     blockedHandoffReady: () => appConfigured() && !!readEnv('TASKCELL_PUSH_TOKEN'),
   };
+}
+
+/**
+ * The repository's default flow: `flow` in `.taskcell/app.json` as committed on the default branch, never the
+ * checkout's copy. Undefined when the file or key is absent. A default branch or config that cannot be read
+ * throws: falling back to the built-in flow would silently skip the configured one.
+ */
+export async function repoDefaultFlow(repoPath: string, repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<string | undefined> {
+  const branch = await githubDefaultBranch(repoSlug, gh);
+  const ref = await resolveRemoteBaseRef(repoPath, branch, { label: 'flow', keepLocalIfAhead: false, requireRemote: true });
+  let raw: string;
+  try {
+    raw = await showStateFile(repoPath, ref, 'app.json');
+  } catch {
+    return undefined;
+  }
+  const config = JSON.parse(raw) as AppConfig | null;
+  return config === null ? undefined : configuredFlow(config);
 }
 
 /**

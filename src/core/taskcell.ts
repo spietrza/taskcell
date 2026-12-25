@@ -358,7 +358,7 @@ export async function discardSandboxEdits(ctx: RunContext): Promise<void> {
   await restore();
 }
 
-/** CI config paths (`.github/workflows/`, `.github/actions/`, `.gitlab-ci.yml`, any .yml/.yaml under `.gitlab/` at any depth, plus a `.github`/`.gitlab` entry standing in for that directory — see copy-back's PATH_POLICY) among changed paths. Empty ⇒ clean. */
+/** CI config paths (`.github/workflows/`, `.github/actions/`, `.gitlab-ci.yml`, any .yml/.yaml under `.gitlab/` at any depth, `.taskcell/flows/`, JS/TS under `.taskcell/`, plus a `.github`/`.gitlab` entry standing in for that directory — see copy-back's PATH_POLICY) among changed paths. Empty ⇒ clean. */
 export function workflowPaths(paths: string[]): string[] {
   return paths.filter((path) => isCiConfigPath(path)).sort();
 }
@@ -397,7 +397,7 @@ async function syncSandboxToWorktree(ctx: RunContext): Promise<string> {
     if (dropped.length > 0) {
       ctx.log.warn(
         { taskId: ctx.taskId, count: dropped.length, paths: dropped.slice(0, DROPPED_CI_LOGGED) },
-        'copy-back: dropped CI config path (.github/workflows, .github/actions, .gitlab-ci.yml and .gitlab/ YAML are never synced back)',
+        'copy-back: dropped CI config path (.github/workflows, .github/actions, .gitlab-ci.yml, .gitlab/ YAML, .taskcell/flows and .taskcell/ JS/TS are never synced back)',
       );
       const recorded = (ctx.droppedCiPaths ??= new Set());
       for (const path of dropped) recorded.add(path);

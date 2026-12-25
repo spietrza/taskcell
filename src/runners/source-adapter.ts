@@ -2,6 +2,7 @@ import type { ForgeCi } from '../pipeline/base-ci.js';
 import { readFile } from 'node:fs/promises';
 import { openAgentSession } from './agent-session.js';
 import type { CredentialDeps } from './agent-session.js';
+import type { FlowSource } from '../core/step-summary.js';
 import { readCooldowns } from '../core/model-pool.js';
 import { skillRegistryForRun } from '../context/skill-registry.js';
 import type { SecretBlock } from '../core/secret-scan.js';
@@ -142,6 +143,10 @@ export function pickRunOptions(cmd: Readonly<Partial<RunOptions>>): RunOptions {
 
 /** Shared dependencies for all source-backed issue runners. */
 export interface RunIssueDeps extends RunOptions, CredentialDeps {
+  /** Read when the run names no flow (`--flow` / `--plan`): the repository's default flow. Unset = the built-in default. */
+  repoDefaultFlow?: () => Promise<string | undefined>;
+  /** Where the run's flow came from, for the run summary; set by the run itself. */
+  flowSource?: FlowSource;
   /** The hub login (or `token`) that started this run; stamped on its run records. */
   startedBy?: string;
   /** `namedSkills` is the whole hand-picked list (the hub form, which preselects the card's skills): the body's `Skills:` line is not merged in. */
@@ -340,11 +345,16 @@ async function runSourcedIssueAttempt(
   exhausted: Set<string>,
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
-  const deps = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
+  const scoped = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
   // The project's allowed hosts, read now: an owner's approval or removal applies to this run, not just the worker's next start.
-  await applyProjectEgress(deps.sandboxContext, deps.repoPath);
+  await applyProjectEgress(scoped.sandboxContext, scoped.repoPath);
   // Stamp usage and release this run's allowances on every exit path, so the shared proxy never holds a finished run's grants.
   try {
+    const named = flowOf(scoped);
+    const repoFlow = named === undefined ? await scoped.repoDefaultFlow?.() : undefined;
+    const flowSource: FlowSource = named !== undefined ? 'input' : repoFlow !== undefined ? 'app.json' : 'built-in';
+    const deps: RunIssueDeps = { ...scoped, flowSource, ...(repoFlow !== undefined ? { flow: repoFlow } : {}) };
+    console.log(`taskcell: ${issueRef} flow ${flowOf(deps) ?? 'default'} (from ${flowSource})`);
     // Named-flow dispatch, resolved FIRST: a flow typo must fail before the tracker fetch, the
     // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
     // `--flow <name>` selects a FLOWS builder or a repo `.taskcell/flows/*.hcl` flow; `--plan` is
@@ -383,6 +393,6 @@ async function runSourcedIssueAttempt(
       await session.close();
     }
   } finally {
-    await finishRunProjectEgress(deps.sandboxContext, deps.repoPath);
+    await finishRunProjectEgress(scoped.sandboxContext, scoped.repoPath);
   }
 }

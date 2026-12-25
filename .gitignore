@@ -14,6 +14,10 @@ coverage/
 !.taskcell/approver.json
 # Read from the base branch too (extra gate-config globs), so tracked.
 !.taskcell/gate-config.json
+# Repo flows are committed, through reviewed PRs only (docs/flows.md).
+!.taskcell/flows/
+.taskcell/flows/*
+!.taskcell/flows/*.hcl
 *.log
 docker/sbom.spdx.json
 package-lock.json

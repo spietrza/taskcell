@@ -17,7 +17,7 @@ const INSTRUCTION_PATH =
 
 /**
  * Files that set the rules for later runs and reviews: the instruction files above plus CODEOWNERS, the
- * factory's own flows/approver/gate config and husky hooks. A factory change to one is disclosed (or,
+ * factory's own flows/approver/gate config and husky hooks. (Copy-back holds flows anyway, as CI config.) A factory change to one is disclosed (or,
  * with `"ruleFiles": "drop"` in gate-config.json, dropped at copy-back). Deliberately not part of
  * workflowPaths(): base-merge holds and approver act refusal key on that, and the factory edits skills and docs.
  */
