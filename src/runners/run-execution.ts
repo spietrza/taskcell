@@ -516,7 +516,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       .join('\n') || undefined;
     // The reviewer stage ran on its fallback: the posted review says which provider failed and why (the auth case is in the block above).
     const reviewFallbackNote = reviewerOutcome?.primaryFailed !== undefined
-      ? fallbackReviewNote({ provider: reviewerOutcome.primaryFailed, kind: outcomeFailureKind(reviewerOutcome) }, reviewerOutcome.providerName)
+      ? fallbackReviewNote({ provider: reviewerOutcome.primaryFailed, kind: outcomeFailureKind(reviewerOutcome), until: reviewerOutcome.fallbackLimit?.resetAt }, reviewerOutcome.providerName)
       : undefined;
     if (reviewFallbackNote !== undefined) emitFallbackWarning(reviewFallbackNote);
     const budgetBlock = budgetSpentBeforeReview

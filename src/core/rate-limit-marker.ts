@@ -22,19 +22,25 @@ const FALLBACK_RESET_MS = 60 * 60 * 1000;
 const MAX_RESET_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * The reset the provider message itself names, at most 24h out; undefined when it names none we can trust.
+ */
+export function namedProviderRateLimitReset(message: string, now: Date = new Date()): Date | undefined {
+  const clamp = (ms: number): Date => new Date(now.getTime() + Math.min(Math.max(0, ms), MAX_RESET_MS));
+  const named = rateLimitResetDelayMs(new Error(message), now.getTime());
+  if (named !== undefined) return clamp(named);
+  const refusal = message.split(/\r?\n/).find((line) => isRateLimitError(new Error(line)));
+  const relative = refusal !== undefined ? RESET_RELATIVE_RE.exec(refusal) : null;
+  if (relative !== null) return clamp(Number(relative[1]) * (RELATIVE_UNIT_MS[relative[2]!.toLowerCase()] ?? 0));
+  return undefined;
+}
+
+/**
  * When a parked stage may retry. The wall-clock and epoch forms go through rateLimitResetDelayMs
  * (refusal line only, UTC only, impossible clocks rejected); otherwise a relative "try again in 2h" on
  * a line that is a recognised refusal; otherwise `now + 1h`. Always a valid Date, at most 24h out.
  */
 export function parseProviderRateLimitReset(message: string, now: Date = new Date()): Date {
-  const clamp = (ms: number): Date => new Date(now.getTime() + Math.min(Math.max(0, ms), MAX_RESET_MS));
-  const error = new Error(message);
-  const named = rateLimitResetDelayMs(error, now.getTime());
-  if (named !== undefined) return clamp(named);
-  const refusal = message.split(/\r?\n/).find((line) => isRateLimitError(new Error(line)));
-  const relative = refusal !== undefined ? RESET_RELATIVE_RE.exec(refusal) : null;
-  if (relative !== null) return clamp(Number(relative[1]) * (RELATIVE_UNIT_MS[relative[2]!.toLowerCase()] ?? 0));
-  return clamp(FALLBACK_RESET_MS);
+  return namedProviderRateLimitReset(message, now) ?? new Date(now.getTime() + FALLBACK_RESET_MS);
 }
 
 export interface RateLimitedMarker {

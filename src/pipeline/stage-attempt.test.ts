@@ -46,12 +46,14 @@ describe('attemptStage', () => {
   /** Runs `stage` with a dead primary and a resumable session; returns the outcome and every runAgent input. */
   async function runOnDeadPrimary(
     fallbackProvider: AgentProvider,
+    failFirst?: (errors: typeof import('../core/errors.js')) => Error,
   ): Promise<{ out: Awaited<ReturnType<typeof attemptStage>>; calls: StageInput[] }> {
     const calls: StageInput[] = [];
     vi.resetModules();
     vi.doMock('../core/taskcell.js', () => ({
       runAgent: async (_ctx: unknown, input: StageInput) => {
         calls.push(input);
+        if (failFirst !== undefined && calls.length === 1) throw failFirst(await import('../core/errors.js'));
         return { completed: true, exitReason: 'completed', finalText: '' };
       },
     }));
@@ -63,6 +65,7 @@ describe('attemptStage', () => {
         agent,
         input: build(withFallback, agent, { resumeSessionId: 'old' }),
         primaryDown: true,
+        sleep: async () => {},
       });
       return { out, calls };
     } finally {
@@ -77,6 +80,23 @@ describe('attemptStage', () => {
     expect(calls[0]?.resumeSessionId).toBe('old');
     expect(out.fellBack).toBe(true);
     expect(out.model).toBe('m2');
+  });
+
+  it.each([
+    { wording: 'API Error: 429 rate_limit_error, try again in 2m', limit: { resetAt: '2030-01-01T12:02:00.000Z' } },
+    { wording: 'API Error: 429 rate_limit_error', limit: {} },
+  ])('records a rescued fallback limit on a skipped primary without cooling it: $wording', async ({ wording, limit }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2030-01-01T12:00:00.000Z'));
+    try {
+      const { out, calls } = await runOnDeadPrimary(agent, ({ ProviderLimitError }) => new ProviderLimitError(wording));
+      const { attemptFields } = await import('./stage-attempt.js');
+      expect(calls).toHaveLength(2);
+      expect(attemptFields(out).fallbackLimit).toEqual(limit);
+      expect(out.primaryLimitResetAt).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('other-provider fallback on a dead primary drops the session', async () => {

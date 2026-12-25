@@ -80,7 +80,7 @@ export function renderStepSummary(summary: StepSummary): string {
     summary.risk !== undefined ? `- Risk: ${summary.risk}` : undefined,
     ...summary.outcomes.filter((o) => o.primaryAuthRefused !== undefined && !(isReviewStage(o.name) && o.primaryFailed !== undefined)).map((o) => `- Notice: ${authFallbackNotice(o.primaryAuthRefused!, o.providerName)}`),
     // The same line the review comment opens with and the ::warning:: carries (run-execution.ts).
-    ...summary.outcomes.filter((o) => isReviewStage(o.name) && o.primaryFailed !== undefined).map((o) => `- Notice: ${fallbackReviewNote({ provider: o.primaryFailed!, kind: outcomeFailureKind(o) }, o.providerName)}`),
+    ...summary.outcomes.filter((o) => isReviewStage(o.name) && o.primaryFailed !== undefined).map((o) => `- Notice: ${fallbackReviewNote({ provider: o.primaryFailed!, kind: outcomeFailureKind(o), until: o.fallbackLimit?.resetAt }, o.providerName)}`),
     ...egressRefusedLine(summary),
     ...(summary.notes ?? []).map((note) => `- Note: ${redactForPublish(note)}`),
     // The job summary is public on a public repo, and a thrown agent error embeds raw CLI output.

@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeIssueRun, stagePicks } from './run-execution.js';
+import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { PoolEntryLimited, CredentialLimited, coolRescuedCredential } from './limit-policy.js';
 import { UsageCapError } from '../core/usage-cap.js';
 import type { IssueRunExecution } from './run-execution.js';
@@ -371,10 +372,27 @@ describe('executeIssueRun: credential rotation', () => {
     }
     let own: string;
     beforeEach(async () => {
+      // Far from the 9pm reset the errors name, so no run waits on it for real.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2030-01-01T12:00:00Z'));
       own = await mkdtemp(join(tmpdir(), 'run-exec-limit-'));
       execFileSync('git', ['clone', '-q', repo, own]);
     });
-    afterEach(async () => { await rm(own, { recursive: true, force: true }); });
+    afterEach(async () => {
+      vi.useRealTimers();
+      await rm(own, { recursive: true, force: true });
+    });
+
+    it('names a rescued fallback limit after a skipped primary in the posted verdict, with its reset', async () => {
+      let reviews = 0;
+      const primary = scriptedAgent(() => new AgentError('connection reset'));
+      const fallback = scriptedAgent((i) => (isReview(i) && reviews++ === 0 ? new ProviderLimitError('API Error: 429 rate_limit_error, try again in 2m') : { finalText: 'No blocking issues. <promise>COMPLETE</promise>' }));
+      const f = fakes(true);
+      await dirtyTree(f);
+      const stages = withPrimaryFallback(STAGES, { provider: { ...fallback.agent, name: 'codex' } });
+      await run(f, { repoPath: own }, [], { stages, agent: primary.agent });
+      expect(f.host.publishVerdict).toHaveBeenCalledWith(expect.objectContaining({ fallbackNote: expect.stringContaining('codex hit a usage or rate limit; it recovers when the limit resets (2030-01-01T12:02:00.000Z).') }));
+    });
 
     it('cools the primary and still reads as delivered when the reviewer passes on the fallback', async () => {
       const { cooled, error, summary } = await runLimited(own, false);
@@ -568,6 +586,15 @@ describe('executeIssueRun: repair loop', () => {
 });
 
 describe('executeIssueRun: verdict publishing', () => {
+  it('fills the narrow verify instruction into the simplifier prompt of the first delivery', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent();
+    const stages: PipelineStage[] = [STAGES[0]!, { name: 'simplifier', promptTemplate: 'SIMPLIFY {{NARROW_VERIFY_INSTRUCTION}}', maxTurns: 20 }, STAGES[1]!];
+    await run(f, verifyDeps, [], { stages, agent });
+    expect(calls.find((c) => c.prompt.startsWith('SIMPLIFY'))?.prompt).toContain(reviseVerifyInstruction('pnpm test'));
+  });
+
   it('posts one verdict on the opened PR: the pushed head, the reviewer\'s outcome, its provider and the gate flag', async () => {
     const f = fakes(true);
     await dirtyTree(f);

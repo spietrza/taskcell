@@ -14,6 +14,7 @@ export interface SummaryOutcome {
   /** The stage's own provider failed (any cause) and the fallback ran it. */
   primaryFailed?: string;
   primaryLimitResetAt?: string;
+  fallbackLimit?: { resetAt?: string };
   providerName?: string;
 }
 
