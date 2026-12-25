@@ -161,7 +161,9 @@ export async function unknownFlowError(name: string, repoPath: string): Promise<
   const entries = await scanFlows(repoPath);
   const refused = entries.find((e) => e.loopRefused === name);
   if (refused !== undefined) {
-    return new FlowError(`flow "${name}" (${refused.file}) cannot run: ${refused.error} (loop until accepts: ${LOOP_UNTIL.join(', ')})`);
+    const allowed = LOOP_UNTIL.join(', ');
+    const hint = refused.error?.includes(allowed) ? '' : ` (loop until accepts: ${allowed})`;
+    return new FlowError(`flow "${name}" (${refused.file}) cannot run: ${refused.error}${hint}`);
   }
   const repoNames = [
     ...new Set(
