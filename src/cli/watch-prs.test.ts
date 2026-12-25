@@ -271,11 +271,17 @@ describe('watchPrsCommand on a provider limit', () => {
     }
   });
 
-  it('does not park the primary on its own limit record', async () => {
+  it.each([
+    { name: 'a primary with a fallback', fallbackOk: 'true', primary: undefined },
+    { name: 'a run with no fallback configured', fallbackOk: 'false', primary: undefined },
+    { name: 'a fallback after a non-limit primary failure', fallbackOk: 'false', primary: new Error('crash') },
+  ])('does not park $name on its own limit record', async ({ fallbackOk, primary }) => {
+    vi.stubEnv('IN_FALLBACK_OK', fallbackOk);
     const dir = mkdtempSync(join(tmpdir(), 'watch-prs-'));
     vi.stubEnv('RUNNER_TEMP', dir);
     vi.stubEnv('GITHUB_RUN_ID', '1');
     try {
+      if (primary !== undefined) recordPrimaryFailure('o/r', '12', 'claude', primary);
       // A session limit is recorded as `limit` but is not a rate-limit hold, so the pin is retried.
       const reviewPr = vi.fn(async () => {
         const error = new AgentError('session limit reached');

@@ -78,8 +78,9 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
   const hintPr = cmd.pr ?? eventPullRequestHint(cmd.label, process.env.GITHUB_EVENT_PATH);
   const failOnLimit = fallbackFollows(cmd, process.env);
   let limitHeld = false;
+  // The primary's limit reset per PR as this process found it; undefined when an earlier call left no limit record.
+  const primaryLimits = new Map<number, Date | undefined>();
   // PRs where the primary hit a limit and this fallback attempt then failed otherwise, with the primary's reset.
-  const primaryLimits = new Map<number, Date>();
   const toPark = new Map<number, Date>();
   const primitives = githubPullRequestWatchPrimitives({
     repoSlug: cmd.repoSlug,
@@ -94,10 +95,10 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
     ...(cmd.feedbackAuthors !== undefined ? { allowedAuthors: cmd.feedbackAuthors } : {}),
     ...(deps.gh !== undefined ? { gh: deps.gh } : {}),
     reviewOne: async (item) => {
-      // Read before the review: its own failure overwrites the record, and a pinned retry still needs it.
-      // Only the fallback attempt parks: a record the primary reads is its own, from an earlier pinned pass.
-      const until = failOnLimit ? undefined : primaryLimits.get(item.number) ?? primaryLimitReset(item.repoSlug, String(item.number));
-      if (until !== undefined) primaryLimits.set(item.number, until);
+      // Read once, before this PR's first review: a failed review overwrites the record, so a later pass would
+      // take this process's own failure for the primary's.
+      if (!primaryLimits.has(item.number)) primaryLimits.set(item.number, primaryLimitReset(item.repoSlug, String(item.number)));
+      const until = primaryLimits.get(item.number);
       const review: ReviewPrCommand = {
         kind: 'review-pr',
         // The sweep already skips reviewed heads and a pinned PR was deliberately (re-)labeled: always review.
