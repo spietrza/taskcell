@@ -1,6 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { eventPullRequestHint, watchPrsCommand } from './watch-prs.js';
-import { ProviderLimitError } from '../core/errors.js';
+import { recordPrimaryFailure } from './review-fallback.js';
+import { AgentError, ProviderLimitError } from '../core/errors.js';
+import { writeMarker } from '../core/comment-ledger.js';
+import { PullRequestReviewIncompleteError } from '../runners/pr-review.js';
 import { UsageCapError } from '../core/usage-cap.js';
 import type { Command } from './args.js';
 import type { ReviewPrCommandRunner } from './watch-prs.js';
@@ -199,6 +205,108 @@ describe('watchPrsCommand on a provider limit', () => {
     const { exitCode, writes } = await limited('claude');
     expect(writes).toContain('--add-label taskcell:rate-limited');
     expect(exitCode).toBe(1);
+  });
+
+  const pinned: Extract<Command, { kind: 'watch-prs' }> = {
+    kind: 'watch-prs', repoSlug: 'o/r', repoPath: '/repo', label: 'ready for taskcell review',
+    reviewingLabel: 'taskcell:reviewing', reviewedLabel: 'taskcell:reviewed', pr: 12, pinnedOnly: true,
+    concurrency: 1, intervalMs: 1000, once: true, egress: false,
+  };
+
+  /** A pinned-only `--once` run over PR 12, with real labels so a retry sees what the last pass left. */
+  async function pinnedRun(provider: 'codex' | 'claude', reviewPr: () => Promise<void>, seeded: string[] = []): Promise<{ exitCode: unknown; labels: string[]; comments: string[] }> {
+    let labels = ['ready for taskcell review'];
+    const comments: string[] = [];
+    const gh = async (args: string[]): Promise<string> => {
+      if (args[0] === 'api') return JSON.stringify({ user: { login: 'dev' }, author_association: 'OWNER' });
+      if (args[0] === 'label') return '[]';
+      if (args[1] === 'view') return JSON.stringify({ number: 12, state: 'OPEN', headRefOid: 'abc', author: { login: 'dev' }, labels, comments: seeded.map((body) => ({ body, authorAssociation: 'OWNER', author: { login: 'dev' } })), reviews: [] });
+      if (args[1] === 'comment') comments.push(args.join(' '));
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--remove-label') labels = labels.filter((label) => label !== args[i + 1]);
+        if (args[i] === '--add-label') labels.push(args[i + 1]!);
+      }
+      return '';
+    };
+    const previous = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await watchPrsCommand({ ...pinned, provider }, { gh, reviewPr, log: () => {} });
+      return { exitCode: process.exitCode, labels, comments };
+    } finally {
+      process.exitCode = previous;
+    }
+  }
+
+  it('does not retry a pinned review on a limit when a fallback follows', async () => {
+    const reviewPr = vi.fn(async () => { throw new ProviderLimitError('API Error: 429 rate_limit_error'); });
+    const { exitCode, labels } = await pinnedRun('codex', reviewPr);
+    expect(reviewPr).toHaveBeenCalledTimes(1);
+    expect(exitCode).toBe(1);
+    expect(labels).toEqual(['ready for taskcell review']);
+  });
+
+  it('parks the PR when the fallback fails for another reason after a primary limit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'watch-prs-'));
+    vi.stubEnv('RUNNER_TEMP', dir);
+    vi.stubEnv('GITHUB_RUN_ID', '1');
+    try {
+      for (const primary of [new ProviderLimitError('API Error: 429 rate_limit_error'), new UsageCapError('codex', 95, 90, new Date(Date.now() + 60_000))]) {
+        recordPrimaryFailure('o/r', '12', 'codex', primary);
+        const reviewPr = vi.fn(async () => {
+          recordPrimaryFailure('o/r', '12', 'claude', new Error('crash'));
+          throw new Error('crash');
+        });
+        const { exitCode, labels, comments } = await pinnedRun('claude', reviewPr);
+        expect(reviewPr).toHaveBeenCalledTimes(3);
+        expect(exitCode).toBe(1);
+        expect(labels).toEqual(['taskcell:rate-limited']);
+        expect(comments).toHaveLength(1);
+        expect(comments[0]).toContain('taskcell-rate-limited until=');
+      }
+      recordPrimaryFailure('o/r', '12', 'codex', new Error('crash'));
+      expect((await pinnedRun('claude', async () => { throw new Error('crash'); })).labels).toEqual(['ready for taskcell review']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not park the primary on its own limit record', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'watch-prs-'));
+    vi.stubEnv('RUNNER_TEMP', dir);
+    vi.stubEnv('GITHUB_RUN_ID', '1');
+    try {
+      // A session limit is recorded as `limit` but is not a rate-limit hold, so the pin is retried.
+      const reviewPr = vi.fn(async () => {
+        const error = new AgentError('session limit reached');
+        recordPrimaryFailure('o/r', '12', 'codex', error);
+        throw error;
+      });
+      const { exitCode, labels, comments } = await pinnedRun('codex', reviewPr);
+      expect(reviewPr).toHaveBeenCalledTimes(3);
+      expect(exitCode).toBe(1);
+      expect(labels).toEqual(['ready for taskcell review']);
+      expect(comments).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a PR at the incomplete-review cap unparked', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'watch-prs-'));
+    vi.stubEnv('RUNNER_TEMP', dir);
+    vi.stubEnv('GITHUB_RUN_ID', '1');
+    try {
+      recordPrimaryFailure('o/r', '12', 'codex', new ProviderLimitError('API Error: 429 rate_limit_error'));
+      const incomplete = async (): Promise<void> => {
+        throw new PullRequestReviewIncompleteError({ repoSlug: 'o/r', number: 12, headRefOid: 'abc' } as never, 'incomplete');
+      };
+      const { exitCode, labels } = await pinnedRun('claude', incomplete, [writeMarker('pr-review-incomplete-cap', 'abc')]);
+      expect(exitCode).toBe(1);
+      expect(labels).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('defers when no fallback is configured', async () => {

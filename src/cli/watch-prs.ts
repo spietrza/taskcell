@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { failureReason } from '../core/errors.js';
 import { sameLabel } from '../core/labels.js';
-import { githubPullRequestWatchPrimitives, passWithPinnedRetry, watchPullRequests } from '../runners/pr-watch.js';
+import { isRateLimitHold } from '../core/rate-limit-marker.js';
+import { githubPullRequestWatchPrimitives, parkAfterPrimaryLimit, passWithPinnedRetry, watchPullRequests } from '../runners/pr-watch.js';
+import { primaryLimitReset } from './review-fallback.js';
 import { reviewPrCommand } from './review-pr.js';
 import type { Command } from './args.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -73,20 +76,29 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   const hintPr = cmd.pr ?? eventPullRequestHint(cmd.label, process.env.GITHUB_EVENT_PATH);
+  const failOnLimit = fallbackFollows(cmd, process.env);
+  let limitHeld = false;
+  // PRs where the primary hit a limit and this fallback attempt then failed otherwise, with the primary's reset.
+  const primaryLimits = new Map<number, Date>();
+  const toPark = new Map<number, Date>();
   const primitives = githubPullRequestWatchPrimitives({
     repoSlug: cmd.repoSlug,
     label: cmd.label,
     reviewingLabel: cmd.reviewingLabel,
     reviewedLabel: cmd.reviewedLabel,
     log,
-    ...(fallbackFollows(cmd, process.env) ? { failOnLimit: true } : {}),
+    failOnLimit,
     ...(hintPr !== undefined ? { hintPr } : {}),
     ...(cmd.pinnedOnly === true ? { pinnedOnly: true } : {}),
     ...(cmd.author !== undefined ? { author: cmd.author } : {}),
     ...(cmd.feedbackAuthors !== undefined ? { allowedAuthors: cmd.feedbackAuthors } : {}),
     ...(deps.gh !== undefined ? { gh: deps.gh } : {}),
-    reviewOne: (item) =>
-      reviewPr({
+    reviewOne: async (item) => {
+      // Read before the review: its own failure overwrites the record, and a pinned retry still needs it.
+      // Only the fallback attempt parks: a record the primary reads is its own, from an earlier pinned pass.
+      const until = failOnLimit ? undefined : primaryLimits.get(item.number) ?? primaryLimitReset(item.repoSlug, String(item.number));
+      if (until !== undefined) primaryLimits.set(item.number, until);
+      const review: ReviewPrCommand = {
         kind: 'review-pr',
         // The sweep already skips reviewed heads and a pinned PR was deliberately (re-)labeled: always review.
         force: true,
@@ -100,7 +112,21 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
         ...(cmd.reviewModel !== undefined ? { reviewModel: cmd.reviewModel } : {}),
         ...(cmd.maxTurns !== undefined ? { maxTurns: cmd.maxTurns } : {}),
         ...(cmd.skillsDir !== undefined ? { skillsDir: cmd.skillsDir } : {}),
-      }),
+      };
+      try {
+        await reviewPr(review);
+        toPark.delete(item.number);
+      } catch (error) {
+        // A limit here either hands over to the fallback or is parked by the watch itself.
+        if (isRateLimitHold(error)) {
+          limitHeld ||= failOnLimit;
+          toPark.delete(item.number);
+        } else if (until !== undefined) {
+          toPark.set(item.number, until);
+        }
+        throw error;
+      }
+    },
   });
 
   log(`watch-prs[github]: polling every ${cmd.intervalMs / 1000}s for PRs labeled "${cmd.label}". Ctrl-C to stop.`);
@@ -118,11 +144,19 @@ export async function watchPrsCommand(cmd: WatchPrsCommand, deps: WatchPrsComman
       });
     // A pinned-only run has no later sweep to retry its failed review, so the pin is retried in-run.
     const pinId = `${cmd.repoSlug}#${hintPr}`;
-    const { tick, pinUnreviewed } = await passWithPinnedRetry(pass, { id: pinId, retry: cmd.pinnedOnly === true && cmd.once && hintPr !== undefined }, log);
+    const { tick, pinUnreviewed } = await passWithPinnedRetry(pass, { id: pinId, retry: cmd.pinnedOnly === true && cmd.once && hintPr !== undefined, stop: () => limitHeld }, log);
     // --once is the CI mode: a failed review must fail the step (the trigger label was restored; without
     // --pinned-only the next sweep retries) instead of reporting green with nothing posted.
     if (cmd.once && tick !== undefined && (tick.failed.length > 0 || pinUnreviewed)) process.exitCode = 1;
   } finally {
+    // Parked only now, so the pinned retries above still find the trigger label.
+    for (const [number, until] of toPark) {
+      try {
+        await parkAfterPrimaryLimit(cmd.repoSlug, number, cmd.label, until, deps.gh, log);
+      } catch (error) {
+        log(`watch-prs[github]: ${cmd.repoSlug}#${number} not parked -> manual label check (${failureReason(error)})`);
+      }
+    }
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }
