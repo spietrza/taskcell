@@ -1,7 +1,7 @@
 import { failureReason } from '../core/errors.js';
 import { reviewedAtHead, writeMarker } from '../core/comment-ledger.js';
 import type { LedgerComment } from '../core/comment-ledger.js';
-import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
+import { isRateLimitHold, rateLimitHold, rateLimitedComment } from '../core/rate-limit-marker.js';
 import {
   PullRequestReviewIncompleteError,
   commentPullRequest,
@@ -77,20 +77,54 @@ interface GhPullRequestReviewView {
   reviews?: GhPullRequestReviewBody[];
 }
 
+/** Park a PR for `resume-rate-limited`: `taskcell:rate-limited` plus the comment carrying the reset marker. */
+async function parkPullRequest(
+  gh: GhRunner,
+  item: Pick<PullRequestWatchItem, 'repoSlug' | 'number'>,
+  remove: string[],
+  comment: string,
+  log?: (line: string) => void,
+): Promise<void> {
+  await editPullRequestLabels(gh, item.repoSlug, item.number, {
+    remove,
+    add: [GITHUB_RATE_LIMITED_LABEL],
+    ensure: [GITHUB_RATE_LIMITED_LABEL],
+  }, log);
+  await commentPullRequest(item, comment, gh);
+}
+
+/**
+ * Park a PR whose fallback review failed after the primary hit a limit; its restored trigger label comes off.
+ * Without that label nothing is parked: the incomplete-review cap removed it, and a resume would override the cap.
+ */
+export async function parkAfterPrimaryLimit(
+  repoSlug: string,
+  number: number,
+  trigger: string,
+  until: Date,
+  gh: GhRunner = defaultGhRunner,
+  log?: (line: string) => void,
+): Promise<void> {
+  const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'labels'])) as GhPullRequestListItem;
+  if (!hasLabel(labelNames(view.labels), trigger)) return;
+  await parkPullRequest(gh, { repoSlug, number }, [trigger], rateLimitedComment(until, trigger), log);
+}
+
 /**
  * Run `pass` and, for a pinned-only run (no later sweep to retry its failed review), retry the pin until it
- * stops failing or INCOMPLETE_RETRY_LIMIT passes are used. `pinUnreviewed` is true when a retry left the pin
- * neither reviewed nor failed (label not restored, rate-limit hold, incomplete-review cap): the caller keeps
- * the job red instead of letting the earlier failure turn green.
+ * stops failing, `stop` says a retry cannot help (a limit the fallback takes over), or INCOMPLETE_RETRY_LIMIT
+ * passes are used. `pinUnreviewed` is true when a retry left the pin neither reviewed nor failed (label not
+ * restored, rate-limit hold, incomplete-review cap): the caller keeps the job red instead of letting the earlier
+ * failure turn green.
  */
 export async function passWithPinnedRetry(
   pass: () => Promise<PullRequestWatchTick | undefined>,
-  pin: { id: string; retry: boolean },
+  pin: { id: string; retry: boolean; stop?: () => boolean },
   log: (line: string) => void,
 ): Promise<{ tick: PullRequestWatchTick | undefined; pinUnreviewed: boolean }> {
   let tick = await pass();
   let retried = false;
-  for (let n = 1; pin.retry && tick !== undefined && tick.failed.length > 0 && n < INCOMPLETE_RETRY_LIMIT; n++) {
+  for (let n = 1; pin.retry && tick !== undefined && tick.failed.length > 0 && pin.stop?.() !== true && n < INCOMPLETE_RETRY_LIMIT; n++) {
     log(`watch-prs[github]: ${pin.id} failed -> retry ${n} of ${INCOMPLETE_RETRY_LIMIT - 1} (pinned-only)`);
     retried = true;
     tick = await pass();
@@ -306,12 +340,7 @@ export function githubPullRequestWatchPrimitives(opts: GitHubPullRequestWatchOpt
     onFailure: async (item, error) => {
       if (isRateLimitHold(error) && opts.failOnLimit !== true) {
         const hold = rateLimitHold(error, opts.label);
-        await editPullRequestLabels(gh, item.repoSlug, item.number, {
-          remove: [opts.reviewingLabel],
-          add: [GITHUB_RATE_LIMITED_LABEL],
-          ensure: [GITHUB_RATE_LIMITED_LABEL],
-        }, opts.log);
-        await commentPullRequest(item, hold.comment, gh);
+        await parkPullRequest(gh, item, [opts.reviewingLabel], hold.comment, opts.log);
         return;
       }
       if (error instanceof PullRequestReviewIncompleteError) {

@@ -1,4 +1,5 @@
 import { isProviderAuthError, isProviderLimitError } from './errors.js';
+import { UsageCapError } from './usage-cap.js';
 
 /** Why a review's primary provider failed: a refused credential, a usage/rate limit, or anything else (outage, bad model). */
 export type PrimaryFailureKind = 'auth' | 'limit' | 'error';
@@ -19,7 +20,7 @@ const CREDENTIAL_SECRET: Readonly<Record<string, string>> = {
 /** A limit message that also carries a 401 is a limit (isProviderAuthError checks that first). */
 export function classifyPrimaryFailure(error: unknown): PrimaryFailureKind {
   if (isProviderAuthError(error)) return 'auth';
-  return isProviderLimitError(error) ? 'limit' : 'error';
+  return error instanceof UsageCapError || isProviderLimitError(error) ? 'limit' : 'error';
 }
 
 /** One-line reason and, when known, the fix. Fixed wording: the provider's raw output may echo a credential. */

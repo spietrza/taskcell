@@ -1,12 +1,15 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { classifyPrimaryFailure } from '../core/primary-failure.js';
+import { parseProviderRateLimitReset } from '../core/rate-limit-marker.js';
+import { UsageCapError } from '../core/usage-cap.js';
 import type { PrimaryFailure } from '../core/primary-failure.js';
 
 /**
  * The PR-review workflow retries a failed review with its fallback provider as a second `taskcell` call in the
- * same job. The failed call leaves a small file here (kind and provider only, never the error text) so the retry
- * can tell the reader. Actions only: both variables are set by the runner, and RUNNER_TEMP dies with the job.
+ * same job. The failed call leaves a small file here (kind, provider and a limit's reset time, never the error text)
+ * so the retry can tell the reader, and park the PR when it fails too. Actions only: both variables are set by the
+ * runner, and RUNNER_TEMP dies with the job.
  */
 function failureFile(repoSlug: string, number: string, env: NodeJS.ProcessEnv): string | undefined {
   const dir = env.RUNNER_TEMP;
@@ -23,9 +26,23 @@ export function recordPrimaryFailure(repoSlug: string, number: string, provider:
   try {
     mkdirSync(join(file, '..'), { recursive: true });
     const failure: PrimaryFailure = { provider, kind: classifyPrimaryFailure(error) };
-    writeFileSync(file, JSON.stringify(failure));
+    const until = failure.kind !== 'limit' ? undefined : error instanceof UsageCapError ? error.until : parseProviderRateLimitReset(String(error));
+    writeFileSync(file, JSON.stringify({ ...failure, until }));
   } catch {
     // The note is a courtesy; never fail the review over it.
+  }
+}
+
+/** When the limit recorded for this PR resets, without consuming the record; undefined unless the failure was a limit. */
+export function primaryLimitReset(repoSlug: string, number: string, env: NodeJS.ProcessEnv = process.env): Date | undefined {
+  const file = failureFile(repoSlug, number, env);
+  if (file === undefined) return undefined;
+  try {
+    const failure = JSON.parse(readFileSync(file, 'utf8')) as { kind?: string; until?: string };
+    const until = new Date(failure.until ?? '');
+    return failure.kind === 'limit' && !Number.isNaN(until.getTime()) ? until : undefined;
+  } catch {
+    return undefined;
   }
 }
 
