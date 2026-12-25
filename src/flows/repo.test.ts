@@ -128,12 +128,27 @@ describe('resolveRepoFlow / assertFlowResolvable', () => {
 });
 
 describe('a flow refused for its loop', () => {
-  it('reports the loop problem and the allowed until values, not an unknown flow', async () => {
-    await seed('looped.hcl', 'flow "looped" {\n  label = "Looped"\n\n  stage {\n    name = "implementer"\n  }\n\n  loop {\n    stages = ["implementer"]\n    until  = "nope"\n    max    = 2\n  }\n}\n');
-    const err = await assertFlowResolvable('looped', repo).catch((e: unknown) => e as Error);
+  const refusal = async (until: string, max: number, stage: string): Promise<Error | undefined> => {
+    await seed('looped.hcl', `flow "looped" {\n  label = "Looped"\n\n  stage {\n    name = "implementer"\n  }\n\n  loop {\n    stages = ["${stage}"]\n    until  = "${until}"\n    max    = ${max}\n  }\n}\n`);
+    return assertFlowResolvable('looped', repo).then(() => undefined, (e: unknown) => e as Error);
+  };
+
+  it('reports the loop problem and the allowed until values once, not an unknown flow', async () => {
+    const err = await refusal('nope', 2, 'implementer');
     expect(err).toBeInstanceOf(FlowError);
-    expect(err?.message).toMatch(/flow "looped" \(looped\.hcl\) cannot run: unknown loop until "nope".*verify_pass, review_clean/);
+    expect(err?.message).toMatch(/flow "looped" \(looped\.hcl\) cannot run: unknown loop until "nope"/);
+    expect(err?.message.split('verify_pass, review_clean')).toHaveLength(2);
     expect(err?.message).not.toMatch(/unknown flow/);
+  });
+
+  it.each([
+    ['user_accept', 2, 'implementer', /interactive gate not yet supported/],
+    ['verify_pass', 0, 'implementer', /max.*positive/],
+    ['verify_pass', 2, 'nope', /loop names stage "nope"/],
+  ])('adds the allowed until values to until=%s max=%i stage=%s', async (until, max, stage, problem) => {
+    const err = await refusal(until, max, stage);
+    expect(err?.message).toMatch(problem);
+    expect(err?.message).toContain('(loop until accepts: verify_pass, review_clean)');
   });
 });
 
