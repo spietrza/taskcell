@@ -2,7 +2,7 @@ import type { LoopUntil } from '../flows/loop.js';
 import { diffSummary } from '../context/diff-summary.js';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
-import { runAgent } from '../core/taskcell.js';
+import { discardSandboxEdits, runAgent } from '../core/taskcell.js';
 import { mergeAttempts } from '../core/run-metric.js';
 import { forkAndSelect } from './fork-select.js';
 import { assertUnderUsageCap, attemptFields, attemptStage, followUpOverrides, stageInput } from './stage-attempt.js';
@@ -12,8 +12,9 @@ import { LIBRARY_DOCS_CLAUSE } from '../context/library-docs.js';
 import { diffForPrompt, neutralizePromptTags } from '../context/escape.js';
 import { extractJson } from '../structured/extract.js';
 import { verdictSchema } from '../evals/judges.js';
+import { UsageCapError } from '../core/usage-cap.js';
 import { roundUsd } from '../core/usd.js';
-import { isProviderAuthError } from '../core/errors.js';
+import { AgentError, isProviderAuthError, isProviderLimitError, ProviderLimitError, StageTimeoutError } from '../core/errors.js';
 import { isRateLimitHold, isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import type { RunContext } from '../core/taskcell.js';
 import type { ReasoningEffort, RunResult } from '../core/types.js';
@@ -228,6 +229,8 @@ export interface RunStagesOptions {
    * credential rotation has another account of that provider with quota, and accounts are exhausted before the fallback.
    */
   holdLimitForRotation?: (provider: string) => Promise<boolean>;
+  /** Told when a failed simplifier was skipped; `reason` is safe to publish. */
+  onStageSkipped?: (stage: string, reason: string) => void;
   /**
    * Continue an earlier pass over this context (a later loop round). `outcomes` is extended in place: a
    * stage that already has one folds into it, so each stage keeps one record with its total cost and turns.
@@ -372,6 +375,8 @@ export async function runBudgetedStages(
     stageCost: number,
     extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused' | 'primaryFailed'>,
     turns: number,
+    /** False for a dropped attempt: it is recorded and charged, but hands nothing to the next stage. */
+    carry = true,
   ): void => {
     let at = priorCount - 1;
     while (at >= 0 && outcomes[at]!.name !== stage.name) at -= 1;
@@ -383,12 +388,14 @@ export async function runBudgetedStages(
     const outcome = { name: stage.name, result: folded, providerName, ...extra, ...(stage.loop !== undefined ? { passTurns } : {}) };
     if (earlier !== undefined) outcomes[at] = outcome;
     else outcomes.push(outcome);
-    previous = result;
-    if (stage.copyBack !== false) previousDiff = result.diff ?? '';
-    prevName = stage.name;
-    if (result.sessionId !== undefined) {
-      sessionId = result.sessionId;
-      sessionOwner = providerName;
+    if (carry) {
+      previous = result;
+      if (stage.copyBack !== false) previousDiff = result.diff ?? '';
+      prevName = stage.name;
+      if (result.sessionId !== undefined) {
+        sessionId = result.sessionId;
+        sessionOwner = providerName;
+      }
     }
     spentUsd = roundUsd(spentUsd + stageCost);
     emit({ type: 'stage-end', name: stage.name, index, of, outcome: result.completed ? 'completed' : result.exitReason });
@@ -486,14 +493,45 @@ export async function runBudgetedStages(
       ...(isFiniteCap ? { maxBudgetUsd: effectiveCap, stageCapUsd: effectiveCap } : {}),
       ...(isFiniteGlobal ? { remainingBudgetUsd: remainingGlobal } : {}),
     };
-    const attempt = await attemptStage(ctx, stage, {
-      agent,
-      input: stageInput(stage, agent, { ...stageOverrides, ...(resume && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) }),
-      primaryDown,
-      ...(opts.holdLimitForRotation !== undefined ? { holdLimitForRotation: opts.holdLimitForRotation } : {}),
-      ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
-      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-    });
+    let heldForRotation = false;
+    const hold = opts.holdLimitForRotation;
+    let attempt: StageAttempt;
+    try {
+      attempt = await attemptStage(ctx, stage, {
+        agent,
+        input: stageInput(stage, agent, { ...stageOverrides, ...(resume && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) }),
+        primaryDown,
+        ...(hold !== undefined ? { holdLimitForRotation: async (p: string) => (heldForRotation = await hold(p)) } : {}),
+        ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
+        ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+      });
+    } catch (err) {
+      // A failed simplifier, or a timed-out reviewer, must not cost the finished implementation.
+      const timeout = err instanceof StageTimeoutError ? err : undefined;
+      const skippable = (stage.name === STAGE.SIMPLIFIER ? timeout !== undefined || err instanceof AgentError : stage.name === STAGE.REVIEWER && timeout !== undefined)
+        && outcomes.some((o) => o.name === STAGE.IMPLEMENTER);
+      // A limit with no fallback to take it, or held for rotation, still ends the run: credential and pool rotation re-run it.
+      const limitToRotate = heldForRotation || (stage.fallback === undefined && err instanceof ProviderLimitError);
+      if (!skippable || limitToRotate || opts.signal?.aborted === true) throw err;
+      // An AgentError's message carries raw CLI output, so only its class of failure is named.
+      const reason = timeout?.message
+        ?? (err instanceof UsageCapError ? 'provider usage cap' : isProviderLimitError(err) ? 'provider rate or session limit' : isProviderAuthError(err) ? 'provider credential refused' : 'agent failed');
+      ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, reason }, 'stage failed — skipped, continuing with the implementer diff');
+      // The reviewer edits nothing that ships, but its record is what says there is no verdict.
+      const dropped: RunResult | undefined = stage.name === STAGE.REVIEWER
+        ? { taskId: ctx.taskId, completed: false, exitReason: 'timeout', turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: true, finalText: `Review unavailable: ${reason}` }
+        : timeout?.result;
+      // A timed-out reviewer may have edited too (and may still be running): the next copy-back must not ship that.
+      await discardSandboxEdits(ctx);
+      opts.onStageSkipped?.(stage.name, reason);
+      if (dropped !== undefined) {
+        recordOutcome(stage, dropped, agent.name, roundUsd(dropped.costUsd ?? 0), stage.model !== undefined ? { model: stage.model } : {}, dropped.turns, false);
+      } else {
+        emit({ type: 'stage-end', name: stage.name, index, of, outcome: timeout !== undefined ? 'timeout' : 'error' });
+        index += 1;
+      }
+      continue;
+    }
     if (attempt.fellBack && stage.provider === undefined) primaryDown = true;
     const effectiveAgent = attempt.agent;
     let result = attempt.result;
@@ -533,6 +571,13 @@ export async function runBudgetedStages(
         // Any other failed resume must not lose the first attempt's outcome (its stall reason, edits and cost).
         // Only the error class is logged: the message can carry raw provider output.
         ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, errorKind: err instanceof Error ? err.name : typeof err }, 'stage resume failed — keeping the earlier result');
+        if (stage.name === STAGE.SIMPLIFIER) {
+          await discardSandboxEdits(ctx);
+          if (err instanceof StageTimeoutError && err.result !== undefined) {
+            stageCost = roundUsd(stageCost + (err.result.costUsd ?? 0));
+            result = { ...result, costUsd: stageCost };
+          }
+        }
         break;
       }
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;
@@ -641,7 +686,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       name: STAGE.SIMPLIFIER,
       resumePrevious: false,
       promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it. Run `pnpm typecheck` and only the test files for the code you changed (`pnpm exec vitest run <files>`): the host gate runs the full suite after you.\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
       maxTurns: 20,
       stageCostFraction: 0.15,
       stageCostFloorUsd: 0.25,

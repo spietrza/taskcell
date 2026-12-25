@@ -37,7 +37,8 @@ import {
 import type { PipelineStage, StageName, StageOutcome, StageRouting } from './pipeline.js';
 import type { RunEvent } from './events.js';
 import type { Complete } from '../evals/judges.js';
-import { AgentError, FallbackFailedError, ProviderLimitError } from '../core/errors.js';
+import { AgentError, FallbackFailedError, ProviderLimitError, StageTimeoutError } from '../core/errors.js';
+import { isRateLimitHold } from '../core/rate-limit-marker.js';
 import { WorktreeManager } from '../worktree/manager.js';
 import type { IsolatedSandboxProvider, ExecResult } from '../sandbox/provider.js';
 import type { AgentProvider, AgentRunInput, AgentTurn, AgentRunOutput } from '../agents/provider.js';
@@ -1902,5 +1903,143 @@ describe('review stages and instruction symlinks', () => {
     await reviewFinalDiff(ctx, reviewer, { agent: recordingAgent([]) });
     expect(copies.length).toBeGreaterThan(before);
     await disposeContext(ctx);
+  });
+});
+
+describe('simplifier failure', () => {
+  const stages = implementReviewSimplifyStages();
+  type Behaviour = 'ok' | 'timeout-throws' | 'timeout-returns' | 'limit';
+
+  async function runWith(behaviour: Behaviour, failing: StageName, fallbackFails = false) {
+    const calls: string[] = [];
+    const commands: string[] = [];
+    const skipped: string[] = [];
+    const stageOf = (prompt: string): StageName =>
+      prompt.includes('independent code reviewer') ? STAGE.REVIEWER : prompt.includes('Improve the changed code') ? STAGE.SIMPLIFIER : STAGE.IMPLEMENTER;
+    const agent = (name: string): AgentProvider => ({
+      name,
+      async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        const stage = stageOf(input.prompt);
+        calls.push(`${name}:${stage}`);
+        yield { text: 'working' };
+        if (stage === failing && (name === 'primary' || fallbackFails)) {
+          if (behaviour === 'limit') throw new AgentError('API error 429 rate_limit_error');
+          if (behaviour !== 'ok') {
+            await new Promise((resolve) => input.signal?.addEventListener('abort', resolve));
+            if (behaviour === 'timeout-throws') throw new AgentError('claude exited without a result (exit 0, 0 turns)');
+            return { finalText: 'half done', turns: 1 };
+          }
+        }
+        return { finalText: 'done <promise>COMPLETE</promise>', turns: 1 };
+      },
+    });
+    const sandbox = makeSandbox();
+    const exec = sandbox.exec.bind(sandbox);
+    sandbox.exec = async (command, options) => {
+      commands.push(command);
+      return exec(command, options);
+    };
+    const ctx = await prepareContext({ taskId: 'sf', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox }, { worktrees: new WorktreeManager(repo) });
+    const timed = stages.map((s) => (s.name === failing && behaviour.startsWith('timeout') ? { ...s, timeoutMs: 20 } : s));
+    try {
+      const outcomes = await runStages(ctx, withPrimaryFallback(timed, { provider: agent('fallback') }), {
+        agent: agent('primary'),
+        onStageSkipped: (stage, reason) => skipped.push(`${stage}: ${reason}`),
+      });
+      return { calls, commands, skipped, outcomes };
+    } catch (error) {
+      return { calls, commands, skipped, error };
+    } finally {
+      await disposeContext(ctx);
+    }
+  }
+
+  it.each(['timeout-throws', 'timeout-returns'] as const)('skips a timed-out simplifier without calling the fallback (%s)', async (behaviour) => {
+    const { calls, commands, skipped, outcomes } = await runWith(behaviour, STAGE.SIMPLIFIER);
+    expect(calls).toEqual(['primary:implementer', 'primary:simplifier', 'primary:reviewer']);
+    expect(outcomes?.map((o) => o.name)).toEqual(behaviour === 'timeout-returns' ? ['implementer', 'simplifier', 'reviewer'] : ['implementer', 'reviewer']);
+    expect(skipped).toEqual([expect.stringMatching(/^simplifier: simplifier stage timed out after/)]);
+    expect(commands.some((c) => c.includes('git ls-files'))).toBe(true);
+  });
+
+  it('a timeout of another stage fails without fallback or rate-limit hold', async () => {
+    const { calls, error } = await runWith('timeout-throws', STAGE.IMPLEMENTER);
+    expect(calls).toEqual(['primary:implementer']);
+    expect(error).toBeInstanceOf(StageTimeoutError);
+    expect(isRateLimitHold(error)).toBe(false);
+  });
+
+  it('a reviewer timeout is recorded as an unavailable review, not a failed run', async () => {
+    const { calls, outcomes } = await runWith('timeout-throws', STAGE.REVIEWER);
+    expect(calls).toEqual(['primary:implementer', 'primary:simplifier', 'primary:reviewer']);
+    expect(outcomes?.at(-1)).toMatchObject({ name: 'reviewer', result: { completed: false, exitReason: 'timeout' } });
+  });
+
+  it('the reviewer sees the implementer diff, and the simplifier edits are gone from the sandbox', async () => {
+    const box = await mkdtemp(join(tmpdir(), 'vg-box-'));
+    const sandbox = makeSandbox();
+    sandbox.exec = async (command): Promise<ExecResult> => {
+      if (command.includes('$HOME')) return { stdout: '/root', stderr: '', exitCode: 0 };
+      // Only the git scripts run for real, never the process kill.
+      if (command.includes('/proc/') || !command.includes('git ')) return { stdout: '', stderr: '', exitCode: 0 };
+      const r = await execa('sh', ['-c', command.replaceAll('/workspace', box)], { reject: false });
+      return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode ?? 1 };
+    };
+    sandbox.copyIn = async (hostPath): Promise<void> => {
+      await execa('cp', ['-R', `${hostPath}/.`, box]);
+    };
+    sandbox.copyFileOut = async (_from, hostPath): Promise<void> => {
+      await mkdir(hostPath, { recursive: true });
+      await execa('sh', ['-c', 'tar -C "$1" --exclude=./.git --exclude=./node_modules -cf - . | tar -C "$2" -xf -', 'sh', box, hostPath]);
+    };
+    let reviewPrompt = '';
+    const agent: AgentProvider = {
+      name: 'primary',
+      async *run(input: AgentRunInput): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        yield { text: 'working' };
+        if (input.prompt.includes('independent code reviewer')) reviewPrompt = input.prompt;
+        else if (input.prompt.includes('Improve the changed code')) {
+          await writeFile(join(box, 'impl.txt'), 'SIMPLIFIER_HALF');
+          await writeFile(join(box, 'junk.txt'), 'SIMPLIFIER_JUNK');
+          await writeFile(join(box, '.git', 'index.lock'), '');
+          await new Promise((resolve) => input.signal?.addEventListener('abort', resolve));
+          throw new AgentError('killed');
+        } else {
+          await writeFile(join(box, 'impl.txt'), 'IMPLEMENTER_WORK');
+          await mkdir(join(box, 'node_modules'), { recursive: true });
+          await writeFile(join(box, 'node_modules', 'dep'), 'x');
+        }
+        return { finalText: '<promise>COMPLETE</promise>', turns: 1 };
+      },
+    };
+    await writeFile(join(repo, '.gitignore'), 'node_modules\n');
+    await execa('git', ['add', '.'], { cwd: repo });
+    await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'ignore'], { cwd: repo });
+    const ctx = await prepareContext({ taskId: 'sd', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox }, { worktrees: new WorktreeManager(repo) });
+    try {
+      await runStages(ctx, stages.map((s) => (s.name === STAGE.SIMPLIFIER ? { ...s, timeoutMs: 200 } : s)), { agent });
+      expect(reviewPrompt).toContain('IMPLEMENTER_WORK');
+      expect(reviewPrompt).not.toContain('SIMPLIFIER_');
+      expect(await readFile(join(box, 'impl.txt'), 'utf8')).toBe('IMPLEMENTER_WORK');
+      expect(await readFile(join(box, 'node_modules', 'dep'), 'utf8')).toBe('x');
+      // The baseline survived: the implementer's file still shows as a change.
+      expect((await execa('git', ['status', '--porcelain'], { cwd: box })).stdout).toBe('?? impl.txt');
+    } finally {
+      await disposeContext(ctx);
+      await rm(box, { recursive: true, force: true });
+    }
+  });
+
+  it('a provider failure still takes the fallback', async () => {
+    const { calls, skipped } = await runWith('limit', STAGE.SIMPLIFIER);
+    expect(calls.slice(0, 3)).toEqual(['primary:implementer', 'primary:simplifier', 'fallback:simplifier']);
+    expect(skipped).toEqual([]);
+  });
+
+  it('skips the simplifier when the fallback fails too', async () => {
+    const { calls, skipped, outcomes } = await runWith('limit', STAGE.SIMPLIFIER, true);
+    expect(calls).toEqual(['primary:implementer', 'primary:simplifier', 'fallback:simplifier', 'primary:reviewer']);
+    expect(skipped).toEqual(['simplifier: provider rate or session limit']);
+    expect(outcomes?.map((o) => o.name)).toEqual(['implementer', 'reviewer']);
   });
 });
