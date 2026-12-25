@@ -3,8 +3,9 @@ import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { claudeCliKeyEnv, makeProvider } from '../agents/registry.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
-import type { PipelineStage } from '../pipeline/pipeline.js';
+import { STAGE, type PipelineStage } from '../pipeline/pipeline.js';
 import { STAGE_LIBRARY } from './library.js';
+import { loopError, type LoopUntil } from './loop.js';
 import type { FlowDoc, StageDecl, StageOverrides } from './types.js';
 import { assertStatePath, stateDir } from '../core/state-path.js';
 
@@ -23,6 +24,11 @@ export async function lowerFlow(
   doc: FlowDoc,
   opts: { repoPath: string; customProviders?: readonly CustomProviderEntry[]; allowRefs?: boolean },
 ): Promise<PipelineStage[]> {
+  const problem = loopError(doc.stages, doc.loops);
+  if (problem !== undefined) throw new Error(problem);
+  const loop = doc.loops[0];
+  // Loop stages are matched in declared order (loopError checked the list is a subsequence).
+  let looped = 0;
   const out: PipelineStage[] = [];
   for (const decl of doc.stages) {
     const base = await resolveBase(decl, opts.repoPath, opts.allowRefs === true);
@@ -31,7 +37,15 @@ export async function lowerFlow(
     if (base.name.startsWith('after-')) {
       throw new Error(`stage name "${base.name}" is reserved: the "after-" prefix is used for records of steps after a stage`);
     }
-    out.push(applyOverrides(base, decl.overrides, opts.customProviders));
+    const stage = applyOverrides(base, decl.overrides, opts.customProviders);
+    if (loop !== undefined && loop.stages[looped] === decl.name) {
+      looped += 1;
+      out.push({ ...stage, loop: { until: loop.until as LoopUntil, max: loop.max } });
+    } else out.push(stage);
+  }
+  // loopError cannot see a `ref` stage's name; the lowered one is known here.
+  if (loop?.until === 'review_clean' && !out.some((s) => s.loop !== undefined && s.name === STAGE.REVIEWER)) {
+    throw new Error('a loop with until = "review_clean" must list the reviewer stage');
   }
   return out;
 }

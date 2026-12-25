@@ -1,4 +1,5 @@
 import { parse as hcl2json } from '@cdktf/hcl2json';
+import { loopError } from './loop.js';
 import type { FlowDoc, LoopDecl, StageDecl, StageOverrides } from './types.js';
 
 /**
@@ -6,8 +7,8 @@ import type { FlowDoc, LoopDecl, StageDecl, StageOverrides } from './types.js';
  * WASM) so quoting/heredocs/comments are handled correctly. Scalars arrive unwrapped; repeated
  * blocks (`stage`, `loop`, `meta`) arrive as arrays — stage source order is preserved because
  * stages are label-less blocks (a labeled `stage "x" {}` would deserialize to an order-losing
- * name-keyed object). Unknown keys throw (typo protection); `until = "user_accept"` throws
- * (interactive gate deferred — see spec).
+ * name-keyed object). Unknown keys throw (typo protection); a loop the runner cannot run throws
+ * (see loopError; `until = "user_accept"` is deferred — see spec).
  */
 export async function parseFlowHcl(src: string): Promise<FlowDoc> {
   const json = (await hcl2json('flow.hcl', src)) as Record<string, unknown>;
@@ -31,11 +32,15 @@ export async function parseFlowHcl(src: string): Promise<FlowDoc> {
   rejectUnknownKeys(body, FLOW_KEYS, `flow "${name}"`);
 
   const meta = parseMeta(body['meta']);
+  const stages = parseStages(body['stage'], name);
+  const loops = parseLoops(body['loop']);
+  const problem = loopError(stages, loops);
+  if (problem !== undefined) throw new Error(problem);
   return {
     name,
     label,
-    stages: parseStages(body['stage'], name),
-    loops: parseLoops(body['loop']),
+    stages,
+    loops,
     ...(meta !== undefined ? { meta } : {}),
   };
 }
@@ -116,9 +121,6 @@ function parseLoops(raw: unknown): LoopDecl[] {
   if (!Array.isArray(raw)) throw new Error('loop must be a block');
   return raw.map((l) => {
     const block = l as Record<string, unknown>;
-    if (block['until'] === 'user_accept') {
-      throw new Error('interactive gate not yet supported (needs pause/resume — future subsystem)');
-    }
     rejectUnknownKeys(block, LOOP_KEYS, 'loop');
     const stages = block['stages'];
     const until = block['until'];

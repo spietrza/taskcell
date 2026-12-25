@@ -198,7 +198,11 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
     if (prior !== undefined) {
       opts.outcomes[implementerIdx] = {
         ...prior,
-        result: mergeAttempts(prior.result, repaired),
+        // A loop's earlier rounds left notes and justifications in the text: a repair must not drop them.
+        result: {
+          ...mergeAttempts(prior.result, repaired),
+          ...(stage?.loop !== undefined ? { finalText: `${prior.result.finalText}\n${repaired.finalText}` } : {}),
+        },
         ...(escalate && opts.escalateModel !== undefined ? { model: opts.escalateModel } : {}),
       };
     }

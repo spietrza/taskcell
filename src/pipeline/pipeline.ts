@@ -1,3 +1,4 @@
+import type { LoopUntil } from '../flows/loop.js';
 import { diffSummary } from '../context/diff-summary.js';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
@@ -131,6 +132,8 @@ export interface PipelineStage {
    * timeout returns exitReason 'timeout', distinct from a caller-signal abort.
    */
   timeoutMs?: number;
+  /** Set on the stages a flow's `loop` block repeats; the delivery gate (runGatedStages) runs the rounds. */
+  loop?: { until: LoopUntil; max: number };
 }
 
 export interface StageOutcome {
@@ -144,6 +147,8 @@ export interface StageOutcome {
   primaryAuthRefused?: string;
   /** Set when the stage's own provider failed (any cause: auth, limit, outage) and its fallback ran it: that provider's name. */
   primaryFailed?: string;
+  /** Turns of the stage's own passes, one per loop round: resumes, repairs and re-reviews have caps of their own. */
+  passTurns?: number;
 }
 
 export interface FrozenRun {
@@ -223,6 +228,13 @@ export interface RunStagesOptions {
    * credential rotation has another account of that provider with quota, and accounts are exhausted before the fallback.
    */
   holdLimitForRotation?: (provider: string) => Promise<boolean>;
+  /**
+   * Continue an earlier pass over this context (a later loop round). `outcomes` is extended in place: a
+   * stage that already has one folds into it, so each stage keeps one record with its total cost and turns.
+   * `spentUsd` counts against maxCostUsd. Only `rerun` stages run; each other stage hands its earlier result
+   * to the next one, so a rerun stage gets the same input (plan, findings) as in the first round.
+   */
+  prior?: { outcomes: StageOutcome[]; spentUsd: number; previousDiff: string; rerun: ReadonlySet<string> };
 }
 
 /**
@@ -333,10 +345,11 @@ export async function runBudgetedStages(
   opts: RunStagesOptions,
 ): Promise<PipelineResult> {
   const maxCostUsd = opts.maxCostUsd ?? DEFAULT_RUN_MAX_COST_USD;
-  const outcomes: StageOutcome[] = [];
+  const outcomes: StageOutcome[] = opts.prior?.outcomes ?? [];
+  const priorCount = outcomes.length;
   let previous: RunResult | undefined;
   // Report-only stages have no diff; retain the last editing stage's diff for downstream stages.
-  let previousDiff = '';
+  let previousDiff = opts.prior?.previousDiff ?? '';
   let prevName = '';
   let sessionId: string | undefined;
   // The provider that produced `sessionId`: a session is only resumable on the CLI that opened it, so
@@ -345,10 +358,10 @@ export async function runBudgetedStages(
   // Set once a stage's primary provider threw and its fallback took over: later stages that carry a
   // fallback go straight to it instead of paying a failed attempt each against the same dead provider.
   let primaryDown = false;
-  let spentUsd = 0;
+  let spentUsd = opts.prior?.spentUsd ?? 0;
   const emit = opts.onEvent ?? ((): void => {});
   let index = 0;
-  const of = stages.length;
+  const of = opts.prior === undefined ? stages.length : stages.filter((s) => opts.prior!.rerun.has(s.name)).length;
   let gated = false;
   const frozenByRunBudget = (): FrozenRun => ({ ...makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes), byRunBudget: true });
   // Shared bookkeeping after a stage ran (fork or normal): outcome, carried state, spend, events.
@@ -358,8 +371,18 @@ export async function runBudgetedStages(
     providerName: string,
     stageCost: number,
     extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'primaryAuthRefused' | 'primaryFailed'>,
+    turns: number,
   ): void => {
-    outcomes.push({ name: stage.name, result, providerName, ...extra });
+    let at = priorCount - 1;
+    while (at >= 0 && outcomes[at]!.name !== stage.name) at -= 1;
+    const earlier = outcomes[at];
+    let folded = earlier !== undefined ? mergeAttempts(earlier.result, result) : result;
+    // The implementer's notes, justifications and deviation table from earlier rounds still go into the PR.
+    if (earlier !== undefined && stage.name === STAGE.IMPLEMENTER) folded = { ...folded, finalText: `${earlier.result.finalText}\n${result.finalText}` };
+    const passTurns = (earlier?.passTurns ?? 0) + turns;
+    const outcome = { name: stage.name, result: folded, providerName, ...extra, ...(stage.loop !== undefined ? { passTurns } : {}) };
+    if (earlier !== undefined) outcomes[at] = outcome;
+    else outcomes.push(outcome);
     previous = result;
     if (stage.copyBack !== false) previousDiff = result.diff ?? '';
     prevName = stage.name;
@@ -373,6 +396,14 @@ export async function runBudgetedStages(
     index += 1;
   };
   for (const stage of stages) {
+    if (opts.prior !== undefined && !opts.prior.rerun.has(stage.name)) {
+      const earlier = outcomes.filter((o) => o.name === stage.name).at(-1);
+      if (earlier !== undefined) {
+        previous = earlier.result;
+        prevName = stage.name;
+      }
+      continue;
+    }
     if (spentUsd >= maxCostUsd) return frozenByRunBudget();
     if (opts.skipStage?.(stage, previousDiff) === true) continue;
     if (stage.name === STAGE.REVIEWER && !gated && opts.gateBeforeReview !== undefined) {
@@ -437,7 +468,7 @@ export async function runBudgetedStages(
         .filter((_, i) => i !== forkResult.winnerIndex)
         .reduce((acc, loser) => mergeAttempts(loser.result, acc), forkResult.winner);
       const forkStageCost = roundUsd(result.costUsd ?? 0);
-      recordOutcome(stage, result, agent.name, forkStageCost, stage.model !== undefined ? { model: stage.model } : {});
+      recordOutcome(stage, result, agent.name, forkStageCost, stage.model !== undefined ? { model: stage.model } : {}, forkResult.winner.turns);
 
       // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
       if (isFiniteCap && forkStageCost >= effectiveCap) {
@@ -517,7 +548,7 @@ export async function runBudgetedStages(
       ...(attempt.primaryLimitResetAt !== undefined ? { primaryLimitResetAt: attempt.primaryLimitResetAt } : {}),
       ...(attempt.primaryAuthRefused !== undefined ? { primaryAuthRefused: attempt.primaryAuthRefused } : {}),
       ...(attempt.primaryFailed !== undefined ? { primaryFailed: attempt.primaryFailed } : {}),
-    });
+    }, attempt.result.turns);
 
     // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
     if (isFiniteCap && stageCost >= effectiveCap) {

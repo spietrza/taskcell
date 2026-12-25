@@ -109,6 +109,9 @@ replaces the `plan`-boolean hack with real name-driven flow dispatch, shipping *
   S5), but `until = "user_accept"` is a **load error** ("interactive gate not yet supported").
   Flow A is not runnable in S2.
 - **Loop execution generally** — no S2 flow loops; `loop {}` round-trips but throws at run.
+  Since #1909: one `loop {}` per flow runs. The whole flow is round one, then the listed stages
+  (declared order) repeat until `until` (`verify_pass` | `review_clean`) holds, `max` rounds are
+  used, or the run budget or a stage's turn cap (both shared by all rounds) runs out.
   Its one-line shape (`stages`/`until`/`max`) is **provisional pending S5** (Design-gap #8).
 - **Desktop HCL editor + sidecar `apiParseFlow`/`apiEmitFlow`** → S5.
 - **Canvas layout persistence** — position is **UI state, not flow semantics**; it does NOT

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lowerFlow } from './lower.js';
 import type { FlowDoc } from './types.js';
+import { parseFlowHcl } from './parse.js';
 
 const REPO = fileURLToPath(new URL('./__fixtures__/repo', import.meta.url));
 
@@ -169,4 +170,19 @@ describe('flow refs (a ref runs repository code in the controller, so the operat
       await expect(lower(repo, true)).rejects.toThrow(/symlink/);
     });
   });
+});
+
+test('tags only the loop stages with the loop', async () => {
+  const doc = await parseFlowHcl('flow "f" {\n label = "l"\n stage {\n name = "planner"\n }\n stage {\n name = "implementer"\n }\n loop {\n stages = ["implementer"]\n until = "verify_pass"\n max = 2\n }\n}');
+  const stages = await lowerFlow(doc, { repoPath: '/nonexistent' });
+  expect(stages.map((s) => s.loop)).toEqual([undefined, { until: 'verify_pass', max: 2 }]);
+});
+
+test('refuses review_clean when the looped ref stage is not a reviewer', async () => {
+  const repoPath = await mkdtemp(join(tmpdir(), 'vg-loop-'));
+  await mkdir(join(repoPath, '.taskcell'));
+  await writeFile(join(repoPath, '.taskcell', 's.mjs'), "export const s = { name: 'custom', promptTemplate: 'p' };");
+  const doc = await parseFlowHcl('flow "f" {\n label = "l"\n stage {\n name = "x"\n ref = "s.mjs#s"\n }\n loop {\n stages = ["x"]\n until = "review_clean"\n max = 2\n }\n}');
+  await expect(lowerFlow(doc, { repoPath, allowRefs: true })).rejects.toThrow(/must list the reviewer stage/);
+  await rm(repoPath, { recursive: true, force: true });
 });

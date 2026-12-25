@@ -103,6 +103,43 @@ describe('runGatedStages', () => {
     expect(g.reviewUnavailable).toBe(false);
   });
 
+  describe('flow loop', () => {
+    const looped = [
+      { name: 'implementer', promptTemplate: 'p', loop: { until: 'review_clean', max: 3 } },
+      { name: 'reviewer', promptTemplate: 'r', loop: { until: 'review_clean', max: 3 } },
+    ] as PipelineStage[];
+    // Each round leaves a fresh reviewer outcome with the next scripted verdict.
+    const verdicts = (...texts: string[]): void => {
+      h.repair.mockResolvedValue({ passed: true, iterations: 0, last: { pass: true, feedback: '' } });
+      const queue = [...texts];
+      h.staged.mockImplementation(async (_c: unknown, _p: unknown, o: { gateBeforeReview: (outs: StageOutcome[]) => Promise<unknown> }) => {
+        await o.gateBeforeReview([implementer()]);
+        return { status: 'completed', outcomes: [implementer(), reviewer(queue.shift() ?? '')] };
+      });
+    };
+
+    it('stops once the condition holds', async () => {
+      verdicts('unsure', 'No blocking issues.');
+      const g = await runGatedStages(ctx, looped, opts());
+      expect(h.staged).toHaveBeenCalledTimes(2);
+      expect(g.loop).toEqual({ rounds: 2, max: 3, stopped: 'review_clean met' });
+    });
+
+    it('stops at max when the condition never holds', async () => {
+      verdicts('unsure', 'unsure', 'unsure', 'No blocking issues.');
+      const g = await runGatedStages(ctx, looped, opts());
+      expect(h.staged).toHaveBeenCalledTimes(3);
+      expect(g.loop).toEqual({ rounds: 3, max: 3, stopped: 'max rounds reached without review_clean' });
+    });
+
+    it('stops when a looped stage has no turns left', async () => {
+      verdicts('unsure');
+      const g = await runGatedStages(ctx, looped.map((s) => ({ ...s, maxTurns: 0 })), opts());
+      expect(h.staged).toHaveBeenCalledTimes(1);
+      expect(g.loop?.stopped).toBe('turn limit reached');
+    });
+  });
+
   describe('verify scheduling', () => {
     // Drives the gate callback the repair loop receives: the scripted loop calls it once per entry in `rounds`.
     const driveGate = async (rounds: Array<{ tree: string; done?: boolean }>): Promise<{ results: GateResult[]; g: GateOutcome }> => {

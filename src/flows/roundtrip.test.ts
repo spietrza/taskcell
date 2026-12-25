@@ -46,7 +46,7 @@ test('a provider override + xhigh effort round-trip through emit → parse → l
 test('flow-a.hcl parses (loop + stages) and re-emits its stages', async () => {
   const src = readFileSync(fileURLToPath(new URL('./__fixtures__/flow-a.hcl', import.meta.url)), 'utf8');
   const doc = await parseFlowHcl(src);
-  expect(doc.loops[0]).toEqual({ stages: ['planner', 'reviewer'], until: 'reviewer_pass', max: 3 });
+  expect(doc.loops[0]).toEqual({ stages: ['implementer', 'repairer'], until: 'verify_pass', max: 3 });
   expect(doc.stages.map((s) => s.name)).toEqual(['implementer', 'adversary', 'repairer']);
   // its non-loop stages re-emit without loss (library-shaped)
   const stages = await lowerFlow({ ...doc, loops: [] }, { repoPath: '/nonexistent' });
