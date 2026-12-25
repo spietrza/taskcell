@@ -143,7 +143,7 @@ export interface StageOutcome {
   result: RunResult;
   providerName?: string;
   model?: string;
-  /** Set when the stage's own provider hit a usage/rate limit and its fallback took over, even if that failed too and the stage was skipped: when that limit resets (ISO). */
+  /** Set when the stage's own provider hit a usage/rate limit and its fallback ran it: when that limit resets (ISO). */
   primaryLimitResetAt?: string;
   /** Set when the stage's own provider refused its credential (expired/revoked) and its fallback ran it: that provider's name. */
   primaryAuthRefused?: string;
@@ -230,8 +230,12 @@ export interface RunStagesOptions {
    * credential rotation has another account of that provider with quota, and accounts are exhausted before the fallback.
    */
   holdLimitForRotation?: (provider: string) => Promise<boolean>;
-  /** Told when a failed simplifier, or a reviewer whose timeout threw, was skipped; `reason` is safe to publish. */
-  onStageSkipped?: (stage: string, reason: string) => void;
+  /**
+   * Told when a failed simplifier, or a reviewer whose timeout threw, was skipped; `reason` is safe to publish.
+   * `primaryLimitResetAt` is set when the stage's own provider hit a limit before its fallback failed too. No outcome
+   * carries it (an incomplete one would mark the whole run failed): the caller hands it to the limit policy.
+   */
+  onStageSkipped?: (stage: string, reason: string, primaryLimitResetAt?: string) => void;
   /**
    * Continue an earlier pass over this context (a later loop round). `outcomes` is extended in place: a
    * stage that already has one folds into it, so each stage keeps one record with its total cost and turns.
@@ -520,19 +524,16 @@ export async function runBudgetedStages(
       const reason = timeout?.message
         ?? (err instanceof UsageCapError ? 'provider usage cap' : isProviderLimitError(err) ? 'provider rate or session limit' : isProviderAuthError(err) ? 'provider credential refused' : 'agent failed');
       ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, reason }, 'stage failed — skipped, continuing with the implementer diff');
-      const unfinished = (exitReason: RunResult['exitReason'], finalText: string): RunResult =>
-        ({ taskId: ctx.taskId, completed: false, exitReason, turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: true, finalText });
-      // The reviewer edits nothing that ships, but its record is what says there is no verdict. A rescue that did
-      // not happen still needs a record: the limit policy cools the limited primary from it.
+      // The reviewer edits nothing that ships, but its record is what says there is no verdict.
       const dropped: RunResult | undefined = stage.name === STAGE.REVIEWER
-        ? unfinished('timeout', `Review unavailable: ${reason}`)
-        : timeout?.result ?? (primaryLimitResetAt !== undefined ? unfinished('incomplete', `Skipped: ${reason}`) : undefined);
+        ? { taskId: ctx.taskId, completed: false, exitReason: 'timeout', turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: true, finalText: `Review unavailable: ${reason}` }
+        : timeout?.result;
       if (primaryLimitResetAt !== undefined && stage.provider === undefined) primaryDown = true;
       // A timed-out reviewer may have edited too (and may still be running): the next copy-back must not ship that.
       await discardSandboxEdits(ctx);
-      opts.onStageSkipped?.(stage.name, reason);
+      opts.onStageSkipped?.(stage.name, reason, primaryLimitResetAt);
       if (dropped !== undefined) {
-        recordOutcome(stage, dropped, agent.name, roundUsd(dropped.costUsd ?? 0), { ...(stage.model !== undefined ? { model: stage.model } : {}), ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}) }, dropped.turns, false);
+        recordOutcome(stage, dropped, agent.name, roundUsd(dropped.costUsd ?? 0), stage.model !== undefined ? { model: stage.model } : {}, dropped.turns, false);
       } else {
         emit({ type: 'stage-end', name: stage.name, index, of, outcome: timeout !== undefined ? 'timeout' : 'error' });
         index += 1;
@@ -686,7 +687,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       name: STAGE.SIMPLIFIER,
       resumePrevious: false,
       promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{VERIFY_INSTRUCTION}}\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{NARROW_VERIFY_INSTRUCTION}}\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
       maxTurns: 20,
       stageCostFraction: 0.15,
       stageCostFloorUsd: 0.25,

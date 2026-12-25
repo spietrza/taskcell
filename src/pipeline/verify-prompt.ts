@@ -12,8 +12,9 @@ export function verifyInstruction(cmd: string | undefined): string {
 }
 
 /**
- * Revise variant: the full command can outlast the Bash tool's 10-minute cap and the session's idle watchdog, so
- * the reviser checks only what it touched and leaves the full run to the host gate after it finishes.
+ * Reviser and simplifier variant: the full command can outlast the Bash tool's 10-minute cap, the session's idle
+ * watchdog and the simplifier's stage timeout, so the agent checks only what it touched and leaves the full run to
+ * the host gate after it finishes.
  */
 export function reviseVerifyInstruction(cmd: string | undefined): string {
   if (cmd === undefined) return '';

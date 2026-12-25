@@ -6,7 +6,6 @@ import { dirname, join } from 'node:path';
 import { execa } from 'execa';
 import { prepareContext, disposeContext, discardSandboxEdits } from '../core/taskcell.js';
 import type { RunContext } from '../core/taskcell.js';
-import { limitPolicy } from '../runners/limit-policy.js';
 import { DIFF_ESCAPING_NOTE, diffForPrompt } from '../context/escape.js';
 import {
   runStages,
@@ -1825,7 +1824,7 @@ describe('canonical prompts', () => {
   });
   it('the simplifier prompt takes its verify command from the repository', () => {
     const { promptTemplate } = implementReviewSimplifyStages().find((s) => s.name === STAGE.SIMPLIFIER)!;
-    expect(promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
+    expect(promptTemplate).toContain('{{NARROW_VERIFY_INSTRUCTION}}');
     expect(promptTemplate).not.toMatch(/pnpm|vitest/i);
   });
 });
@@ -1990,6 +1989,7 @@ describe('simplifier failure', () => {
     const calls: string[] = [];
     const commands: string[] = [];
     const skipped: string[] = [];
+    const limits: (string | undefined)[] = [];
     const stageOf = (prompt: string): StageName =>
       prompt.includes('independent code reviewer') ? STAGE.REVIEWER : prompt.includes('Improve the changed code') ? STAGE.SIMPLIFIER : STAGE.IMPLEMENTER;
     const agent = (name: string): AgentProvider => ({
@@ -2021,11 +2021,14 @@ describe('simplifier failure', () => {
     try {
       const outcomes = await runStages(ctx, withPrimaryFallback(timed, { provider: agent('fallback') }), {
         agent: agent('primary'),
-        onStageSkipped: (stage, reason) => skipped.push(`${stage}: ${reason}`),
+        onStageSkipped: (stage, reason, primaryLimitResetAt) => {
+          skipped.push(`${stage}: ${reason}`);
+          limits.push(primaryLimitResetAt);
+        },
       });
-      return { calls, commands, skipped, outcomes };
+      return { calls, commands, skipped, limits, outcomes };
     } catch (error) {
-      return { calls, commands, skipped, error };
+      return { calls, commands, skipped, limits, error };
     } finally {
       await disposeContext(ctx);
     }
@@ -2121,23 +2124,11 @@ describe('simplifier failure', () => {
   });
 
   it('skips the simplifier when the fallback fails too', async () => {
-    const { calls, skipped, outcomes } = await runWith('limit', STAGE.SIMPLIFIER, true);
+    const { calls, skipped, limits, outcomes } = await runWith('limit', STAGE.SIMPLIFIER, true);
     expect(calls).toEqual(['primary:implementer', 'primary:simplifier', 'fallback:simplifier', 'fallback:reviewer']);
     expect(skipped).toEqual(['simplifier: provider rate or session limit']);
-    expect(outcomes?.map((o) => o.name)).toEqual(['implementer', 'simplifier', 'reviewer']);
-    // Both limited: the primary is marked down (the reviewer above) and the limit policy cools it.
-    const simplifier = outcomes?.find((o) => o.name === STAGE.SIMPLIFIER);
-    expect(simplifier).toMatchObject({ providerName: 'primary', result: { completed: false } });
-    const cooled: string[] = [];
-    const limits = limitPolicy({
-      repoPath: repo,
-      picks: { stage: () => undefined, implementer: undefined, fallback: undefined },
-      stageProvider: () => 'primary',
-      rotation: { provider: 'primary', hasNext: async () => true },
-      onCredentialCooled: async (until) => { cooled.push(until.toISOString()); },
-      exhausted: new Set(),
-    });
-    await limits.afterRun(outcomes ?? []);
-    expect(cooled).toEqual([simplifier?.primaryLimitResetAt]);
+    // No record: an incomplete one would mark the whole run failed. The limit is reported instead.
+    expect(outcomes?.map((o) => o.name)).toEqual(['implementer', 'reviewer']);
+    expect(limits).toEqual([expect.any(String)]);
   });
 });

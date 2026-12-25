@@ -338,7 +338,8 @@ export async function discardSandboxEdits(ctx: RunContext): Promise<void> {
     if (restored.exitCode !== 0) throw new WorktreeError(`Could not restore the sandbox git repo: ${restored.stderr}`);
   };
   // The stage may have written ignore rules to hide its files: drop them all, and copy the worktree's back
-  // before listing what to remove.
+  // before listing what to remove. Rules inside node_modules stay, so where the repo does not ignore node_modules a
+  // file hidden there survives; copy-back never ships it.
   const unignored = await ctx.sandbox.exec(
     `cd ${WORKDIR} && rm -f .git/index.lock .git/info/exclude && git reset -q && find . -name .gitignore -not -path './.git/*' -not -path '*/node_modules/*' -delete && rm -rf ${saved} && mv .git ${saved}`,
   );

@@ -32,7 +32,7 @@ import { emitFallbackWarning, fallbackReviewNote, outcomeFailureKind } from '../
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
 import { loadRetrospectiveMemory, refreshRetrospectiveMemory } from '../core/retrospective-memory.js';
 import { resolveVerifyCommand, renderVerificationFeedback, proofBlock, verifySkippedBlock, baseRedBlock } from '../pipeline/verify.js';
-import { verifyInstruction } from '../pipeline/verify-prompt.js';
+import { reviseVerifyInstruction, verifyInstruction } from '../pipeline/verify-prompt.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof, visualProofBlock } from '../pipeline/visual-proof.js';
@@ -207,6 +207,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   ctx.ruleFiles = ctx.gateConfig.ruleFiles;
   if (ctx.gateConfig.ruleFilesFallback !== undefined) ctx.ruleFilesFallback = ctx.gateConfig.ruleFilesFallback;
   let outcomes: StageOutcome[] = [];
+  const skippedLimits: { name: string; primaryLimitResetAt: string }[] = [];
   // This run's refused egress destinations (its own proxy credential, see scopeToRun), masked for publishing.
   // Read fresh at every write; a list the proxy cannot complete is marked incomplete, never shown as a plain (empty) list.
   const egressRefusals = async (): Promise<{ egressRefused?: EgressRefusal[]; incomplete?: string }> => {
@@ -408,6 +409,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(tracker.variables?.(issueRef, task) ?? {}),
       RETROSPECTIVE_MEMORY: escapePromptTags(retrospectiveMemory),
       VERIFY_INSTRUCTION: verifyInstruction(promptVerifyCmd),
+      NARROW_VERIFY_INSTRUCTION: reviseVerifyInstruction(promptVerifyCmd),
       GATE_RESULT: '',
       DEVIATION_TABLE: '',
       TEST_WEAKENING_JUSTIFICATION: '',
@@ -451,6 +453,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       onEvent,
       lessonIds,
       onOutcomes: (next) => { outcomes = next; },
+      onSkippedLimit: (limit) => { skippedLimits.push(limit); },
     });
     outcomes = g.outcomes;
     if (g.verifySkippedRounds > 0 || g.verifyReusedRounds > 0) notes.push(`verify rounds skipped: ${g.verifySkippedRounds}, reused: ${g.verifyReusedRounds}`);
@@ -639,7 +642,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     await stepSummary('error', { error: String(error) });
     throw error;
   } finally {
-    await limits.afterRun(outcomes);
+    await limits.afterRun([...outcomes, ...skippedLimits]);
     await refreshRetrospectiveMemory(deps.repoPath).catch((err: unknown) => {
       console.error('retrospective memory refresh failed (non-fatal):', err);
     });

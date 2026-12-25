@@ -716,6 +716,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
     const writer = beginRun(deps.repoPath, taskId, undefined, { secretEnvVars: session.credentials.keyEnvNames });
     const revisionStageMeta: { flow: string; provider: string; runKind: 'revise'; lessonIds?: string[]; skillIds?: string[] } = { flow: 'revise', provider: agents.agent.name, runKind: 'revise', lessonIds: [] };
     let outcomes: StageOutcome[] = [];
+    const skippedLimits: { name: string; primaryLimitResetAt: string }[] = [];
     // The stage that was running when the round failed: a limit on it names the pool entry and provider to cool or rotate.
     let activeStage: string = STAGE.IMPLEMENTER;
     const limits = limitPolicy({
@@ -938,7 +939,10 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           outcomes = await runStages(ctx, pipeline, {
             agent: agents.agent,
             onEvent: (event) => { if (event.type === 'stage-start') activeStage = event.name; },
-            onStageSkipped: (stage, reason) => { notes.push(`${stage} skipped: ${reason}`); },
+            onStageSkipped: (stage, reason, primaryLimitResetAt) => {
+              notes.push(`${stage} skipped: ${reason}`);
+              if (primaryLimitResetAt !== undefined) skippedLimits.push({ name: stage, primaryLimitResetAt });
+            },
             variables,
             ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
             // Conflict markers left by the agent are held below; no point verifying (or repairing) them.
@@ -1476,7 +1480,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       }
       throw error;
     } finally {
-      await limits.afterRun(outcomes);
+      await limits.afterRun([...outcomes, ...skippedLimits]);
     }
   } finally {
     await session.close();

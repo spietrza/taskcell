@@ -198,7 +198,8 @@ export async function attemptStage(
       // (Anthropic's caps are partly per model), so it may well succeed right away.
       const sameAccountAndModel = fallback.provider.name === effectiveAgent.name && fallback.model === effectiveModel;
       const waitMs = rateLimited && sameAccountAndModel ? rateLimitResetDelayMs(err) : undefined;
-      if (isProviderLimitError(err)) {
+      // With the primary skipped, the fallback hit this limit: its reset must not cool the primary.
+      if (!skipPrimary && isProviderLimitError(err)) {
         primaryLimitResetAt = parseProviderRateLimitReset(err.message).toISOString();
         req.onPrimaryLimit?.(primaryLimitResetAt);
       }
