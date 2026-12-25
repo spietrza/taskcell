@@ -54,7 +54,7 @@ on:
         type: string
         default: ''
       flow:
-        description: 'Named flow the runs use (--flow): a built-in one or a repo .taskcell/flows/*.hcl flow. Its per-stage model/provider beat the run-level model inputs. Empty = the source default flow.'
+        description: 'Named flow the runs use (--flow): a built-in one or a repo .taskcell/flows/*.hcl flow. Its per-stage model/provider beat the run-level model inputs. Empty = `flow` in app.json on the default branch, else the built-in flow.'
         type: string
         default: ''
       conformance:
