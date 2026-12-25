@@ -238,6 +238,14 @@ describe('runGatedStages', () => {
     expect(g.outcomes.at(-1)?.result.exitReason).toBe('incomplete');
   });
 
+  it('keeps the review unavailable when the re-review is incomplete', async () => {
+    stagesWith([implementer(), reviewer(BLOCKING)]);
+    h.repair.mockResolvedValue({ passed: true, iterations: 1, last: { pass: true, feedback: '' } });
+    h.review.mockResolvedValue({ result: result('half', { completed: false, exitReason: 'timeout' }), agent: { name: 'claude' }, fellBack: false });
+    const g = await runGatedStages(ctx, pipeline, opts());
+    expect(g.reviewUnavailable).toBe(true);
+  });
+
   describe('re-review on a provider limit', () => {
     const limit = (): Error => new ProviderLimitError('You have hit your usage limit (API Error: 429)');
     const run = async (): Promise<GateOutcome> => {

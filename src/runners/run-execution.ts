@@ -274,12 +274,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       );
     }
     // A conformance stage's narrative rides on the reviewer verdict comment (publishReviewVerdict
-    // appends it as a `## Conformance` section). `--conformance` appends the stage to ANY flow, so on
+    // appends it as a `## Conformance` section). `--conformance` appends the stage to any flow that does
+    // not declare its own (a flow's own stays report-only only if its author sets `copyBack: false`), so on
     // a reviewer-less one (flow-b: adversary+repairer) it would run, cost money, and publish nothing.
     // Fail at assembly rather than surface nothing the user explicitly asked for. Giving conformance
     // its own standalone comment would need its own body format + dedupe marker; this error is that TODO.
-    // A flow's own `conformance` stage replaces the built-in one (nothing is appended), and it stays
-    // report-only only if its author sets `copyBack: false`.
     const conformanceWanted = tier !== 'cheap' && (tierDeps.conformance === true || flowHasConformance);
     if (conformanceWanted && !pipeline.some((s) => s.name === STAGE.REVIEWER)) {
       throw new Error(

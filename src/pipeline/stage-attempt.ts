@@ -120,6 +120,8 @@ export async function attemptStage(
     input: StageInput;
     primaryDown: boolean;
     holdLimitForRotation?: (p: string) => Promise<boolean>;
+    /** Told the reset time of a limited primary as the fallback takes over: the caller keeps it if that fails too. */
+    onPrimaryLimit?: (resetAt: string) => void;
     sleep?: typeof delay;
     signal?: AbortSignal;
   },
@@ -196,7 +198,10 @@ export async function attemptStage(
       // (Anthropic's caps are partly per model), so it may well succeed right away.
       const sameAccountAndModel = fallback.provider.name === effectiveAgent.name && fallback.model === effectiveModel;
       const waitMs = rateLimited && sameAccountAndModel ? rateLimitResetDelayMs(err) : undefined;
-      if (isProviderLimitError(err)) primaryLimitResetAt = parseProviderRateLimitReset(err.message).toISOString();
+      if (isProviderLimitError(err)) {
+        primaryLimitResetAt = parseProviderRateLimitReset(err.message).toISOString();
+        req.onPrimaryLimit?.(primaryLimitResetAt);
+      }
       effectiveAgent = fallback.provider;
       effectiveModel = fallback.model;
       usingFallback = true;

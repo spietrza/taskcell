@@ -117,6 +117,20 @@ describe('runGatedStages loop', () => {
 });
 
 describe('runGatedStages skipped stages', () => {
+  it('marks the review unavailable when a timed-out reviewer returns instead of throwing', async () => {
+    h.verify.mockResolvedValue(verified(true));
+    const succeed = h.agent.getMockImplementation()!;
+    h.agent.mockImplementation(async (c: unknown, input: StageInput) => {
+      const done = await succeed(c, input);
+      return input.promptTemplate === 'reviewer' ? { ...done, completed: false, exitReason: 'timeout' } : done;
+    });
+    // A later reviewer that finishes does not cover for the one that timed out.
+    const stages = [['implementer', 'implementer'], ['reviewer', 'reviewer'], ['reviewer', 'second review']].map(([name, promptTemplate]) => ({ name, promptTemplate })) as PipelineStage[];
+    const g = await runGatedStages(ctx, stages, opts());
+    expect(g.reviewUnavailable).toBe(true);
+    expect(deliveryDecision(g, undefined, { untrustedManifestDropped: false, visualProofFailed: false }).draft).toBe(true);
+  });
+
   it.each([
     { failing: 'simplifier', draft: false },
     { failing: 'reviewer', draft: true },

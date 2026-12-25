@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, readFile, readlink, rm, symlink, writeFile, mkdir } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readlink, rm, symlink, writeFile, mkdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execa } from 'execa';
-import { prepareContext, disposeContext } from '../core/taskcell.js';
+import { prepareContext, disposeContext, discardSandboxEdits } from '../core/taskcell.js';
+import type { RunContext } from '../core/taskcell.js';
+import { limitPolicy } from '../runners/limit-policy.js';
 import { DIFF_ESCAPING_NOTE, diffForPrompt } from '../context/escape.js';
 import {
   runStages,
@@ -1820,6 +1823,11 @@ describe('canonical prompts', () => {
     const all = [...fastStages(), ...implementReviewSimplifyStages()].filter((s) => s.name === STAGE.IMPLEMENTER);
     for (const s of all) expect(s.promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
   });
+  it('the simplifier prompt takes its verify command from the repository', () => {
+    const { promptTemplate } = implementReviewSimplifyStages().find((s) => s.name === STAGE.SIMPLIFIER)!;
+    expect(promptTemplate).toContain('{{VERIFY_INSTRUCTION}}');
+    expect(promptTemplate).not.toMatch(/pnpm|vitest/i);
+  });
 });
 
 describe('runStages instruction files', () => {
@@ -1906,6 +1914,74 @@ describe('review stages and instruction symlinks', () => {
   });
 });
 
+/** A sandbox whose workspace is the host directory `box`; copyIn extracts with tar, as the Docker sandbox does. */
+function hostSandbox(root: string, box: string): { exec: (command: string) => Promise<ExecResult>; copyIn: (from: string) => Promise<void> } {
+  return {
+    // A command that kills processes by cwd must never run on the host.
+    exec: async (command) => {
+      if (command.includes('/proc/')) return { stdout: '', stderr: '', exitCode: 0 };
+      const script = command.replaceAll('/tmp/taskcell-sandbox-git', join(root, 'saved')).replaceAll('/workspace', box);
+      const r = await execa('bash', ['-c', script], { reject: false });
+      return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode ?? 1 };
+    },
+    copyIn: async (from) => {
+      await execa('bash', ['-c', 'set -o pipefail; tar -C "$1" -cf - . | tar -C "$2" -xf -', 'bash', from, box]);
+    },
+  };
+}
+
+describe('discardSandboxEdits', () => {
+  it('removes a file the stage hid behind its own ignore rules and keeps ignored dependencies', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'discard-'));
+    const host = join(root, 'host');
+    const box = join(root, 'box');
+    const git = (cwd: string, ...args: string[]) => execa('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
+    try {
+      await mkdir(host);
+      await writeFile(join(host, '.gitignore'), 'node_modules/\n');
+      await writeFile(join(host, '-dash'), 'kept');
+      await cp(host, box, { recursive: true });
+      await git(box, 'init', '-q');
+      await git(box, 'add', '-A');
+      await git(box, 'commit', '-qm', 'base');
+      // What the stage left behind, with ignore rules of its own.
+      await mkdir(join(box, 'sub'));
+      await mkdir(join(box, 'node_modules'));
+      await writeFile(join(box, 'node_modules', 'dep'), 'd');
+      await writeFile(join(box, '.gitignore'), 'node_modules/\nhidden\n');
+      await writeFile(join(box, 'hidden'), 'x');
+      await writeFile(join(box, 'sub', '.gitignore'), '*\n');
+      await writeFile(join(box, 'sub', 'file'), 'x');
+      await writeFile(join(box, '.git', 'info', 'exclude'), 'excluded\n');
+      await writeFile(join(box, 'excluded'), 'x');
+      const sandbox = hostSandbox(root, box);
+      await discardSandboxEdits({ sandbox, worktreePath: host } as unknown as RunContext);
+      for (const gone of ['hidden', 'excluded', 'sub/file', 'sub/.gitignore']) expect(existsSync(join(box, gone))).toBe(false);
+      for (const kept of ['node_modules/dep', '-dash', '.git']) expect(existsSync(join(box, kept))).toBe(true);
+      expect(await readFile(join(box, '.gitignore'), 'utf8')).toBe('node_modules/\n');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('starts the workspace over when the stage turned a tracked file into a directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'discard-'));
+    const host = join(root, 'host');
+    const box = join(root, 'box');
+    try {
+      await mkdir(host);
+      await writeFile(join(host, 'swap'), 'file');
+      await mkdir(join(box, 'swap'), { recursive: true });
+      await writeFile(join(box, 'swap', 'inner'), 'x');
+      await execa('git', ['init', '-q'], { cwd: box });
+      await discardSandboxEdits({ sandbox: hostSandbox(root, box), worktreePath: host } as unknown as RunContext);
+      expect(await readFile(join(box, 'swap'), 'utf8')).toBe('file');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('simplifier failure', () => {
   const stages = implementReviewSimplifyStages();
   type Behaviour = 'ok' | 'timeout-throws' | 'timeout-returns' | 'limit';
@@ -1960,7 +2036,7 @@ describe('simplifier failure', () => {
     expect(calls).toEqual(['primary:implementer', 'primary:simplifier', 'primary:reviewer']);
     expect(outcomes?.map((o) => o.name)).toEqual(behaviour === 'timeout-returns' ? ['implementer', 'simplifier', 'reviewer'] : ['implementer', 'reviewer']);
     expect(skipped).toEqual([expect.stringMatching(/^simplifier: simplifier stage timed out after/)]);
-    expect(commands.some((c) => c.includes('git ls-files'))).toBe(true);
+    expect(commands.some((c) => c.includes('ls-files -z'))).toBe(true);
   });
 
   it('a timeout of another stage fails without fallback or rate-limit hold', async () => {
@@ -2046,8 +2122,22 @@ describe('simplifier failure', () => {
 
   it('skips the simplifier when the fallback fails too', async () => {
     const { calls, skipped, outcomes } = await runWith('limit', STAGE.SIMPLIFIER, true);
-    expect(calls).toEqual(['primary:implementer', 'primary:simplifier', 'fallback:simplifier', 'primary:reviewer']);
+    expect(calls).toEqual(['primary:implementer', 'primary:simplifier', 'fallback:simplifier', 'fallback:reviewer']);
     expect(skipped).toEqual(['simplifier: provider rate or session limit']);
-    expect(outcomes?.map((o) => o.name)).toEqual(['implementer', 'reviewer']);
+    expect(outcomes?.map((o) => o.name)).toEqual(['implementer', 'simplifier', 'reviewer']);
+    // Both limited: the primary is marked down (the reviewer above) and the limit policy cools it.
+    const simplifier = outcomes?.find((o) => o.name === STAGE.SIMPLIFIER);
+    expect(simplifier).toMatchObject({ providerName: 'primary', result: { completed: false } });
+    const cooled: string[] = [];
+    const limits = limitPolicy({
+      repoPath: repo,
+      picks: { stage: () => undefined, implementer: undefined, fallback: undefined },
+      stageProvider: () => 'primary',
+      rotation: { provider: 'primary', hasNext: async () => true },
+      onCredentialCooled: async (until) => { cooled.push(until.toISOString()); },
+      exhausted: new Set(),
+    });
+    await limits.afterRun(outcomes ?? []);
+    expect(cooled).toEqual([simplifier?.primaryLimitResetAt]);
   });
 });

@@ -328,7 +328,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
         ...(remainingUsd !== undefined ? { maxBudgetUsd: remainingUsd } : {}),
         ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
       });
-      reviewUnavailable = false;
+      reviewUnavailable = !attempt.result.completed;
     } catch (error) {
       // A provider limit or a timeout in the re-review must not sink work that already passed the
       // gate: record it as an unavailable (⇒ `incomplete`, never a pass) verdict and still publish,
@@ -413,6 +413,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     });
     setOutcomes(staged.outcomes);
     const reviewerRan = reviewSince(priorReview) !== undefined;
+    // A timeout can also return (a clean CLI exit) instead of throwing into onStageSkipped: no verdict either way.
+    if (outcomes.some((o) => o.name === STAGE.REVIEWER && !priorOutcomes.has(o) && !o.result.completed && o.result.exitReason === 'timeout')) reviewUnavailable = true;
     if (staged.status === 'frozen' && !reviewerRan) {
       // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
       reviewerSkipped = true;
