@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -150,7 +150,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
   });
   const ctx = {
     taskId: f.tracker.taskId(task),
-    sandbox: { exec: f.exec, exists: async () => true, copyFileOut: async (_from: string, to: string) => { await mkdir(to, { recursive: true }); } },
+    sandbox: { exec: f.exec, exists: async () => true, copyIn: async () => {}, copyFileOut: async (_from: string, to: string) => { await mkdir(to, { recursive: true }); } },
     worktreePath: worktree,
     branch: 'feat/gl-1',
     home: '/home',
@@ -354,6 +354,47 @@ describe('executeIssueRun: credential rotation', () => {
     await run(f, { credentialRotation: { provider: 'claude', hasNext: async () => false }, onCredentialCooled: cooled }, [], { stages, agent: primary.agent });
     expect(fallback.calls.length).toBeGreaterThan(0);
     expect(cooled).toHaveBeenCalledOnce();
+  });
+
+  describe('a simplifier limited on both providers', () => {
+    const FLOW: PipelineStage[] = [STAGES[0]!, { name: 'simplifier', promptTemplate: 'SIMPLIFY', maxTurns: 20 }, STAGES[1]!];
+    /** Primary and fallback both hit a limit on the simplifier, and on the reviewer too when asked. */
+    async function runLimited(repoPath: string, reviewerLimited: boolean, primaryReply?: () => Reply) {
+      const reply = (i: AgentRunInput): Reply => (i.prompt.includes('SIMPLIFY') || (reviewerLimited && isReview(i)) ? new ProviderLimitError("You've hit your session limit · resets 9pm (UTC)") : {});
+      const f = fakes(true);
+      await dirtyTree(f);
+      const stages = withPrimaryFallback(FLOW, { provider: { ...scriptedAgent(reply).agent, name: 'codex' } });
+      const cooled = vi.fn(async () => {});
+      const deps = { repoPath, credentialRotation: { provider: 'claude', hasNext: async () => false }, onCredentialCooled: cooled };
+      const error = await run(f, deps, [], { stages, agent: scriptedAgent(primaryReply ?? reply).agent }).then(() => undefined, (e: unknown) => e);
+      return { cooled, error, summary: (await listRuns(runsRoot(repoPath)))[0] };
+    }
+    let own: string;
+    beforeEach(async () => {
+      own = await mkdtemp(join(tmpdir(), 'run-exec-limit-'));
+      execFileSync('git', ['clone', '-q', repo, own]);
+    });
+    afterEach(async () => { await rm(own, { recursive: true, force: true }); });
+
+    it('cools the primary and still reads as delivered when the reviewer passes on the fallback', async () => {
+      const { cooled, error, summary } = await runLimited(own, false);
+      expect(error).toBeUndefined();
+      expect(cooled).toHaveBeenCalledOnce();
+      expect(summary).toMatchObject({ anyFailed: false, prUrl: PR_URL });
+    });
+
+    it('reads as a provider-limit stop when the reviewer is limited too', async () => {
+      const { cooled, error, summary } = await runLimited(own, true);
+      expect(error).toBeInstanceOf(ProviderLimitError);
+      expect(cooled).toHaveBeenCalledOnce();
+      expect(summary).toMatchObject({ anyFailed: true, stoppedBy: 'provider-limit' });
+    });
+
+    it('does not cool a primary that only had an outage for the limit its fallback hit', async () => {
+      const { cooled, error } = await runLimited(own, false, () => new AgentError('connection reset'));
+      expect(error).toBeUndefined();
+      expect(cooled).not.toHaveBeenCalled();
+    });
   });
 
   it('a limit on another provider does not rotate', async () => {

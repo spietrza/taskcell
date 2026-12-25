@@ -130,7 +130,8 @@ export interface PipelineStage {
   /**
    * Per-stage wall-clock timeout in ms. Wired to StageInput.timeoutMs (already plumbed to the provider).
    * When undefined, the per-invocation DEFAULT_TIMEOUT_MS (30 min) applies. A stage that exceeds its
-   * timeout returns exitReason 'timeout', distinct from a caller-signal abort.
+   * timeout, distinct from a caller-signal abort, either returns exitReason 'timeout' or, when the killed
+   * CLI fails, throws StageTimeoutError. An unfinished simplifier always throws and its work is discarded.
    */
   timeoutMs?: number;
   /** Set on the stages a flow's `loop` block repeats; the delivery gate (runGatedStages) runs the rounds. */
@@ -229,8 +230,12 @@ export interface RunStagesOptions {
    * credential rotation has another account of that provider with quota, and accounts are exhausted before the fallback.
    */
   holdLimitForRotation?: (provider: string) => Promise<boolean>;
-  /** Told when a failed simplifier was skipped; `reason` is safe to publish. */
-  onStageSkipped?: (stage: string, reason: string) => void;
+  /**
+   * Told when a failed simplifier, or a reviewer whose timeout threw, was skipped; `reason` is safe to publish.
+   * `primaryLimitResetAt` is set when the stage's own provider hit a limit before its fallback failed too. No outcome
+   * carries it (an incomplete one would mark the whole run failed): the caller hands it to the limit policy.
+   */
+  onStageSkipped?: (stage: string, reason: string, primaryLimitResetAt?: string) => void;
   /**
    * Continue an earlier pass over this context (a later loop round). `outcomes` is extended in place: a
    * stage that already has one folds into it, so each stage keeps one record with its total cost and turns.
@@ -494,6 +499,7 @@ export async function runBudgetedStages(
       ...(isFiniteGlobal ? { remainingBudgetUsd: remainingGlobal } : {}),
     };
     let heldForRotation = false;
+    let primaryLimitResetAt: string | undefined;
     const hold = opts.holdLimitForRotation;
     let attempt: StageAttempt;
     try {
@@ -501,6 +507,7 @@ export async function runBudgetedStages(
         agent,
         input: stageInput(stage, agent, { ...stageOverrides, ...(resume && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) }),
         primaryDown,
+        onPrimaryLimit: (resetAt) => { primaryLimitResetAt = resetAt; },
         ...(hold !== undefined ? { holdLimitForRotation: async (p: string) => (heldForRotation = await hold(p)) } : {}),
         ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
         ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
@@ -521,9 +528,10 @@ export async function runBudgetedStages(
       const dropped: RunResult | undefined = stage.name === STAGE.REVIEWER
         ? { taskId: ctx.taskId, completed: false, exitReason: 'timeout', turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: true, finalText: `Review unavailable: ${reason}` }
         : timeout?.result;
+      if (primaryLimitResetAt !== undefined && stage.provider === undefined) primaryDown = true;
       // A timed-out reviewer may have edited too (and may still be running): the next copy-back must not ship that.
       await discardSandboxEdits(ctx);
-      opts.onStageSkipped?.(stage.name, reason);
+      opts.onStageSkipped?.(stage.name, reason, primaryLimitResetAt);
       if (dropped !== undefined) {
         recordOutcome(stage, dropped, agent.name, roundUsd(dropped.costUsd ?? 0), stage.model !== undefined ? { model: stage.model } : {}, dropped.turns, false);
       } else {
@@ -679,7 +687,7 @@ export function implementReviewSimplifyStages(): PipelineStage[] {
       name: STAGE.SIMPLIFIER,
       resumePrevious: false,
       promptTemplate:
-        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it. Run `pnpm typecheck` and only the test files for the code you changed (`pnpm exec vitest run <files>`): the host gate runs the full suite after you.\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
+        'Improve the changed code for clarity, reuse, and simplicity without changing behaviour. If a simplify skill is available, use it.\n\n{{NARROW_VERIFY_INSTRUCTION}}\n\n{{DIFF_SUMMARY}}\n\nWhen done, write <promise>COMPLETE</promise>.',
       maxTurns: 20,
       stageCostFraction: 0.15,
       stageCostFloorUsd: 0.25,

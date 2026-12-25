@@ -332,14 +332,30 @@ export async function discardSandboxEdits(ctx: RunContext): Promise<void> {
   // The repo is moved aside, not reseeded: its baseline must stay, or `git diff HEAD` would hide the implementer's work.
   // The injected skills are untracked and not in the worktree, so the wipe must leave them.
   const saved = '/tmp/taskcell-sandbox-git';
-  const wiped = await ctx.sandbox.exec(
-    `cd ${WORKDIR} && rm -f .git/index.lock && git reset -q && git ls-files -z --cached --others --exclude-standard --exclude=.vanguard/skills --exclude='.cursor/rules/*.mdc' | xargs -0 rm -f && rm -rf ${saved} && mv .git ${saved}`,
+  const restore = async (): Promise<void> => {
+    await ctx.sandbox.copyIn(ctx.worktreePath, WORKDIR);
+    const restored = await ctx.sandbox.exec(`cd ${WORKDIR} && rm -f .git && mv ${saved} .git`);
+    if (restored.exitCode !== 0) throw new WorktreeError(`Could not restore the sandbox git repo: ${restored.stderr}`);
+  };
+  // The stage may have written ignore rules to hide its files: drop them all, and copy the worktree's back
+  // before listing what to remove. Rules inside node_modules stay, so where the repo does not ignore node_modules a
+  // file hidden there survives; copy-back never ships it.
+  const unignored = await ctx.sandbox.exec(
+    `cd ${WORKDIR} && rm -f .git/index.lock .git/info/exclude && git reset -q && find . -name .gitignore -not -path './.git/*' -not -path '*/node_modules/*' -delete && rm -rf ${saved} && mv .git ${saved}`,
   );
   // A repo too broken for that: start the workspace over.
+  if (unignored.exitCode !== 0) return refreshSandboxWorkspace(ctx);
+  // Nothing is wiped yet, and copyIn cannot put a file back where the stage left a non-empty directory.
+  try {
+    await restore();
+  } catch {
+    return refreshSandboxWorkspace(ctx);
+  }
+  const wiped = await ctx.sandbox.exec(
+    `cd ${WORKDIR} && git -c core.excludesFile=/dev/null ls-files -z --cached --others --exclude-standard --exclude=.vanguard/skills --exclude='.cursor/rules/*.mdc' | xargs -0 rm -f -- && mv .git ${saved}`,
+  );
   if (wiped.exitCode !== 0) return refreshSandboxWorkspace(ctx);
-  await ctx.sandbox.copyIn(ctx.worktreePath, WORKDIR);
-  const restored = await ctx.sandbox.exec(`cd ${WORKDIR} && rm -f .git && mv ${saved} .git`);
-  if (restored.exitCode !== 0) throw new WorktreeError(`Could not restore the sandbox git repo: ${restored.stderr}`);
+  await restore();
 }
 
 /** CI config paths (`.github/workflows/`, `.github/actions/`, `.gitlab-ci.yml`, any .yml/.yaml under `.gitlab/` at any depth, plus a `.github`/`.gitlab` entry standing in for that directory — see copy-back's PATH_POLICY) among changed paths. Empty ⇒ clean. */

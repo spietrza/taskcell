@@ -29,7 +29,7 @@ import type { TestWeakeningFinding } from '../pipeline/test-weakening.js';
 import { redactVerificationOutput, renderVerificationFeedback, resolveVerifyCommand, runVerification } from '../pipeline/verify.js';
 import { verifyStepsNote } from '../core/verify-steps.js';
 import type { VerificationResult } from '../pipeline/verify.js';
-import { gateResultBlock, verifyInstruction } from '../pipeline/verify-prompt.js';
+import { gateResultBlock, reviseVerifyInstruction, verifyInstruction } from '../pipeline/verify-prompt.js';
 import { extractTag } from '../structured/extract.js';
 import { scanOutgoingForSecrets } from './deliver-change.js';
 import { tripsSecretScan } from './pr-notes.js';
@@ -93,6 +93,8 @@ export interface GatedStagesOptions {
   lessonIds: Set<string>;
   /** Called whenever the run's outcome list is replaced, so a throw mid-loop still leaves the caller the latest one. */
   onOutcomes: (outcomes: StageOutcome[]) => void;
+  /** Told the limit a skipped stage's own provider hit: no outcome carries it, and the limit policy must see it. */
+  onSkippedLimit?: (limit: { name: string; primaryLimitResetAt: string }) => void;
 }
 
 /** The implementer's latest <deviation_table>, '' when it wrote none (every spec step is then a gap). */
@@ -227,6 +229,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       await verifyTree();
     }
     variables.VERIFY_INSTRUCTION = verifyInstruction(verifyCmd);
+    variables.NARROW_VERIFY_INSTRUCTION = reviseVerifyInstruction(verifyCmd);
     setGateResult();
     const verifyOk = verification === undefined || verification.passed;
     const pass = cheapPass && verifyOk;
@@ -328,7 +331,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
         ...(remainingUsd !== undefined ? { maxBudgetUsd: remainingUsd } : {}),
         ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
       });
-      reviewUnavailable = false;
+      reviewUnavailable = !attempt.result.completed;
     } catch (error) {
       // A provider limit or a timeout in the re-review must not sink work that already passed the
       // gate: record it as an unavailable (⇒ `incomplete`, never a pass) verdict and still publish,
@@ -376,7 +379,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     const priorOutcomes = new Set(outcomes);
     // No budgetUsd = no run-wide cap (same as runStages); with one, every stage gets at most what is left.
     const staged = await runBudgetedStages(ctx, stages, {
-      onStageSkipped: (stage, reason) => {
+      onStageSkipped: (stage, reason, primaryLimitResetAt) => {
+        if (primaryLimitResetAt !== undefined) opts.onSkippedLimit?.({ name: stage, primaryLimitResetAt });
         skippedStageNotes.push(`${stage} skipped: ${reason}`);
         // No verdict: the PR opens as a draft, as for an unavailable re-review.
         if (stage === STAGE.REVIEWER) reviewUnavailable = true;
@@ -413,6 +417,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     });
     setOutcomes(staged.outcomes);
     const reviewerRan = reviewSince(priorReview) !== undefined;
+    // A timeout can also return (a clean CLI exit) instead of throwing into onStageSkipped: no verdict either way.
+    if (outcomes.some((o) => o.name === STAGE.REVIEWER && !priorOutcomes.has(o) && !o.result.completed && o.result.exitReason === 'timeout')) reviewUnavailable = true;
     if (staged.status === 'frozen' && !reviewerRan) {
       // Frozen before the reviewer: the gate still runs on the final tree below, the PR opens as a draft.
       reviewerSkipped = true;
