@@ -279,7 +279,7 @@ describe('runGatedStages', () => {
 
 const outcome = (over: Partial<GateOutcome> = {}): GateOutcome => ({
   outcomes: [], gatePassed: true, implementerDone: true, verifyCmd: 'true', gateDiff: '', reviewerSkipped: false,
-  reviewUnavailable: false, weakened: [], verifySkippedRounds: 0, verifyReusedRounds: 0, verifyStepNotes: [], budgetSpentBeforeReview: false, frozenBeforeReview: false, reviewRepairSkippedForBudget: false, ...over,
+  reviewUnavailable: false, weakened: [], verifySkippedRounds: 0, verifyReusedRounds: 0, verifyStepNotes: [], skippedStageNotes: [], budgetSpentBeforeReview: false, frozenBeforeReview: false, reviewRepairSkippedForBudget: false, ...over,
 });
 const stillBlocking = [{ name: 'reviewer', result: { completed: true, finalText: '- [high] src/a.ts:3 loses data' } }] as unknown as GateOutcome['outcomes'];
 const decide = (g: GateOutcome, o: Partial<{ untrustedManifestDropped: boolean; visualProofFailed: boolean; blockedHandoff: boolean }> = {}): ReturnType<typeof deliveryDecision> =>

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunContext, StageInput } from '../core/taskcell.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
 import type { GatedStagesOptions } from './issue-gate.js';
+import { StageTimeoutError } from '../core/errors.js';
 
 // The real stage runner and repair loop; only the agent and the verify command are scripted.
 const h = vi.hoisted(() => ({ agent: vi.fn(), verify: vi.fn(), command: vi.fn() }));
@@ -12,7 +13,7 @@ vi.mock('../pipeline/verify.js', async (orig) => ({
   runVerification: h.verify,
 }));
 
-const { loopNote, runGatedStages } = await import('./issue-gate.js');
+const { deliveryDecision, loopNote, runGatedStages } = await import('./issue-gate.js');
 
 const ctx = {
   taskId: 't',
@@ -112,5 +113,25 @@ describe('runGatedStages loop', () => {
     const g = await runGatedStages(ctx, [pipeline[0]!, { name: 'reviewer', promptTemplate: 'review', loop: reviewed }], opts());
     expect(g.loop?.rounds).toBe(2);
     expect(calls.filter((c) => c.stage === 'reviewer').map((c) => c.prompt)).toEqual(['review', 'review']);
+  });
+});
+
+describe('runGatedStages skipped stages', () => {
+  it.each([
+    { failing: 'simplifier', draft: false },
+    { failing: 'reviewer', draft: true },
+  ])('notes a timed-out $failing in the run summary (draft: $draft)', async ({ failing, draft }) => {
+    h.verify.mockResolvedValue(verified(true));
+    const succeed = h.agent.getMockImplementation()!;
+    h.agent.mockImplementation(async (c: unknown, input: StageInput) => {
+      if (input.stageName === failing) throw new StageTimeoutError(`${failing} stage timed out after 30 min`);
+      return succeed(c, input);
+    });
+    const sandbox = { ...ctx.sandbox, exec: async () => ({ stdout: '', stderr: '', exitCode: 0 }), copyIn: async () => undefined };
+    const stages = ['implementer', 'simplifier', 'reviewer'].map((name) => ({ name, promptTemplate: name })) as PipelineStage[];
+    const g = await runGatedStages({ ...ctx, sandbox } as unknown as RunContext, stages, opts());
+    expect(g.skippedStageNotes).toEqual([`${failing} skipped: ${failing} stage timed out after 30 min`]);
+    expect(g.reviewUnavailable).toBe(draft);
+    expect(deliveryDecision(g, undefined, { untrustedManifestDropped: false, visualProofFailed: false }).draft).toBe(draft);
   });
 });

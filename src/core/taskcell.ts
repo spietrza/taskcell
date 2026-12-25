@@ -14,7 +14,7 @@ import { assertStatePath, ensureStateDir, stateDir } from './state-path.js';
 import { createLogger } from './logger.js';
 import { installSignalCleanup, trackSandbox, untrackSandbox } from './cleanup.js';
 import { acquireSandboxSlot, releaseSandboxSlot } from './concurrency.js';
-import { HeadMovedError, SandboxError, WorkflowGuardError, WorktreeError } from './errors.js';
+import { HeadMovedError, ProviderLimitError, SandboxError, StageTimeoutError, WorkflowGuardError, WorktreeError } from './errors.js';
 import { DEFAULT_BASE_BRANCH, assertSafeBaseBranch, redactGitError, resolveRemoteBaseRef } from './base-branch.js';
 import type { GateConfig, RuleFilesMode } from '../context/gate-config.js';
 import { exportWorkspace, isCiConfigPath } from '../sandbox/copy-back.js';
@@ -103,6 +103,8 @@ export interface StageInput {
   maxTurns?: number;
   maxBudgetUsd?: number;
   timeoutMs?: number;
+  /** Throw StageTimeoutError instead of copying back the partial work of a timed-out stage. */
+  discardOnTimeout?: boolean;
   resumeSessionId?: string;
   forkSession?: boolean;
   systemPrompt?: string;
@@ -318,6 +320,28 @@ async function seedSandboxGit(sandbox: IsolatedSandboxProvider): Promise<void> {
   await sandbox.exec(script).catch(() => undefined);
 }
 
+/**
+ * Drop a skipped stage's edits from the sandbox, so no later copy-back ships them. Unlike
+ * refreshSandboxWorkspace, ignored files (node_modules) stay.
+ */
+export async function discardSandboxEdits(ctx: RunContext): Promise<void> {
+  // Cancelling `docker exec` leaves the CLI running inside: kill what still works in the workspace (not the keep-alive).
+  await ctx.sandbox.exec(
+    `cd /; for d in /proc/[0-9]*; do p=${'$'}{d#/proc/}; if [ "$p" = 1 ] || [ "$p" = "$$" ]; then continue; fi; case "$(readlink $d/cwd)" in ${WORKDIR}|${WORKDIR}/*) ;; *) continue;; esac; [ "$(tr '\\0' ' ' < $d/cmdline)" = "sleep infinity " ] || kill -KILL $p; done 2>/dev/null; true`,
+  );
+  // The repo is moved aside, not reseeded: its baseline must stay, or `git diff HEAD` would hide the implementer's work.
+  // The injected skills are untracked and not in the worktree, so the wipe must leave them.
+  const saved = '/tmp/taskcell-sandbox-git';
+  const wiped = await ctx.sandbox.exec(
+    `cd ${WORKDIR} && rm -f .git/index.lock && git reset -q && git ls-files -z --cached --others --exclude-standard --exclude=.vanguard/skills --exclude='.cursor/rules/*.mdc' | xargs -0 rm -f && rm -rf ${saved} && mv .git ${saved}`,
+  );
+  // A repo too broken for that: start the workspace over.
+  if (wiped.exitCode !== 0) return refreshSandboxWorkspace(ctx);
+  await ctx.sandbox.copyIn(ctx.worktreePath, WORKDIR);
+  const restored = await ctx.sandbox.exec(`cd ${WORKDIR} && rm -f .git && mv ${saved} .git`);
+  if (restored.exitCode !== 0) throw new WorktreeError(`Could not restore the sandbox git repo: ${restored.stderr}`);
+}
+
 /** CI config paths (`.github/workflows/`, `.github/actions/`, `.gitlab-ci.yml`, any .yml/.yaml under `.gitlab/` at any depth, plus a `.github`/`.gitlab` entry standing in for that directory — see copy-back's PATH_POLICY) among changed paths. Empty ⇒ clean. */
 export function workflowPaths(paths: string[]): string[] {
   return paths.filter((path) => isCiConfigPath(path)).sort();
@@ -454,6 +478,10 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     let stopReason: string | undefined;
     let lastBlock: string | undefined;
 
+    const timedOut = (): boolean => timeout.signal.aborted && input.signal?.aborted !== true;
+    const timeoutError = (cause?: unknown): StageTimeoutError =>
+      new StageTimeoutError(`${input.stageName ?? 'agent'} stage timed out after ${(input.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 60_000} min`, { cause });
+
     try {
       for (;;) {
         const next = await gen.next();
@@ -477,6 +505,10 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
         // stay at debug level. Never log prompts or secrets, and never raise this to info.
         ctx.log.debug({ taskId: ctx.taskId, text: next.value.text }, 'agent turn');
       }
+    } catch (err) {
+      // The killed CLI surfaces as a crash; a structured provider limit is still the provider's.
+      if (timedOut() && !(err instanceof ProviderLimitError)) throw timeoutError(err);
+      throw err;
     } finally {
       // Before copy-back: the overlay must not reach the diff; the agent's own edits only do when the stage copies back.
       await restoreInstructions?.(input.copyBack !== false);
@@ -500,6 +532,19 @@ export async function runAgent(ctx: RunContext, input: StageInput): Promise<RunR
     }
     // An idle stop is never complete, even if an earlier message carried the termination signal.
     const completed = stopReason !== IDLE_STOP_REASON && hasTerminationSignal(finalText);
+
+    if (input.discardOnTimeout === true && !completed && timedOut()) {
+      throw Object.assign(timeoutError(), {
+        result: {
+          taskId: ctx.taskId, completed: false, exitReason: 'timeout', turns, worktreePath: ctx.worktreePath, worktreePreserved: true, finalText: '', durationMs: Date.now() - startedAt,
+          ...(usage !== undefined ? { usage, cacheEfficiency: cacheEfficiency(usage) } : {}),
+          ...(costUsd !== undefined ? { costUsd } : {}),
+          ...(modelUsed !== undefined ? { model: modelUsed } : {}),
+          ...(cachedInInput !== undefined ? { cachedInInput } : {}),
+          ...(billing !== undefined ? { billing } : {}),
+        } satisfies RunResult,
+      });
+    }
 
     const diff = input.copyBack !== false ? await syncSandboxToWorktree(ctx) : '';
 

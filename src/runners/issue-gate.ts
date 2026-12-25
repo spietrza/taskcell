@@ -59,6 +59,8 @@ export interface GateOutcome {
   verifyReusedRounds: number;
   /** One run-summary line per verify round that reported per-step times (`pnpm verify:gate`). */
   verifyStepNotes: string[];
+  /** One run-summary line per stage that failed and was skipped. */
+  skippedStageNotes: string[];
   /** The implementer's in-run justification lines for cleared test-weakening findings, for the PR body. */
   weakenedJustification?: string;
   /** The run budget was spent before the reviewer. */
@@ -164,6 +166,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   let verifySkippedRounds = 0;
   let verifyReusedRounds = 0;
   const verifyStepNotes: string[] = [];
+  const skippedStageNotes: string[] = [];
   // Runs the verify command on the current tree (gatedTree) and remembers the result.
   const verifyTree = async (): Promise<void> => {
     if (verifyCmd === undefined) return;
@@ -294,6 +297,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     verifySkippedRounds,
     verifyReusedRounds,
     verifyStepNotes,
+    skippedStageNotes,
     weakenedJustification,
     budgetSpentBeforeReview,
     frozenBeforeReview,
@@ -324,6 +328,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
         ...(remainingUsd !== undefined ? { maxBudgetUsd: remainingUsd } : {}),
         ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
       });
+      reviewUnavailable = false;
     } catch (error) {
       // A provider limit or a timeout in the re-review must not sink work that already passed the
       // gate: record it as an unavailable (⇒ `incomplete`, never a pass) verdict and still publish,
@@ -371,6 +376,11 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     const priorOutcomes = new Set(outcomes);
     // No budgetUsd = no run-wide cap (same as runStages); with one, every stage gets at most what is left.
     const staged = await runBudgetedStages(ctx, stages, {
+      onStageSkipped: (stage, reason) => {
+        skippedStageNotes.push(`${stage} skipped: ${reason}`);
+        // No verdict: the PR opens as a draft, as for an unavailable re-review.
+        if (stage === STAGE.REVIEWER) reviewUnavailable = true;
+      },
       maxCostUsd: deps.maxCostUsd ?? Number.POSITIVE_INFINITY,
       agent: agents.agent,
       variables,

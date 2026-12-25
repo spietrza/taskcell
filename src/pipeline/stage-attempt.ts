@@ -9,7 +9,7 @@ import { agentCapabilities } from '../agents/provider.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import type { AgentProvider } from '../agents/provider.js';
 import type { PipelineStage } from './pipeline.js';
-import { MAX_RATE_LIMIT_WAIT_MS } from './pipeline.js';
+import { MAX_RATE_LIMIT_WAIT_MS, STAGE } from './pipeline.js';
 
 /** Per-call values layered over what a PipelineStage declares. */
 export interface StageInputOverrides {
@@ -50,6 +50,8 @@ export function stageInput(stage: PipelineStage, agent: AgentProvider, o: StageI
     ...(model !== undefined ? { model } : {}),
     ...(stage.systemPrompt !== undefined ? { systemPrompt: stage.systemPrompt } : {}),
     ...(stage.timeoutMs !== undefined ? { timeoutMs: stage.timeoutMs } : {}),
+    // The simplifier is optional polish: a half-done pass is dropped, not shipped.
+    ...(stage.name === STAGE.SIMPLIFIER ? { discardOnTimeout: true } : {}),
     ...(stage.copyBack !== undefined ? { copyBack: stage.copyBack } : {}),
     ...(o.resumeSessionId !== undefined ? { resumeSessionId: o.resumeSessionId } : {}),
     ...(o.forkSession !== undefined ? { forkSession: o.forkSession } : {}),

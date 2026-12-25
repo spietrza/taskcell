@@ -1,3 +1,4 @@
+import type { RunResult } from './types.js';
 import { redactForPublish } from './secret-scan.js';
 
 export class TaskcellError extends Error {
@@ -29,6 +30,11 @@ export class FallbackFailedError extends AgentError {
   ) {
     super(`fallback provider ${fallback} failed (${fallbackMessage}) after primary provider ${primary} failed: ${primaryMessage}`);
   }
+}
+/** A stage hit its own wall-clock limit. Not an AgentError: the provider did not fail, so no fallback and no rate-limit hold. */
+export class StageTimeoutError extends TaskcellError {
+  /** What the dropped attempt reported before it was cut, so its cost still counts. */
+  result?: RunResult;
 }
 /** A call refused before any request was made: retrying cannot help. */
 export class NoRetryError extends TaskcellError {}

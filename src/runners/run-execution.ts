@@ -453,7 +453,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     });
     outcomes = g.outcomes;
     if (g.verifySkippedRounds > 0 || g.verifyReusedRounds > 0) notes.push(`verify rounds skipped: ${g.verifySkippedRounds}, reused: ${g.verifyReusedRounds}`);
-    notes.push(...g.verifyStepNotes);
+    notes.push(...g.verifyStepNotes, ...g.skippedStageNotes);
     if (g.loop !== undefined) notes.push(loopNote(g.loop));
     const { implementerDone, verification, weakened, reviewRepairSkippedForBudget, budgetSpentBeforeReview } = g;
     if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
