@@ -918,7 +918,8 @@ export function assembleReviewPipeline(
   if (base.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) {
     throw new Error('the flow loop has no stage left to run: --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance');
   }
-  if (deps.conformance === true && deps.hasSpec !== false) {
+  // A flow may declare its own conformance stage: a second one would share its name, and so its record.
+  if (deps.conformance === true && deps.hasSpec !== false && !pipeline.some((s) => s.name === STAGE.CONFORMANCE)) {
     pipeline = [...pipeline, conformanceStage()];
   }
 

@@ -127,6 +127,16 @@ describe('resolveRepoFlow / assertFlowResolvable', () => {
   });
 });
 
+describe('a flow refused for its loop', () => {
+  it('reports the loop problem and the allowed until values, not an unknown flow', async () => {
+    await seed('looped.hcl', 'flow "looped" {\n  label = "Looped"\n\n  stage {\n    name = "implementer"\n  }\n\n  loop {\n    stages = ["implementer"]\n    until  = "nope"\n    max    = 2\n  }\n}\n');
+    const err = await assertFlowResolvable('looped', repo).catch((e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(FlowError);
+    expect(err?.message).toMatch(/flow "looped" \(looped\.hcl\) cannot run: unknown loop until "nope".*verify_pass, review_clean/);
+    expect(err?.message).not.toMatch(/unknown flow/);
+  });
+});
+
 describe('readRepoFlow', () => {
   it('returns the raw source + parsed doc', async () => {
     await seed('my-flow.hcl', HEALTHY);

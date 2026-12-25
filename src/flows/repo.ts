@@ -5,7 +5,7 @@ import { FLOWS } from '../api/capabilities.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
 import { emitFlowDoc } from './emit-doc.js';
 import { STAGE_LIBRARY } from './library.js';
-import { loopError } from './loop.js';
+import { FlowLoopError, LOOP_UNTIL, loopError } from './loop.js';
 import { lowerFlow } from './lower.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
 import type { FlowDoc, LoopDecl, StageDecl, StageOverrides } from './types.js';
@@ -61,6 +61,8 @@ interface ScanEntry {
   file: string;
   doc?: FlowDoc;
   error?: string;
+  /** The flow name of a file refused for its loop (it has no `doc`). */
+  loopRefused?: string;
 }
 
 /** Read + parse every conforming `*.hcl` in the flows dir. Broken files become error entries, never throws. */
@@ -86,7 +88,11 @@ async function scanFlows(repoPath: string): Promise<ScanEntry[]> {
     try {
       out.push({ file, doc: await parseFlowHcl(await readFile(join(flowsDir(repoPath), file), 'utf8')) });
     } catch (err) {
-      out.push({ file, error: err instanceof Error ? err.message : String(err) });
+      out.push({
+        file,
+        error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof FlowLoopError ? { loopRefused: err.flowName } : {}),
+      });
     }
   }
   return out;
@@ -147,9 +153,16 @@ export async function resolveRepoFlow(
   return lowerFlow(match.doc, { repoPath, ...(customProviders !== undefined ? { customProviders } : {}), ...(allowRefs === true ? { allowRefs } : {}) });
 }
 
-/** The unknown-flow error, listing built-ins + the repo's valid flow names. */
+/**
+ * The error for a name no valid file declares: the loop problem when a file declaring it was refused
+ * for its loop, else unknown-flow, listing built-ins + the repo's valid flow names.
+ */
 export async function unknownFlowError(name: string, repoPath: string): Promise<FlowError> {
   const entries = await scanFlows(repoPath);
+  const refused = entries.find((e) => e.loopRefused === name);
+  if (refused !== undefined) {
+    return new FlowError(`flow "${name}" (${refused.file}) cannot run: ${refused.error} (loop until accepts: ${LOOP_UNTIL.join(', ')})`);
+  }
   const repoNames = [
     ...new Set(
       entries

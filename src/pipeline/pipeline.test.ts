@@ -1407,6 +1407,14 @@ describe('assembleReviewPipeline', () => {
     expect(assembleReviewPipeline(withCustom, { agent }, { hasSpec: true }).map((s) => s.name)).toContain('conformance');
   });
 
+  it('does not add a second conformance stage when the flow declares one, looped or not', () => {
+    const loop = { until: 'verify_pass' as const, max: 2 };
+    for (const own of [conformanceStage(), { ...conformanceStage(), loop }]) {
+      const result = assembleReviewPipeline([...base, own], { agent }, { conformance: true });
+      expect(result.filter((s) => s.name === 'conformance')).toEqual([own]);
+    }
+  });
+
   it('keeps conformance after reviewer when simplifier is disabled and applies its model override', () => {
     const result = assembleReviewPipeline(base, { agent }, {
       conformance: true,

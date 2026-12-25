@@ -4,6 +4,13 @@ import type { LoopDecl, StageDecl } from './types.js';
 export const LOOP_UNTIL = ['verify_pass', 'review_clean'] as const;
 export type LoopUntil = (typeof LOOP_UNTIL)[number];
 
+/** A flow file refused for its loop. Carries the flow name, so a run of that flow can report why. */
+export class FlowLoopError extends Error {
+  constructor(readonly flowName: string, message: string) {
+    super(message);
+  }
+}
+
 /**
  * Why the runner cannot run these loops, or undefined when it can. Shared by parse, repo/hub save and
  * lowering, so a loop is run or refused, never ignored. Pure: no parser import (lazy WASM).

@@ -1,5 +1,5 @@
 import { parse as hcl2json } from '@cdktf/hcl2json';
-import { loopError } from './loop.js';
+import { FlowLoopError, loopError } from './loop.js';
 import type { FlowDoc, LoopDecl, StageDecl, StageOverrides } from './types.js';
 
 /**
@@ -33,9 +33,14 @@ export async function parseFlowHcl(src: string): Promise<FlowDoc> {
 
   const meta = parseMeta(body['meta']);
   const stages = parseStages(body['stage'], name);
-  const loops = parseLoops(body['loop']);
-  const problem = loopError(stages, loops);
-  if (problem !== undefined) throw new Error(problem);
+  let loops: LoopDecl[];
+  try {
+    loops = parseLoops(body['loop']);
+    const problem = loopError(stages, loops);
+    if (problem !== undefined) throw new Error(problem);
+  } catch (err) {
+    throw new FlowLoopError(name, (err as Error).message);
+  }
   return {
     name,
     label,
