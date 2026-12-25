@@ -194,7 +194,8 @@ export async function attemptStage(
             : `${stage.name} provider unavailable — falling back to ${fallback.provider.name}`,
       );
       if (authRefused) primaryAuthRefused = effectiveAgent.name;
-      primaryFailed = effectiveAgent.name;
+      // The requested primary, even when it was skipped and the fallback ran in its place: the note names the primary.
+      primaryFailed = agent.name;
       // A fallback on the SAME provider (the --review-model shape: a reviewer degrading to the
       // primary agent on the same transport) draws on the account that just refused, so an
       // immediate retry only fails again. When the refusal names its reset, wait for it first.

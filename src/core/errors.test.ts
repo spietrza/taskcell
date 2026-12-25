@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isRateLimitError, rateLimitResetDelayMs, failureReason, formatFailureComment, visibleError, TaskcellError, AgentError, FallbackFailedError } from './errors.js';
+import { isProviderLimitError, isRateLimitError, rateLimitResetDelayMs, failureReason, formatFailureComment, visibleError, TaskcellError, AgentError, FallbackFailedError, ProviderLimitError } from './errors.js';
 
 describe('failureReason', () => {
   it('masks credentials and collapses the message to one line, since it lands in a public CI log', () => {
@@ -101,6 +101,11 @@ describe('isRateLimitError', () => {
   });
   it('ignores agent prose mentioning both 429 and a rate limit', () => {
     expect(isRateLimitError(new AgentError('Line 429 documents the rate limit for this endpoint.'))).toBe(false);
+  });
+  it('counts session or usage-limit wording as a limit only on a typed refusal', () => {
+    expect(isProviderLimitError(new ProviderLimitError('session limit reached'))).toBe(true);
+    expect(isProviderLimitError(new AgentError('session limit reached'))).toBe(false);
+    expect(isProviderLimitError(new AgentError('crash: the notes say "usage limit reached"'))).toBe(false);
   });
   it.each(['API rate limit exceeded for user alice', 'gh failed: API rate limit exceeded', 'line 429', 'implement rate limiting', 'invalid API key', 'the usage limit reached in this benchmark is documented below'])('rejects %s', (message) => {
     expect(isRateLimitError(new Error(message))).toBe(false);

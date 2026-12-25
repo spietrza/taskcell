@@ -1,6 +1,7 @@
 import { failureReason } from '../core/errors.js';
 import { reviewedAtHead, writeMarker } from '../core/comment-ledger.js';
 import type { LedgerComment } from '../core/comment-ledger.js';
+import { classifyPrimaryFailure } from '../core/primary-failure.js';
 import { isRateLimitHold, rateLimitHold, rateLimitedComment } from '../core/rate-limit-marker.js';
 import {
   PullRequestReviewIncompleteError,
@@ -102,19 +103,18 @@ export async function parkAfterPrimaryLimit(
   number: number,
   trigger: string,
   until: Date,
-  fallbackLimited: boolean,
   gh: GhRunner = defaultGhRunner,
   log?: (line: string) => void,
 ): Promise<void> {
   const view = JSON.parse(await gh(['pr', 'view', String(number), '--repo', repoSlug, '--json', 'labels'])) as GhPullRequestListItem;
   if (!hasLabel(labelNames(view.labels), trigger)) return;
-  const note = fallbackLimited ? '' : 'The primary reviewer hit that limit; the fallback reviewer then failed for a reason that is not a limit (see the run log).\n\n';
+  const note = 'The primary reviewer hit a usage or rate limit; the fallback reviewer then failed for a reason that is not a limit (see the run log).\n\n';
   await parkPullRequest(gh, { repoSlug, number }, [trigger], `${note}${rateLimitedComment(until, trigger)}`, log);
 }
 
 /**
  * Run `pass` and, for a pinned-only run (no later sweep to retry its failed review), retry the pin until it
- * stops failing, `stop` says a retry cannot help (a limit the fallback takes over), or INCOMPLETE_RETRY_LIMIT
+ * stops failing, `stop` says a retry cannot help (any provider limit), or INCOMPLETE_RETRY_LIMIT
  * passes are used. `pinUnreviewed` is true when a retry left the pin neither reviewed nor failed (label not
  * restored, rate-limit hold, incomplete-review cap): the caller keeps the job red instead of letting the earlier
  * failure turn green.
@@ -340,7 +340,8 @@ export function githubPullRequestWatchPrimitives(opts: GitHubPullRequestWatchOpt
         add: [opts.reviewedLabel],
       }, opts.log).then(() => {}),
     onFailure: async (item, error) => {
-      if (isRateLimitHold(error) && opts.failOnLimit !== true) {
+      // Any provider limit parks the PR when no fallback reviews next; with one, the trigger is restored for it.
+      if (opts.failOnLimit !== true && error instanceof Error && (isRateLimitHold(error) || classifyPrimaryFailure(error) === 'limit')) {
         const hold = rateLimitHold(error, opts.label);
         await parkPullRequest(gh, item, [opts.reviewingLabel], hold.comment, opts.log);
         return;

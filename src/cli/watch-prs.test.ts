@@ -207,6 +207,15 @@ describe('watchPrsCommand on a provider limit', () => {
     expect(exitCode).toBe(1);
   });
 
+  it('parks a session-limit failure on a primary run with no fallback', async () => {
+    vi.stubEnv('IN_FALLBACK_OK', 'false');
+    const { exitCode, writes } = await limited('codex', new ProviderLimitError('session limit reached'));
+    expect(exitCode).toBe(1);
+    expect(writes).toContain('--add-label taskcell:rate-limited');
+    expect(writes).toContain('taskcell-rate-limited until=');
+    expect(writes).not.toContain('--add-label ready for taskcell review');
+  });
+
   const pinned: Extract<Command, { kind: 'watch-prs' }> = {
     kind: 'watch-prs', repoSlug: 'o/r', repoPath: '/repo', label: 'ready for taskcell review',
     reviewingLabel: 'taskcell:reviewing', reviewedLabel: 'taskcell:reviewed', pr: 12, pinnedOnly: true,
@@ -304,7 +313,7 @@ describe('watchPrsCommand on a provider limit', () => {
     vi.stubEnv('GITHUB_RUN_ID', '1');
     try {
       recordPrimaryFailure('o/r', '12', 'codex', new ProviderLimitError('API Error: 429 rate_limit_error'));
-      const reviewPr = vi.fn(async () => { throw new AgentError('session limit reached'); });
+      const reviewPr = vi.fn(async () => { throw new ProviderLimitError('session limit reached'); });
       const { exitCode, labels, comments } = await pinnedRun('claude', reviewPr);
       expect(reviewPr).toHaveBeenCalledTimes(1);
       expect(exitCode).toBe(1);
@@ -328,7 +337,7 @@ describe('watchPrsCommand on a provider limit', () => {
       if (primary !== undefined) recordPrimaryFailure('o/r', '12', 'claude', primary);
       // This process records a limit, then fails otherwise, so the pin is retried.
       const reviewPr = vi.fn(async () => {
-        recordPrimaryFailure('o/r', '12', 'codex', new AgentError('session limit reached'));
+        recordPrimaryFailure('o/r', '12', 'codex', new ProviderLimitError('session limit reached'));
         throw new Error('crash');
       });
       const { exitCode, labels, comments } = await pinnedRun('codex', reviewPr);
@@ -339,6 +348,15 @@ describe('watchPrsCommand on a provider limit', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps the retries of a crash that quotes limit wording', async () => {
+    const reviewPr = vi.fn(async () => { throw new AgentError('crash: the notes say "usage limit reached" and "session limit reached"'); });
+    const { exitCode, labels, comments } = await pinnedRun('codex', reviewPr);
+    expect(reviewPr).toHaveBeenCalledTimes(3);
+    expect(exitCode).toBe(1);
+    expect(labels).toEqual(['ready for taskcell review']);
+    expect(comments).toEqual([]);
   });
 
   it('leaves a PR at the incomplete-review cap unparked', async () => {

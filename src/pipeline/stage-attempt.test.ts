@@ -99,6 +99,13 @@ describe('attemptStage', () => {
     }
   });
 
+  it('names the skipped primary, not the fallback that ran in its place, when the fallback fails', async () => {
+    const other = { name: 'b' } as unknown as AgentProvider;
+    const { out, calls } = await runOnDeadPrimary(other, ({ AgentError }) => new AgentError('crash'));
+    expect(calls).toHaveLength(2);
+    expect(out.primaryFailed).toBe('a');
+  });
+
   it('other-provider fallback on a dead primary drops the session', async () => {
     const other = { name: 'b' } as unknown as AgentProvider;
     const { out, calls } = await runOnDeadPrimary(other);

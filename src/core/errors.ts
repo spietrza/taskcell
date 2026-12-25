@@ -182,21 +182,13 @@ export function rateLimitResetDelayMs(error: unknown, now: number = Date.now()):
 }
 
 /**
- * A provider usage/session-limit refusal, in the CLIs' own wording (Claude Code: "You've hit your
- * session limit"; "usage limit reached"). Distinct from a 429 rate limit (isRateLimitError) — a
- * subscription cap, not a transient throttle — but needing the same "stop, don't blame the gate,
- * let a human retry" handling wherever it surfaces (notably mid gate-escalation, see repair-gate.ts).
+ * True when `error` is a provider rate-limit OR usage/session-limit refusal — never a gate/code failure.
+ * A ProviderLimitError is a refusal typed at the provider boundary, whatever its wording. Untyped text counts
+ * only in the vendors' own refusal wording (isRateLimitError): a bare "usage limit reached" or "session limit
+ * reached" is prose an agent can write, or a crash can quote, and must not classify a hard failure as transient.
  */
-const SESSION_LIMIT_PATTERNS: readonly RegExp[] = [
-  /\byou'?ve hit your (?:session|usage) limit\b/i,
-  /\busage limit reached\b/i,
-  /\bsession limit reached\b/i,
-];
-
-/** True when `error` is a provider rate-limit OR usage/session-limit refusal — never a gate/code failure. */
 export function isProviderLimitError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return isRateLimitError(error) || SESSION_LIMIT_PATTERNS.some((re) => re.test(message));
+  return error instanceof ProviderLimitError || isRateLimitError(error);
 }
 
 /**
