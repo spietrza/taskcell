@@ -160,7 +160,7 @@ export interface StageDecl {
   meta?: Record<string, unknown>;
 }
 
-/** One `loop {}` block. Parsed/emitted in S2; execution deferred. */
+/** One `loop {}` block. The delivery gate repeats its stages until `until` holds or `max` rounds ran. */
 export interface LoopDecl {
   stages: string[];
   until: string;

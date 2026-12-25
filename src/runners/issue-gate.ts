@@ -66,12 +66,12 @@ export interface GateOutcome {
   frozenBeforeReview: boolean;
   /** The run budget was spent before the blocking review findings could be repaired. */
   reviewRepairSkippedForBudget: boolean;
-  /** A flow `loop`: the rounds that ran and why it stopped. */
-  loop?: { rounds: number; max: number; stopped: string };
+  /** A flow `loop`: the rounds that ran, why it stopped, and the stages (the reviewer aside) that never ran. */
+  loop?: { rounds: number; max: number; stopped: string; notRun?: string[] };
 }
 
 /** The run-summary line for a flow loop. */
-export const loopNote = (loop: NonNullable<GateOutcome['loop']>): string => `loop: ${loop.rounds} of ${loop.max} rounds, stopped: ${loop.stopped}`;
+export const loopNote = (loop: NonNullable<GateOutcome['loop']>): string => `loop: ${loop.rounds} of ${loop.max} rounds, stopped: ${loop.stopped}${loop.notRun !== undefined ? `; stages that never ran: ${loop.notRun.join(', ')}` : ''}`;
 
 export interface GatedStagesOptions {
   task: IssueRunPlan['task'];
@@ -351,8 +351,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   };
 
   // One pass: the stages, their gates and repairs, and the verdict on the final tree. `prior` marks a later
-  // loop round. True when the stage runner froze (budget).
-  const runRound = async (prior: RunStagesOptions['prior'], feedbackStage?: string): Promise<boolean> => {
+  // loop round. Returns why the stage runner froze, undefined when it did not.
+  const runRound = async (prior: RunStagesOptions['prior'], feedbackStage?: string): Promise<string | undefined> => {
     const stages = pipelineNow.map((s) => s.name === feedbackStage ? { ...s, promptTemplate: `${s.promptTemplate}\n\n{{LOOP_FEEDBACK}}` } : s);
     gatedBeforeReview = false;
     reviewerSkipped = false;
@@ -362,6 +362,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     reviewRepairSkippedForBudget = false;
     repairsAfterReview = 0;
     const priorReview = lastReview();
+    const priorOutcomes = new Set(outcomes);
     // No budgetUsd = no run-wide cap (same as runStages); with one, every stage gets at most what is left.
     const staged = await runBudgetedStages(ctx, stages, {
       maxCostUsd: deps.maxCostUsd ?? Number.POSITIVE_INFINITY,
@@ -409,7 +410,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       console.log(`taskcell: run budget of $${deps.maxCostUsd} spent before review for ${task.id} — skipping the reviewer, opening a draft`);
       budgetSpentBeforeReview = true;
     }
-    const frozen = staged.status === 'frozen';
+    const frozen = staged.status !== 'frozen' ? undefined : frozenByStageCap ? 'stage budget cap reached' : 'run budget spent';
     if (secretBlock !== undefined) return frozen;
     if (!gatedBeforeReview) {
       // No reviewer stage: nothing to run the gate ahead of, so it runs on the final tree.
@@ -428,7 +429,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     // back here: one repair round on the implementer's own session, through the same loop, so the
     // conformance/verify gate still has to be green after the fix. Only once the gate is green —
     // a gate that is still red already exhausted the cap, and a partial PR declares the gap.
-    const firstReview = reviewSince(priorReview);
+    // A flow can list several reviewers: the first one of this round is the one repaired.
+    const firstReview = outcomes.find((o) => o.name === STAGE.REVIEWER && !priorOutcomes.has(o));
     if (gatePassed && firstReview !== undefined && hasBlockingFinding(firstReview.result.finalText)) {
       const feedback = reviewRepairFeedback(firstReview.result.finalText);
       let reported = false;
@@ -472,7 +474,9 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   };
 
   // A flow's `loop`: the whole pipeline is round one, then the loop stages repeat until the condition holds
-  // or a limit is reached. The budget, the repair cap and each stage's turn cap are shared by all rounds.
+  // or a limit is reached. The run budget, the gate repair cap and each looped stage's own `maxTurns` are shared by
+  // all rounds. Not shared: each round may add one review-findings repair with the implementer's full turn cap, and
+  // a stage without `maxTurns` gets the default cap every round.
   const runRounds = async (): Promise<void> => {
     let feedbackStage: string | undefined;
     let prior: RunStagesOptions['prior'];
@@ -491,11 +495,14 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       const stopped = met ? `${loop.until} met`
         : loop.until === 'verify_pass' && verifyCmd === undefined ? 'no verify command to check verify_pass'
         : round >= loop.max ? `max rounds reached without ${loop.until}`
-        : frozen || runBudgetSpent() ? 'run budget spent'
+        : frozen !== undefined ? frozen
+        : runBudgetSpent() ? 'run budget spent'
         : [...turnsLeft.values()].some((left) => left <= 0) ? 'turn limit reached'
         : undefined;
       if (stopped !== undefined) {
-        loopRun = { rounds: round, max: loop.max, stopped };
+        // A red first round ends before the reviewer, and later rounds run only the loop stages: say what was left out.
+        const notRun = pipeline.map((s) => s.name).filter((name) => name !== STAGE.REVIEWER && !outcomes.some((o) => o.name === name));
+        loopRun = { rounds: round, max: loop.max, stopped, ...(notRun.length > 0 ? { notRun } : {}) };
         // A later round that did not reach the reviewer may have changed the tree under its verdict, or
         // after a red first round there is no verdict yet.
         if (reviewerStage === undefined || prior === undefined || review !== undefined) return;

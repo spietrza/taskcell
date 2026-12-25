@@ -12,7 +12,7 @@ vi.mock('../pipeline/verify.js', async (orig) => ({
   runVerification: h.verify,
 }));
 
-const { runGatedStages } = await import('./issue-gate.js');
+const { loopNote, runGatedStages } = await import('./issue-gate.js');
 
 const ctx = {
   taskId: 't',
@@ -82,6 +82,22 @@ describe('runGatedStages loop', () => {
     const g = await runGatedStages(ctx, pipeline, opts({ maxCostUsd: 3 }));
     expect(g.loop).toEqual({ rounds: 2, max: 3, stopped: 'run budget spent' });
     expect(calls).toHaveLength(3);
+  });
+
+  it('names a stage-cap freeze as such, not as the run budget', async () => {
+    h.verify.mockResolvedValue(verified(false));
+    const capped = [pipeline[0]!, { ...pipeline[1]!, stageCostFraction: 0.01, onStageBudgetExceeded: 'freeze' as const }];
+    const g = await runGatedStages(ctx, capped, opts({ maxCostUsd: 50 }));
+    expect(g.loop).toEqual({ rounds: 1, max: 3, stopped: 'stage budget cap reached' });
+  });
+
+  it('reports the stages after the reviewer that a red first round left out', async () => {
+    vi.mocked(ctx.wm.outgoingDiff).mockImplementation(async () => `tree ${calls.length}`);
+    h.verify.mockResolvedValue(verified(true)).mockResolvedValueOnce(verified(false));
+    const g = await runGatedStages(ctx, [...pipeline, { name: 'reviewer', promptTemplate: 'r' }, { name: 'conformance', promptTemplate: 'c' }], opts());
+    expect(calls.map((c) => c.stage)).toEqual(['planner', 'implementer', 'implementer', 'reviewer']);
+    expect(g.loop).toEqual({ rounds: 2, max: 3, stopped: 'verify_pass met', notRun: ['conformance'] });
+    expect(loopNote(g.loop!)).toBe('loop: 2 of 3 rounds, stopped: verify_pass met; stages that never ran: conformance');
   });
 
   it('stops after one round when there is no verify command', async () => {

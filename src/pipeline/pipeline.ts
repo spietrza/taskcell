@@ -918,6 +918,10 @@ export function assembleReviewPipeline(
   let pipeline = deps.noSimplify === true ? base.filter((s) => s.name !== STAGE.SIMPLIFIER) : base;
   // Without a trusted spec no conformance stage runs, including one a repo flow supplies itself.
   if (deps.hasSpec === false) pipeline = pipeline.filter((s) => s.name !== STAGE.CONFORMANCE);
+  // The loop lives on its stages: with none left it would be ignored without a word.
+  if (base.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) {
+    throw new Error('the flow loop has no stage left to run: --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance');
+  }
   if (deps.conformance === true && deps.hasSpec !== false) {
     pipeline = [...pipeline, conformanceStage()];
   }

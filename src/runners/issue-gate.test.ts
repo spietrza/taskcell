@@ -34,7 +34,7 @@ const result = (finalText: string, extra: object = {}): StageOutcome['result'] =
 });
 const implementer = (): StageOutcome => ({ name: 'implementer', result: result('done <promise>COMPLETE</promise>', { sessionId: 's' }) });
 const reviewer = (text: string): StageOutcome => ({ name: 'reviewer', result: result(text) });
-const BLOCKING = '<findings>[{"severity":"blocking","kind":"bug","title":"t","evidence":"e"}]</findings>';
+const BLOCKING = '<findings>{"findings":[{"severity":"high","kind":"correctness","title":"t","evidence":"e"}]}</findings>';
 
 const ctx = {
   worktreePath: '/wt',
@@ -101,6 +101,21 @@ describe('runGatedStages', () => {
     expect(h.review).toHaveBeenCalledTimes(1);
     expect(g.outcomes.filter((o) => o.name === 'reviewer').map((o) => o.result.finalText)).toEqual([BLOCKING, 're-reviewed']);
     expect(g.reviewUnavailable).toBe(false);
+  });
+
+  it('repairs the first reviewer\'s blocking findings when a second reviewer is clean', async () => {
+    stagesWith([implementer(), reviewer(BLOCKING), reviewer('No blocking issues.')]);
+    const feedback: string[] = [];
+    h.repair.mockImplementation(async (_c: unknown, o: RepairGateOptions<GateResult>) => {
+      const first = await o.gate();
+      feedback.push(first.feedback);
+      return { passed: true, iterations: first.pass ? 0 : 1, last: { pass: true, feedback: '' } };
+    });
+    const g = await runGatedStages(ctx, [...pipeline, reviewerStage], opts());
+    // The pre-review gate is green; the review-findings repair hands over the first reviewer's finding.
+    expect(feedback).toEqual(['', expect.stringContaining('An independent reviewer')]);
+    expect(h.review).toHaveBeenCalledTimes(1);
+    expect(g.outcomes.at(-1)?.result.finalText).toBe('re-reviewed');
   });
 
   describe('flow loop', () => {

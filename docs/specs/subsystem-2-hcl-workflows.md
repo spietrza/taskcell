@@ -112,6 +112,8 @@ replaces the `plan`-boolean hack with real name-driven flow dispatch, shipping *
   Since #1909: one `loop {}` per flow runs. The whole flow is round one, then the listed stages
   (declared order) repeat until `until` (`verify_pass` | `review_clean`) holds, `max` rounds are
   used, or the run budget or a stage's turn cap (both shared by all rounds) runs out.
+  Each round may add one review-findings repair, which has the implementer's own turn cap and is
+  limited only by the run budget. A looped stage name must be declared once in the flow.
   Its one-line shape (`stages`/`until`/`max`) is **provisional pending S5** (Design-gap #8).
 - **Desktop HCL editor + sidecar `apiParseFlow`/`apiEmitFlow`** → S5.
 - **Canvas layout persistence** — position is **UI state, not flow semantics**; it does NOT

@@ -186,3 +186,12 @@ test('refuses review_clean when the looped ref stage is not a reviewer', async (
   await expect(lowerFlow(doc, { repoPath, allowRefs: true })).rejects.toThrow(/must list the reviewer stage/);
   await rm(repoPath, { recursive: true, force: true });
 });
+
+test('refuses a loop stage whose name a ref stage repeats', async () => {
+  const repoPath = await mkdtemp(join(tmpdir(), 'vg-loop-'));
+  await mkdir(join(repoPath, '.taskcell'), { recursive: true });
+  await writeFile(join(repoPath, '.taskcell', 's.mjs'), "export const s = { name: 'implementer', promptTemplate: 'p' };\n");
+  const doc = await parseFlowHcl('flow "f" {\n label = "l"\n stage {\n name = "implementer"\n }\n stage {\n name = "x"\n ref = "s.mjs#s"\n }\n loop {\n stages = ["implementer"]\n until = "verify_pass"\n max = 2\n }\n}');
+  await expect(lowerFlow(doc, { repoPath, allowRefs: true })).rejects.toThrow(/"implementer" is declared more than once/);
+  await rm(repoPath, { recursive: true, force: true });
+});

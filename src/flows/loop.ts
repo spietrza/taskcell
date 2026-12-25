@@ -21,6 +21,8 @@ export function loopError(stages: readonly StageDecl[], loops: readonly LoopDecl
   let from = 0;
   for (const name of loop.stages) {
     if (!names.includes(name)) return `loop names stage "${name}", which the flow does not declare`;
+    // The runner tracks stages by name, so a repeated one could not be told apart from its twin.
+    if (names.indexOf(name) !== names.lastIndexOf(name)) return `loop stage "${name}" is declared more than once in the flow`;
     const at = names.indexOf(name, from);
     if (at === -1) return `loop stage "${name}" is out of order: list loop stages in their declared order`;
     from = at + 1;

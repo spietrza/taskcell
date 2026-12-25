@@ -44,6 +44,8 @@ export async function lowerFlow(
     } else out.push(stage);
   }
   // loopError cannot see a `ref` stage's name; the lowered one is known here.
+  const repeated = out.find((s) => s.loop !== undefined && out.some((o) => o !== s && o.name === s.name));
+  if (repeated !== undefined) throw new Error(`loop stage "${repeated.name}" is declared more than once in the flow`);
   if (loop?.until === 'review_clean' && !out.some((s) => s.loop !== undefined && s.name === STAGE.REVIEWER)) {
     throw new Error('a loop with until = "review_clean" must list the reviewer stage');
   }

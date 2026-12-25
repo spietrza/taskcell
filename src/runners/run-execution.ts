@@ -261,6 +261,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     });
     const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
     const pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
+    if (tiered.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) notes.push('loop: not run, the cheap review tier drops its only stage');
     if (tierChoice !== undefined) {
       reviewTier = tierChoice.tier;
       notes.push(`review tier: ${tierChoice.tier} (${tierChoice.reason})`);

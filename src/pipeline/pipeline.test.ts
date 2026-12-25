@@ -1229,6 +1229,13 @@ describe('assembleReviewPipeline', () => {
   const agent = stubAgent('claude');
   const reviewAgent = stubAgent('codex');
 
+  it('refuses a loop whose every stage was dropped, and keeps one with a stage left', () => {
+    const loop = { until: 'verify_pass' as const, max: 2 };
+    const only = base.map((s) => (s.name === 'simplifier' ? { ...s, loop } : s));
+    expect(() => assembleReviewPipeline(only, { agent }, { noSimplify: true })).toThrow(/loop has no stage left/);
+    expect(assembleReviewPipeline(base.map((s) => ({ ...s, loop })), { agent }, { noSimplify: true })).toHaveLength(2);
+  });
+
   it('a flow-pinned model yields to a per-task label model and to a provider-forced model', () => {
     const flowBase: PipelineStage[] = [{ name: 'implementer', promptTemplate: 'i', model: 'opus', modelFromFlow: true }];
     expect(assembleReviewPipeline(flowBase, { agent }, { providerModel: 'label-m', providerModelIsLabel: true })[0]?.model).toBe('label-m');
