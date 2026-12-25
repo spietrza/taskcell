@@ -938,6 +938,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
           outcomes = await runStages(ctx, pipeline, {
             agent: agents.agent,
             onEvent: (event) => { if (event.type === 'stage-start') activeStage = event.name; },
+            onStageSkipped: (stage, reason) => { notes.push(`${stage} skipped: ${reason}`); },
             variables,
             ...(deps.credentialRotation !== undefined ? { holdLimitForRotation: async (provider: string) => provider === deps.credentialRotation!.provider && (await deps.credentialRotation!.hasNext()) } : {}),
             // Conflict markers left by the agent are held below; no point verifying (or repairing) them.

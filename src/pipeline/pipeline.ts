@@ -571,13 +571,6 @@ export async function runBudgetedStages(
         // Any other failed resume must not lose the first attempt's outcome (its stall reason, edits and cost).
         // Only the error class is logged: the message can carry raw provider output.
         ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, errorKind: err instanceof Error ? err.name : typeof err }, 'stage resume failed — keeping the earlier result');
-        if (stage.name === STAGE.SIMPLIFIER) {
-          await discardSandboxEdits(ctx);
-          if (err instanceof StageTimeoutError && err.result !== undefined) {
-            stageCost = roundUsd(stageCost + (err.result.costUsd ?? 0));
-            result = { ...result, costUsd: stageCost };
-          }
-        }
         break;
       }
       // Fold the resume into the stage result so the persisted metric carries every attempt's cost;

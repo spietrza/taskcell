@@ -286,13 +286,8 @@ export async function prepareContext(opts: PrepareOptions, deps: RunDeps = {}): 
  * and be copied back as a new file.
  */
 export async function refreshSandboxWorkspace(ctx: RunContext): Promise<void> {
-  await reloadSandbox(ctx, `find ${WORKDIR} -mindepth 1 -delete`, 'clear the sandbox workspace');
-}
-
-/** Run `wipe` in the sandbox, then copy the worktree back in and reseed its git repo. */
-async function reloadSandbox(ctx: RunContext, wipe: string, action: string): Promise<void> {
-  const result = await ctx.sandbox.exec(wipe);
-  if (result.exitCode !== 0) throw new WorktreeError(`Could not ${action}: ${result.stderr}`);
+  const wipe = await ctx.sandbox.exec(`find ${WORKDIR} -mindepth 1 -delete`);
+  if (wipe.exitCode !== 0) throw new WorktreeError(`Could not clear the sandbox workspace: ${wipe.stderr}`);
   await ctx.sandbox.copyIn(ctx.worktreePath, WORKDIR);
   await seedSandboxGit(ctx.sandbox);
 }
@@ -335,9 +330,10 @@ export async function discardSandboxEdits(ctx: RunContext): Promise<void> {
     `cd /; for d in /proc/[0-9]*; do p=${'$'}{d#/proc/}; if [ "$p" = 1 ] || [ "$p" = "$$" ]; then continue; fi; case "$(readlink $d/cwd)" in ${WORKDIR}|${WORKDIR}/*) ;; *) continue;; esac; [ "$(tr '\\0' ' ' < $d/cmdline)" = "sleep infinity " ] || kill -KILL $p; done 2>/dev/null; true`,
   );
   // The repo is moved aside, not reseeded: its baseline must stay, or `git diff HEAD` would hide the implementer's work.
+  // The injected skills are untracked and not in the worktree, so the wipe must leave them.
   const saved = '/tmp/taskcell-sandbox-git';
   const wiped = await ctx.sandbox.exec(
-    `cd ${WORKDIR} && rm -f .git/index.lock && git reset -q && git ls-files -z --cached --others --exclude-standard | xargs -0 rm -f && rm -rf ${saved} && mv .git ${saved}`,
+    `cd ${WORKDIR} && rm -f .git/index.lock && git reset -q && git ls-files -z --cached --others --exclude-standard --exclude=.vanguard/skills --exclude='.cursor/rules/*.mdc' | xargs -0 rm -f && rm -rf ${saved} && mv .git ${saved}`,
   );
   // A repo too broken for that: start the workspace over.
   if (wiped.exitCode !== 0) return refreshSandboxWorkspace(ctx);

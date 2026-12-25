@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, readFile, readlink, rm, symlink, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execa } from 'execa';
 import { prepareContext, disposeContext } from '../core/taskcell.js';
 import { DIFF_ESCAPING_NOTE, diffForPrompt } from '../context/escape.js';
@@ -1925,7 +1925,8 @@ describe('simplifier failure', () => {
         if (stage === failing && (name === 'primary' || fallbackFails)) {
           if (behaviour === 'limit') throw new AgentError('API error 429 rate_limit_error');
           if (behaviour !== 'ok') {
-            await new Promise((resolve) => input.signal?.addEventListener('abort', resolve));
+            // The timer also covers the stage's setup, so it may have fired already.
+            if (input.signal?.aborted !== true) await new Promise((resolve) => input.signal?.addEventListener('abort', resolve));
             if (behaviour === 'timeout-throws') throw new AgentError('claude exited without a result (exit 0, 0 turns)');
             return { finalText: 'half done', turns: 1 };
           }
@@ -2002,7 +2003,7 @@ describe('simplifier failure', () => {
           await writeFile(join(box, 'impl.txt'), 'SIMPLIFIER_HALF');
           await writeFile(join(box, 'junk.txt'), 'SIMPLIFIER_JUNK');
           await writeFile(join(box, '.git', 'index.lock'), '');
-          await new Promise((resolve) => input.signal?.addEventListener('abort', resolve));
+          if (input.signal?.aborted !== true) await new Promise((resolve) => input.signal?.addEventListener('abort', resolve));
           throw new AgentError('killed');
         } else {
           await writeFile(join(box, 'impl.txt'), 'IMPLEMENTER_WORK');
@@ -2016,6 +2017,12 @@ describe('simplifier failure', () => {
     await execa('git', ['add', '.'], { cwd: repo });
     await execa('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'ignore'], { cwd: repo });
     const ctx = await prepareContext({ taskId: 'sd', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox }, { worktrees: new WorktreeManager(repo) });
+    // As injected for Codex/Cursor after the baseline commit: untracked, and not in the worktree.
+    const injected = [join(box, '.vanguard', 'skills', 'lint', 'SKILL.md'), join(box, '.cursor', 'rules', 'lint.mdc')];
+    for (const file of injected) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, 'skill');
+    }
     try {
       await runStages(ctx, stages.map((s) => (s.name === STAGE.SIMPLIFIER ? { ...s, timeoutMs: 200 } : s)), { agent });
       expect(reviewPrompt).toContain('IMPLEMENTER_WORK');
@@ -2023,7 +2030,8 @@ describe('simplifier failure', () => {
       expect(await readFile(join(box, 'impl.txt'), 'utf8')).toBe('IMPLEMENTER_WORK');
       expect(await readFile(join(box, 'node_modules', 'dep'), 'utf8')).toBe('x');
       // The baseline survived: the implementer's file still shows as a change.
-      expect((await execa('git', ['status', '--porcelain'], { cwd: box })).stdout).toBe('?? impl.txt');
+      expect((await execa('git', ['status', '--porcelain'], { cwd: box })).stdout).toBe('?? .cursor/\n?? .vanguard/\n?? impl.txt');
+      for (const file of injected) expect(await readFile(file, 'utf8')).toBe('skill');
     } finally {
       await disposeContext(ctx);
       await rm(box, { recursive: true, force: true });

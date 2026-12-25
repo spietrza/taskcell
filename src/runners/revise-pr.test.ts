@@ -16,7 +16,7 @@ import { watchCiFailures } from './ci-watch.js';
 import { runClaudeCli } from '../agents/claude-stream.js';
 import * as registry from '../agents/registry.js';
 import { selectAgents } from '../agents/registry.js';
-import { AgentError, ProviderLimitError } from '../core/errors.js';
+import { AgentError, ProviderLimitError, StageTimeoutError } from '../core/errors.js';
 import { gateConfigChangedBlock } from '../context/gate-config.js';
 import { prBodyGapWarningBlock } from '../pipeline/conformance-gate.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -356,6 +356,23 @@ describe('runRevisePullRequest metrics', () => {
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(l).toMatchObject({ evt: 'run_complete', taskId: 'revise-o-r-7', runKind: 'revise', attempts: 1, model: 'claude-test-1', noChanges: true });
     expect(lines.some((l) => l.stage === 'implementer')).toBe(true);
+  });
+
+  it('names a timed-out reviewer in the step summary', async () => {
+    const summary = join(repo, 'summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summary);
+    const taskcell = await import('../core/taskcell.js');
+    const runAgent = taskcell.runAgent;
+    const spy = vi.spyOn(taskcell, 'runAgent').mockImplementation(async (ctx, input) => {
+      if (input.stageName === 'reviewer') throw new StageTimeoutError('reviewer stage timed out after 30 min');
+      return runAgent(ctx, input);
+    });
+    try {
+      await runRevisePullRequest('7', baseDeps());
+      expect(await readFile(summary, 'utf8')).toContain('reviewer skipped: reviewer stage timed out after 30 min');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('an --out preview of a nonempty diff pushes nothing, so its metric lines carry noChanges', async () => {
