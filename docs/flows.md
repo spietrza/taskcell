@@ -108,7 +108,8 @@ order, and the run summary names which one applied:
 
 A default branch or `app.json` that cannot be read fails the run rather than falling back. A repo flow's file in
 the worker's checkout must match the default branch's, else the run fails: update the checkout. A flow with a `ref`
-stage also needs its target file to match; modules the target imports are not checked. The default is
+stage also needs its target file to match; modules the target imports are not checked. A repo flow picked by a
+`flow:` label gets the same check. The default is
 looked up once per run. A factory edit to `app.json` is disclosed and escalated like other rule files.
 
 ## Picking one issue's flow: the `flow:<name>` label
@@ -116,6 +117,10 @@ looked up once per run. A factory edit to `app.json` is disclosed and escalated 
 Label a GitHub issue `flow:<name>` (e.g. `flow:plan`) to pick the flow of its implement run: a built-in one or a repo
 `.taskcell/flows/<name>.hcl` flow. The `flow` workflow input (`--flow` / `--plan`) beats the label, and the label beats the
 repository default. The run summary names the flow as `(from label)`.
+
+A `flow:` label counts only when the latest application of it was by a person with write access to the repository (or a
+`--feedback-authors` user), because it can replace a default flow that has a human gate. Any other `flow:` label,
+including one added by a bot or an issue template, is ignored with a log line.
 
 A name no flow declares, or two different `flow:` labels, stops the run before any model call: one comment on the issue
 lists the available flows and the issue gets `needs info` (the watch's `--needs-info-label`). Fix the label and apply

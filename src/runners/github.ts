@@ -1,11 +1,13 @@
 import { readEnv } from '../core/env.js';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
 import { STATE_DIR_NAMES, warnShadowedStateFile } from '../core/state-path.js';
-import { assertFlowMatchesRef } from '../flows/repo.js';
+import { assertFlowMatchesRef, assertFlowResolvable, FlowError, refDeclaresFlow } from '../flows/repo.js';
+import { FLOWS } from '../api/capabilities.js';
+import { FLOW_LABEL_PREFIX, flowsFromLabels } from './run-plan.js';
 import { configuredFlow } from '../hub/app-config.js';
 import type { AppConfig } from '../hub/app-config.js';
 import { execa } from 'execa';
-import { GitHubTaskFetcher, linkPullRequest, addPrFailureLabel, addPrGateLabel, editGithubLabels, commentGithubIssue, defaultGhRunner, isTrustedIssueAuthor, githubDefaultBranch } from '../tasks/github.js';
+import { GitHubTaskFetcher, linkPullRequest, addPrFailureLabel, addPrGateLabel, editGithubLabels, commentGithubIssue, defaultGhRunner, isTrustedIssueAuthor, githubDefaultBranch, labelsAppliedByWriters } from '../tasks/github.js';
 import { describeIgnoredAuthor } from '../tasks/comment-trust.js';
 import { applyDependencyGate } from '../tasks/dependencies.js';
 import { createOverlapChecker, overlapHoldMs } from '../tasks/overlap.js';
@@ -78,6 +80,34 @@ export function githubReviewHost(repoPath: string, gh: GhRunner = defaultGhRunne
   };
 }
 
+async function defaultBranchRef(repoPath: string, repoSlug: string, gh: GhRunner): Promise<{ branch: string; ref: string }> {
+  const branch = await githubDefaultBranch(repoSlug, gh);
+  return { branch, ref: await resolveRemoteBaseRef(repoPath, branch, { label: 'flow', keepLocalIfAhead: false, requireRemote: true }) };
+}
+
+/**
+ * {@link repoDefaultFlow}'s stale-checkout check, for a flow named by a `flow:` label. A name neither the checkout nor
+ * the default branch declares passes: that is a bad label, which the caller refuses.
+ */
+export async function assertFlowOnDefaultBranch(flow: string, repoPath: string, repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<void> {
+  if (Object.hasOwn(FLOWS, flow)) return;
+  const { branch, ref } = await defaultBranchRef(repoPath, repoSlug, gh);
+  const local = await assertFlowResolvable(flow, repoPath).then(() => true, (error: unknown) => {
+    if (error instanceof FlowError) return false;
+    throw error;
+  });
+  if (!local && !(await refDeclaresFlow(flow, repoPath, ref))) return;
+  await assertFlowMatchesRef(flow, repoPath, ref, `origin/${branch}`, 'a `flow:` label');
+}
+
+/** Whether the issue carries a `flow:` label that counts: one applied by someone with write access. */
+export async function issueHasFlowLabel(repoSlug: string, issueRef: string, gh: GhRunner = defaultGhRunner): Promise<boolean> {
+  const { labels } = await new GitHubTaskFetcher(repoSlug, gh).fetch(issueRef);
+  const present = labels.filter((l) => l.startsWith(FLOW_LABEL_PREFIX));
+  if (present.length === 0) return false;
+  return flowsFromLabels(await labelsAppliedByWriters(repoSlug, issueRef, present, undefined, gh)).length > 0;
+}
+
 /**
  * The repository's default flow: `flow` in `.taskcell/app.json` as committed on the default branch, never the
  * checkout's copy. Undefined when the file or key is absent. A default branch or config that cannot be read
@@ -85,8 +115,7 @@ export function githubReviewHost(repoPath: string, gh: GhRunner = defaultGhRunne
  * file in the checkout differs from the default branch's.
  */
 export async function repoDefaultFlow(repoPath: string, repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<string | undefined> {
-  const branch = await githubDefaultBranch(repoSlug, gh);
-  const ref = await resolveRemoteBaseRef(repoPath, branch, { label: 'flow', keepLocalIfAhead: false, requireRemote: true });
+  const { branch, ref } = await defaultBranchRef(repoPath, repoSlug, gh);
   // ls-tree succeeds with no output for an absent path, so every failure from here on is a real git error.
   const candidates = STATE_DIR_NAMES.map((dir) => `${dir}/app.json`);
   const present = (await execa('git', ['ls-tree', '--full-tree', '--name-only', ref, '--', ...candidates], { cwd: repoPath })).stdout.split('\n');
@@ -132,6 +161,7 @@ export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGh
     async signalFlowEnd(issueRef: string, _task: Task, body: string) {
       await commentGithubIssue(deps.repoSlug, issueRef, body, gh).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not post the end comment: ${failureReason(error)}`));
     },
+    trustedFlowLabels: (issueRef: string, labels: string[]) => labelsAppliedByWriters(deps.repoSlug, issueRef, labels, deps.feedbackAuthors, gh),
     async refuseFlowLabel(issueRef: string, _task: Task, problem: string) {
       const label = deps.needsInfoLabel ?? DEFAULT_GITHUB_NEEDS_INFO_LABEL;
       // Indented: the label text stays literal (no mentions or markup).

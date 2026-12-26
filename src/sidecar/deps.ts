@@ -21,7 +21,8 @@ import { createGithubIssue, createGitlabIssue, createLinearIssue } from '../task
 import { beginRun, endRun } from './cancel.js';
 import { readOnlyRunEnvRequest, resolveRunAuth, startRunSandbox, type RunEnvRequest } from '../runners/run-environment.js';
 import { SANDBOX_STAGE, withSandboxStage } from './sandbox-stage.js';
-import { githubDepsFromEnv, runGithubIssue } from '../runners/github.js';
+import type { RunIssueDeps } from '../runners/source-adapter.js';
+import { githubDepsFromEnv, issueHasFlowLabel, runGithubIssue } from '../runners/github.js';
 import { gitlabDepsFromEnv, runGitlabIssue } from '../runners/gitlab.js';
 import { runLinearIssue } from '../runners/linear.js';
 import { runHubTask } from '../runners/hub.js';
@@ -309,6 +310,8 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
       // The API-key account the run moved onto once its subscription accounts were cooling (paid usage); sticky for the run.
       let paid: string | undefined;
       const secrets = new Set<string>();
+      // Shared by every account attempt, so the `flow:` label is checked once per run.
+      const labelMemo: NonNullable<RunIssueDeps['labelMemo']> = {};
       try {
         for (;;) {
           for (const v of credentialSecretValues(current)) {
@@ -317,7 +320,7 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
             registerInjectedSecretValue(v);
           }
           try {
-            const attempt = (): Promise<CreateRunResult> => createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv, paid);
+            const attempt = (): Promise<CreateRunResult> => createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv, labelMemo, paid);
             // Plan-window use the CLI reports during the attempt is stored against the account the attempt runs on.
             return await withAccountUsage(rotation, current?.accountId, attempt);
           } catch (error) {
@@ -347,13 +350,26 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
   };
 }
 
-async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv, paid?: string): Promise<CreateRunResult> {
+async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv, labelMemo: NonNullable<RunIssueDeps['labelMemo']>, paid?: string): Promise<CreateRunResult> {
       // FIRST statements, before beginRun() and the sandbox: an unresolvable flow (typo, broken or
       // duplicate .hcl) or provider (unknown name, broken customs entry, http custom on this
       // always-egress path) must cost nothing and classify bad-request — and must not leave an
       // armed AbortController behind (endRun's finally only wraps the post-sandbox region). Pure
       // checks: no lowering, no ref import — repo TS must not execute on the untimed run pipe (S5 D6).
-      if (rawParams.flow !== undefined) await assertFlowResolvable(rawParams.flow, rawParams.repoPath);
+      // The one exception: a configured default on a GitHub issue that has a `flow:` label, which may replace it.
+      if (rawParams.flow !== undefined) {
+        try {
+          await assertFlowResolvable(rawParams.flow, rawParams.repoPath);
+        } catch (error) {
+          const overridable = rawParams.flowIsDefault === true && rawParams.prJob === undefined && (rawParams.transport ?? 'github') === 'github';
+          if (!overridable) throw error;
+          // Once an attempt has checked the labels, its choice holds: an account rotation must not refuse a started run.
+          if (labelMemo.choice === undefined) {
+            const { repoSlug } = await githubDepsFromEnv(rawParams.repoPath, undefined, {}, hostEnv, {});
+            if (!(await issueHasFlowLabel(repoSlug, rawParams.issueRef))) throw error;
+          }
+        }
+      }
       // verifyCmd / reviewProvider / budgetUsd come from the repo's app.json (.taskcell/ or legacy .vanguard/), never the client.
       const appSettings = runAppSettings(await readAppConfig(rawParams.repoPath));
       // The hub's funding plan (hub/run-funding.ts) trimmed the chain and the credential; re-check it against the
@@ -437,6 +453,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
         const common = {
           onEvent: withSandboxStage(onEvent),
           signal,
+          labelMemo,
           ...(provider !== undefined ? { provider } : {}),
           ...(params.fallbackProvider !== undefined ? { fallbackProvider: params.fallbackProvider } : {}),
           ...(params.fallbackModel !== undefined ? { fallbackModel: params.fallbackModel } : {}),

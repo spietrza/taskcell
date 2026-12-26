@@ -32,7 +32,9 @@ const githubDepsFromEnv = vi.fn(async () => ({ repoPath: '/r', repoSlug: 'o/r' }
 const runGithubIssue = vi.fn(async (_issueRef: string, _opts: Record<string, unknown>) => ({
   prUrl: 'https://example/pr/1',
 }));
+const issueHasFlowLabel = vi.fn(async () => true);
 vi.mock('../runners/github.js', () => ({
+  issueHasFlowLabel: (): Promise<boolean> => issueHasFlowLabel(),
   githubDepsFromEnv: (...args: unknown[]): Promise<unknown> => githubDepsFromEnv(...(args as [])),
   runGithubIssue: (...args: unknown[]): Promise<unknown> =>
     runGithubIssue(...(args as [string, Record<string, unknown>])),
@@ -171,6 +173,18 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     const opts = runGithubIssue.mock.calls[0]?.[1] ?? {};
     expect(opts).not.toHaveProperty('flow');
     await expect((opts.repoDefaultFlow as () => Promise<string>)()).resolves.toBe('plan');
+  });
+
+  it('an unresolvable configured flow does not block a GitHub run, so the issue label can override it', async () => {
+    const repoPath = await plainRepo();
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {});
+    expect(runGithubIssue).toHaveBeenCalledTimes(1);
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone' }, () => {})).rejects.toThrow('unknown flow "gone"');
+    issueHasFlowLabel.mockResolvedValueOnce(false);
+    startSandboxContext.mockClear();
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {})).rejects.toThrow('unknown flow "gone"');
+    expect(startSandboxContext).not.toHaveBeenCalled();
   });
 
   it('without a hub list the run keeps the body line: no namedSkills are passed', async () => {
@@ -603,6 +617,19 @@ describe('createRun credential rotation', () => {
     refresh: async (c) => c,
   });
   const destroy = vi.fn(async () => {});
+
+  it('does not look up the flow label again on the next account when the configured default is broken', async () => {
+    const repoPath = await plainRepo();
+    startSandboxContext.mockImplementation(async (opts: { llmProxy?: boolean }) => ({ proxyMode: false, destroy: async () => {}, ...opts }) as never);
+    issueHasFlowLabel.mockClear();
+    runGithubIssue.mockImplementationOnce(async (_ref, opts) => {
+      (opts.labelMemo as { choice?: Promise<unknown> }).choice = Promise.resolve({ flow: 'plan' });
+      throw new CredentialLimited(new ProviderLimitError('limit'), new Date(Date.now() + 3600_000));
+    });
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {}, credA, mkRotation(credB) as never);
+    expect(runGithubIssue).toHaveBeenCalledTimes(2);
+    expect(issueHasFlowLabel).toHaveBeenCalledTimes(1);
+  });
 
   it('continues on the next account in a fresh sandbox holding only that secret, and keeps both redacted until the end', async () => {
     const repoPath = await plainRepo();

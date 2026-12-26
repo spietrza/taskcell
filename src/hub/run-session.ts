@@ -267,7 +267,9 @@ export function createRunSession(
       if (wasCancelled) cancelledRunId = null;
 
       if (result !== undefined) {
-        // The pipeline already streamed `run-end`; no terminal to synthesize.
+        // The pipeline normally streamed `run-end`; an early return (refused flow label, unanswered gate) did not,
+        // and a strip with no terminal stays live.
+        if (!hasTerminal(runId)) emit(runId, { type: 'run-end' });
         await flushLog(runId);
         resolve(result);
       } else {

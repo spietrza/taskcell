@@ -980,7 +980,54 @@ describe('runSourcedIssue', () => {
       expect(result).toMatchObject({ parked: true, unknownFlow: true });
       expect(adapter.refuseFlowLabel).toHaveBeenCalledTimes(1);
       expect(adapter.refuseFlowLabel.mock.calls[0]![2]).toContain(problem);
+      expect(adapter.refuseFlowLabel.mock.calls[0]![2]).toContain('choose one of: default');
       expect(runStages).not.toHaveBeenCalled();
+    });
+
+    it('checks the label once, and a limit retry reuses the result', async () => {
+      runStages.mockReset();
+      runStages.mockImplementationOnce(async (_ctx: unknown, _stages: unknown, opts: { onEvent: (event: RunEvent) => void }) => {
+        opts.onEvent({ type: 'stage-start', name: 'implementer', index: 0, of: 2 });
+        throw new ProviderLimitError("You've hit your usage limit");
+      });
+      runStages.mockImplementation(async (_ctx: unknown, lowered: PipelineStage[]) => lowered.map((s) => stageOutcome(s.name)));
+      const assertLabelFlow = vi.fn(async () => {});
+      const trustedFlowLabels = vi.fn(async (_ref: string, labels: string[]) => labels);
+      const adapter = { ...labelled('flow:plan'), trustedFlowLabels };
+      await runSourcedIssue('group/project#1', { repoPath: '/repo', providerModel: 'claude/sonnet:1, claude/opus:1', assertLabelFlow }, adapter);
+      expect(runStages).toHaveBeenCalledTimes(2);
+      expect(assertLabelFlow).toHaveBeenCalledExactlyOnceWith('plan');
+      expect(trustedFlowLabels).toHaveBeenCalledTimes(1);
+      expect(adapter.refuseFlowLabel).not.toHaveBeenCalled();
+    });
+
+    it('reuses the label check when the caller restarts the run with the same memo', async () => {
+      runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
+      const assertLabelFlow = vi.fn(async () => {});
+      const deps = { repoPath: '/repo', assertLabelFlow, labelMemo: {} };
+      await runSourcedIssue('group/project#1', deps, labelled('flow:plan'));
+      // A second attempt (account rotation) must not re-read the labels: the new, unknown one is not seen.
+      const retry = labelled('flow:nope');
+      await runSourcedIssue('group/project#1', deps, retry);
+      expect(assertLabelFlow).toHaveBeenCalledTimes(1);
+      expect(retry.refuseFlowLabel).not.toHaveBeenCalled();
+    });
+
+    it('fails the run when the labelled flow is stale in the checkout', async () => {
+      runStages.mockClear();
+      const assertLabelFlow = vi.fn(async () => { throw new Error('may be stale'); });
+      await expect(runSourcedIssue('group/project#1', { repoPath: '/repo', assertLabelFlow }, labelled('flow:plan'))).rejects.toThrow('may be stale');
+      expect(runStages).not.toHaveBeenCalled();
+    });
+
+    it('ignores a label nobody with write access applied, so the gated default stays', async () => {
+      const log = vi.spyOn(console, 'log');
+      runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
+      const adapter = { ...labelled('flow:plan'), trustedFlowLabels: vi.fn(async () => []) };
+      await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow: async () => 'default' }, adapter);
+      expect(log).toHaveBeenCalledWith('taskcell: group/project#1 flow default (from app.json)');
+      expect(log).toHaveBeenCalledWith('taskcell: group/project#1 ignored flow:plan: not applied by someone with write access');
+      log.mockRestore();
     });
   });
 
