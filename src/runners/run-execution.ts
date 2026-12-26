@@ -3,13 +3,14 @@ import { clearStageMarker, writeStageMarker } from '../core/run-stage-marker.js'
 import { reviewVerdictLine, reviewVerdictOf } from '../pipeline/review-verdict.js';
 import { trustedSpecText, isTrustedComment } from '../tasks/comment-trust.js';
 import { taskToVariables } from '../tasks/fetcher.js';
-import { escapePromptTags } from '../context/escape.js';
+import { escapePromptTags, neutralizeMentions, neutralizePromptTags } from '../context/escape.js';
 import { hasLabel } from '../core/labels.js';
 import { limitPolicy } from './limit-policy.js';
 import type { AgentSession } from './agent-session.js';
 import { probeTaskDifficulty, decisionProbeConfig } from '../core/decision-probe.js';
 import { applyReviewTier, reviewTierConfig, selectReviewTier, tierReviewModel, withTierReviewModel } from '../core/review-tier.js';
-import { TaskcellError } from '../core/errors.js';
+import { FlowTransitionError, TaskcellError } from '../core/errors.js';
+import { inTransition } from '../flows/next.js';
 import { entryKey } from '../core/model-pool.js';
 import type { StagePick } from './model-pool-routing.js';
 import { decisionDiffScorer } from '../evals/decision-judge.js';
@@ -56,6 +57,18 @@ import type { SkillRegistry } from '../context/skill-registry.js';
 import { REVIEW_TIER, MAX_REPAIR_ITERATIONS, branchIdFromTaskId, planIssuePipeline, planIssueSkills, resolveForkScorerConfig, tierPick } from './run-plan.js';
 import type { IssueRunPlan } from './run-plan.js';
 import type { ReviewHost, RunIssueResult, Tracker } from './source-adapter.js';
+
+/** A stage's reason is agent-written text bound for public surfaces: no secrets, mentions or forged markers. */
+const publicReason = (reason: string, secretValues: readonly string[]): string =>
+  neutralizeMentions(neutralizePromptTags(redactForPublish(reason, secretValues)));
+
+/** The run-summary lines of a branching flow: the path taken, then each choice and its reason. */
+function flowPathNotes(outcomes: readonly StageOutcome[], secretValues: readonly string[]): string[] {
+  return [
+    `path: ${[...new Set(outcomes.map((o) => o.name))].join(' → ')}`,
+    ...outcomes.flatMap((o) => o.choice === undefined ? [] : [`${o.name} chose ${o.choice.to}: ${publicReason(o.choice.reason, secretValues)}`]),
+  ];
+}
 
 /** Issue label that skips the base-red check: the task is meant to fix the red base. */
 export const BASE_RED_OK_LABEL = 'taskcell:base-red-ok';
@@ -273,7 +286,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     });
     const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
     // An approve gate keeps its stage on the cheap tier: dropping it would deliver without the approval.
-    let pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE || (s.gate !== undefined && 'approve' in s.gate)) : tiered;
+    let pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE || (s.gate !== undefined && 'approve' in s.gate) || inTransition(s, tiered)) : tiered;
     const flowName = flow ?? 'default';
     if (pipeline.some((s) => s.gate !== undefined) && (tracker.gate === undefined || whiteLabel)) {
       throw new TaskcellError(`flow "${flowName}" has a stage gate, which needs a GitHub issue or a hub-board task and cannot be used with --commit-author`);
@@ -487,6 +500,10 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       onOutcomes: (next) => { outcomes = next; },
       onSkippedLimit: (limit) => { skippedLimits.push(limit); },
       ...(prior !== undefined ? { resume: prior } : {}),
+    }).catch(async (error: unknown) => {
+      // The failed choice keeps its stage records. No secret scan ran, so no diff is stored.
+      if (error instanceof FlowTransitionError) await writer.writeStages(error.outcomes as StageOutcome[], { ...await stageMeta(), omitDiff: true });
+      throw error;
     });
     outcomes = g.outcomes;
     if (g.verifySkippedRounds > 0 || g.verifyReusedRounds > 0) notes.push(`verify rounds skipped: ${g.verifySkippedRounds}, reused: ${g.verifyReusedRounds}`);
@@ -494,6 +511,21 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     if (g.loop !== undefined) notes.push(loopNote(g.loop));
     const { implementerDone, verification, weakened, reviewRepairSkippedForBudget, budgetSpentBeforeReview } = g;
     if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
+    if (pipeline.some((s) => s.next !== undefined)) {
+      const path = flowPathNotes(outcomes, credentials.secretValues());
+      notes.push(...path);
+      for (const line of path) console.log(`taskcell: ${task.id} ${line}`);
+    }
+    if (g.ended !== undefined) {
+      const reason = publicReason(g.ended.reason, credentials.secretValues());
+      // White-label runs keep the automation invisible in the client repo.
+      if (!whiteLabel) await tracker.signalFlowEnd(issueRef, task, `**Taskcell ended the run without a pull request** (after stage \`${g.ended.stage}\`): ${reason}`);
+      await writer.writeStages(outcomes, { ...await stageMeta(), noChanges: true, omitDiff: true });
+      await discardChanges(ctx.worktreePath);
+      await stepSummary('no-changes');
+      onEvent({ type: 'run-end' });
+      return { task, ended: reason };
+    }
     if (g.pausedAt !== undefined) {
       const record = gateRecord({ flow: flowName, stage: g.pausedAt, pipeline, outcomes, task, diff: await captureDiff(ctx.worktreePath), answers: resume?.answers ?? [], secretValues: credentials.secretValues() });
       // The record leaves the machine (an issue comment): its diff meets the same secret gate as a delivery, its stage texts are masked by gateRecord.

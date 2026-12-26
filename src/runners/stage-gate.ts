@@ -23,6 +23,7 @@ export interface RecordedStage {
   finalText: string;
   completed: boolean;
   providerName?: string;
+  choice?: StageOutcome['choice'];
 }
 
 export interface GateRecord {
@@ -123,6 +124,7 @@ export function gateRecord(input: {
       finalText: mask(o.result.finalText).slice(-MAX_OUTPUT_LENGTH),
       completed: o.result.completed,
       ...(o.providerName !== undefined ? { providerName: o.providerName } : {}),
+      ...(o.choice !== undefined ? { choice: { to: o.choice.to, reason: mask(o.choice.reason) } } : {}),
     })),
     diff: input.diff,
     answers: input.answers,
@@ -162,10 +164,17 @@ export function planResume(pipeline: readonly PipelineStage[], flow: string, gat
     ? (gate.approved ? at + 1 : at)
     : pipeline.findIndex((s, i) => i === at || !ran.has(s.name));
   const done = new Set(pipeline.slice(0, from).map((s) => s.name));
+  // A replayed stage must still have made a choice the flow allows.
+  const unchosen = record.outcomes.some((o) => {
+    const next = done.has(o.name) ? pipeline.find((s) => s.name === o.name)?.next : undefined;
+    return next !== undefined && !next.some((n) => n.to === o.choice?.to);
+  });
+  if (unchosen) return undefined;
   return {
     outcomes: record.outcomes.filter((o) => done.has(o.name)).map((o) => ({
       name: o.name,
       ...(o.providerName !== undefined ? { providerName: o.providerName } : {}),
+      ...(o.choice !== undefined ? { choice: o.choice } : {}),
       result: { taskId: ctx.taskId, completed: o.completed, exitReason: o.completed ? 'completed' as const : 'incomplete' as const, turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: false, finalText: o.finalText },
     })),
     spentUsd: 0,

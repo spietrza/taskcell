@@ -8,6 +8,12 @@ export class TaskcellError extends Error {
   }
 }
 export class SandboxError extends TaskcellError {}
+/** A flow stage did not name an allowed next stage. `outcomes`: the stage records so far, the failed one included. */
+export class FlowTransitionError extends TaskcellError {
+  constructor(message: string, readonly outcomes: readonly unknown[]) {
+    super(message);
+  }
+}
 /** A misconfigured command: the CLI prints the one-line message, without a stack trace. */
 export class CliUsageError extends SandboxError {}
 export class WorktreeError extends TaskcellError {}

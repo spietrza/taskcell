@@ -87,6 +87,9 @@ export function linearTracker(deps: RunLinearIssueDeps): Tracker {
       // primitive that holds the issue posts how to release it (it knows the configured states).
       await commentBestEffort(task.id, renderSecretBlockComment(block));
     },
+    async signalFlowEnd(_issueRef: string, task: Task, body: string) {
+      await commentBestEffort(task.id, body);
+    },
     async signalBaseRed(_issueRef: string, task: Task, body: string) {
       await commentBestEffort(task.id, body);
     },

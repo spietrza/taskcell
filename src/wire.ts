@@ -136,6 +136,8 @@ export interface CreateRunResult {
   implementerIncomplete?: boolean;
   /** A flow stage gate stopped the run, or it still waits for an answer: nothing was delivered. */
   parked?: true;
+  /** A flow stage chose `end`: the reason. Nothing was delivered. */
+  ended?: string;
   /** A Local hub PR review (`prJob`): `reviewed` once the review completed (or the head already had one), `parked` when a provider limit parked it for a resume. */
   prJobOutcome?: 'reviewed' | 'parked';
   /** With `prJobOutcome: 'reviewed'`: the head SHA the review read (the PR loop's per-head dedupe key). */
@@ -158,6 +160,12 @@ export interface StageOverrides {
 /** A stage's `gate {}` block: always wait for a human after the stage, or let the agent ask when the condition holds. */
 export type StageGate = { approve: true } | { askWhen: string };
 
+/** One `next {}` block: a stage (or `end`) the agent may pick after this stage, and when. */
+export interface StageTransition {
+  to: string;
+  when: string;
+}
+
 /** One `stage {}` block: a name (library key), an optional `ref` (Layer-2 escape hatch), and overrides. */
 export interface StageDecl {
   name: string;
@@ -165,6 +173,8 @@ export interface StageDecl {
   ref?: string;
   overrides: StageOverrides;
   gate?: StageGate;
+  /** The transitions the agent picks from; absent = the following stage. */
+  next?: StageTransition[];
   /** Freeform pass-through block; never interpreted. */
   meta?: Record<string, unknown>;
 }

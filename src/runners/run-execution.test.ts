@@ -80,6 +80,7 @@ function fakes(openPr = false, cli: 'gh' | 'glab' = 'gh'): Fakes {
     stages: () => [],
     signalSecretBlock: vi.fn(async () => {}),
     signalBaseRed: vi.fn(async () => {}),
+    signalFlowEnd: vi.fn(async () => {}),
     linkPr: vi.fn(async () => {}),
   };
   const runner = async (file: string, args: string[]): Promise<string> => {
@@ -1293,5 +1294,62 @@ describe('executeIssueRun with a stage gate', () => {
 
   it('refuses a gated flow where nothing can hold the question', async () => {
     await expect(run(fakes(), {}, [], { stages: GATED })).rejects.toThrow('stage gate');
+  });
+});
+
+describe('flow transitions (next)', () => {
+  const branching: PipelineStage[] = [
+    { name: 'planner', promptTemplate: 'TRIAGE', next: [{ to: 'implementer', when: 'the task is clear' }, { to: 'end', when: 'it is a <duplicate>' }, { to: 'spec', when: 'it needs a spec' }] },
+    { name: 'spec', promptTemplate: 'SPEC' },
+    { name: 'implementer', promptTemplate: 'IMPLEMENT' },
+    { name: 'reviewer', promptTemplate: 'REVIEW' },
+  ];
+  const choose = (to: string, reason = 'because'): Reply => ({ finalText: `<next_stage>${to}</next_stage><next_reason>${reason}</next_reason> <promise>COMPLETE</promise>` });
+
+  it('follows a declared branch: the jumped stage does not run, the gate and reviewer still do', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent((input) => (input.prompt.startsWith('TRIAGE') ? choose('implementer') : {}));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const result = await run(f, { verifyCmd: 'pnpm verify' }, [], { stages: branching, agent });
+
+    expect(calls.map((c) => c.prompt.split('\n')[0])).toEqual(['TRIAGE', 'IMPLEMENT', 'REVIEW']);
+    expect(calls[0]!.prompt).toContain('- end: it is a &lt;duplicate&gt;');
+    expect(f.exec.mock.calls.some(([cmd]) => String(cmd).startsWith('pnpm verify'))).toBe(true);
+    expect(result.prUrl).toBe(PR_URL);
+    expect(log.mock.calls.flat()).toEqual(expect.arrayContaining([
+      expect.stringContaining('path: planner → implementer → reviewer'),
+      expect.stringContaining('planner chose implementer: because'),
+    ]));
+    log.mockRestore();
+  });
+
+  it('fails the stage on a target outside the list and runs nothing else', async () => {
+    const f = fakes(true);
+    await dirtyTree(f);
+    const { agent, calls } = scriptedAgent(() => choose('reviewer'));
+
+    await expect(run(f, {}, [], { stages: branching, agent })).rejects.toThrow('stage "planner" chose "reviewer", which is not an allowed next stage');
+
+    expect(calls).toHaveLength(1);
+    expect(f.prCreates).toEqual([]);
+    expect(f.tracker.signalFlowEnd).not.toHaveBeenCalled();
+  });
+
+  it('end opens no PR and posts the reason on the task, made safe to publish', async () => {
+    const f = fakes(true);
+    const { agent, calls } = scriptedAgent(() => choose('end', 'duplicate of #7, ask @someone <!-- x -->'));
+
+    const result = await run(f, {}, [], { stages: branching, agent });
+
+    expect(calls).toHaveLength(1);
+    expect(f.prCreates).toEqual([]);
+    expect(result.prUrl).toBeUndefined();
+    expect(result.ended).toContain('duplicate of #7');
+    const body = vi.mocked(f.tracker.signalFlowEnd).mock.calls[0]![2];
+    expect(body).toContain('duplicate of #7');
+    expect(body).not.toContain('<!--');
+    expect(body).not.toContain('@someone');
   });
 });

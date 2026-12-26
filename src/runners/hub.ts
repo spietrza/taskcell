@@ -26,6 +26,8 @@ export function hubTracker(stored: StoredHubTask, repoPath?: string): Tracker {
     ...(repoPath !== undefined ? { gate: hubGateStore(repoPath, stored.id) } : {}),
     signalSecretBlock: none,
     signalBaseRed: none,
+    // Nothing to write to: the hub records the reason on the task (see `ended` in the scheduler).
+    signalFlowEnd: none,
     linkPr: none,
   };
 }

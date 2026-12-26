@@ -1,5 +1,7 @@
 import type { LoopUntil } from '../flows/loop.js';
-import type { StageGate } from '../flows/types.js';
+import type { StageGate, StageTransition } from '../flows/types.js';
+import { FLOW_END, inTransition, nextPrompt, readChoice } from '../flows/next.js';
+import type { FlowChoice } from '../flows/next.js';
 import { gateFired } from './gate-question.js';
 import { diffSummary } from '../context/diff-summary.js';
 import { execa } from 'execa';
@@ -16,7 +18,7 @@ import { extractJson } from '../structured/extract.js';
 import { verdictSchema } from '../evals/judges.js';
 import { UsageCapError } from '../core/usage-cap.js';
 import { roundUsd } from '../core/usd.js';
-import { AgentError, isProviderAuthError, isProviderLimitError, ProviderLimitError, StageTimeoutError } from '../core/errors.js';
+import { AgentError, FlowTransitionError, isProviderAuthError, isProviderLimitError, ProviderLimitError, StageTimeoutError } from '../core/errors.js';
 import { isRateLimitHold, isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import type { RunContext } from '../core/taskcell.js';
 import type { ReasoningEffort, RunResult } from '../core/types.js';
@@ -144,6 +146,8 @@ export interface PipelineStage {
   loop?: { until: LoopUntil; max: number };
   /** A flow stage's human gate: the run stops after this stage (see src/runners/stage-gate.ts). */
   gate?: StageGate;
+  /** A flow stage's transitions: at its end the agent picks one (see src/flows/next.ts). Absent = the following stage. */
+  next?: StageTransition[];
 }
 
 export interface StageOutcome {
@@ -161,6 +165,8 @@ export interface StageOutcome {
   primaryFailed?: string;
   /** Turns of the stage's own passes, one per loop round: resumes, repairs and re-reviews have caps of their own. */
   passTurns?: number;
+  /** The transition a stage with `next` picked. */
+  choice?: FlowChoice;
 }
 
 export interface FrozenRun {
@@ -176,8 +182,8 @@ export interface FrozenRun {
   byRunBudget?: true;
 }
 
-/** `pausedAt`: a gate stopped the run after this stage; the later stages did not run. */
-export type PipelineResult = { status: 'completed'; outcomes: StageOutcome[]; pausedAt?: string } | FrozenRun;
+/** `pausedAt`: a gate stopped the run after this stage; the later stages did not run. `ended`: a stage chose `end`. */
+export type PipelineResult = { status: 'completed'; outcomes: StageOutcome[]; pausedAt?: string; ended?: { stage: string; reason: string } } | FrozenRun;
 
 export function makeFrozenRun(
   ctx: RunContext,
@@ -389,7 +395,7 @@ export async function runBudgetedStages(
     result: RunResult,
     providerName: string,
     stageCost: number,
-    extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'fallbackLimit' | 'primaryAuthRefused' | 'primaryFailed'>,
+    extra: Pick<StageOutcome, 'model' | 'primaryLimitResetAt' | 'fallbackLimit' | 'primaryAuthRefused' | 'primaryFailed' | 'choice'>,
     turns: number,
     /** False for a dropped attempt: it is recorded and charged, but hands nothing to the next stage. */
     carry = true,
@@ -425,12 +431,39 @@ export async function runBudgetedStages(
     const held = stages.find((s, i) => i >= from && s.gate !== undefined && 'approve' in s.gate && !replayed(s, i));
     return held === undefined ? ended : { status: 'completed', outcomes, pausedAt: held.name };
   };
+  // Set by a transition: every stage before this one is not on the run's path.
+  let jumpTo: string | undefined;
+  const follow = (stage: PipelineStage, choice: FlowChoice): PipelineResult | undefined => {
+    if (choice.to === FLOW_END) return { status: 'completed', outcomes, ended: { stage: stage.name, reason: choice.reason } };
+    jumpTo = choice.to;
+    return undefined;
+  };
+  // Records a stage that ran; a result when the run stops after it (a gate, or a choice of `end`).
+  const finishStage = (...[stage, result, providerName, cost, extra, turns]: Parameters<typeof recordOutcome>): PipelineResult | undefined => {
+    const paused = gateFired(stage.gate, result.finalText);
+    // A stage that stopped to ask has not finished: it chooses when it runs again.
+    const asked = paused && stage.gate !== undefined && 'askWhen' in stage.gate;
+    const choice = stage.next === undefined || asked ? undefined : readChoice(result.finalText, stage.next);
+    if (typeof choice === 'string') {
+      recordOutcome(stage, { ...result, completed: false, exitReason: 'error' }, providerName, cost, extra, turns, false);
+      throw new FlowTransitionError(`stage "${stage.name}" ${choice}`, outcomes);
+    }
+    recordOutcome(stage, result, providerName, cost, { ...extra, ...(choice !== undefined ? { choice } : {}) }, turns);
+    if (paused) return { status: 'completed', outcomes, pausedAt: stage.name };
+    return choice === undefined ? undefined : follow(stage, choice);
+  };
   for (const [position, stage] of stages.entries()) {
+    if (jumpTo !== undefined && stage.name !== jumpTo) continue;
+    jumpTo = undefined;
     if (replayed(stage, position)) {
       const earlier = outcomes.filter((o) => o.name === stage.name).at(-1);
       if (earlier !== undefined) {
         previous = earlier.result;
         prevName = stage.name;
+        if (stage.next !== undefined && earlier.choice !== undefined) {
+          const stopped = follow(stage, earlier.choice);
+          if (stopped !== undefined) return stopped;
+        }
       }
       continue;
     }
@@ -479,10 +512,16 @@ export async function runBudgetedStages(
       PREVIOUS_STAGE_TRUNCATED: previous !== undefined && previous.exitReason !== 'completed' ? 'true' : 'false',
     };
 
+    let branching = stage;
+    if (stage.next !== undefined) {
+      variables.NEXT_OPTIONS = nextPrompt(stage.next);
+      branching = { ...stage, promptTemplate: `${stage.promptTemplate}\n\n{{NEXT_OPTIONS}}` };
+    }
+
     if (opts.fork !== undefined && stage.name === (opts.fork.stageName ?? STAGE.IMPLEMENTER)) {
       // Every variant draws on the same plan window: none starts when the provider is at the usage cap.
       assertUnderUsageCap(ctx, agent);
-      const forkResult = await forkAndSelect(ctx, stage, {
+      const forkResult = await forkAndSelect(ctx, branching, {
         agent,
         ...(opts.fork.n !== undefined ? { n: opts.fork.n } : {}),
         score: opts.fork.score ?? makeDiffScorer(opts.fork.complete),
@@ -499,8 +538,8 @@ export async function runBudgetedStages(
         .filter((_, i) => i !== forkResult.winnerIndex)
         .reduce((acc, loser) => mergeAttempts(loser.result, acc), forkResult.winner);
       const forkStageCost = roundUsd(result.costUsd ?? 0);
-      recordOutcome(stage, result, agent.name, forkStageCost, stage.model !== undefined ? { model: stage.model } : {}, forkResult.winner.turns);
-      if (gateFired(stage.gate, result.finalText)) return { status: 'completed', outcomes, pausedAt: stage.name };
+      const stopped = finishStage(stage, result, agent.name, forkStageCost, stage.model !== undefined ? { model: stage.model } : {}, forkResult.winner.turns);
+      if (stopped !== undefined) return stopped;
 
       // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
       if (isFiniteCap && forkStageCost >= effectiveCap) {
@@ -523,9 +562,9 @@ export async function runBudgetedStages(
     const hold = opts.holdLimitForRotation;
     let attempt: StageAttempt;
     try {
-      attempt = await attemptStage(ctx, stage, {
+      attempt = await attemptStage(ctx, branching, {
         agent,
-        input: stageInput(stage, agent, { ...stageOverrides, ...(resume && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) }),
+        input: stageInput(branching, agent, { ...stageOverrides, ...(resume && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) }),
         primaryDown,
         onPrimaryLimit: (resetAt) => { primaryLimitResetAt = resetAt; },
         ...(hold !== undefined ? { holdLimitForRotation: async (p: string) => (heldForRotation = await hold(p)) } : {}),
@@ -535,7 +574,8 @@ export async function runBudgetedStages(
     } catch (err) {
       // A failed simplifier, or a timed-out reviewer, must not cost the finished implementation.
       const timeout = err instanceof StageTimeoutError ? err : undefined;
-      const skippable = (stage.name === STAGE.SIMPLIFIER ? timeout !== undefined || err instanceof AgentError : stage.name === STAGE.REVIEWER && timeout !== undefined)
+      // A stage that must choose what runs next cannot be skipped.
+      const skippable = stage.next === undefined && (stage.name === STAGE.SIMPLIFIER ? timeout !== undefined || err instanceof AgentError : stage.name === STAGE.REVIEWER && timeout !== undefined)
         && outcomes.some((o) => o.name === STAGE.IMPLEMENTER);
       // A limit with no fallback to take it, or held for rotation, still ends the run: credential and pool rotation re-run it.
       const limitToRotate = heldForRotation || (stage.fallback === undefined && err instanceof ProviderLimitError);
@@ -610,8 +650,8 @@ export async function runBudgetedStages(
       stageCost = roundUsd(result.costUsd ?? 0);
     }
 
-    recordOutcome(stage, result, effectiveAgent.name, stageCost, attemptFields(attempt), attempt.result.turns);
-    if (gateFired(stage.gate, result.finalText)) return { status: 'completed', outcomes, pausedAt: stage.name };
+    const stopped = finishStage(stage, result, effectiveAgent.name, stageCost, attemptFields(attempt), attempt.result.turns);
+    if (stopped !== undefined) return stopped;
 
     // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
     if (isFiniteCap && stageCost >= effectiveCap) {
@@ -989,6 +1029,10 @@ export function assembleReviewPipeline(
   const ungated = base.find((s) => s.gate !== undefined && 'approve' in s.gate && !pipeline.includes(s));
   if (ungated !== undefined) {
     throw new Error(`the approve gate of stage "${ungated.name}" would be skipped with its stage: --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance`);
+  }
+  const untargeted = base.find((s) => !pipeline.includes(s) && inTransition(s, base));
+  if (untargeted !== undefined) {
+    throw new Error(`the flow's transitions need stage "${untargeted.name}": --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance`);
   }
   // A flow may declare its own conformance stage: a second one would share its name, and so its record.
   if (deps.conformance === true && deps.hasSpec !== false && !pipeline.some((s) => s.name === STAGE.CONFORMANCE)) {

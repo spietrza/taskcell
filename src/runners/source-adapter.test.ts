@@ -289,6 +289,7 @@ function fakeAdapter(order: string[], stages: PipelineStage[]): SourceAdapter {
     linkPr: vi.fn(async () => { order.push('linkPr'); }),
     signalSecretBlock: vi.fn(async () => { order.push('signalSecretBlock'); }),
     signalBaseRed: vi.fn(async () => { order.push('signalBaseRed'); }),
+    signalFlowEnd: vi.fn(async () => {}),
   };
 }
 

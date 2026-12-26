@@ -22,7 +22,7 @@ export function emitFlowHcl(stages: PipelineStage[], opts: { name: string; label
 
 export function toDecl(stage: PipelineStage): StageDecl {
   for (const key of Object.keys(stage)) {
-    if (IDENTITY.has(key) || key === 'gate') continue;
+    if (IDENTITY.has(key) || key === 'gate' || key === 'next') continue;
     if (!(EMITTABLE as readonly string[]).includes(key)) {
       throw new Error(`cannot emit field "${key}" on stage "${stage.name}": no HCL representation (use a ref stage)`);
     }
@@ -39,5 +39,5 @@ export function toDecl(stage: PipelineStage): StageDecl {
     if (typeof name !== 'string') throw new Error('stage provider has no name to emit');
     overrides.provider = name;
   }
-  return { name: stage.name, overrides, ...(stage.gate !== undefined ? { gate: stage.gate } : {}) };
+  return { name: stage.name, overrides, ...(stage.gate !== undefined ? { gate: stage.gate } : {}), ...(stage.next !== undefined ? { next: stage.next } : {}) };
 }

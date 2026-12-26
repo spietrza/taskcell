@@ -73,6 +73,8 @@ export interface GateOutcome {
   loop?: { rounds: number; max: number; stopped: string; notRun?: string[] };
   /** A stage gate stopped the run after this stage: nothing is to be delivered. */
   pausedAt?: string;
+  /** A stage chose `end`: nothing is to be delivered. */
+  ended?: { stage: string; reason: string };
 }
 
 /** The run-summary line for a flow loop. */
@@ -162,6 +164,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   let gateFeedback = '';
   let loopRun: GateOutcome['loop'];
   let pausedAt: string | undefined;
+  let ended: GateOutcome['ended'];
   let secretBlock: SecretBlock | undefined;
   const reviewerStage = pipeline.find((s) => s.name === STAGE.REVIEWER);
   // Unreported idle repair costs, shared by every repairUntilGreen call and the budget checks here.
@@ -328,6 +331,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     reviewRepairSkippedForBudget,
     ...(loopRun !== undefined ? { loop: loopRun } : {}),
     ...(pausedAt !== undefined ? { pausedAt } : {}),
+    ...(ended !== undefined ? { ended } : {}),
   });
 
   const loopStages = pipeline.filter((s) => s.loop !== undefined);
@@ -442,6 +446,10 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       pausedAt = staged.pausedAt;
       return undefined;
     }
+    if (staged.status === 'completed' && staged.ended !== undefined) {
+      ended = staged.ended;
+      return undefined;
+    }
     const reviewerRan = reviewSince(priorReview) !== undefined;
     // A timeout can also return (a clean CLI exit) instead of throwing into onStageSkipped: no verdict either way.
     if (outcomes.some((o) => o.name === STAGE.REVIEWER && !priorOutcomes.has(o) && !o.result.completed && o.result.exitReason === 'timeout')) reviewUnavailable = true;
@@ -531,7 +539,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     for (let round = 1; ; round++) {
       const priorReview = lastReview();
       const frozen = await runRound(round === 1 ? opts.resume : prior, feedbackStage);
-      if (loop === undefined || secretBlock !== undefined || pausedAt !== undefined) return;
+      if (loop === undefined || secretBlock !== undefined || pausedAt !== undefined || ended !== undefined) return;
       const review = reviewSince(priorReview);
       const met = loop.until === 'verify_pass'
         ? gatePassed && verification?.passed === true
@@ -590,7 +598,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   } finally {
     console.log(summarizeOutcomes(outcomes));
   }
-  if (secretBlock !== undefined || pausedAt !== undefined) return result();
+  if (secretBlock !== undefined || pausedAt !== undefined || ended !== undefined) return result();
   if (loopRun !== undefined) console.log(`taskcell: ${loopNote(loopRun)} for ${task.id}`);
   console.log(`taskcell: verify rounds skipped: ${verifySkippedRounds}, reused: ${verifyReusedRounds}`);
   console.log(`taskcell: gate ${gatePassed ? 'PASSED' : 'FAILED — declaring partial scope'} for ${task.id}`);
