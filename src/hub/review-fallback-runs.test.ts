@@ -29,6 +29,21 @@ describe('a review-pr run the fallback reviewed', () => {
     }
   });
 
+  it('names the refused provider, not the skipped primary', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-rf-skip-'));
+    try {
+      const taskId = 'pr-review-o-r-1';
+      await beginRun(repo, taskId, '2026-12-05T13:00:00.000Z').writeStages([{ name: 'reviewer', result: result(taskId), primaryFailed: 'claude', primaryAuthRefused: 'codex' }]);
+      const text = await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8');
+      const ci = ciRunSummaries(parseMetrics(text).map((record) => ({ record, costKnown: true })));
+      for (const runs of [await listRuns(runsRoot(repo)), ci]) {
+        expect(runs.map((r) => r.reviewFallback)).toEqual([{ provider: 'codex', auth: true }]);
+      }
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   it('counts CI reviews of the same PR as separate runs, so repeated refusals show and a recovery clears them', async () => {
     const repo = await mkdtemp(join(tmpdir(), 'vg-rf-same-'));
     try {

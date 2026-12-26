@@ -177,10 +177,11 @@ export async function resolveRepoFlow(
   repoPath: string,
   customProviders?: readonly CustomProviderEntry[],
   allowRefs?: boolean,
+  verified?: FlowDoc,
 ): Promise<PipelineStage[] | undefined> {
-  const match = await findDeclaring(name, repoPath);
-  if (match === undefined) return undefined;
-  return lowerFlow(match.doc, { repoPath, ...(customProviders !== undefined ? { customProviders } : {}), ...(allowRefs === true ? { allowRefs } : {}) });
+  const doc = verified?.name === name ? verified : (await findDeclaring(name, repoPath))?.doc;
+  if (doc === undefined) return undefined;
+  return lowerFlow(doc, { repoPath, ...(customProviders !== undefined ? { customProviders } : {}), ...(allowRefs === true ? { allowRefs } : {}) });
 }
 
 /**
@@ -227,28 +228,36 @@ export async function assertFlowResolvable(name: string, repoPath: string): Prom
 /**
  * Refuse a flow named on `ref` whose definition in this checkout differs from the one on `ref` (flows load from
  * the working tree): a stale checkout would run an old definition. Built-ins have no file. The
- * target file of each `ref` stage must match too; modules it imports are not checked.
+ * target file of each `ref` stage must match too; modules it imports are not checked. Returns the verified
+ * document (undefined for a built-in), so the run need not read the working tree again.
  */
-export async function assertFlowMatchesRef(name: string, repoPath: string, ref: string, refLabel: string, namedBy = `app.json on ${refLabel}`): Promise<void> {
-  if (Object.hasOwn(FLOWS, name)) return;
+export async function assertFlowMatchesRef(name: string, repoPath: string, ref: string, refLabel: string, namedBy = `app.json on ${refLabel}`): Promise<FlowDoc | undefined> {
+  if (Object.hasOwn(FLOWS, name)) return undefined;
   const stale = `this checkout (${repoPath}) may be stale: update it to ${refLabel}`;
   const match = await findDeclaring(name, repoPath);
   if (match === undefined) {
     throw new FlowError(`${(await unknownFlowError(name, repoPath)).message}. ${namedBy} names it, so ${stale}`);
   }
-  const assertSameFile = async (absolute: string): Promise<void> => {
+  /** The blob id of the file as committed on `ref`, which the checkout's copy must equal. */
+  const assertSameFile = async (absolute: string): Promise<string> => {
     const path = relative(repoPath, absolute).split(sep).join('/');
-    // hash-object applies the checkout's line-ending filters, so the ids compare like for like.
-    const local = await execa('git', ['hash-object', '--', path], { cwd: repoPath, reject: false });
     // `./` keeps the path relative to repoPath, as the working-tree read is.
     const committed = await execa('git', ['rev-parse', '--verify', '--quiet', `${ref}:./${path}`], { cwd: repoPath, reject: false });
-    if (local.exitCode !== 0 || committed.stdout !== local.stdout) {
-      throw new FlowError(`flow "${name}": ${path} differs from the copy on ${refLabel}, so ${stale}`);
+    if (committed.exitCode !== 0) {
+      throw new FlowError(`flow "${name}": ${path} is not committed on ${refLabel}: commit it there (a git-ignored file needs a .gitignore negation)`);
     }
+    if (!existsSync(absolute)) throw new FlowError(`flow "${name}": ${path} is missing in this checkout, so ${stale}`);
+    // hash-object applies the checkout's line-ending filters, so the ids compare like for like.
+    const local = await execa('git', ['hash-object', '--', path], { cwd: repoPath, reject: false });
+    if (local.exitCode !== 0) throw new FlowError(`flow "${name}": ${path} cannot be read: ${local.stderr.trim()}`);
+    if (committed.stdout !== local.stdout) throw new FlowError(`flow "${name}": ${path} differs from the copy on ${refLabel}, so ${stale}`);
+    return committed.stdout;
   };
-  await assertSameFile(join(flowsDir(repoPath), match.file));
+  const blob = await assertSameFile(join(flowsDir(repoPath), match.file));
   const targets = match.doc.stages.flatMap((s) => (s.ref === undefined ? [] : [s.ref.split('#')[0]!]));
   for (const target of targets) await assertSameFile(resolve(stateDir(repoPath), target));
+  const { parseFlowHcl } = await import('./parse.js');
+  return parseFlowHcl((await execa('git', ['cat-file', 'blob', blob], { cwd: repoPath })).stdout);
 }
 
 /**

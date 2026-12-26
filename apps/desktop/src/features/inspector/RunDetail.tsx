@@ -100,7 +100,7 @@ export function RunDetail({ detail, project, prLink = true, steps, flow, flowUna
         )}
         {reviewer?.primaryFailed !== undefined && (
           <div role="note" className="text-sm text-warning-text">
-            Reviewed by the fallback: {reviewer.primaryFailed} failed{reviewer.primaryAuthRefused !== undefined ? ' (credential expired or refused: refresh its secret)' : ''}
+            Reviewed by the fallback: {reviewer.primaryAuthRefused ?? reviewer.primaryFailed} failed{reviewer.primaryAuthRefused !== undefined ? ' (credential expired or refused: refresh its secret)' : ''}
           </div>
         )}
         {paidFallback !== undefined && (

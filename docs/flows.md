@@ -90,12 +90,14 @@ stage {
 ## Picking the repository's default flow
 
 Set `flow` in `.taskcell/app.json` to a built-in name or a committed `.taskcell/flows/<name>.hcl`, and commit both
-through a reviewed PR. `.taskcell/*` is usually git-ignored, so add negations:
+through a reviewed PR. The target file of every `ref` stage must be committed too. `.taskcell/*` is usually git-ignored, so
+add negations (one for each `ref` target under `.taskcell/`, here `.taskcell/stage.ts`):
 
 ```gitignore
 .taskcell/*
 !.taskcell/app.json
 !.taskcell/flows/
+!.taskcell/stage.ts
 ```
 
 The GitHub watcher (`watch --source github`, which the Actions factory runs) picks each implement run's flow in this

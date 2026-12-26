@@ -263,7 +263,7 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
         ? { entry: `${moved.provider}/${moved.model ?? ''}`, pick: moved.pick, ...(moved.skipped !== undefined && moved.skipped.length > 0 ? { skipped: moved.skipped.map((k) => (k.until !== undefined ? `${k.entry} until ${k.until}` : k.entry)) } : {}) }
         : undefined;
       const reviewer = records.find((r) => isReviewStage(r.stage) && r.primaryFailed !== undefined);
-      const reviewFallback = reviewer?.primaryFailed === undefined ? undefined : { provider: reviewer.primaryFailed, auth: reviewer.primaryAuthRefused !== undefined };
+      const reviewFallback = reviewer?.primaryFailed === undefined ? undefined : { provider: reviewer.primaryAuthRefused ?? reviewer.primaryFailed, auth: reviewer.primaryAuthRefused !== undefined };
       // shortcut: only a proof stamped with the run's own timestamp counts (not readRunDetail's fallback for older runs).
       const proofName = `${sanitizeTimestamp(timestamp)}.proof.json`;
       const proofPassed = files.some((f) => f.name === proofName) ? await tryReadProofPassed(join(taskPath, proofName)) : undefined;

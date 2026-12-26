@@ -65,7 +65,7 @@ describe('repoDefaultFlow', () => {
 
   it('reads app.json from the default branch, not the checkout', async () => {
     await writeFile(join(clone, '.taskcell', 'app.json'), '{"flow":"local"}');
-    expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
+    expect(await repoDefaultFlow(clone, 'o/r', gh)).toMatchObject({ flow: 'mine' });
   });
 
   it('has no default when the default branch has no app.json', async () => {
@@ -85,7 +85,7 @@ describe('repoDefaultFlow', () => {
   });
 
   it('gives a flow named by a label the same stale-checkout check', async () => {
-    await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).resolves.toBeUndefined();
+    await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).resolves.toMatchObject({ name: 'mine' });
     await writeFile(join(clone, '.taskcell', 'flows', 'mine.hcl'), flow.replace('"Mine"', '"Old"'));
     await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).rejects.toThrow(/differs from the copy on origin\/trunk.*may be stale/);
   });
@@ -124,7 +124,7 @@ describe('repoDefaultFlow', () => {
     await commitAll();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
+      expect(await repoDefaultFlow(clone, 'o/r', gh)).toMatchObject({ flow: 'mine' });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('.vanguard/app.json there is ignored'));
     } finally {
       warn.mockRestore();
@@ -142,10 +142,26 @@ describe('repoDefaultFlow', () => {
     await writeFile(join(origin, 'helper.ts'), 'export const h = 2;\n');
     await writeFile(join(origin, 'package.json'), '{}\n');
     await commitAll();
-    expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
+    expect(await repoDefaultFlow(clone, 'o/r', gh)).toMatchObject({ flow: 'mine' });
 
     await writeFile(join(clone, '.taskcell', 'stage.ts'), 'export const s = 2;\n');
     await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/stage\.ts differs from the copy.*may be stale/);
+  });
+
+  it('tells an uncommitted or missing ref target from a different one, and returns the verified document', async () => {
+    await writeFile(join(origin, '.taskcell', 'flows', 'mine.hcl'), flow.replace('name = "implementer"', 'name = "implementer"\n    ref = "stage.ts#s"'));
+    await commitAll();
+    await git(clone, 'pull', '-q', '--ff-only');
+    await writeFile(join(clone, '.taskcell', 'stage.ts'), 'export const s = 1;\n');
+    await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/stage\.ts is not committed on origin\/trunk/);
+
+    await writeFile(join(origin, '.taskcell', 'stage.ts'), 'export const s = 1;\n');
+    await commitAll();
+    await git(clone, 'fetch', '-q');
+    expect(await repoDefaultFlow(clone, 'o/r', gh)).toMatchObject({ flow: 'mine', doc: { name: 'mine' } });
+
+    await rm(join(clone, '.taskcell', 'stage.ts'));
+    await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/stage\.ts is missing in this checkout/);
   });
 
   it('fails on any git error other than an absent app.json', async () => {

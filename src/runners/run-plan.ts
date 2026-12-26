@@ -13,6 +13,7 @@ import type { ReviseGithubPrDeps } from './revise-pr.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
 import { FLOWS } from '../api/capabilities.js';
 import { resolveRepoFlow, unknownFlowError } from '../flows/repo.js';
+import type { FlowDoc } from '../flows/types.js';
 import { assertSkillsInstalled, normalizeSkillNames, parseSkillsLine, providerSupportsSkills, withNamedSkills } from '../context/named-skills.js';
 import type { RunSkills } from '../core/run-store.js';
 import type { Task } from '../tasks/fetcher.js';
@@ -86,10 +87,11 @@ export async function resolveBaseStages(
   tracker: Pick<Tracker, 'stages'>,
   customProviders?: readonly CustomProviderEntry[],
   allowFlowRefs?: boolean,
+  verified?: FlowDoc,
 ): Promise<PipelineStage[]> {
   if (flow === undefined || flow === 'default') return tracker.stages();
   if (Object.hasOwn(FLOWS, flow)) return FLOWS[flow]!.build();
-  const stages = await resolveRepoFlow(flow, repoPath, customProviders, allowFlowRefs);
+  const stages = await resolveRepoFlow(flow, repoPath, customProviders, allowFlowRefs, verified);
   if (stages === undefined) throw await unknownFlowError(flow, repoPath);
   return stages;
 }

@@ -248,6 +248,23 @@ describe('watchPrsCommand on a provider limit', () => {
     expect(labels).toEqual(['ready for taskcell review']);
   });
 
+  it('parks a session limit on a primary run with no fallback', async () => {
+    vi.stubEnv('IN_FALLBACK_OK', 'false');
+    const reviewPr = vi.fn(async () => { throw new ProviderLimitError('session limit reached'); });
+    const { labels, comments } = await pinnedRun('codex', reviewPr);
+    expect(reviewPr).toHaveBeenCalledTimes(1);
+    expect(labels).toEqual(['taskcell:rate-limited']);
+    expect(comments[0]).toContain('taskcell-rate-limited until=');
+  });
+
+  it('keeps the retries of a crash that quotes limit wording', async () => {
+    const reviewPr = vi.fn(async () => { throw new AgentError('crashed; stdout: usage limit reached'); });
+    const { labels, comments } = await pinnedRun('codex', reviewPr);
+    expect(reviewPr).toHaveBeenCalledTimes(3);
+    expect(labels).toEqual(['ready for taskcell review']);
+    expect(comments).toEqual([]);
+  });
+
   it('parks the PR when the fallback fails for another reason after a primary limit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'watch-prs-'));
     vi.stubEnv('RUNNER_TEMP', dir);
@@ -304,7 +321,7 @@ describe('watchPrsCommand on a provider limit', () => {
     vi.stubEnv('GITHUB_RUN_ID', '1');
     try {
       recordPrimaryFailure('o/r', '12', 'codex', new ProviderLimitError('API Error: 429 rate_limit_error'));
-      const reviewPr = vi.fn(async () => { throw new AgentError('session limit reached'); });
+      const reviewPr = vi.fn(async () => { throw new ProviderLimitError('session limit reached'); });
       const { exitCode, labels, comments } = await pinnedRun('claude', reviewPr);
       expect(reviewPr).toHaveBeenCalledTimes(1);
       expect(exitCode).toBe(1);

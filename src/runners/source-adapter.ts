@@ -15,6 +15,7 @@ import type { PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import type { RunEvent } from '../pipeline/events.js';
 import { FLOW_LABEL_PREFIX, flowOf, flowsFromLabels, planIssueRun, resolveBaseStages } from './run-plan.js';
 import { assertFlowResolvable, availableFlows, FlowError } from '../flows/repo.js';
+import type { FlowDoc } from '../flows/types.js';
 import { executeIssueRun } from './run-execution.js';
 import { isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-gate.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
@@ -186,12 +187,18 @@ export async function watchGateFailure(
   };
 }
 
+/** The repository's default flow; `doc` is its verified document, for a repo flow checked against the default branch. */
+export interface DefaultFlow {
+  flow: string;
+  doc?: FlowDoc;
+}
+
 /** Shared dependencies for all source-backed issue runners. */
 export interface RunIssueDeps extends RunOptions, CredentialDeps {
   /** Read when the run names no flow (`--flow` / `--plan`): the repository's default flow. Unset = the built-in default. */
-  repoDefaultFlow?: () => Promise<string | undefined>;
+  repoDefaultFlow?: () => Promise<DefaultFlow | undefined>;
   /** Set with a default-branch `repoDefaultFlow`: throws when a label's flow differs from the default branch's copy. */
-  assertLabelFlow?: (flow: string) => Promise<void>;
+  assertLabelFlow?: (flow: string) => Promise<FlowDoc | void>;
   /** Holds the `flow:` label check of one run. A caller that restarts a run (hub account rotation) passes the same object to every attempt. */
   labelMemo?: { choice?: Promise<LabelChoice> };
   /** Like `labelMemo`, for the stage gate. */
@@ -361,6 +368,8 @@ async function readSpecFile(path: string): Promise<string> {
 export interface LabelChoice {
   flow?: string;
   problem?: string;
+  /** The verified document of a repo flow: the run uses it instead of reading the checkout again. */
+  doc?: FlowDoc;
 }
 
 async function chooseLabelFlow(issueRef: string, task: Task, deps: RunIssueDeps, tracker: Tracker): Promise<LabelChoice> {
@@ -378,14 +387,14 @@ async function chooseLabelFlow(issueRef: string, task: Task, deps: RunIssueDeps,
   }
   // Before the resolvability check: a flow the checkout lacks but the default branch has means a stale checkout, not a
   // bad label. A stale checkout fails the run, as it does for the app.json default.
-  await deps.assertLabelFlow?.(flow);
+  const doc = await deps.assertLabelFlow?.(flow);
   try {
     await assertFlowResolvable(flow, deps.repoPath);
   } catch (error) {
     if (error instanceof FlowError) return { problem: error.message };
     throw error;
   }
-  return { flow };
+  return { flow, ...(doc ? { doc } : {}) };
 }
 
 /**
@@ -415,7 +424,7 @@ export async function runSourcedIssue(
   };
   // The default flow is looked up once per run: every retry attempt reuses it, so none can switch flows mid-run.
   const lookup = configuredDeps.repoDefaultFlow;
-  let defaultFlow: Promise<string | undefined> | undefined;
+  let defaultFlow: Promise<DefaultFlow | undefined> | undefined;
   const runDeps: RunIssueDeps = lookup === undefined ? configuredDeps : { ...configuredDeps, repoDefaultFlow: () => (defaultFlow ??= lookup()) };
   // Its stages too: a retry must not re-read a flow file the checkout changed after the first attempt.
   let baseStages: ReturnType<typeof resolveBaseStages> | undefined;
@@ -483,7 +492,8 @@ async function runSourcedIssueAttempt(
       return { task: early.task, parked: true, unknownFlow: true };
     }
     const labelFlow = label.flow;
-    const repoFlow = named === undefined && labelFlow === undefined ? (await scoped.repoDefaultFlow?.()) ?? flowOf(scoped) : undefined;
+    const appDefault = named === undefined && labelFlow === undefined ? await scoped.repoDefaultFlow?.() : undefined;
+    const repoFlow = named === undefined && labelFlow === undefined ? appDefault?.flow ?? flowOf(scoped) : undefined;
     const flowSource: FlowSource = named !== undefined ? 'input' : labelFlow !== undefined ? 'label' : repoFlow !== undefined ? 'app.json' : 'built-in';
     const picked = labelFlow ?? repoFlow;
     const deps: RunIssueDeps = { ...scoped, flowSource, ...(picked !== undefined ? { flow: picked } : {}) };
@@ -492,7 +502,7 @@ async function runSourcedIssueAttempt(
     // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
     // `--flow <name>` selects a FLOWS builder or a repo `.taskcell/flows/*.hcl` flow; `--plan` is
     // the back-compat alias for flow 'plan'.
-    const baseStages = await stagesOnce(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
+    const baseStages = await stagesOnce(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs, label.doc ?? appDefault?.doc);
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
     const [{ task: preparedTask }, skills] = await Promise.all([early ?? tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
     gateMemo.taskId = tracker.taskId(preparedTask);

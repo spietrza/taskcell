@@ -1,5 +1,5 @@
 import { constants } from 'node:os';
-import { AgentError, ProviderLimitError, isRateLimitError } from '../core/errors.js';
+import { AgentError, ProviderLimitError, isProviderLimitRefusal } from '../core/errors.js';
 import { readEnv } from '../core/env.js';
 import { injectedSecretValues, redactForPublish } from '../core/secret-scan.js';
 import type { ExecResult } from '../sandbox/provider.js';
@@ -299,7 +299,7 @@ export async function* runClaudeCli(
     const message = `Provider returned no completion (exit ${res.exitCode}): ${finalText.trim().slice(0, 600)}`;
     // Synthetic assistant messages are the Claude CLI's structured provider-error channel. Only
     // this payload may become a typed limit; crash diagnostics and stdout/stderr tails never do.
-    throw isRateLimitError(new AgentError(finalText)) ? new ProviderLimitError(message) : new AgentError(message);
+    throw isProviderLimitRefusal(finalText) ? new ProviderLimitError(message) : new AgentError(message);
   }
 
   const output: AgentRunOutput = { finalText, turns, transcript: res.stdout };

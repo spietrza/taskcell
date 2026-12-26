@@ -172,7 +172,7 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'plan', flowIsDefault: true }, () => {});
     const opts = runGithubIssue.mock.calls[0]?.[1] ?? {};
     expect(opts).not.toHaveProperty('flow');
-    await expect((opts.repoDefaultFlow as () => Promise<string>)()).resolves.toBe('plan');
+    await expect((opts.repoDefaultFlow as () => Promise<{ flow: string }>)()).resolves.toEqual({ flow: 'plan' });
   });
 
   it('an unresolvable configured flow does not block a GitHub run, so the issue label can override it', async () => {

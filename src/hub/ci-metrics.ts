@@ -131,7 +131,7 @@ export function ciRunSummaries(records: ReadonlyArray<CiRecord>): RunSummary[] {
       ...(providerLimit ? { stoppedBy: 'provider-limit' as const } : {}),
       ...(prUrl !== undefined ? { prUrl } : {}),
       ...(stageTiming.length > 0 ? { stageTiming } : {}),
-      ...(fellBack?.primaryFailed !== undefined ? { reviewFallback: { provider: fellBack.primaryFailed, auth: fellBack.primaryAuthRefused !== undefined } } : {}),
+      ...(fellBack?.primaryFailed !== undefined ? { reviewFallback: { provider: fellBack.primaryAuthRefused ?? fellBack.primaryFailed, auth: fellBack.primaryAuthRefused !== undefined } } : {}),
       source: 'ci' as const,
       ...(known ? {} : { costUnknown: true as const }),
     };

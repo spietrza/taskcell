@@ -5,7 +5,7 @@
  */
 
 import { parseMarkers, writeMarker } from './comment-ledger.js';
-import { AgentError, ProviderLimitError, isRateLimitError, rateLimitResetDelayMs } from './errors.js';
+import { AgentError, ProviderLimitError, isProviderLimitError, limitRefusalLine, rateLimitResetDelayMs } from './errors.js';
 import { UsageCapError, usageCapMessage } from './usage-cap.js';
 
 const RESET_RELATIVE_RE = /try again in\s+(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/i;
@@ -28,7 +28,7 @@ export function namedProviderRateLimitReset(message: string, now: Date = new Dat
   const clamp = (ms: number): Date => new Date(now.getTime() + Math.min(Math.max(0, ms), MAX_RESET_MS));
   const named = rateLimitResetDelayMs(new Error(message), now.getTime());
   if (named !== undefined) return clamp(named);
-  const refusal = message.split(/\r?\n/).find((line) => isRateLimitError(new Error(line)));
+  const refusal = limitRefusalLine(message);
   const relative = refusal !== undefined ? RESET_RELATIVE_RE.exec(refusal) : null;
   if (relative !== null) return clamp(Number(relative[1]) * (RELATIVE_UNIT_MS[relative[2]!.toLowerCase()] ?? 0));
   return undefined;
@@ -78,9 +78,9 @@ export function rateLimitedComment(until: Date, trigger: string): string {
   ].join('\n\n');
 }
 
-/** True for a failure that parks the task for `resume-rate-limited`: a provider 429 or our own usage cap. */
+/** True for a failure that parks the task for `resume-rate-limited`: a provider limit or our own usage cap. */
 export function isRateLimitHold(error: unknown): error is AgentError {
-  return error instanceof AgentError && (error instanceof UsageCapError || isRateLimitError(error));
+  return error instanceof AgentError && (error instanceof UsageCapError || isProviderLimitError(error));
 }
 
 /** A limit the run may persist: typed at the provider/usage-cap boundary, never inferred from prose. */

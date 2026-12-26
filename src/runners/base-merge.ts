@@ -11,7 +11,7 @@ export type BaseMerge =
    * Git merges the base without conflicts. `merged`: the branch was brought up to the base (only with `mergeClean`):
    * a merge commit, or, when the base changed CI config or repo flows and the branch is factory-owned (same rules as below), the
    * branch rewritten onto the base (`rebased`, force-pushed with a lease). Any other branch is then held (`conflicted`).
-   * `flowsOnly` (only with `rebased`): the held base changes were all repo flows, so messages name flows, not CI config.
+   * `flowsOnly` (only with `rebased`): the held base changes were all repo flows or state-directory code, so messages name flows, not CI config.
    */
   | { status: 'clean'; merged?: true; rebased?: true; flowsOnly?: true }
   /** The check could not run (no remote, unrelated histories, fetch failed): nothing was changed. */
@@ -34,8 +34,9 @@ const FETCH_TIMEOUT_MS = 60_000;
 const git = (cwd: string, args: string[]): ReturnType<typeof execa> => execa('git', hostGitArgs(args), { cwd });
 /** The paths a NUL-separated (`-z`) git listing prints. */
 const gitPaths = async (cwd: string, args: string[]): Promise<string[]> => String((await git(cwd, args)).stdout).split('\0').filter((p) => p !== '');
-const FLOW_PATH_RE = /^\.(?:taskcell|vanguard)\/flows(\/|$)/i;
-/** What to call a set of CI-config paths in a message: repo flows are held like CI config but are not it. */
+/** Repo flows and the code under the state directory that their `ref` stages load. */
+const FLOW_PATH_RE = /^\.(?:taskcell|vanguard)\/(?:flows(?:\/|$)|.*\.[cm]?[jt]sx?$)/i;
+/** What to call a set of CI-config paths in a message: flows and their code are held like CI config but are not it. */
 const heldName = (paths: string[]): string => (paths.every((p) => FLOW_PATH_RE.test(p)) ? 'flows' : 'CI config');
 const MARKER_RE = /^<{7}( |$)/m;
 const CLOSING_MARKER_RE = /^>{7}( |$)/m;

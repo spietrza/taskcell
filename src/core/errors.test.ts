@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isRateLimitError, rateLimitResetDelayMs, failureReason, formatFailureComment, visibleError, TaskcellError, AgentError, FallbackFailedError } from './errors.js';
+import { isRateLimitError, rateLimitResetDelayMs, failureReason, formatFailureComment, visibleError, TaskcellError, AgentError, FallbackFailedError, ProviderLimitError, isProviderLimitError, isProviderLimitRefusal } from './errors.js';
 
 describe('failureReason', () => {
   it('masks credentials and collapses the message to one line, since it lands in a public CI log', () => {
@@ -107,7 +107,22 @@ describe('isRateLimitError', () => {
   });
 });
 
+describe('isProviderLimitError', () => {
+  it.each(['usage limit reached', 'session limit reached'])('counts "%s" only on a provider refusal', (wording) => {
+    expect(isProviderLimitError(new AgentError(`crashed: stdout: ${wording}`))).toBe(false);
+    expect(isProviderLimitError(new ProviderLimitError(wording))).toBe(true);
+    expect(isProviderLimitRefusal(wording)).toBe(true);
+  });
+  it("counts the CLI's own refusal line", () => {
+    expect(isProviderLimitError(new AgentError("You've hit your session limit · resets 9pm (UTC)"))).toBe(true);
+  });
+});
+
 describe('rateLimitResetDelayMs', () => {
+  it('reads the reset of a short session wording', () => {
+    expect(rateLimitResetDelayMs(new ProviderLimitError('Session limit reached · resets 9pm (UTC)'), Date.UTC(2026, 10, 8, 20))).toBe(60 * 60_000);
+  });
+
   const at = (h: number, m = 0): number => Date.UTC(2026, 10, 8, h, m);
   const session = "You've hit your session limit · resets 9pm (UTC)";
 

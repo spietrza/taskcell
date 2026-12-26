@@ -30,7 +30,7 @@ import type { RunSkills } from '../core/run-store.js';
 import type { SecretBlock } from '../core/secret-scan.js';
 import { redactForPublish } from '../core/secret-scan.js';
 import { appendStepSummary, authFallbackNotice } from '../core/step-summary.js';
-import { emitFallbackWarning, fallbackReviewNote, outcomeFailureKind } from '../core/primary-failure.js';
+import { emitFallbackWarning, outcomeFallbackNote } from '../core/primary-failure.js';
 import type { StepSummary, StepSummaryExit } from '../core/step-summary.js';
 import { loadRetrospectiveMemory, refreshRetrospectiveMemory } from '../core/retrospective-memory.js';
 import { resolveVerifyCommand, renderVerificationFeedback, proofBlock, verifySkippedBlock, baseRedBlock } from '../pipeline/verify.js';
@@ -617,7 +617,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       .join('\n') || undefined;
     // The reviewer stage ran on its fallback: the posted review says which provider failed and why (the auth case is in the block above).
     const reviewFallbackNote = reviewerOutcome?.primaryFailed !== undefined
-      ? fallbackReviewNote({ provider: reviewerOutcome.primaryFailed, kind: outcomeFailureKind(reviewerOutcome), until: reviewerOutcome.fallbackLimit?.resetAt }, reviewerOutcome.providerName)
+      ? outcomeFallbackNote({ ...reviewerOutcome, primaryFailed: reviewerOutcome.primaryFailed })
       : undefined;
     if (reviewFallbackNote !== undefined) emitFallbackWarning(reviewFallbackNote);
     const budgetBlock = budgetSpentBeforeReview
