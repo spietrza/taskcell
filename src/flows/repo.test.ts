@@ -94,6 +94,14 @@ describe('resolveRepoFlow / assertFlowResolvable', () => {
     expect((stages?.[0]?.promptTemplate.length ?? 0) > 0).toBe(true);
   });
 
+  it('lowers the verified document it is given, not the file on disk', async () => {
+    await seed('my-flow.hcl', HEALTHY);
+    const { doc } = await readRepoFlow(repo, 'my-flow.hcl');
+    await rm(join(flowsDir(), 'my-flow.hcl'));
+    const stages = await resolveRepoFlow('my-flow', repo, undefined, undefined, doc);
+    expect(stages?.map((s) => s.name)).toEqual(['implementer']);
+  });
+
   it('returns undefined when no valid file declares the name', async () => {
     await seed('my-flow.hcl', HEALTHY);
     expect(await resolveRepoFlow('other', repo)).toBeUndefined();

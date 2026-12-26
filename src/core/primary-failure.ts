@@ -10,6 +10,8 @@ export interface PrimaryFailure {
   kind: PrimaryFailureKind;
   /** A limit's reset (ISO), when the note should name it. */
   until?: string | undefined;
+  /** The provider the reason is about, when not the primary: after a skipped primary it is the fallback's. */
+  cause?: string | undefined;
 }
 
 /** The secret that holds each built-in provider's credential. */
@@ -38,7 +40,13 @@ export function primaryFailureReason({ provider, kind, until }: PrimaryFailure):
 
 /** The note a review carries when the fallback posted it. */
 export function fallbackReviewNote(failure: PrimaryFailure, fallbackProvider?: string): string {
-  return `⚠️ Reviewed by ${fallbackProvider ?? 'the fallback provider'} because the primary reviewer (${failure.provider}) failed. ${primaryFailureReason(failure)}`;
+  return `⚠️ Reviewed by ${fallbackProvider ?? 'the fallback provider'} because the primary reviewer (${failure.provider}) failed. ${primaryFailureReason({ ...failure, provider: failure.cause ?? failure.provider })}`;
+}
+
+/** The note for a stage outcome whose primary failed. */
+export function outcomeFallbackNote(o: { primaryFailed: string; providerName?: string; primaryAuthRefused?: string; primaryLimitResetAt?: string; fallbackLimit?: { resetAt?: string } }): string {
+  const cause = o.primaryAuthRefused ?? (o.fallbackLimit !== undefined ? o.providerName : undefined);
+  return fallbackReviewNote({ provider: o.primaryFailed, kind: outcomeFailureKind(o), until: o.fallbackLimit?.resetAt, cause }, o.providerName);
 }
 
 /** Stages that produce a review: the implement run's reviewer and the review-pr command's attempts. */

@@ -2,6 +2,8 @@ import { readEnv } from '../core/env.js';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
 import { STATE_DIR_NAMES, warnShadowedStateFile } from '../core/state-path.js';
 import { assertFlowMatchesRef, assertFlowResolvable, FlowError, refDeclaresFlow } from '../flows/repo.js';
+import type { FlowDoc } from '../flows/types.js';
+import type { DefaultFlow } from './source-adapter.js';
 import { FLOWS } from '../api/capabilities.js';
 import { FLOW_LABEL_PREFIX, flowsFromLabels } from './run-plan.js';
 import { configuredFlow } from '../hub/app-config.js';
@@ -89,15 +91,15 @@ async function defaultBranchRef(repoPath: string, repoSlug: string, gh: GhRunner
  * {@link repoDefaultFlow}'s stale-checkout check, for a flow named by a `flow:` label. A name neither the checkout nor
  * the default branch declares passes: that is a bad label, which the caller refuses.
  */
-export async function assertFlowOnDefaultBranch(flow: string, repoPath: string, repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<void> {
-  if (Object.hasOwn(FLOWS, flow)) return;
+export async function assertFlowOnDefaultBranch(flow: string, repoPath: string, repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<FlowDoc | undefined> {
+  if (Object.hasOwn(FLOWS, flow)) return undefined;
   const { branch, ref } = await defaultBranchRef(repoPath, repoSlug, gh);
   const local = await assertFlowResolvable(flow, repoPath).then(() => true, (error: unknown) => {
     if (error instanceof FlowError) return false;
     throw error;
   });
-  if (!local && !(await refDeclaresFlow(flow, repoPath, ref))) return;
-  await assertFlowMatchesRef(flow, repoPath, ref, `origin/${branch}`, 'a `flow:` label');
+  if (!local && !(await refDeclaresFlow(flow, repoPath, ref))) return undefined;
+  return assertFlowMatchesRef(flow, repoPath, ref, `origin/${branch}`, 'a `flow:` label');
 }
 
 /** Whether the issue carries a `flow:` label that counts: one applied by someone with write access. */
@@ -114,7 +116,11 @@ export async function issueHasFlowLabel(repoSlug: string, issueRef: string, gh: 
  * throws: falling back to the built-in flow would silently skip the configured one. So does a repo flow whose
  * file in the checkout differs from the default branch's.
  */
-export async function repoDefaultFlow(repoPath: string, repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<string | undefined> {
+export async function repoDefaultFlow(
+  repoPath: string,
+  repoSlug: string,
+  gh: GhRunner = defaultGhRunner,
+): Promise<DefaultFlow | undefined> {
   const { branch, ref } = await defaultBranchRef(repoPath, repoSlug, gh);
   // ls-tree succeeds with no output for an absent path, so every failure from here on is a real git error.
   const candidates = STATE_DIR_NAMES.map((dir) => `${dir}/app.json`);
@@ -124,8 +130,8 @@ export async function repoDefaultFlow(repoPath: string, repoSlug: string, gh: Gh
   if (candidates.every((path) => present.includes(path))) warnShadowedStateFile(ref, 'app.json');
   const config = JSON.parse((await execa('git', ['show', `${ref}:${file}`], { cwd: repoPath })).stdout) as AppConfig | null;
   const flow = config === null ? undefined : configuredFlow(config);
-  if (flow !== undefined) await assertFlowMatchesRef(flow, repoPath, ref, `origin/${branch}`);
-  return flow;
+  const doc = flow === undefined ? undefined : await assertFlowMatchesRef(flow, repoPath, ref, `origin/${branch}`);
+  return flow === undefined ? undefined : { flow, ...(doc !== undefined ? { doc } : {}) };
 }
 
 /**

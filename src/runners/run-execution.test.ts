@@ -408,6 +408,8 @@ describe('executeIssueRun: credential rotation', () => {
       const stages = withPrimaryFallback(STAGES, { provider: { ...fallback.agent, name: 'codex' } });
       await run(f, { repoPath: own }, [], { stages, agent: primary.agent });
       expect(f.host.publishVerdict).toHaveBeenCalledWith(expect.objectContaining({ fallbackNote: expect.stringContaining('codex hit a usage or rate limit; it recovers when the limit resets (2030-01-01T12:02:00.000Z).') }));
+      // The skipped primary is still the one named as the primary.
+      expect(f.host.publishVerdict).toHaveBeenCalledWith(expect.objectContaining({ fallbackNote: expect.stringContaining(`Reviewed by codex because the primary reviewer (${primary.agent.name}) failed.`) }));
     });
 
     it('cools the primary and still reads as delivered when the reviewer passes on the fallback', async () => {

@@ -565,7 +565,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
         const deps = await githubDepsFromEnv(repoPath, undefined, authChoice, authEnv, { ...(auth !== undefined ? { auth } : {}) });
         // A configured flow is the repository default, not an input: the issue's `flow:` label beats it.
         const { flow, ...unnamed } = common;
-        return await runGithubIssue(params.issueRef, { ...deps, ...(params.flowIsDefault === true && flow !== undefined ? { ...unnamed, repoDefaultFlow: async () => flow } : common) });
+        return await runGithubIssue(params.issueRef, { ...deps, ...(params.flowIsDefault === true && flow !== undefined ? { ...unnamed, repoDefaultFlow: async () => ({ flow }) } : common) });
       } finally {
         await ctx.destroy();
         endRun();

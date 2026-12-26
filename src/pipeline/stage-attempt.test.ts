@@ -99,6 +99,27 @@ describe('attemptStage', () => {
     }
   });
 
+  it('rethrows a typed session limit on the fallback instead of wrapping it', async () => {
+    vi.resetModules();
+    let calls = 0;
+    vi.doMock('../core/taskcell.js', () => ({
+      runAgent: async () => {
+        const { AgentError, ProviderLimitError } = await import('../core/errors.js');
+        throw ++calls === 1 ? new AgentError('connection reset') : new ProviderLimitError('session limit reached');
+      },
+    }));
+    try {
+      const { attemptStage: attempt, stageInput: build } = await import('./stage-attempt.js');
+      const { isRateLimitHold } = await import('../core/rate-limit-marker.js');
+      const ctx = { log: { warn: (): void => {}, info: (): void => {} } } as unknown as RunContext;
+      const withFallback: PipelineStage = { ...stage, fallback: { provider: { name: 'b' } as unknown as AgentProvider, model: 'm2' } };
+      const error = await attempt(ctx, withFallback, { agent, input: build(withFallback, agent, {}), primaryDown: false }).catch((e: unknown) => e);
+      expect(isRateLimitHold(error)).toBe(true);
+    } finally {
+      vi.doUnmock('../core/taskcell.js');
+    }
+  });
+
   it('other-provider fallback on a dead primary drops the session', async () => {
     const other = { name: 'b' } as unknown as AgentProvider;
     const { out, calls } = await runOnDeadPrimary(other);

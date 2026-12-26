@@ -54,7 +54,7 @@ async function ruleFilesWarning(repoPath: string): Promise<string | undefined> {
     }
   }
   if (setting === 'disclose' || setting === 'drop') return undefined;
-  return `warn: gate-config.json does not set "ruleFiles" ("disclose" | "drop") (checked ${local}): factory changes to rule files (CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENT.md, .mcp.json, CODEOWNERS, .claude/, .cursor/, .github/vanguard-skills/, approver/gate config, .husky/) are kept and disclosed in the PR. Set "drop" to keep them out of factory commits.`;
+  return `warn: gate-config.json does not set "ruleFiles" ("disclose" | "drop") (checked ${local}): factory changes to rule files (CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENT.md, .mcp.json, CODEOWNERS, .claude/, .cursor/, .github/vanguard-skills/, approver/gate config, app.json, .husky/) are kept and disclosed in the PR (flows under .taskcell/flows/ are never copied back). Set "drop" to keep them out of factory commits.`;
 }
 
 /** Print AFK-readiness checks and fail before any task can be claimed. */

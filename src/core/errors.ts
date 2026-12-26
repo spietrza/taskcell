@@ -154,6 +154,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const RESET_ALREADY_PAST_MS = 6 * 60 * 60 * 1000;
 
 /**
+ * The line of `message` that carries the limit refusal itself. A recognised rate-limit line wins; the short
+ * session wordings are read only to time a hold the caller has already established.
+ */
+export function limitRefusalLine(message: string): string | undefined {
+  const lines = message.split(/\r?\n/);
+  return lines.find((line) => isRateLimitError(line)) ?? lines.find((line) => isProviderLimitRefusal(line));
+}
+
+/**
  * Milliseconds from `now` until the reset instant a provider rate-limit refusal names, or undefined
  * when it names none, the clause is unparseable, or it carries no explicit UTC marker — guessing the
  * zone would mean waiting for the wrong hour, which is worse than not waiting at all. A time already
@@ -162,7 +171,7 @@ const RESET_ALREADY_PAST_MS = 6 * 60 * 60 * 1000;
 export function rateLimitResetDelayMs(error: unknown, now: number = Date.now()): number | undefined {
   // Only the line that carries the refusal itself: agent-authored text elsewhere in the message
   // ("the cache resets at 3am") must not set how long the run waits.
-  const refusal = rawMessage(error).split(/\r?\n/).find((line) => RATE_LIMIT_PATTERNS.some((re) => re.test(line)));
+  const refusal = limitRefusalLine(rawMessage(error));
   if (refusal === undefined) return undefined;
   // The plan-cap form carries the reset as an epoch: `Claude AI usage limit reached|1762722000`.
   const epoch = /usage limit reached\|(\d{10})\b/i.exec(refusal);
@@ -188,10 +197,8 @@ export function rateLimitResetDelayMs(error: unknown, now: number = Date.now()):
 }
 
 /**
- * A provider usage/session-limit refusal, in the CLIs' own wording (Claude Code: "You've hit your
- * session limit"; "usage limit reached"). Distinct from a 429 rate limit (isRateLimitError) — a
- * subscription cap, not a transient throttle — but needing the same "stop, don't blame the gate,
- * let a human retry" handling wherever it surfaces (notably mid gate-escalation, see repair-gate.ts).
+ * Short session-limit wordings an agent can just as well write about its own work, so they count only
+ * on the provider CLI's own error channel (see claude-stream.ts), never anywhere in an error's text.
  */
 const SESSION_LIMIT_PATTERNS: readonly RegExp[] = [
   /\byou'?ve hit your (?:session|usage) limit\b/i,
@@ -199,10 +206,17 @@ const SESSION_LIMIT_PATTERNS: readonly RegExp[] = [
   /\bsession limit reached\b/i,
 ];
 
-/** True when `error` is a provider rate-limit OR usage/session-limit refusal — never a gate/code failure. */
+/** True when the text of the CLI's own provider-error message is a rate, usage or session limit. */
+export function isProviderLimitRefusal(refusal: string): boolean {
+  return isRateLimitError(refusal) || SESSION_LIMIT_PATTERNS.some((re) => re.test(refusal));
+}
+
+/**
+ * True when `error` is a provider rate, usage or session-limit refusal — never a gate/code failure:
+ * typed at the provider boundary, or carrying the CLI's own refusal line.
+ */
 export function isProviderLimitError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return isRateLimitError(error) || SESSION_LIMIT_PATTERNS.some((re) => re.test(message));
+  return error instanceof ProviderLimitError || isRateLimitError(error);
 }
 
 /**

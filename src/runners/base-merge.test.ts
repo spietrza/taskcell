@@ -163,6 +163,7 @@ describe('mergeBaseIntoWorktree', () => {
     await landOnMain(async () => {
       await mkdir(join(repo, '.taskcell', 'flows'), { recursive: true });
       await writeFile(join(repo, '.taskcell', 'flows', 'f.hcl'), 'x\n');
+      await writeFile(join(repo, '.taskcell', 'stage.ts'), 'x\n');
     });
     expect(await mergeBaseIntoWorktree(repo, 'main', { mergeClean: true })).toMatchObject({ reason: 'the base changed flows and this branch was not created by the factory' });
     expect(await mergeBaseIntoWorktree(repo, 'main', { mergeClean: true, factoryOwned: true, authorEmail: 't@t' })).toEqual({ status: 'clean', merged: true, rebased: true, flowsOnly: true });

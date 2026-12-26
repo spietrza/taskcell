@@ -1,5 +1,5 @@
 import { delay } from '../core/delay.js';
-import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, isRateLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
+import { AgentError, FallbackFailedError, isProviderAuthError, isProviderLimitError, ProviderLimitError, rateLimitResetDelayMs } from '../core/errors.js';
 import { namedProviderRateLimitReset, parseProviderRateLimitReset } from '../core/rate-limit-marker.js';
 import { runAgent } from '../core/taskcell.js';
 import { enforceUsageCap, UsageCapError } from '../core/usage-cap.js';
@@ -199,7 +199,7 @@ export async function attemptStage(
     const first = usingFallback ? fallbackInput(input, effectiveAgent, effectiveModel, effectiveAgent === agent) : input;
     return done(await runAgent(ctx, first));
   } catch (err) {
-    const rateLimited = err instanceof AgentError && isRateLimitError(err);
+    const rateLimited = err instanceof AgentError && isProviderLimitError(err);
     if (err instanceof ProviderLimitError && fallback !== undefined && !onCapFallback && (await req.holdLimitForRotation?.(effectiveAgent.name)) === true) throw err;
     if (err instanceof AgentError && fallback !== undefined && !onCapFallback) {
       // No `reason` here: AgentError carries the CLI's raw stderr, and an auth failure may echo the
@@ -214,7 +214,8 @@ export async function attemptStage(
             : `${stage.name} provider unavailable — falling back to ${fallback.provider.name}`,
       );
       if (authRefused) primaryAuthRefused = effectiveAgent.name;
-      primaryFailed = effectiveAgent.name;
+      // The stage's own provider, also when it was skipped and the fallback is what just failed.
+      primaryFailed = agent.name;
       // A fallback on the SAME provider (the --review-model shape: a reviewer degrading to the
       // primary agent on the same transport) draws on the account that just refused, so an
       // immediate retry only fails again. When the refusal names its reset, wait for it first.
@@ -250,7 +251,7 @@ export async function attemptStage(
         return done(await runAgent(ctx, fallbackInput(input, effectiveAgent, effectiveModel)));
       } catch (fallbackErr) {
         // A fallback that fails for its own reason (not a limit) is named, not hidden behind the primary's error.
-        if (fallbackErr instanceof AgentError && !isRateLimitError(fallbackErr) && !(fallbackErr instanceof UsageCapError)) {
+        if (fallbackErr instanceof AgentError && !isProviderLimitError(fallbackErr) && !(fallbackErr instanceof UsageCapError)) {
           throw new FallbackFailedError(agent.name, effectiveAgent.name, err.message, fallbackErr.message);
         }
         throw fallbackErr;

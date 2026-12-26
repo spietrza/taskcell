@@ -940,7 +940,7 @@ describe('runSourcedIssue', () => {
     const log = vi.spyOn(console, 'log');
     const events: RunEvent[] = [];
     runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
-    await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow: async () => 'plan', onEvent: (e) => events.push(e), ...extra }, fakeAdapter([], STAGES));
+    await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow: async () => ({ flow: 'plan' }), onEvent: (e) => events.push(e), ...extra }, fakeAdapter([], STAGES));
     const runStart = events.find((e) => e.type === 'run-start');
     expect(runStart !== undefined && 'flow' in runStart ? runStart.flow : undefined).toBe(flow);
     expect(log).toHaveBeenCalledWith(`taskcell: group/project#1 flow ${flow} (from ${source})`);
@@ -960,7 +960,7 @@ describe('runSourcedIssue', () => {
     ])('%s', async (_name, extra, flow, source) => {
       const log = vi.spyOn(console, 'log');
       runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
-      const repoDefaultFlow = vi.fn(async () => 'default');
+      const repoDefaultFlow = vi.fn(async () => ({ flow: 'default' }));
       const adapter = labelled('flow:plan');
       await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow, ...extra }, adapter);
       expect(log).toHaveBeenCalledWith(`taskcell: group/project#1 flow ${flow} (from ${source})`);
@@ -982,6 +982,22 @@ describe('runSourcedIssue', () => {
       expect(adapter.refuseFlowLabel.mock.calls[0]![2]).toContain(problem);
       expect(adapter.refuseFlowLabel.mock.calls[0]![2]).toContain('choose one of: default');
       expect(runStages).not.toHaveBeenCalled();
+    });
+
+    it.each(['app.json', 'label'])('runs the verified flow document of the %s flow, not the file on disk', async (source) => {
+      runStages.mockClear();
+      runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
+      const repoPath = await mkdtemp(join(tmpdir(), 'vg-verified-'));
+      try {
+        await mkdir(join(repoPath, '.taskcell', 'flows'), { recursive: true });
+        await writeFile(join(repoPath, '.taskcell', 'flows', 'mine.hcl'), 'flow "mine" {\n  label = "Mine"\n  stage {\n    name = "implementer"\n  }\n}\n');
+        const doc = { name: 'mine', label: 'Mine', stages: [{ name: 'implementer', overrides: {} }, { name: 'simplifier', overrides: {} }], loops: [] };
+        const extra = source === 'label' ? { assertLabelFlow: async () => doc } : { repoDefaultFlow: async () => ({ flow: 'mine', doc }) };
+        await runSourcedIssue('group/project#1', { repoPath, ...extra }, source === 'label' ? labelled('flow:mine') : fakeAdapter([], STAGES));
+        expect((runStages.mock.calls[0]![1] as PipelineStage[]).map((s) => s.name)).toEqual(['implementer', 'simplifier']);
+      } finally {
+        await rm(repoPath, { recursive: true, force: true });
+      }
     });
 
     it('checks the label once, and a limit retry reuses the result', async () => {
@@ -1024,7 +1040,7 @@ describe('runSourcedIssue', () => {
       const log = vi.spyOn(console, 'log');
       runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
       const adapter = { ...labelled('flow:plan'), trustedFlowLabels: vi.fn(async () => []) };
-      await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow: async () => 'default' }, adapter);
+      await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow: async () => ({ flow: 'default' }) }, adapter);
       expect(log).toHaveBeenCalledWith('taskcell: group/project#1 flow default (from app.json)');
       expect(log).toHaveBeenCalledWith('taskcell: group/project#1 ignored flow:plan: not applied by someone with write access');
       log.mockRestore();
@@ -1147,7 +1163,7 @@ describe('runSourcedIssue', () => {
   });
 
   it('looks the default flow up once and reuses it on a retry attempt', async () => {
-    const repoDefaultFlow = vi.fn<() => Promise<string | undefined>>().mockResolvedValueOnce('plan').mockResolvedValue('default');
+    const repoDefaultFlow = vi.fn<() => Promise<{ flow: string }>>().mockResolvedValueOnce({ flow: 'plan' }).mockResolvedValue({ flow: 'default' });
     const log = vi.spyOn(console, 'log');
     runStages.mockImplementationOnce(async (_ctx: unknown, _stages: unknown, opts: { onEvent: (event: RunEvent) => void }) => {
       opts.onEvent({ type: 'stage-start', name: 'implementer', index: 0, of: 2 });
