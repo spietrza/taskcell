@@ -9,7 +9,7 @@ import { GitHubTaskFetcher, linkPullRequest, addPrFailureLabel, addPrGateLabel, 
 import { describeIgnoredAuthor } from '../tasks/comment-trust.js';
 import { applyDependencyGate } from '../tasks/dependencies.js';
 import { createOverlapChecker, overlapHoldMs } from '../tasks/overlap.js';
-import { formatFailureComment } from '../core/errors.js';
+import { failureReason, formatFailureComment } from '../core/errors.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
 import { hasLabel, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
@@ -130,7 +130,7 @@ export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGh
       await Promise.all([label, commentGithubIssue(deps.repoSlug, issueRef, renderSecretBlockComment(block), gh).catch(() => undefined)]);
     },
     async signalFlowEnd(issueRef: string, _task: Task, body: string) {
-      await commentGithubIssue(deps.repoSlug, issueRef, body, gh).catch(() => undefined);
+      await commentGithubIssue(deps.repoSlug, issueRef, body, gh).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not post the end comment: ${failureReason(error)}`));
     },
     async refuseFlowLabel(issueRef: string, _task: Task, problem: string) {
       const label = deps.needsInfoLabel ?? DEFAULT_GITHUB_NEEDS_INFO_LABEL;
@@ -450,8 +450,9 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       ),
     // The trigger label was removed on claim, so dropping the claim leaves the issue idle until a
     // human re-applies the trigger — what the base-red comment asks for. No no-change comment.
-    onEnded: (id) => editGithubLabels(repo, id, { remove: [opts.claimedLabel] }, opts.gh, log),
     onBaseRed: (id) => editGithubLabels(repo, id, { remove: [opts.claimedLabel] }, opts.gh, log),
+    // A flow that ended the run has posted its reason: idle the same way.
+    onEnded: (id) => editGithubLabels(repo, id, { remove: [opts.claimedLabel] }, opts.gh, log),
     // One edit swaps claimed -> secret-blocked, so the claim is never released without the hold
     // label landing. `gh issue edit --add-label` fails on a label the repo never created, so the edit
     // creates it when the repo has neither spelling (forced when the labels cannot be listed;

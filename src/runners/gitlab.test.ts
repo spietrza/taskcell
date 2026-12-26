@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execa } from 'execa';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -230,6 +230,17 @@ describe('gitlabTracker', () => {
     const adapter = gitlabTracker(makeDeps(), glab);
     await adapter.linkPr('group/project#5', { id: 'group/project#5', title: 't', description: '', labels: [], children: [], comments: [] }, 'https://gitlab.com/group/project/-/merge_requests/9');
     expect(calls.some((c) => c.join(' ').includes('opened an MR'))).toBe(true);
+  });
+
+  it('signalFlowEnd posts a note, and logs a failed one', async () => {
+    const { calls, glab } = makeGlab();
+    const task = { id: 'group/project#7', title: 't', description: '', labels: [], children: [], comments: [] };
+    await gitlabTracker(makeDeps(), glab).signalFlowEnd('group/project#7', task, 'the end');
+    expect(calls[0]?.slice(0, 2)).toEqual(['issue', 'note']);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(gitlabTracker(makeDeps(), async () => { throw new Error('403'); }).signalFlowEnd('group/project#7', task, 'the end')).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not post the end comment'));
+    warn.mockRestore();
   });
 
   it('signalBaseRed posts a note only, no label', async () => {

@@ -128,7 +128,7 @@ describe('githubGateStore', () => {
       return JSON.stringify({ number: 1, title: 'T', body: 'D', labels: [], comments: [{ ...marker, author: null, createdAt: '' }] });
     });
     expect(await noUser.read('1')).toBeUndefined();
-    const notices = ['🚧 Taskcell stopped before implementing', '🔒 Taskcell blocked publish'].map((body) => ({ author: 'maint', authorAssociation: 'OWNER', body }));
+    const notices = ['🚧 Taskcell stopped before implementing', '🔒 Taskcell blocked publish', '**Taskcell ended the run without a pull request** (after stage `planner`): dup'].map((body) => ({ author: 'maint', authorAssociation: 'OWNER', body }));
     expect((await read([marker, ...notices]))!.replies).toEqual([]);
   });
 
@@ -198,6 +198,23 @@ describe('an approve gate the run never reaches', () => {
     const first = await run(twice);
     const record = gateRecord({ flow: 'f', stage: 'planner', pipeline: twice, outcomes: first.outcomes, task, diff: '', answers: [], secretValues: [] });
     await run(twice, planResume(twice, 'f', { record, answers: [], approved: true }, ctx));
+    expect(ran.names).toEqual(['reviewer']);
+  });
+});
+
+describe('an unreached gate on a branching flow', () => {
+  it('continues after the last recorded stage instead of re-running from the jumped-over one', async () => {
+    const pipeline: PipelineStage[] = [
+      { name: 'planner', promptTemplate: 'p', next: [{ to: 'simplifier', when: 'w' }] },
+      { name: 'implementer', promptTemplate: 'i' },
+      { name: 'simplifier', promptTemplate: 's' },
+      { name: 'reviewer', promptTemplate: 'r', gate: { approve: true } },
+    ];
+    const outcomes = ['planner', 'simplifier'].map((name) => ({ name, ...(name === 'planner' ? { choice: { to: 'simplifier', reason: 'r' } } : {}), result: { taskId: 't', completed: true, exitReason: 'completed' as const, turns: 1, worktreePath: '', worktreePreserved: false, finalText: name } }));
+    const record = gateRecord({ flow: 'f', stage: 'reviewer', pipeline, outcomes, task, diff: '', answers: [], secretValues: [] });
+    const prior = planResume(pipeline, 'f', { record, answers: [], approved: true }, ctx)!;
+    expect(prior.from).toBe(3);
+    await run(pipeline, prior);
     expect(ran.names).toEqual(['reviewer']);
   });
 });

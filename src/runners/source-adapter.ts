@@ -374,6 +374,7 @@ export async function runSourcedIssue(
     );
     if (result.baseRed === true) await stop('preflight failure: base branch red');
     if (result.parked === true) await stop(result.unknownFlow === true ? 'unknown flow label' : 'waiting at a stage gate');
+    if (result.ended !== undefined) await stop('flow ended without a change');
     return result;
   } catch (error) {
     await stop(`${runStarted ? 'crash' : 'preflight failure'}: ${failureReason(error)}`);

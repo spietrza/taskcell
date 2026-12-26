@@ -1,5 +1,5 @@
 // `next {}`: the stage transitions the agent picks from a declared list. Pure: no parser import (lazy WASM).
-import { escapePromptTags } from '../context/escape.js';
+import { escapePromptTags, neutralizeMentions, neutralizePromptTags } from '../context/escape.js';
 import { extractTag } from '../structured/extract.js';
 import type { StageDecl, StageTransition } from './types.js';
 
@@ -73,7 +73,7 @@ export function readChoice(finalText: string, next: readonly StageTransition[]):
   const reason = extractTag(finalText, 'next_reason')?.split('\n')[0]?.trim().slice(0, MAX_REASON_LENGTH);
   const allowed = next.map((n) => n.to);
   if (to === undefined || to === '') return `named no next stage (allowed: ${allowed.join(', ')})`;
-  if (!allowed.includes(to)) return `chose "${to.slice(0, 80)}", which is not an allowed next stage (allowed: ${allowed.join(', ')})`;
+  if (!allowed.includes(to)) return `chose "${neutralizeMentions(neutralizePromptTags(to.slice(0, 80)))}", which is not an allowed next stage (allowed: ${allowed.join(', ')})`;
   if (reason === undefined || reason === '') return `gave no reason for choosing "${to}"`;
   return { to, reason };
 }

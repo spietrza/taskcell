@@ -452,6 +452,30 @@ export async function runBudgetedStages(
     if (paused) return { status: 'completed', outcomes, pausedAt: stage.name };
     return choice === undefined ? undefined : follow(stage, choice);
   };
+  /** An implementer that stopped without a usable choice is asked once more for it, so its finished work is not lost. */
+  const nudgeChoice = async (stage: PipelineStage, result: RunResult, agent: AgentProvider, overrides: StageInputOverrides, capUsd: number | undefined, remainingUsd: number | undefined): Promise<RunResult> => {
+    const { next } = stage;
+    if (stage.name !== STAGE.IMPLEMENTER || next === undefined || result.sessionId === undefined || typeof readChoice(result.finalText, next) !== 'string') return result;
+    if (stage.gate !== undefined && 'askWhen' in stage.gate && gateFired(stage.gate, result.finalText)) return result;
+    const cost = roundUsd(result.costUsd ?? 0);
+    if (spentUsd + cost >= maxCostUsd || (capUsd !== undefined && cost >= capUsd)) return result;
+    ctx.log.info({ taskId: ctx.taskId, stage: stage.name }, 'stage named no next stage — asking once more');
+    let answer: RunResult;
+    try {
+      answer = await runAgent(ctx, stageInput(stage, agent, {
+        ...overrides,
+        ...followUpOverrides(agent, result.prompt, result.sessionId, `You stopped without a valid choice of the next stage. Do not change any files; only answer with your choice.\n\n${nextPrompt(next)}`),
+        ...(capUsd !== undefined ? { maxBudgetUsd: capUsd - cost } : {}),
+        ...(remainingUsd !== undefined ? { remainingBudgetUsd: roundUsd(remainingUsd - cost) } : {}),
+      }));
+    } catch (err) {
+      if (isStructuredProviderLimit(err) || isRateLimitHold(err) || isProviderAuthError(err)) throw err;
+      ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, errorKind: err instanceof Error ? err.name : typeof err }, 'choice nudge failed — keeping the earlier result');
+      return result;
+    }
+    // The answer only adds the choice: completion and the closing text of the work stand.
+    return { ...mergeAttempts(result, answer), completed: result.completed, exitReason: result.exitReason, finalText: `${result.finalText}\n${answer.finalText}` };
+  };
   for (const [position, stage] of stages.entries()) {
     if (jumpTo !== undefined && stage.name !== jumpTo) continue;
     jumpTo = undefined;
@@ -534,9 +558,14 @@ export async function runBudgetedStages(
       });
       // The winner keeps its identity; the losing variants' cost/tokens fold in so the stage metric
       // reflects everything the fork spent, not just the chosen branch.
-      const result = forkResult.variants
+      const forked = forkResult.variants
         .filter((_, i) => i !== forkResult.winnerIndex)
         .reduce((acc, loser) => mergeAttempts(loser.result, acc), forkResult.winner);
+      const result = await nudgeChoice(stage, forked, agent, {
+        variables,
+        ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+        ...instructionRefFor(ctx, stage.name),
+      }, isFiniteCap ? effectiveCap : undefined, isFiniteGlobal ? remainingGlobal : undefined);
       const forkStageCost = roundUsd(result.costUsd ?? 0);
       const stopped = finishStage(stage, result, agent.name, forkStageCost, stage.model !== undefined ? { model: stage.model } : {}, forkResult.winner.turns);
       if (stopped !== undefined) return stopped;
@@ -630,7 +659,7 @@ export async function runBudgetedStages(
         resumed = await runAgent(ctx, stageInput(stage, effectiveAgent, {
           ...stageOverrides,
           model: attempt.model,
-          ...followUpOverrides(effectiveAgent, result.prompt, result.sessionId, stage.resumeNudge ?? RESUME_NUDGE),
+          ...followUpOverrides(effectiveAgent, result.prompt, result.sessionId, [stage.resumeNudge ?? RESUME_NUDGE, ...(stage.next !== undefined ? [nextPrompt(stage.next)] : [])].join('\n\n')),
           ...(isFiniteCap ? { maxBudgetUsd: effectiveCap - stageCost } : {}),
           ...(isFiniteGlobal ? { remainingBudgetUsd: roundUsd(remainingGlobal - stageCost) } : {}),
         }));
@@ -649,6 +678,9 @@ export async function runBudgetedStages(
       if (stage.keepTextAcrossResumes === true) result = { ...result, finalText: `${earlierText}\n${result.finalText}` };
       stageCost = roundUsd(result.costUsd ?? 0);
     }
+
+    result = await nudgeChoice(stage, result, effectiveAgent, { ...stageOverrides, model: attempt.model }, isFiniteCap ? effectiveCap : undefined, isFiniteGlobal ? remainingGlobal : undefined);
+    stageCost = roundUsd(result.costUsd ?? 0);
 
     const stopped = finishStage(stage, result, effectiveAgent.name, stageCost, attemptFields(attempt), attempt.result.turns);
     if (stopped !== undefined) return stopped;

@@ -1353,3 +1353,57 @@ describe('flow transitions (next)', () => {
     expect(body).not.toContain('@someone');
   });
 });
+
+describe('executeIssueRun on a branching flow', () => {
+  const next = [{ to: 'reviewer', when: 'needs a look' }, { to: 'end', when: 'nothing to do' }];
+  const BRANCHING: PipelineStage[] = [{ ...STAGES[0]!, next }, STAGES[1]!];
+  const CHOOSE_END = '<next_stage>end</next_stage><next_reason>duplicate</next_reason>';
+  const latest = async (): Promise<Awaited<ReturnType<typeof readRun>>> => {
+    const root = runsRoot(repo);
+    const [newest] = (await listRuns(root)).filter((r) => r.taskId === 'gl-1').sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    return readRun(root, newest!.taskId, newest!.timestamp);
+  };
+
+  it('asks once more for a missing choice, and records an ended run as not-scanned', async () => {
+    const f = fakes();
+    const s = scriptedAgent((_input, n) => (n === 0 ? {} : { finalText: CHOOSE_END }));
+    expect(await run(f, {}, [], { stages: BRANCHING, agent: s.agent })).toEqual({ task, ended: 'duplicate' });
+    expect(s.calls).toHaveLength(2);
+    expect(s.calls[1]!.resumeSessionId).toBe('sess-0');
+    expect(s.calls[1]!.prompt).toContain('nothing to do');
+    expect(f.tracker.signalFlowEnd).toHaveBeenCalledTimes(1);
+    const record = JSON.stringify(await latest());
+    expect(record).toContain('not-scanned');
+    expect(record).not.toContain('secret-blocked');
+  });
+
+  it('fails after one nudge, keeping the diff in the run record', async () => {
+    const f = fakes();
+    await dirtyTree(f);
+    const s = scriptedAgent();
+    await expect(run(f, {}, [], { stages: BRANCHING, agent: s.agent })).rejects.toThrow('named no next stage');
+    expect(s.calls).toHaveLength(2);
+    const record = JSON.stringify(await latest());
+    expect(record).toContain('+hello');
+    expect(record).not.toContain('diffOmitted');
+    execFileSync('git', ['clean', '-qfd'], { cwd: worktree });
+  });
+
+  it('records a failed choice without a diff as not-scanned', async () => {
+    const f = fakes();
+    await expect(run(f, {}, [], { stages: BRANCHING, agent: scriptedAgent().agent })).rejects.toThrow('named no next stage');
+    expect(JSON.stringify(await latest())).toContain('not-scanned');
+  });
+
+  it('stops at a gate after the choice, then resumes on the chosen path', async () => {
+    const f = fakes();
+    const records: GateRecord[] = [];
+    f.tracker.gate = { read: async () => undefined, pause: async (_ref, record) => { records.push(record); }, mark: async () => {}, restart: async () => {}, close: async () => {} };
+    const stages: PipelineStage[] = [{ ...BRANCHING[0]!, gate: { approve: true } }, STAGES[1]!];
+    const first = scriptedAgent(() => ({ finalText: '<next_stage>reviewer</next_stage><next_reason>risky</next_reason> <promise>COMPLETE</promise>' }));
+    expect(await run(f, {}, [], { stages, agent: first.agent })).toEqual({ task, parked: true });
+    const second = scriptedAgent();
+    await run(f, {}, [], { stages, agent: second.agent, resume: { record: records[0]!, answers: [{ stage: 'implementer', text: 'approve' }], approved: true } });
+    expect(second.calls.map(isReview)).toEqual([true]);
+  });
+});

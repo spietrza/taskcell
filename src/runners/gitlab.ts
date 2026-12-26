@@ -22,6 +22,7 @@ import type { ProviderChoice } from '../agents/registry.js';
 import type { GlabRunner } from '../tasks/gitlab.js';
 import type { SecretBlock } from '../core/secret-scan.js';
 import type { RunIssueDeps, RunIssueResult, Tracker, ReviewHost, PublishVerdictInput, ProofFailureKind } from './source-adapter.js';
+import { failureReason } from '../core/errors.js';
 
 /** Everything needed to run a single GitLab issue end to end. */
 export interface RunGitlabIssueDeps extends RunIssueDeps {
@@ -70,7 +71,7 @@ export function gitlabTracker(deps: RunGitlabIssueDeps, glab?: GlabRunner): Trac
       await Promise.all([label, commentGitlabIssue(deps.project, issueRef, renderSecretBlockComment(block), glab).catch(() => undefined)]);
     },
     async signalFlowEnd(issueRef: string, _task: Task, body: string) {
-      await commentGitlabIssue(deps.project, issueRef, body, glab).catch(() => undefined);
+      await commentGitlabIssue(deps.project, issueRef, body, glab).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not post the end comment: ${failureReason(error)}`));
     },
     async signalBaseRed(issueRef: string, _task: Task, body: string) {
       // Note only, no label (see Tracker); best-effort, like every other issue write-back.

@@ -17,7 +17,7 @@ const MAX_SHOWN_OUTPUT = 10_000;
  * Comments Taskcell posts with a person's token (a local run) are not that person's answer. The notices' own openings,
  * not just the name: "Taskcell should use the v2 API" is an answer.
  */
-const OWN_NOTICE_RE = /^(?:<!--|Triage note:|[^\p{L}\p{N}]{0,8}Taskcell (?:blocked publish|cannot start this issue|could not (?:check|start)|held this issue|opened a PR for review|paused at the usage cap|Research\b|run (?:failed|produced no changes)|spec failed|stopped before implementing|tech spec:|will not (?:retry automatically|start this issue)))|<!-- (?:taskcell|vanguard)[:-]/u;
+const OWN_NOTICE_RE = /^(?:<!--|Triage note:|[^\p{L}\p{N}]{0,8}Taskcell (?:blocked publish|cannot start this issue|could not (?:check|start)|ended the run|held this issue|opened a PR for review|paused at the usage cap|Research\b|run (?:failed|produced no changes)|spec failed|stopped before implementing|tech spec:|will not (?:retry automatically|start this issue)))|<!-- (?:taskcell|vanguard)[:-]/u;
 
 /** Agent text shown in a comment: fenced (no mentions fire), and unable to close the fence or open a marker. */
 const fenced = (text: string): string => `~~~~text\n${text.replace(/~{4,}/g, '~~~').replaceAll('<!--', '<! --')}\n~~~~`;

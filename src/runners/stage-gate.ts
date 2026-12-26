@@ -158,11 +158,13 @@ export function planResume(pipeline: readonly PipelineStage[], flow: string, gat
   const { record } = gate;
   const at = pipeline.findIndex((s) => s.name === record.stage && s.gate !== undefined);
   if (record.flow !== flow || at === -1) return undefined;
-  // A run can stop short of the gated stage: then it starts at the first stage that never ran.
+  // A run can stop short of the gated stage: then it starts at the first stage that never ran. On a branching flow
+  // a stage without a record may have been jumped over, so it starts after the last recorded one instead.
   const ran = new Set(record.outcomes.map((o) => o.name));
-  const from = ran.has(record.stage)
-    ? (gate.approved ? at + 1 : at)
+  const unreached = (): number => pipeline.some((s) => s.next !== undefined)
+    ? Math.min(at, pipeline.reduce((last, s, i) => (ran.has(s.name) ? i : last), -1) + 1)
     : pipeline.findIndex((s, i) => i === at || !ran.has(s.name));
+  const from = ran.has(record.stage) ? (gate.approved ? at + 1 : at) : unreached();
   const done = new Set(pipeline.slice(0, from).map((s) => s.name));
   // A replayed stage must still have made a choice the flow allows.
   const unchosen = record.outcomes.some((o) => {
