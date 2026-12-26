@@ -164,6 +164,15 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     expect(startSandboxContext).not.toHaveBeenCalled();
   });
 
+  it('a configured flow reaches a GitHub run as the repo default, so the issue label can beat it', async () => {
+    const repoPath = await plainRepo();
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'plan', flowIsDefault: true }, () => {});
+    const opts = runGithubIssue.mock.calls[0]?.[1] ?? {};
+    expect(opts).not.toHaveProperty('flow');
+    await expect((opts.repoDefaultFlow as () => Promise<string>)()).resolves.toBe('plan');
+  });
+
   it('without a hub list the run keeps the body line: no namedSkills are passed', async () => {
     const repoPath = await plainRepo();
     setEnv({ SKILLS_DIR: undefined, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });

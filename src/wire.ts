@@ -67,6 +67,8 @@ export interface CreateRunParams {
   /** Absolute path to the target project repo — required (the sidecar child has no project cwd). */
   repoPath: string;
   flow?: string;
+  /** `flow` is the repository's configured default, not a chosen one: a GitHub issue's `flow:` label beats it. */
+  flowIsDefault?: boolean;
   provider?: string;
   transport?: string;
   maxTurns?: number;

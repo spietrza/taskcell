@@ -102,13 +102,27 @@ The GitHub watcher (`watch --source github`, which the Actions factory runs) pic
 order, and the run summary names which one applied:
 
 1. **input**: the `flow` workflow input (`--flow` / `--plan`);
-2. **app.json**: `flow` in `app.json` as committed on the default branch;
-3. **built-in**: the standard flow.
+2. **label**: the issue's [`flow:<name>` label](#picking-one-issues-flow-the-flowname-label);
+3. **app.json**: `flow` in `app.json` as committed on the default branch;
+4. **built-in**: the standard flow.
 
 A default branch or `app.json` that cannot be read fails the run rather than falling back. A repo flow's file in
 the worker's checkout must match the default branch's, else the run fails: update the checkout. A flow with a `ref`
 stage also needs its target file to match; modules the target imports are not checked. The default is
 looked up once per run. A factory edit to `app.json` is disclosed and escalated like other rule files.
+
+## Picking one issue's flow: the `flow:<name>` label
+
+Label a GitHub issue `flow:<name>` (e.g. `flow:plan`) to pick the flow of its implement run: a built-in one or a repo
+`.taskcell/flows/<name>.hcl` flow. The `flow` workflow input (`--flow` / `--plan`) beats the label, and the label beats the
+repository default. The run summary names the flow as `(from label)`.
+
+A name no flow declares, or two different `flow:` labels, stops the run before any model call: one comment on the issue
+lists the available flows and the issue gets `needs info` (the watch's `--needs-info-label`). Fix the label and apply
+`ready for agent` again.
+
+The label works for GitHub issues (including GitHub Projects items). A hub-board card has no labels: choose its flow with
+**Run with flow…** ([hub.md](hub.md)). GitLab, Linear and Jira ignore the label and keep the repository default.
 
 ## Per-stage prompt and skills
 

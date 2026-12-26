@@ -929,6 +929,43 @@ describe('runSourcedIssue', () => {
     log.mockRestore();
   });
 
+  describe('a flow:<name> label', () => {
+    const labelled = (...labels: string[]): SourceAdapter & { refuseFlowLabel: ReturnType<typeof vi.fn> } => {
+      const adapter = fakeAdapter([], STAGES);
+      return { ...adapter, prepare: vi.fn(async () => ({ task: { ...task, labels } })), refuseFlowLabel: vi.fn(async () => {}) };
+    };
+
+    it.each([
+      ['beats the repo default', {}, 'plan', 'label'],
+      ['loses to the flow input', { flow: 'default' }, 'default', 'input'],
+      ['beats app.json plan', { plan: true, planIsDefault: true }, 'plan', 'label'],
+    ])('%s', async (_name, extra, flow, source) => {
+      const log = vi.spyOn(console, 'log');
+      runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
+      const repoDefaultFlow = vi.fn(async () => 'default');
+      const adapter = labelled('flow:plan');
+      await runSourcedIssue('group/project#1', { repoPath: '/repo', repoDefaultFlow, ...extra }, adapter);
+      expect(log).toHaveBeenCalledWith(`taskcell: group/project#1 flow ${flow} (from ${source})`);
+      expect(repoDefaultFlow).not.toHaveBeenCalled();
+      expect(adapter.prepare).toHaveBeenCalledTimes(1);
+      expect(adapter.refuseFlowLabel).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it.each([
+      [['flow:nope'], 'unknown flow "nope" — choose one of: default'],
+      [['flow:plan', 'flow:default'], 'more than one flow label: flow:plan, flow:default'],
+    ])('stops before any stage on %j', async (labels, problem) => {
+      runStages.mockClear();
+      const adapter = labelled(...labels);
+      const result = await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter);
+      expect(result).toMatchObject({ parked: true, unknownFlow: true });
+      expect(adapter.refuseFlowLabel).toHaveBeenCalledTimes(1);
+      expect(adapter.refuseFlowLabel.mock.calls[0]![2]).toContain(problem);
+      expect(runStages).not.toHaveBeenCalled();
+    });
+  });
+
   describe('a flow with a stage gate', () => {
     const GATED: PipelineStage[] = [{ ...STAGES[0]!, gate: { approve: true } }, STAGES[1]!];
     const gatedAdapter = (replies: string[]): SourceAdapter & { gate: GateStore } => {

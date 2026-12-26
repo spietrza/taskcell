@@ -447,7 +447,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
           ...(maxRepairIterations !== undefined ? { maxRepairIterations } : {}),
           ...(escalateModel !== undefined ? { escalateModel } : {}),
-          ...(plan === true ? { plan } : {}),
+          ...(plan === true ? { plan, planIsDefault: true } : {}),
           ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
           // The hub's list is the run's whole hand-picked list; the same skills dir list_skills offered it from.
           ...(params.skills !== undefined ? { namedSkills: params.skills, namedSkillsOnly: true } : {}),
@@ -532,7 +532,9 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           return await runHubTask(params.hubTask, { ...common, repoPath, ...(auth !== undefined ? { auth } : {}) });
         }
         const deps = await githubDepsFromEnv(repoPath, undefined, authChoice, authEnv, { ...(auth !== undefined ? { auth } : {}) });
-        return await runGithubIssue(params.issueRef, { ...deps, ...common });
+        // A configured flow is the repository default, not an input: the issue's `flow:` label beats it.
+        const { flow, ...unnamed } = common;
+        return await runGithubIssue(params.issueRef, { ...deps, ...(params.flowIsDefault === true && flow !== undefined ? { ...unnamed, repoDefaultFlow: async () => flow } : common) });
       } finally {
         await ctx.destroy();
         endRun();

@@ -169,6 +169,15 @@ describe('githubTracker', () => {
     expect(tracker.closeIssueOnMerge).toBe(true);
   });
 
+  it('refuseFlowLabel posts one comment and adds needs info', async () => {
+    const { gh, calls } = makeGh();
+    await githubTracker(makeDeps(), gh).refuseFlowLabel!('owner/repo#7', task, 'unknown flow "nope" — choose one of: default, plan');
+    const comments = calls.filter((c) => c[0] === 'issue' && c[1] === 'comment');
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.at(-1)).toContain('choose one of: default, plan');
+    expect(calls.some((c) => c[0] === 'issue' && c[1] === 'edit' && c.includes('needs info'))).toBe(true);
+  });
+
   it('signalBaseRed comments only, and never throws', async () => {
     const { gh, calls } = makeGh((a) => a[0] === 'issue');
     await expect(githubTracker(makeDeps(), gh).signalBaseRed('owner/repo#7', task, 'base is red')).resolves.toBeUndefined();

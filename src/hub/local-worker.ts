@@ -225,7 +225,7 @@ async function startRun(ctx: LocalWorkerContext, repoPath: string, number: numbe
     void (async () => {
       try {
         const funding = await planRunFunding({ configDir: ctx.configDir, repoPath, cfg: config, user: undefined, ...(provider !== undefined ? { provider } : {}), ...(ctx.userCredentials !== undefined ? { credentials: ctx.userCredentials } : {}), hostEnv: ctx.userCredentials?.hostEnv ?? {} });
-        const params = { issueRef: String(number), repoPath, transport: 'github' as const, startedBy: LOCAL_WORKER_LOGIN, ...(prJob !== undefined ? { prJob } : {}), ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow } : {}), ...fundingParams(funding) };
+        const params = { issueRef: String(number), repoPath, transport: 'github' as const, startedBy: LOCAL_WORKER_LOGIN, ...(prJob !== undefined ? { prJob } : {}), ...(provider !== undefined ? { provider } : {}), ...(flow !== undefined ? { flow, flowIsDefault: true } : {}), ...fundingParams(funding) };
         // Refused here, before the session takes it, the caller hands the trigger back (a Codex review the proxy cannot front, no credential).
         await ctx.checkRun?.(params, funding.credential);
         run = ctx.runSession.createRun(
