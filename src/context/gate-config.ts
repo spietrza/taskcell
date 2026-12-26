@@ -186,7 +186,7 @@ export function gateConfigChangedBlock(files: readonly GateConfigDiffFile[]): st
   const content = [
     GATE_CONFIG_HEADING,
     '',
-    "This diff touches checker config the verify gate runs from the agent's own worktree (coverage thresholds, lint rules, type settings, or the verify/test/lint/typecheck scripts) or a rule file that steers later runs and reviews (CLAUDE.md, AGENTS.md, CODEOWNERS, `.claude/`, `.cursor/`, flows, approver/gate config, `.husky/`). Weakening a check here — lowering a threshold, disabling a rule, relaxing a type setting, loosening a script — is blocking for review unless the linked issue explicitly asked for it.",
+    "This diff touches checker config the verify gate runs from the agent's own worktree (coverage thresholds, lint rules, type settings, or the verify/test/lint/typecheck scripts) or a rule file that steers later runs and reviews (CLAUDE.md, AGENTS.md, CODEOWNERS, `.claude/`, `.cursor/`, flows, app.json, approver/gate config, `.husky/`). Weakening a check here — lowering a threshold, disabling a rule, relaxing a type setting, loosening a script — is blocking for review unless the linked issue explicitly asked for it.",
     '',
     ...fileLines,
     ...moreFiles,

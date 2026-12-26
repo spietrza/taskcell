@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { deliveredChangeFacts } from '../context/gate-config.js';
 import { approverPolicySchema } from './policy.js';
 import { decide, reviewValidity, auditSample } from './rules.js';
 import { emptyDiffFacts } from './diff-facts.js';
@@ -233,6 +234,13 @@ describe('auditSample', () => {
     }
   });
 });
+
+  it.each(['.taskcell/app.json', '.vanguard/app.json'])('discloses and escalates a factory edit to %s', (path) => {
+    const { configPaths, configBlock } = deliveredChangeFacts(`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-{"flow":"strict"}\n+{"flow":"weak"}\n`);
+    expect(configBlock).toContain(path);
+    const result = decide(cleanFacts({ diff: cleanDiff({ paths: [path], gateConfigPaths: configPaths }) }), { ...policy, pathRules: {} }, 'seed-clean-1');
+    expect(result.rulesFired).toContain('gate-config-changed');
+  });
 
   it.each(['skills/review/SKILL.md', '.github/vanguard-skills/review/SKILL.md', 'skills.lock.json', 'vitest.config.ts'])('escalates protected config %s regardless of path policy', (path) => {
     const facts = cleanFacts({ diff: cleanDiff({ paths: [path], gateConfigPaths: [path] }) });

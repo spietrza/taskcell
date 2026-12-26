@@ -157,6 +157,17 @@ describe('mergeBaseIntoWorktree', () => {
     expect((await g(['status', '--porcelain'])).stdout).toBe('');
   });
 
+  it('a base that changed only flow files names flows, not CI config', async () => {
+    await writeFile(join(repo, 'a.txt'), 'a\n');
+    await commit('feature');
+    await landOnMain(async () => {
+      await mkdir(join(repo, '.taskcell', 'flows'), { recursive: true });
+      await writeFile(join(repo, '.taskcell', 'flows', 'f.hcl'), 'x\n');
+    });
+    expect(await mergeBaseIntoWorktree(repo, 'main', { mergeClean: true })).toMatchObject({ reason: 'the base changed flows and this branch was not created by the factory' });
+    expect(await mergeBaseIntoWorktree(repo, 'main', { mergeClean: true, factoryOwned: true, authorEmail: 't@t' })).toEqual({ status: 'clean', merged: true, rebased: true, flowsOnly: true });
+  });
+
   it('factory-owned branch + base CI change + code conflict: rebases, leaving no workflow change vs the base', async () => {
     await writeFile(join(repo, 'shared.txt'), 'feature\n');
     await commit('feature');

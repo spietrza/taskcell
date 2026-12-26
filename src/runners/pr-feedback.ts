@@ -280,6 +280,8 @@ export interface BaseResolution {
   base: string;
   files: string[];
   rebased?: boolean;
+  /** The base changes that forced the rebase are flow files only, not CI config. */
+  flowsOnly?: boolean;
 }
 
 /**
@@ -987,9 +989,9 @@ export function buildRevisionSummary(input: RevisionSummaryInput): string {
   }
 
   if (input.mergedBase !== undefined) {
-    const { base, files, rebased } = input.mergedBase;
+    const { base, files, rebased, flowsOnly } = input.mergedBase;
     if (rebased === true) {
-      lines.push('', '### Rebased onto base', '', `- Rebased the branch onto \`${base}\` (force-pushed with a lease) instead of merging it: \`${base}\` changed CI config, which the push token may not merge into a branch; ${files.length === 0 ? 'no conflicts' : `resolved conflicts in: ${formatConflictFiles(files)}`}`);
+      lines.push('', '### Rebased onto base', '', `- Rebased the branch onto \`${base}\` (force-pushed with a lease) instead of merging it: \`${base}\` ${flowsOnly === true ? 'changed flows, which the factory does not merge into a branch' : 'changed CI config, which the push token may not merge into a branch'}; ${files.length === 0 ? 'no conflicts' : `resolved conflicts in: ${formatConflictFiles(files)}`}`);
     } else if (files.length === 0) {
       lines.push('', '### Merged base', '', `- Merged \`${base}\` into the branch; git merged it cleanly (no conflicts).`);
     } else {

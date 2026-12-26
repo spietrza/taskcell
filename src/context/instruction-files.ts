@@ -17,12 +17,12 @@ const INSTRUCTION_PATH =
 
 /**
  * Files that set the rules for later runs and reviews: the instruction files above plus CODEOWNERS, the
- * factory's own flows/approver/gate config and husky hooks. (Copy-back holds flows anyway, as CI config.) A factory change to one is disclosed (or,
+ * factory's own flows/app/approver/gate config and husky hooks. (Copy-back holds flows anyway, as CI config.) A factory change to one is disclosed (or,
  * with `"ruleFiles": "drop"` in gate-config.json, dropped at copy-back). Deliberately not part of
  * workflowPaths(): base-merge holds and approver act refusal key on that, and the factory edits skills and docs.
  */
 export const RULE_PATH = new RegExp(
-  `${INSTRUCTION_PATH.source}|(^|[\\\\/])CODEOWNERS$|^\\.(taskcell|vanguard)[\\\\/](flows([\\\\/]|$)|approver\\.json$|gate-config\\.json$)|(^|[\\\\/])\\.husky([\\\\/]|$)`,
+  `${INSTRUCTION_PATH.source}|(^|[\\\\/])CODEOWNERS$|^\\.(taskcell|vanguard)[\\\\/](flows([\\\\/]|$)|approver\\.json$|gate-config\\.json$|app\\.json$)|(^|[\\\\/])\\.husky([\\\\/]|$)`,
   'i',
 );
 
