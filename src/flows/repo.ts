@@ -100,7 +100,7 @@ async function scanFlows(repoPath: string): Promise<ScanEntry[]> {
       source = await readFile(join(flowsDir(repoPath), file), 'utf8');
       out.push({ file, doc: await parseFlowHcl(source) });
     } catch (err) {
-      const claimed = /^\s*flow\s+"([^"]+)"/m.exec(source)?.[1];
+      const claimed = /^[ \t]*flow[ \t]+"([^"\n]+)"/m.exec(source)?.[1];
       out.push({
         ...(claimed !== undefined ? { claimed } : {}),
         file,

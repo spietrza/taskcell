@@ -286,16 +286,23 @@ export async function answerCard(
     const undo = card !== undefined && answered(card.body).length <= MAX_BODY_LENGTH
       ? await answerHubGate(repoPath, id, body, { title: card.title, before: card.body, after: answered(card.body) })
       : undefined;
+    let written: string | undefined;
     await editHubTask(configDir, repoPath, id, (t) => {
       const next = answered(t.body);
       if (next.length > MAX_BODY_LENGTH) throw new BadRequestError(`the answer makes the task body longer than ${MAX_BODY_LENGTH} characters`);
-      t.body = next;
+      t.body = written = next;
       t.status = 'todo';
       delete t.reason;
       delete t.result;
       delete t.accepted;
       t.owner = opts.owner;
     }).catch(async (error: unknown) => {
+      // The write can fail after the card was stored (the journal's removal): the answer stands, and so does its gate reply.
+      const stored = await listHubTasks(configDir, repoPath).catch(() => []);
+      if (written !== undefined && stored.some((t) => t.id === id && t.body === written)) {
+        console.warn(`taskcell: ${id} took the answer, but its write did not finish: ${failureReason(error)}`);
+        return;
+      }
       // The card did not move: take the reply back, so the question stays and a Retry finds the gate as it was.
       await undo?.().catch((e: unknown) => console.warn(`taskcell: ${id} could not take the gate reply back: ${failureReason(e)}`));
       throw error;

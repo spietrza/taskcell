@@ -284,9 +284,6 @@ export function hubSkillsDir(env: NodeJS.ProcessEnv = process.env): string | und
   return env.SKILLS_DIR !== undefined && env.SKILLS_DIR !== '' ? env.SKILLS_DIR : undefined;
 }
 
-/** An absolute or home-relative path (POSIX, Windows, UNC); a repo-relative one such as REPO_SKILLS_DIR does not count. */
-const HOST_PATH_RE = /(?:^|[\s("'`=:,[])(?:\/|~|[A-Za-z]:[\\/]|\\\\)/;
-
 /** What a hub client is told when a registry cannot load: what is wrong, no host path (the detail goes to the hub log). */
 export function publicSkillsError(repoPath: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
@@ -294,12 +291,14 @@ export function publicSkillsError(repoPath: string, error: unknown): string {
   // The load error's own message names the directory; its cause says what is wrong.
   const root = error instanceof SkillsLoadError ? error.cause : error;
   if (root instanceof SkillLockError) return 'Skills cannot be listed: a skills.lock.json is invalid or does not match its skills; see the hub log.';
-  const message = root instanceof Error ? root.message : String(root);
-  return `Skills cannot be listed: ${HOST_PATH_RE.test(message) ? 'the skills directory cannot be read; see the hub log.' : message}`;
+  // Only a message known to be repo-relative passes: a filesystem error can name a relative SKILLS_DIR.
+  const isPublic = root instanceof Error && root.message === REPO_SKILLS_NOT_A_DIR;
+  return `Skills cannot be listed: ${isPublic ? root.message : 'the skills directory cannot be read; see the hub log.'}`;
 }
 
 /** Where a target repo keeps its own skills, relative to the repo root. Merged in by skillRegistryForRun. */
 export const REPO_SKILLS_DIR = '.github/vanguard-skills';
+const REPO_SKILLS_NOT_A_DIR = `${REPO_SKILLS_DIR} is not a directory; make it a directory of <name>/SKILL.md skills or remove it.`;
 
 /**
  * Skills only the spec pass may load. tech-spec fires on an under-specified task and forbids editing
@@ -365,7 +364,7 @@ async function repoSkills(repoPath: string): Promise<Record<string, string>> {
     throw new TaskcellError(`${REPO_SKILLS_DIR} resolves outside the repo (${dir}); keep the skills in the repo itself.`);
   }
   if (!(await stat(dir)).isDirectory()) {
-    throw new TaskcellError(`${REPO_SKILLS_DIR} is not a directory; make it a directory of <name>/SKILL.md skills or remove it.`);
+    throw new TaskcellError(REPO_SKILLS_NOT_A_DIR);
   }
   return skillsIn(dir);
 }

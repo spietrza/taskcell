@@ -328,7 +328,31 @@ test('a card write that fails after the gate reply is stored leaves the question
   expect((await store.read(t.id))?.replies).toEqual(['approve']);
 });
 
-test.each(['{}', 'null', 'not json', '{"replies":3}'])('a gate file holding %s reads as unanswered and the board still loads', async (content) => {
+test('a card write that fails after the card was stored keeps the gate reply, so the next run resumes', async () => {
+  await appConfig({ taskSource: 'hub' });
+  const t = await createHubTask(cfg, repo, { title: 'Validate the config', body: 'AC', owner });
+  await editHubTask(cfg, repo, t.id, (x) => { x.status = 'failed'; x.reason = 'gate'; });
+  await record(t.id, { completed: true, exitReason: 'completed', finalText: 'the plan', asked: 'Approve?' });
+  const store = hubGateStore(repo, t.id);
+  await store.pause(t.id, { flow: 'f', stage: 'planner', kind: 'approve', hash: taskHash({ title: t.title, description: t.body }), outcomes: [], diff: '', answers: [] });
+  const actual = await vi.importActual<typeof import('./hub-tasks.js')>('./hub-tasks.js');
+  vi.mocked(editHubTask).mockImplementationOnce(async (...args) => {
+    await actual.editHubTask(...args);
+    throw new Error('journal removal failed');
+  });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await answerCard({ configDir: cfg, repoPath: repo, id: t.id, body: 'approve', owner });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('journal removal failed'));
+  } finally {
+    warn.mockRestore();
+  }
+  const card = (await listHubTasks(cfg, repo))[0]!;
+  expect(card.status).toBe('todo');
+  expect(await openGate(store, t.id, { id: t.id, title: card.title, description: card.body } as Parameters<typeof openGate>[2])).toMatchObject({ approved: true });
+});
+
+test.each(['{}', 'null', 'not json', '{"replies":3}', '{"replies":[null]}', '{"replies":["approve"]}', '{"record":{},"replies":["approve"]}'])('a gate file holding %s reads as unanswered and the board still loads', async (content) => {
   await appConfig({ taskSource: 'hub' });
   const t = await createHubTask(cfg, repo, { title: 'Validate the config', body: 'AC', owner });
   await editHubTask(cfg, repo, t.id, (x) => { x.status = 'failed'; x.reason = 'gate'; });

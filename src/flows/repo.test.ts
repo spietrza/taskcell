@@ -372,4 +372,9 @@ describe('a flow file too broken to claim a name', () => {
     await seed('sec.hcl', 'flow {');
     expect((await unknownFlowError('sec', repo)).message).toMatch(/^flow "sec" \(sec\.hcl\) cannot run: /);
   });
+
+  it('is scanned in linear time when it is mostly blank lines', async () => {
+    await seed('sec.hcl', `${'\n'.repeat(300_000)}flow {`);
+    expect((await unknownFlowError('sec', repo)).message).toMatch(/^flow "sec" \(sec\.hcl\) cannot run: /);
+  });
 });

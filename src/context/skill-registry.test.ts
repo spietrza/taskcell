@@ -696,8 +696,22 @@ describe('publicSkillsError', () => {
     expect(told(error)).toBe('Skills cannot be listed: the skills directory cannot be read; see the hub log.');
   });
 
-  it('passes a path-free message through', () => {
-    const message = REPO_SKILLS_DIR + ' is not a directory; make it a directory of <name>/SKILL.md skills or remove it.';
-    expect(told(new SkillsLoadError(message, { cause: new Error(message) }))).toBe('Skills cannot be listed: ' + message);
+  it('does not name a relative SKILLS_DIR that cannot be read', async () => {
+    const dir = 'private-layout/skills';
+    const error: unknown = await skillRegistryForRun(dir, tmpdir()).catch((e: unknown) => e);
+    expect((error as Error).message).toContain(dir);
+    expect(told(error)).toBe('Skills cannot be listed: the skills directory cannot be read; see the hub log.');
+  });
+
+  it('passes a repo-relative message through', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-skills-public-'));
+    try {
+      await mkdir(join(repo, '.github'));
+      await writeFile(join(repo, REPO_SKILLS_DIR), 'a file');
+      const error: unknown = await skillRegistryForRun(undefined, repo).catch((e: unknown) => e);
+      expect(told(error)).toBe('Skills cannot be listed: ' + REPO_SKILLS_DIR + ' is not a directory; make it a directory of <name>/SKILL.md skills or remove it.');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 });

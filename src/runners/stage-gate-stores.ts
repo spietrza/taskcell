@@ -35,12 +35,15 @@ export function renderGateComment(record: GateRecord, resumeBy = 'apply `ready f
   return body;
 }
 
+const isGateRecord = (record: Partial<GateRecord> | null | undefined): record is GateRecord =>
+  Array.isArray(record?.outcomes) && Array.isArray(record.answers) && typeof record.diff === 'string';
+
 export function parseGateComment(body: string): GateRecord | undefined {
   const encoded = GATE_STATE_RE.exec(body)?.[1];
   if (encoded === undefined) return undefined;
   try {
     const record = JSON.parse(gunzipSync(Buffer.from(encoded, 'base64'), { maxOutputLength: 20_000_000 }).toString('utf8')) as GateRecord;
-    return Array.isArray(record.outcomes) && Array.isArray(record.answers) && typeof record.diff === 'string' ? record : undefined;
+    return isGateRecord(record) ? record : undefined;
   } catch {
     return undefined;
   }
@@ -129,7 +132,8 @@ export async function answerHubGate(repoPath: string, id: string, reply: string,
 export async function hubQuestionAnswered(repoPath: string, id: string, askedAt: string): Promise<boolean> {
   const gate = await readHubGate(repoPath, id).catch(() => undefined);
   // Any JSON parses: a malformed file must not throw and take the whole board with it.
-  if (!Array.isArray(gate?.replies) || gate.replies.length === 0) return false;
+  if (!isGateRecord(gate?.record) || typeof gate.record.hash !== 'string') return false;
+  if (!Array.isArray(gate.replies) || gate.replies.length === 0 || !gate.replies.every((r) => typeof r === 'string')) return false;
   return gate.answeredAt === undefined || askedAt <= gate.answeredAt;
 }
 
