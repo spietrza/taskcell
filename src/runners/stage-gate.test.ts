@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cp, mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile, readFile, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -14,6 +14,19 @@ import { answerHubGate, githubGateStore, hubGateStore, parseGateComment, renderG
 import type { Task } from '../tasks/fetcher.js';
 
 const ran = vi.hoisted(() => ({ names: [] as string[], replies: new Map<string, string>() }));
+const disk = vi.hoisted(() => ({ full: false }));
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    // A full disk: part of the data lands, then the write fails.
+    writeFile: async (...[file, data, options]: Parameters<typeof actual.writeFile>) => {
+      if (!disk.full) return actual.writeFile(file, data, options);
+      await actual.writeFile(file, String(data).slice(0, 5), options);
+      throw new Error('ENOSPC');
+    },
+  };
+});
 vi.mock('../pipeline/stage-attempt.js', async (original) => ({
   ...await original<typeof import('../pipeline/stage-attempt.js')>(),
   stageInput: (stage: { name: string }) => ({ stage: stage.name }),
@@ -310,6 +323,44 @@ describe('hubGateStore', () => {
       await hub.close('hub-1');
       expect(await hub.read('hub-1')).toBeUndefined();
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a malformed gate file instead of starting over, and still lets the card be answered', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const hub = hubGateStore(dir, 'hub-1');
+      await hub.pause('hub-1', await paused(stages({ approve: true })));
+      const file = join(dir, '.taskcell', 'gates', 'hub-1.json');
+      for (const text of ['{"record":', '{"replies":[]}']) {
+        await writeFile(file, text);
+        warn.mockClear();
+        await expect(openGate(hub, 'hub-1', task)).rejects.toThrow(`${file} is damaged`);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(file));
+        expect(await answerHubGate(dir, 'hub-1', 'approve', { title: 'T', before: 'D', after: 'D+answer' })).toBeUndefined();
+        expect(await readFile(file, 'utf8')).toBe(text);
+      }
+    } finally {
+      warn.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the previous gate file when a write fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    try {
+      const hub = hubGateStore(dir, 'hub-1');
+      await hub.pause('hub-1', await paused(stages({ approve: true })));
+      const undo = await answerHubGate(dir, 'hub-1', 'approve', { title: 'T', before: 'D', after: 'D+answer' });
+      const before = await hub.read('hub-1');
+      disk.full = true;
+      await expect(undo!()).rejects.toThrow('ENOSPC');
+      expect(await hub.read('hub-1')).toEqual(before);
+      expect(await readdir(join(dir, '.taskcell', 'gates'))).toEqual(['hub-1.json']);
+    } finally {
+      disk.full = false;
       await rm(dir, { recursive: true, force: true });
     }
   });

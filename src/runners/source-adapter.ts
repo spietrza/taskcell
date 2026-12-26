@@ -17,7 +17,7 @@ import { FLOW_LABEL_PREFIX, flowOf, flowsFromLabels, planIssueRun, resolveBaseSt
 import { assertFlowResolvable, availableFlows, FlowError } from '../flows/repo.js';
 import type { FlowDoc } from '../flows/types.js';
 import { executeIssueRun } from './run-execution.js';
-import { isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-gate.js';
+import { DamagedGateError, isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-gate.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
 import { applyProjectEgress, finishRunProjectEgress } from '../sandbox/project-hosts.js';
 import { withLimitRetries } from './limit-policy.js';
@@ -176,7 +176,15 @@ export async function watchGateFailure(
       if (taskId === undefined || memo.gated === false) return;
       const key = taskRefKey(taskId);
       if ((await newest()).get(key)?.timestamp !== before.get(key)?.timestamp) return;
-      if (memo.restarted === undefined && !(await gate.read(issueRef))?.replies.length) return;
+      // A damaged gate may hold an answer: record the run, so the failure shows on the card.
+      const answered = (): Promise<boolean> => gate.read(issueRef).then(
+        (found) => (found?.replies.length ?? 0) > 0,
+        (readError: unknown) => {
+          if (readError instanceof DamagedGateError) return true;
+          throw readError;
+        },
+      );
+      if (memo.restarted === undefined && !(await answered())) return;
       const result = { taskId, completed: false, exitReason: 'error' as const, turns: 0, worktreePath: deps.repoPath, worktreePreserved: false, finalText: failureReason(error) };
       const writer = beginRun(deps.repoPath, taskId, undefined, {
         secretEnvVars: deps.customProviders?.flatMap((c) => c.spec?.keyEnv ?? []) ?? [],

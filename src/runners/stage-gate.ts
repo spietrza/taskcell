@@ -55,6 +55,14 @@ export interface OpenGate {
   approved: boolean;
 }
 
+/** A stored gate that cannot be read. It is not "no gate": that would restart the flow and drop its answers. */
+export class DamagedGateError extends Error {
+  constructor(file: string) {
+    super(`the gate file ${file} is damaged; restore it, or delete it to start from the first stage`);
+    this.name = 'DamagedGateError';
+  }
+}
+
 /** Where a task source keeps a gate. `replies` are only those of people with write access, oldest first. */
 export interface GateStore {
   read(issueRef: string): Promise<{ record: GateRecord; replies: string[] } | undefined>;
