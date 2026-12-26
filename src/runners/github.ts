@@ -12,7 +12,7 @@ import { createOverlapChecker, overlapHoldMs } from '../tasks/overlap.js';
 import { formatFailureComment } from '../core/errors.js';
 import { isRateLimitHold, rateLimitHold } from '../core/rate-limit-marker.js';
 import { UsageCapError } from '../core/usage-cap.js';
-import { hasLabel } from '../core/labels.js';
+import { hasLabel, DEFAULT_GITHUB_AGENT_LABEL, DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import { runSpecGenerator } from './spec.js';
 import { NO_CHANGE_MSG, holdMessage, commentAndRevert, failureOrCapComment, runSpecCore, triageAgentRun } from './watch-shared.js';
 import type { WatchPrimitives, SpecWatchPrimitives, GenerateSpec } from './watch-shared.js';
@@ -131,6 +131,15 @@ export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGh
     },
     async signalFlowEnd(issueRef: string, _task: Task, body: string) {
       await commentGithubIssue(deps.repoSlug, issueRef, body, gh).catch(() => undefined);
+    },
+    async refuseFlowLabel(issueRef: string, _task: Task, problem: string) {
+      const label = deps.needsInfoLabel ?? DEFAULT_GITHUB_NEEDS_INFO_LABEL;
+      // Indented: the label text stays literal (no mentions or markup).
+      const body = `**Taskcell did not run this issue.**\n\n    ${problem}\n\nFix or remove the \`flow:\` label, then ${deps.gateResumeBy ?? `apply \`${DEFAULT_GITHUB_AGENT_LABEL}\``}.`;
+      await Promise.all([
+        editGithubLabels(deps.repoSlug, issueRef, { add: [label], ensure: [label] }, gh).catch(() => undefined),
+        commentGithubIssue(deps.repoSlug, issueRef, body, gh).catch(() => undefined),
+      ]);
     },
     async signalBaseRed(issueRef: string, _task: Task, body: string) {
       // Comment only, no label (see Tracker); best-effort, like every other issue write-back.

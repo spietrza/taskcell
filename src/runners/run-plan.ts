@@ -51,6 +51,15 @@ export function modelFromLabels(labels: ReadonlyArray<string>, onInvalid?: (labe
   return model;
 }
 
+/** Issue label that picks ONE task's flow: `flow:<name>`. */
+export const FLOW_LABEL_PREFIX = 'flow:';
+
+/** The distinct flow names the task's labels carry (more than one is a conflict the run refuses). */
+export function flowsFromLabels(labels: ReadonlyArray<string>): string[] {
+  const names = labels.filter((l) => l.startsWith(FLOW_LABEL_PREFIX)).map((l) => l.slice(FLOW_LABEL_PREFIX.length).trim());
+  return [...new Set(names.filter((n) => n !== ''))];
+}
+
 /** Cap on implement-session resumes triggered by a failing conformance/verify gate, before falling back to a declared-partial PR. */
 export const MAX_REPAIR_ITERATIONS = 2;
 

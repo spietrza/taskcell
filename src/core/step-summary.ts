@@ -6,7 +6,7 @@ import { redactForPublish } from './secret-scan.js';
 import { fallbackReviewNote, isReviewStage, outcomeFailureKind } from './primary-failure.js';
 import type { SummaryOutcome } from './run-summary.js';
 
-export type FlowSource = 'input' | 'app.json' | 'built-in';
+export type FlowSource = 'input' | 'label' | 'app.json' | 'built-in';
 
 /** How a run ended, as the job summary states it. */
 export type StepSummaryExit = 'completed' | 'verify-failed' | 'secret-blocked' | 'no-changes' | 'base-red' | 'error';

@@ -13,7 +13,8 @@ import type { AgentAuth } from '../agents/auth.js';
 import type { ProviderChoice } from '../agents/registry.js';
 import type { PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import type { RunEvent } from '../pipeline/events.js';
-import { flowOf, planIssueRun, resolveBaseStages } from './run-plan.js';
+import { flowOf, flowsFromLabels, planIssueRun, resolveBaseStages } from './run-plan.js';
+import { assertFlowResolvable, FlowError } from '../flows/repo.js';
 import { executeIssueRun } from './run-execution.js';
 import { isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-gate.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
@@ -146,6 +147,8 @@ export function pickRunOptions(cmd: Readonly<Partial<RunOptions>>): RunOptions {
 export interface RunIssueDeps extends RunOptions, CredentialDeps {
   /** Read when the run names no flow (`--flow` / `--plan`): the repository's default flow. Unset = the built-in default. */
   repoDefaultFlow?: () => Promise<string | undefined>;
+  /** `plan` came from app.json, not `--plan`: a repository default, which a `flow:` label beats. */
+  planIsDefault?: boolean;
   /** Where the run's flow came from, for the run summary; set by the run itself. */
   flowSource?: FlowSource;
   /** The hub login (or `token`) that started this run; stamped on its run records. */
@@ -258,6 +261,11 @@ export interface Tracker {
   signalBaseRed(issueRef: string, task: Task, body: string): Promise<void>;
   /** Say on the task why a flow ended without a PR (`body` is publish-safe). Best-effort: must never throw. */
   signalFlowEnd(issueRef: string, task: Task, body: string): Promise<void>;
+  /**
+   * Present: the task's `flow:<name>` label picks its flow. Called when it names no runnable flow: say why on the
+   * task and mark it `needs info`. Best-effort: must never throw.
+   */
+  refuseFlowLabel?(issueRef: string, task: Task, problem: string): Promise<void>;
   /** Forge CI lookup for the base SHA: green there lets the run skip its own baseline verify. Absent for Linear/local. */
   baseCi?: ForgeCi;
   /** Where a flow's stage gate posts its question and reads the answer. Absent: the source cannot pause a run. */
@@ -271,6 +279,8 @@ export interface RunIssueResult {
   task: Task;
   /** A stage gate stopped the run, or it still waits for an answer: nothing was delivered. */
   parked?: true;
+  /** Set with `parked`: the `flow:` label named no runnable flow, so nothing ran. */
+  unknownFlow?: true;
   /** A flow stage chose `end`: the reason. Nothing was delivered. */
   ended?: string;
   /** Absent when the agent produced no changes (no PR opened). */
@@ -293,6 +303,18 @@ async function readSpecFile(path: string): Promise<string> {
     return await readFile(path, 'utf8');
   } catch (cause) {
     throw new Error(`--spec-file: cannot read ${path}: ${String(cause)}`);
+  }
+}
+
+/** Why the task's `flow:` labels cannot pick a flow, else undefined. */
+async function flowLabelProblem(names: string[], repoPath: string): Promise<string | undefined> {
+  if (names.length > 1) return `more than one flow label: ${names.map((n) => `flow:${n}`).join(', ')}`;
+  try {
+    await assertFlowResolvable(names[0]!, repoPath);
+    return undefined;
+  } catch (error) {
+    if (error instanceof FlowError) return error.message;
+    throw error;
   }
 }
 
@@ -328,6 +350,9 @@ export async function runSourcedIssue(
   // Its stages too: a retry must not re-read a flow file the checkout changed after the first attempt.
   let baseStages: ReturnType<typeof resolveBaseStages> | undefined;
   const stagesOnce: typeof resolveBaseStages = (...args) => (baseStages ??= resolveBaseStages(...args));
+  // And the flow labels: the first attempt's choice holds for the run.
+  let flowLabels: string[] | undefined;
+  const flowLabelsOnce = (task: Task): string[] => (flowLabels ??= flowsFromLabels(task.labels));
   try {
     const result = await withLimitRetries(issueRef, runDeps, (deps) =>
       runSourcedIssueAttempt(
@@ -344,10 +369,11 @@ export async function runSourcedIssue(
         host,
         exhausted,
         stagesOnce,
+        flowLabelsOnce,
       ),
     );
     if (result.baseRed === true) await stop('preflight failure: base branch red');
-    if (result.parked === true) await stop('waiting at a stage gate');
+    if (result.parked === true) await stop(result.unknownFlow === true ? 'unknown flow label' : 'waiting at a stage gate');
     return result;
   } catch (error) {
     await stop(`${runStarted ? 'crash' : 'preflight failure'}: ${failureReason(error)}`);
@@ -362,6 +388,7 @@ async function runSourcedIssueAttempt(
   host: ReviewHost,
   exhausted: Set<string>,
   stagesOnce: typeof resolveBaseStages,
+  flowLabelsOnce: (task: Task) => string[],
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
   const scoped = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
@@ -369,10 +396,23 @@ async function runSourcedIssueAttempt(
   await applyProjectEgress(scoped.sandboxContext, scoped.repoPath);
   // Stamp usage and release this run's allowances on every exit path, so the shared proxy never holds a finished run's grants.
   try {
-    const named = flowOf(scoped);
-    const repoFlow = named === undefined ? await scoped.repoDefaultFlow?.() : undefined;
-    const flowSource: FlowSource = named !== undefined ? 'input' : repoFlow !== undefined ? 'app.json' : 'built-in';
-    const deps: RunIssueDeps = { ...scoped, flowSource, ...(repoFlow !== undefined ? { flow: repoFlow } : {}) };
+    const named = flowOf(scoped.planIsDefault === true ? { ...scoped, plan: false } : scoped);
+    // Only a label can pick the flow of an unnamed run before the default does, so only then is the task fetched first.
+    const early = named === undefined && tracker.refuseFlowLabel !== undefined ? await tracker.prepare(issueRef) : undefined;
+    const labelled = early === undefined ? [] : flowLabelsOnce(early.task);
+    if (early !== undefined && labelled.length > 0) {
+      const problem = await flowLabelProblem(labelled, scoped.repoPath);
+      if (problem !== undefined) {
+        console.log(`taskcell: ${issueRef} not run: ${problem}`);
+        await tracker.refuseFlowLabel!(issueRef, early.task, problem);
+        return { task: early.task, parked: true, unknownFlow: true };
+      }
+    }
+    const labelFlow = labelled[0];
+    const repoFlow = named === undefined && labelFlow === undefined ? (await scoped.repoDefaultFlow?.()) ?? flowOf(scoped) : undefined;
+    const flowSource: FlowSource = named !== undefined ? 'input' : labelFlow !== undefined ? 'label' : repoFlow !== undefined ? 'app.json' : 'built-in';
+    const picked = labelFlow ?? repoFlow;
+    const deps: RunIssueDeps = { ...scoped, flowSource, ...(picked !== undefined ? { flow: picked } : {}) };
     console.log(`taskcell: ${issueRef} flow ${flowOf(deps) ?? 'default'} (from ${flowSource})`);
     // Named-flow dispatch, resolved FIRST: a flow typo must fail before the tracker fetch, the
     // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
@@ -380,7 +420,7 @@ async function runSourcedIssueAttempt(
     // the back-compat alias for flow 'plan'.
     const baseStages = await stagesOnce(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
-    const [{ task: preparedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
+    const [{ task: preparedTask }, skills] = await Promise.all([early ?? tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
     // Only a gated flow reads the gate state: a flow without gates runs exactly as before.
     const opened = baseStages.some((s) => s.gate !== undefined) && tracker.gate !== undefined
       ? await openGate(tracker.gate, issueRef, preparedTask)
