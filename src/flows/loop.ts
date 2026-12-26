@@ -39,6 +39,10 @@ export function loopError(stages: readonly StageDecl[], loops: readonly LoopDecl
     if (at === -1) return `loop stage "${name}" is out of order: list loop stages in their declared order`;
     from = at + 1;
   }
+  // Later rounds change the code without running the other stages again, so an approval given there would go stale.
+  const first = names.indexOf(loop.stages[0]!);
+  const late = stages.find((s, i) => i > first && s.gate !== undefined && 'approve' in s.gate);
+  if (late !== undefined) return `stage "${late.name}" cannot have an approve gate after a loop starts: a later round could change the approved code`;
   // A `ref` stage is recorded under its export's name, which is not known here.
   if (loop.until === 'review_clean' && !stages.some((s) => loop.stages.includes(s.name) && (s.name === 'reviewer' || s.ref !== undefined))) {
     return 'a loop with until = "review_clean" must list the reviewer stage';

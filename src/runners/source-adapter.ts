@@ -15,7 +15,7 @@ import type { PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import type { RunEvent } from '../pipeline/events.js';
 import { flowOf, planIssueRun, resolveBaseStages } from './run-plan.js';
 import { executeIssueRun } from './run-execution.js';
-import { isGateComment, openGate, type GateStore } from './stage-gate.js';
+import { isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-gate.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
 import { applyProjectEgress, finishRunProjectEgress } from '../sandbox/project-hosts.js';
 import { withLimitRetries } from './limit-policy.js';
@@ -378,13 +378,14 @@ async function runSourcedIssueAttempt(
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
     const [{ task: preparedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
     // Only a gated flow reads the gate state: a flow without gates runs exactly as before.
-    const gate = baseStages.some((s) => s.gate !== undefined) && tracker.gate !== undefined
+    const opened = baseStages.some((s) => s.gate !== undefined) && tracker.gate !== undefined
       ? await openGate(tracker.gate, issueRef, preparedTask)
       : undefined;
-    if (gate === 'waiting') {
+    if (opened === 'waiting') {
       console.log(`taskcell: ${issueRef} still waits for an answer from someone with write access; not run`);
       return { task: preparedTask, parked: true };
     }
+    const gate = opened === 'stale' ? undefined : opened;
     // The gate's own comments hold recorded state, not discussion: they never reach a prompt or the spec reader.
     const fetchedTask = preparedTask.comments.some((c) => isGateComment(c.body))
       ? { ...preparedTask, comments: preparedTask.comments.filter((c) => !isGateComment(c.body)) }
@@ -415,7 +416,7 @@ async function runSourcedIssueAttempt(
     });
     // The session owns the provider sidecars, sandbox and context: closed on every exit path below.
     try {
-      const result = await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted, ...(gate !== undefined ? { resume: gate } : {}) });
+      const result = await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted, ...(gate !== undefined ? { resume: gate } : {}), ...(opened === 'stale' ? { gateRestart: TASK_CHANGED } : {}) });
       if (gate !== undefined && result.parked !== true && result.secretBlocked !== true && result.baseRed !== true) {
         // The result is already delivered: a failed close must not turn it into a failed run.
         await tracker.gate!.close(issueRef).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not close its flow gate: ${failureReason(error)}`));

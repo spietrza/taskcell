@@ -134,6 +134,8 @@ export interface IssueRunExecution {
   exhausted: Set<string>;
   /** An answered stage gate this run resumes from. */
   resume?: OpenGate;
+  /** Why an earlier stage gate was dropped: this run starts from the first stage and says so. */
+  gateRestart?: string;
 }
 
 /**
@@ -192,6 +194,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
   });
   let resume = run.resume;
+  let gateRestart = run.gateRestart;
   let prior: ReturnType<typeof planResume>;
   let replayed: readonly StageOutcome[] = [];
   const ctx = await session.prepare(
@@ -416,16 +419,17 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     }
     // The paused run's edits go on top of the clean base only here, once it is certain that the run resumes from them.
     if (resume !== undefined) {
-      const planned = planResume(pipeline, flowName, resume);
+      const planned = planResume(pipeline, flowName, resume, ctx);
       prior = planned !== undefined && await restoreChanges(ctx, resume.record.diff) ? planned : undefined;
       // A copy: the stage runner adds this run's own outcomes to `prior.outcomes`.
       replayed = [...(prior?.outcomes ?? [])];
       if (prior === undefined) {
-        notes.push('gate: not resumed, started from the first stage');
-        await tracker.gate!.restart(issueRef, planned === undefined ? 'the flow changed since the gate' : 'the recorded changes no longer apply to the base branch');
+        gateRestart = planned === undefined ? 'the flow changed since the gate' : 'the recorded changes no longer apply to the base branch';
+        await tracker.gate!.restart(issueRef, gateRestart);
         resume = undefined;
       }
     }
+    if (gateRestart !== undefined) notes.push(`gate: not resumed, started from the first stage (${gateRestart})`);
     // One set of prompt variables for the whole run: the final-diff re-review below renders the same
     // reviewer prompt, so it must see the same task.
     const promptVerifyCmd = skipBaseline || resume !== undefined ? await resolveVerifyCommand(ctx.worktreePath, verifyOpts) : resolvedBase;
@@ -492,11 +496,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
     if (g.pausedAt !== undefined) {
       const record = gateRecord({ flow: flowName, stage: g.pausedAt, pipeline, outcomes, task, diff: await captureDiff(ctx.worktreePath), answers: resume?.answers ?? [], secretValues: credentials.secretValues() });
-      // The record leaves the machine (an issue comment): the same secret gate as a delivery.
-      const block = scanOutgoingForSecrets(`${await ctx.wm.outgoingDiff(ctx.worktreePath)}\n${JSON.stringify(record.outcomes)}`, task.id, 'stage gate', credentials.keyEnvNames);
+      // The record leaves the machine (an issue comment): its diff meets the same secret gate as a delivery, its stage texts are masked by gateRecord.
+      const block = scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), task.id, 'stage gate', credentials.keyEnvNames);
       if (block !== undefined) return await endSecretBlocked(block);
       await tracker.gate!.pause(issueRef, record);
-      await writer.writeStages(outcomes, { ...await stageMeta(), ...(tracker.gate!.asksOnRecord === true ? { asked: gateAsk(record) } : {}) });
+      await writer.writeStages(outcomes, { ...await stageMeta(), ...(tracker.gate!.asksOnRecord === true ? { asked: gateAsk(record, gateRestart) } : {}) });
       // Everything needed to resume is in the record: the worktree is left clean so it is removed with the sandbox.
       await discardChanges(ctx.worktreePath);
       notes.push(`gate: waiting for a human after ${g.pausedAt}`);

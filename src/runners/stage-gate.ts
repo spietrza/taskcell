@@ -73,20 +73,23 @@ const APPROVAL_RE = /^\s*(?:approved?|lgtm|ok(?:ay)?|yes|ship it|go ahead|looks 
 export const taskHash = (task: Pick<Task, 'title' | 'description'>): string =>
   createHash('sha256').update(`${task.title}\0${task.description}`).digest('hex');
 
+/** Why a gate is stale: the reason its restart notice and the run give. */
+export const TASK_CHANGED = 'the task changed since the gate';
+
 export const GATE_MARKER = '<!-- taskcell:gate';
 export const GATE_HEADER = '**Taskcell is waiting for you**';
 /** Anchored at both ends: a comment that merely quotes a marker is not one. */
 export const GATE_STATE_RE = /^\*\*Taskcell is waiting for you\*\*[\s\S]*\n<!-- taskcell:gate ([A-Za-z0-9+/=]+) -->\s*$/;
 export const isGateComment = (body: string): boolean => GATE_STATE_RE.test(body) || body.startsWith(`${GATE_MARKER}-closed -->`);
 
-/** The open gate of a task, `'waiting'` while nobody with write access answered it, undefined when there is none or it is stale. */
-export async function openGate(store: GateStore, issueRef: string, task: Task): Promise<OpenGate | 'waiting' | undefined> {
+/** The open gate of a task, `'waiting'` while nobody with write access answered it, `'stale'` when the task changed since, undefined when there is none. */
+export async function openGate(store: GateStore, issueRef: string, task: Task): Promise<OpenGate | 'waiting' | 'stale' | undefined> {
   const found = await store.read(issueRef);
   if (found === undefined) return undefined;
   const { record, replies } = found;
   if (record.hash !== taskHash(task)) {
-    await store.restart(issueRef, 'the task changed since the gate');
-    return undefined;
+    await store.restart(issueRef, TASK_CHANGED);
+    return 'stale';
   }
   const last = replies.at(-1);
   await store.mark(issueRef, last === undefined);
@@ -138,17 +141,18 @@ export function gateQuestion(record: GateRecord): string {
     : (extractTag(gatedOutput(record), GATE_QUESTION_TAG) ?? '').trim();
 }
 
-/** The stage's output followed by the question: the end of it is what the hub shows. */
-export function gateAsk(record: GateRecord): string {
-  return `${gatedOutput(record).slice(-1200)}\n\n${gateQuestion(record).slice(-700)}`.trim();
+/** The stage's output followed by the question: the end of it is what the hub shows. `restarted`: why an earlier gate was not resumed. */
+export function gateAsk(record: GateRecord, restarted?: string): string {
+  const note = restarted !== undefined ? `Started again from the first stage: ${restarted}.\n\n` : '';
+  return `${gatedOutput(record).slice(-1200)}\n\n${note}${gateQuestion(record).slice(-700)}`.trim();
 }
 
 /**
  * The stage runner's `prior` for a resumed run: the stages before the resume point keep their recorded output. An
  * approval resumes after the gated stage; an answered question or a rejection runs that stage again. Undefined when the
- * record does not fit the pipeline.
+ * record does not fit the pipeline. The replayed outcomes are recorded under this run (`ctx`), like its own stages.
  */
-export function planResume(pipeline: readonly PipelineStage[], flow: string, gate: OpenGate): RunStagesOptions['prior'] {
+export function planResume(pipeline: readonly PipelineStage[], flow: string, gate: OpenGate, ctx: Pick<RunContext, 'taskId' | 'worktreePath'>): RunStagesOptions['prior'] {
   const { record } = gate;
   const at = pipeline.findIndex((s) => s.name === record.stage && s.gate !== undefined);
   if (record.flow !== flow || at === -1) return undefined;
@@ -162,7 +166,7 @@ export function planResume(pipeline: readonly PipelineStage[], flow: string, gat
     outcomes: record.outcomes.filter((o) => done.has(o.name)).map((o) => ({
       name: o.name,
       ...(o.providerName !== undefined ? { providerName: o.providerName } : {}),
-      result: { taskId: '', completed: o.completed, exitReason: o.completed ? 'completed' as const : 'incomplete' as const, turns: 0, worktreePath: '', worktreePreserved: false, finalText: o.finalText },
+      result: { taskId: ctx.taskId, completed: o.completed, exitReason: o.completed ? 'completed' as const : 'incomplete' as const, turns: 0, worktreePath: ctx.worktreePath, worktreePreserved: false, finalText: o.finalText },
     })),
     spentUsd: 0,
     previousDiff: Buffer.from(record.diff, 'latin1').toString('utf8'),
@@ -201,8 +205,8 @@ const intentToAdd = async (worktreePath: string): Promise<void> => {
 /** The worktree's uncommitted changes, new and binary files included, in {@link GateRecord.diff}'s encoding. */
 export async function captureDiff(worktreePath: string): Promise<string> {
   await intentToAdd(worktreePath);
-  // Explicit prefixes: the user's diff.noprefix would make a diff `git apply` cannot read.
-  return (await execa('git', hostGitArgs(['diff', '--binary', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD']), { cwd: worktreePath, stripFinalNewline: false, encoding: 'latin1' })).stdout;
+  // Explicit prefixes, no textconv, no color: the user's git config would make a diff `git apply` cannot read.
+  return (await execa('git', hostGitArgs(['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD']), { cwd: worktreePath, stripFinalNewline: false, encoding: 'latin1' })).stdout;
 }
 
 export async function discardChanges(worktreePath: string): Promise<void> {

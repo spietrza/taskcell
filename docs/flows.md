@@ -57,7 +57,8 @@ stage {
   first stage and says so.
 - An `approve` gate is never dropped with its stage: `--no-simplify` on a gated simplifier, or an issue without a trusted
   spec on a gated conformance stage, fails the run. The cheap review tier keeps a gated conformance stage.
-- Gates work for GitHub issues and hub-board tasks, not with `--commit-author`. A gated stage cannot be in a loop.
+- Gates work for GitHub issues and hub-board tasks, not with `--commit-author`. A gated stage cannot be in a loop,
+  and an `approve` gate cannot come after a loop's first stage: a later round could change the approved code.
 - The record must fit in one issue comment (65536 characters); a run whose changes are too large to store fails.
 
 ## Picking the repository's default flow

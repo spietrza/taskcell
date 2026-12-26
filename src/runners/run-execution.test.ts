@@ -8,6 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeIssueRun, stagePicks } from './run-execution.js';
 import type { GateRecord } from './stage-gate.js';
+import { askingCards } from '../hub/asking.js';
+import { createHubTask, editHubTask } from '../hub/hub-tasks.js';
+import { OWNER } from '../hub/test-kit.js';
 import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { PoolEntryLimited, CredentialLimited, coolRescuedCredential } from './limit-policy.js';
 import { UsageCapError } from '../core/usage-cap.js';
@@ -134,6 +137,7 @@ interface RunOptions {
   skillIds?: string[];
   exhausted?: Set<string>;
   resume?: IssueRunExecution['resume'];
+  gateRestart?: string;
 }
 
 /** The context the last run() handed to executeIssueRun. */
@@ -182,7 +186,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
     },
   };
   const skills = { ids: () => [], inject: async () => {} } as unknown as SkillRegistry;
-  return executeIssueRun({ issueRef: 'group/project#1', plan, session, skills, tracker: f.tracker, host: f.host, exhausted, ...(opts.resume !== undefined ? { resume: opts.resume } : {}) });
+  return executeIssueRun({ issueRef: 'group/project#1', plan, session, skills, tracker: f.tracker, host: f.host, exhausted, ...(opts.resume !== undefined ? { resume: opts.resume } : {}), ...(opts.gateRestart !== undefined ? { gateRestart: opts.gateRestart } : {}) });
 }
 
 let fileSeq = 0;
@@ -1234,6 +1238,46 @@ describe('executeIssueRun with a stage gate', () => {
       const r = await resumeWith({ diff: DIFF.replace('new file mode 100644\n--- /dev/null', '--- a/gated.txt').replace('-0,0 +1', '-1 +1').replace('+from', '-gone\n+from') });
       expect(r).toMatchObject({ onTree: false, inSandbox: false, firstIsReview: false });
       expect(r.restart).toHaveBeenCalledWith('group/project#1', 'the recorded changes no longer apply to the base branch');
+    });
+  });
+
+  describe('on a hub card', () => {
+    let hubRepo: string;
+    let cfg: string;
+    beforeEach(async () => {
+      hubRepo = await mkdtemp(join(tmpdir(), 'gate-hub-repo-'));
+      cfg = await mkdtemp(join(tmpdir(), 'gate-hub-cfg-'));
+      await mkdir(join(hubRepo, '.taskcell'));
+      await writeFile(join(hubRepo, '.taskcell/app.json'), JSON.stringify({ taskSource: 'hub' }));
+      const owner = { actor: { login: 'token', admin: true }, caller: OWNER };
+      const card = await createHubTask(cfg, hubRepo, { title: 'T', body: 'D', owner });
+      await editHubTask(cfg, hubRepo, card.id, (t) => { t.status = 'failed'; });
+    });
+    afterEach(async () => {
+      await rm(hubRepo, { recursive: true, force: true });
+      await rm(cfg, { recursive: true, force: true });
+    });
+    const hubFakes = (): ReturnType<typeof gatedFakes> => {
+      const f = gatedFakes();
+      f.tracker.taskId = () => 'hub-1';
+      f.tracker.gate!.asksOnRecord = true;
+      return f;
+    };
+
+    it('asks the second gate\'s question after resuming past the first, under the card\'s id', async () => {
+      const f = hubFakes();
+      const pipeline: PipelineStage[] = [GATED[0]!, { name: 'simplifier', promptTemplate: 'SIMPLIFY', gate: { approve: true } }];
+      await run(f, { repoPath: hubRepo }, [], { stages: pipeline, agent: scriptedAgent().agent });
+      expect((await askingCards(cfg, hubRepo))[0]!.lastComment!.body).toContain('stage "implementer"');
+      const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+      await run(f, { repoPath: hubRepo }, [], { stages: pipeline, agent: scriptedAgent().agent, resume });
+      expect((await listRuns(runsRoot(hubRepo))).map((r) => [r.taskId, r.stages])).toEqual([['hub-1', ['implementer', 'simplifier']], ['hub-1', ['implementer']]]);
+      expect((await askingCards(cfg, hubRepo)).map((c) => [c.id, c.lastComment!.body])).toEqual([['hub-1', expect.stringContaining('stage "simplifier"')]]);
+    });
+
+    it('says on the card that a stale gate was not resumed', async () => {
+      await run(hubFakes(), { repoPath: hubRepo }, [], { stages: GATED, agent: scriptedAgent().agent, gateRestart: 'the task changed since the gate' });
+      expect((await askingCards(cfg, hubRepo))[0]!.lastComment!.body).toContain('Started again from the first stage: the task changed since the gate.');
     });
   });
 

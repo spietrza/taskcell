@@ -3,6 +3,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { assertStatePath, ensureStateDir, stateDir } from '../core/state-path.js';
+import { failureReason } from '../core/errors.js';
 import { DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import { classifyAuthor } from '../tasks/comment-trust.js';
 import { GitHubTaskFetcher, commentGithubIssue, defaultGhRunner, editGithubLabels, type GhRunner } from '../tasks/github.js';
@@ -68,7 +69,8 @@ export function githubGateStore(repoSlug: string, allowedAuthors: readonly strin
     },
     async pause(issueRef, record) {
       await comment(issueRef, renderGateComment(record, resumeBy));
-      await label(issueRef, true);
+      // The question is already posted: a failed label edit must not fail the paused run.
+      await label(issueRef, true).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not add the "${needsInfoLabel}" label: ${failureReason(error)}`));
     },
     // Removing a label the issue does not carry can fail; the state is only a marker for people.
     mark: (issueRef, waiting) => label(issueRef, waiting).catch(() => undefined),

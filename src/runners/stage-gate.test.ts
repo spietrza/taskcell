@@ -28,6 +28,7 @@ const stages = (gate: PipelineStage['gate']): PipelineStage[] => [
   { name: 'planner', promptTemplate: 'plan', ...(gate !== undefined ? { gate } : {}) },
   { name: 'implementer', promptTemplate: 'implement' },
 ];
+const ctx = { taskId: 't', worktreePath: '/wt' };
 const run = async (pipeline: PipelineStage[], prior?: ReturnType<typeof planResume>): ReturnType<typeof runBudgetedStages> => {
   ran.names = [];
   return runBudgetedStages({ taskId: 't' } as never, pipeline, { agent: { name: 'claude' } as never, ...(prior !== undefined ? { prior } : {}) });
@@ -55,6 +56,10 @@ describe('gate block', () => {
   it('refuses a bad gate, and a gate inside a loop', async () => {
     await expect(parseFlowHcl(src.replace('approve = true', 'approve = false'))).rejects.toThrow('either approve');
     await expect(parseFlowHcl(src.replace(/\}\n$/, '  loop {\n    stages = ["implementer"]\n    until = "verify_pass"\n    max = 2\n  }\n}\n'))).rejects.toThrow('part of a loop');
+    // An approve gate before the loop is fine; one after it would approve code a later round can change.
+    const looped = (gated: string): string => `flow "g" {\n  label = "G"\n${['planner', 'implementer', 'simplifier'].map((n) => `  stage {\n    name = "${n}"\n${n === gated ? '    gate {\n      approve = true\n    }\n' : ''}  }\n`).join('')}  loop {\n    stages = ["implementer"]\n    until = "verify_pass"\n    max = 2\n  }\n}\n`;
+    await expect(parseFlowHcl(looped('planner'))).resolves.toBeDefined();
+    await expect(parseFlowHcl(looped('simplifier'))).rejects.toThrow('after a loop starts');
     const doc = await parseFlowHcl(src);
     expect(() => coerceFlowDoc({ ...doc, stages: [{ ...doc.stages[0], gate: { approve: true, askWhen: 'x' } }] })).toThrow('gate must be');
   });
@@ -67,8 +72,8 @@ describe('a gated run', () => {
     expect(ran.names).toEqual(['planner']);
 
     const gate = await openGate(store(record, ['Approve.']), '1', task);
-    if (gate === undefined || gate === 'waiting') throw new Error('not open');
-    const result = await run(pipeline, planResume(pipeline, 'f', gate));
+    if (gate === undefined || typeof gate === 'string') throw new Error('not open');
+    const result = await run(pipeline, planResume(pipeline, 'f', gate, ctx));
     expect(ran.names).toEqual(['implementer']);
     expect(result.outcomes[0]!.result.finalText).toBe('planner output');
     const variables: Record<string, string> = {};
@@ -79,8 +84,8 @@ describe('a gated run', () => {
   it('re-runs the gated stage on a rejection, and stops there again', async () => {
     const pipeline = stages({ approve: true });
     const gate = await openGate(store(await paused(pipeline), ['ok, but split step 2']), '1', task);
-    if (gate === undefined || gate === 'waiting') throw new Error('not open');
-    const result = await run(pipeline, planResume(pipeline, 'f', gate));
+    if (gate === undefined || typeof gate === 'string') throw new Error('not open');
+    const result = await run(pipeline, planResume(pipeline, 'f', gate, ctx));
     expect(ran.names).toEqual(['planner']);
     expect(result).toMatchObject({ pausedAt: 'planner' });
     const variables: Record<string, string> = {};
@@ -103,7 +108,7 @@ describe('a gated run', () => {
     const record = await paused(stages({ approve: true }));
     expect(await openGate(store(record, []), '1', task)).toBe('waiting');
     const stale = store(record, ['approve']);
-    expect(await openGate(stale, '1', { ...task, description: 'edited' })).toBeUndefined();
+    expect(await openGate(stale, '1', { ...task, description: 'edited' })).toBe('stale');
     expect(stale.restart).toHaveBeenCalledOnce();
   });
 });
@@ -143,6 +148,20 @@ describe('githubGateStore', () => {
     expect(body.match(/^~{4,}.*$/gm)).toEqual(['~~~~text', '~~~~', '~~~~text', '~~~~']);
   });
 
+  it('a failed label edit does not fail the pause once the question is posted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const posted: string[][] = [];
+    const gates = githubGateStore('o/r', undefined, async (args) => {
+      if (args[1] !== 'comment') throw new Error('gh: 502');
+      posted.push(args);
+      return '';
+    });
+    await gates.pause('1', await paused(stages({ approve: true })));
+    expect(posted).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('gh: 502'));
+    warn.mockRestore();
+  });
+
   it('puts the state marker after the question', async () => {
     const body = renderGateComment(await paused(stages({ approve: true })));
     expect(body.startsWith('**Taskcell is waiting for you**')).toBe(true);
@@ -171,14 +190,14 @@ describe('an approve gate the run never reaches', () => {
     const result = await runBudgetedStages({ taskId: 't' } as never, late, { agent: { name: 'claude' } as never, gateBeforeReview: async () => ({ pass: false }) });
     expect(result).toMatchObject({ pausedAt: 'reviewer' });
     const record = gateRecord({ flow: 'f', stage: 'reviewer', pipeline: late, outcomes: result.outcomes, task, diff: '', answers: [], secretValues: [] });
-    expect(planResume(late, 'f', { record, answers: [], approved: true })!.from).toBe(1);
+    expect(planResume(late, 'f', { record, answers: [], approved: true }, ctx)!.from).toBe(1);
   });
 
   it('does not re-run a same-named stage before the resume point', async () => {
     const twice: PipelineStage[] = [{ name: 'reviewer', promptTemplate: 'a' }, { name: 'planner', promptTemplate: 'p', gate: { approve: true } }, { name: 'reviewer', promptTemplate: 'b' }];
     const first = await run(twice);
     const record = gateRecord({ flow: 'f', stage: 'planner', pipeline: twice, outcomes: first.outcomes, task, diff: '', answers: [], secretValues: [] });
-    await run(twice, planResume(twice, 'f', { record, answers: [], approved: true }));
+    await run(twice, planResume(twice, 'f', { record, answers: [], approved: true }, ctx));
     expect(ran.names).toEqual(['reviewer']);
   });
 });
@@ -230,6 +249,9 @@ describe('restoreChanges', () => {
         await git(dir, 'commit', '-qm', 'base');
       }
       await git(host, 'config', 'diff.noprefix', 'true');
+      await git(host, 'config', 'color.ui', 'always');
+      await git(host, 'config', 'diff.upper.textconv', 'tr a-z A-Z <');
+      await writeFile(join(host, '.git/info/attributes'), '*.txt diff=upper\n');
       await writeFile(join(host, 'old.txt'), latin1('caf\xe9 cr\xe8me\n'));
       await writeFile(join(host, 'new.txt'), latin1('na\xefve\n'));
       await rm(join(host, 'gone.txt'));
