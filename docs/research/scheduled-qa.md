@@ -19,7 +19,7 @@ Tried by hand in a factory run's sandbox, without model or GitHub credentials, a
 
 Limits:
 
-- `--demo` answers from in-browser fixtures (`dev/mockBackend.ts`). It tests the UI, not the hub backend. A real hub over a fixture repo was not tried.
+- `--demo` answers from in-browser fixtures (`apps/desktop/src/dev/mockBackend.ts`). It tests the UI, not the hub backend. A real hub over a fixture repo was not tried.
 - `pnpm test:e2e` in `apps/desktop` fails in the sandbox: Playwright looks for its own downloaded browser. A script must pass `executablePath: '/usr/bin/chromium'`, as `src/runners/ui-screens.ts` does.
 - The sandbox image has no `curl`, `gh` or Docker. So anything that starts a sandbox (`run`, `watch`, `eval --agentic`) is out.
 - Under `--egress`/`--llm-proxy`, `registry.npmjs.org` is allowlisted, so dependencies can be installed; other downloads (Playwright browsers) are not.
@@ -29,12 +29,15 @@ Limits:
 
 **The agent never writes to GitHub.** It runs with `copyBack: false` and no GitHub token, like `taskcell research`, and returns findings as JSON. The host validates them and files them.
 
-Finding fields: `surface` (`hub-web` | `landing`), `check` (short slug), `title`, `steps`, `expected`, `actual`, `acceptanceCriteria` (at least one), `security` (boolean). Anything that does not match is dropped.
+Finding fields: `surface` (`hub-web` | `landing`), `check` (one of the fixed values below), `location`, `title`, `steps`, `expected`, `actual`, `acceptanceCriteria` (at least one), `security` (boolean). Anything that does not match is dropped.
+
+- `check` is one of `crash`, `console-error`, `broken-link`, `layout-overflow`, `missing-content`, `wrong-behavior`, `accessibility`.
+- `location` is `<path>#<element>`: the page path without query string (the demo hub URL carries a token), then a slug of the control or section at fault, for example `/pl/#pricing-table`. At most 120 characters of `a-z 0-9 / . _ - #`, so it cannot close the HTML comment that holds it.
 
 Issue the host writes (title `QA: <title>`):
 
 ```markdown
-<!-- taskcell-qa: <surface>/<check> -->
+<!-- taskcell-qa: <surface>/<check>/<location> -->
 
 Found by the scheduled QA run at <commit sha>. Not verified by a human.
 
@@ -51,10 +54,17 @@ Found by the scheduled QA run at <commit sha>. Not verified by a human.
 Rules, all enforced by the host:
 
 - **Labels** are the constants `needs triage` and `qa`. Never `ready for agent`, `ready for spec` or `needs research`. Issues created with `GITHUB_TOKEN` also start no workflows.
-- **Dedup.** The hidden `surface/check` marker is matched against the run's own QA issues in all states: open skips, closed as "not planned" mutes, closed as completed allows a new issue. This follows `src/cli/retro-file.ts`. A model may name the same bug differently, so the prompt also gets the titles of all open issues (as escaped, untrusted data) and is told not to repeat them.
+- **Dedup.** The hidden `surface/check/location` marker is matched exactly against the run's own QA issues in all states: open skips, closed as "not planned" mutes, closed as completed allows a new issue. This follows `src/cli/retro-file.ts`. Each skipped or muted finding is logged with its marker key and the matched issue number, so a wrong match is visible; a `security` finding is never logged this way. A model may still word `location` differently for the same bug, so the prompt also gets the titles of all open issues and of muted QA issues (as escaped, untrusted data) and is told not to repeat them.
 - **Caps.** At most 3 new issues per run. When 10 QA issues are already open, the run exits before any model call.
 - **Text is untrusted**, because a human may later promote it to an agent prompt. Bound each field's length, put steps and actual output in code fences, neutralise `@mentions` (`neutralizeMentions` in `src/context/escape.ts`) and HTML comments, and drop a finding that matches the secret patterns in `src/core/secret-scan.ts`.
-- **Security findings are not filed.** The repo is public: a finding marked `security` is counted in the log without its content. The flag is the model's judgement, so this is not a guarantee. Triage should watch for it.
+- **Security findings are not filed.** The repo is public: a finding marked `security` is counted in the log without its content, before dedup. No failure path may print the agent's output either (below). The flag is the model's judgement, so this is not a guarantee. Triage should watch for it.
+- **No agent output in the log, on success or failure.** The Actions log is public, and `redactForPublish` masks credentials, not vulnerability details. Today these paths print it:
+  - `src/agents/claude-stream.ts`, when the CLI exits without a result: `console.error` prints up to 20,000 characters of raw stdout and 5,000 of stderr.
+  - The errors thrown there carry output tails (or, for a provider error, the reply text), and `src/cli/index.ts` prints the whole error, `cause` included (a stage timeout wraps the crash error as its `cause`).
+  - A `JSON.parse` error message quotes the reply it failed on.
+  - `runAgent` logs each agent turn when `TASKCELL_LOG_LEVEL=debug`.
+
+  So the QA stage needs a new stage option, passed to the provider, that turns off the `console.error` dump in `claude-stream.ts` and the debug turn log. `taskcell qa` must also catch every error from the stage and the parser, print only a fixed message, and exit non-zero.
 
 ## 3. How does it fit the epic?
 
@@ -78,9 +88,9 @@ Estimate for one `claude-sonnet-5-6` stage of about 40 turns, at the rates in `s
 | Output | 30 k | $0.30 |
 | **Total** | | **about $1.04** |
 
-- Plausible range $0.50 to $3. The stage gets `maxBudgetUsd` 3.
+- Plausible range $0.50 to $3. The stage gets `maxBudgetUsd` 3 and `timeoutMs` 15 minutes. Without that timeout, the 30-minute default (`DEFAULT_TIMEOUT_MS`, `src/core/taskcell.ts`) equals the job timeout, which also covers install and build.
 - Weekly: about $4.50 a month, $13 at the cap. On a subscription token it is plan usage, not a per-token charge.
-- Actions time: assume 15 minutes per run (install, build, image, agent), timeout 30.
+- Actions time: assume 15 minutes per run (install, build, image, agent), job timeout 30. The stage timeout of 15 leaves the other 15 for setup and filing.
 - Schedule: **Tuesdays 05:23 UTC**. Weekly matches how fast the two surfaces change and how fast 3 issues can be triaged; the odd minute avoids GitHub's busy slots; it stays clear of the Monday eval-suggest run.
 - Before raising the frequency, look at the first 4 runs: real cost, and how many issues were accepted or closed as "not planned".
 
@@ -101,8 +111,10 @@ Host-side filer only: it reads findings from JSON and writes issues as described
 ## Acceptance criteria
 
 - A module takes the findings JSON, a repo slug and `--max-new` (default 3) and creates issues in the format of section 2, including `## Acceptance criteria`.
+- The module returns the titles of muted QA issues for the prompt of issue 2.
 - The only labels applied are `needs triage` and `qa`; a test proves they share nothing with the routing labels.
-- A finding whose marker is on an open or "not planned" QA issue is not filed; one closed as completed can be filed again. Only issues authored by the run's own identity count.
+- `check` is validated against the fixed list and `location` against its format (section 2).
+- A finding whose `surface/check/location` marker is on an open or "not planned" QA issue is not filed, and is logged with that issue number (`security` findings excepted); one closed as completed can be filed again. Only issues authored by the run's own identity count.
 - No more than `--max-new` issues per call, and none when 10 QA issues are open.
 - Invalid findings and findings matching a secret pattern are dropped; `security` findings are not filed and their content is not logged.
 - Tests use a fake `gh` runner and cover each rule, plus `@mention`, HTML comment and code-fence escaping.
@@ -113,8 +125,9 @@ Depends on issue 1.
 
 ## Acceptance criteria
 
-- `taskcell qa --github-repo <owner/repo> --repo <path> [--llm-proxy] [--provider-model <m>] [--max-new <n>] [--dry-run]` runs one sandboxed `explore` stage with `copyBack: false`, a 40-turn cap and a $3 budget cap.
-- The prompt names the two surfaces of section 1, how to start them and the Chromium path, passes open issue titles as escaped untrusted data, and asks for findings as JSON.
+- `taskcell qa --github-repo <owner/repo> --repo <path> [--llm-proxy] [--provider-model <m>] [--max-new <n>] [--dry-run]` runs one sandboxed `explore` stage with `copyBack: false`, a 40-turn cap, a $3 budget cap and `timeoutMs` of 15 minutes (well below the job's `timeout-minutes: 30`).
+- The prompt names the two surfaces of section 1, how to start them and the Chromium path, passes open issue titles and muted QA issue titles as escaped untrusted data, lists the allowed `check` values and the `location` format, and asks for findings as JSON.
+- No agent transcript or unparseable reply is printed on any failure path, at any log level. This includes the crash path in `src/agents/claude-stream.ts` (CLI exits without a result: stdout/stderr tails and the thrown error), provider errors, stage timeouts and JSON parse errors (see section 2). Tests put a sentinel string in the agent output and prove it appears in no log line and no printed error.
 - The sandbox gets no GitHub token; only the host calls `gh`, through the filer of issue 1.
 - With 10 QA issues open, no model is called.
 - `--dry-run` prints the issues it would file and writes nothing.
@@ -144,7 +157,7 @@ jobs:
   qa:
     if: github.event_name == 'schedule' || contains(fromJSON('["spietrza","pawelkrystkiewicz"]'), github.actor)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 30 # keep well above the 15-minute stage timeout in `taskcell qa`
     permissions:
       contents: read
       issues: write
