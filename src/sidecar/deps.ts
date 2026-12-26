@@ -363,8 +363,11 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
         } catch (error) {
           const overridable = rawParams.flowIsDefault === true && rawParams.prJob === undefined && (rawParams.transport ?? 'github') === 'github';
           if (!overridable) throw error;
-          const { repoSlug } = await githubDepsFromEnv(rawParams.repoPath, undefined, {}, hostEnv, {});
-          if (!(await issueHasFlowLabel(repoSlug, rawParams.issueRef))) throw error;
+          // Once an attempt has checked the labels, its choice holds: an account rotation must not refuse a started run.
+          if (labelMemo.choice === undefined) {
+            const { repoSlug } = await githubDepsFromEnv(rawParams.repoPath, undefined, {}, hostEnv, {});
+            if (!(await issueHasFlowLabel(repoSlug, rawParams.issueRef))) throw error;
+          }
         }
       }
       // verifyCmd / reviewProvider / budgetUsd come from the repo's app.json (.taskcell/ or legacy .vanguard/), never the client.

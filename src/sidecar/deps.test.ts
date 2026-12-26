@@ -618,6 +618,19 @@ describe('createRun credential rotation', () => {
   });
   const destroy = vi.fn(async () => {});
 
+  it('does not look up the flow label again on the next account when the configured default is broken', async () => {
+    const repoPath = await plainRepo();
+    startSandboxContext.mockImplementation(async (opts: { llmProxy?: boolean }) => ({ proxyMode: false, destroy: async () => {}, ...opts }) as never);
+    issueHasFlowLabel.mockClear();
+    runGithubIssue.mockImplementationOnce(async (_ref, opts) => {
+      (opts.labelMemo as { choice?: Promise<unknown> }).choice = Promise.resolve({ flow: 'plan' });
+      throw new CredentialLimited(new ProviderLimitError('limit'), new Date(Date.now() + 3600_000));
+    });
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {}, credA, mkRotation(credB) as never);
+    expect(runGithubIssue).toHaveBeenCalledTimes(2);
+    expect(issueHasFlowLabel).toHaveBeenCalledTimes(1);
+  });
+
   it('continues on the next account in a fresh sandbox holding only that secret, and keeps both redacted until the end', async () => {
     const repoPath = await plainRepo();
     const limit = new ProviderLimitError('limit');

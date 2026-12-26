@@ -3,7 +3,7 @@ import { resolveRemoteBaseRef } from '../core/base-branch.js';
 import { STATE_DIR_NAMES, warnShadowedStateFile } from '../core/state-path.js';
 import { assertFlowMatchesRef, assertFlowResolvable, FlowError, refDeclaresFlow } from '../flows/repo.js';
 import { FLOWS } from '../api/capabilities.js';
-import { flowsFromLabels } from './run-plan.js';
+import { FLOW_LABEL_PREFIX, flowsFromLabels } from './run-plan.js';
 import { configuredFlow } from '../hub/app-config.js';
 import type { AppConfig } from '../hub/app-config.js';
 import { execa } from 'execa';
@@ -100,10 +100,12 @@ export async function assertFlowOnDefaultBranch(flow: string, repoPath: string, 
   await assertFlowMatchesRef(flow, repoPath, ref, `origin/${branch}`, 'a `flow:` label');
 }
 
-/** Whether the issue carries any `flow:` label, counted or not. */
+/** Whether the issue carries a `flow:` label that counts: one applied by someone with write access. */
 export async function issueHasFlowLabel(repoSlug: string, issueRef: string, gh: GhRunner = defaultGhRunner): Promise<boolean> {
   const { labels } = await new GitHubTaskFetcher(repoSlug, gh).fetch(issueRef);
-  return flowsFromLabels(labels).length > 0;
+  const present = labels.filter((l) => l.startsWith(FLOW_LABEL_PREFIX));
+  if (present.length === 0) return false;
+  return flowsFromLabels(await labelsAppliedByWriters(repoSlug, issueRef, present, undefined, gh)).length > 0;
 }
 
 /**
