@@ -632,6 +632,13 @@ describe('rebased base', () => {
     expect(summary).toContain('Rebased the branch onto `main`');
     expect(summary).toContain('changed CI config');
     expect(summary).not.toContain('### Merged base');
+    const flows = buildRevisionSummary({
+      repoSlug: 'o/r', number: 7, headRefOid: 'sha', commitSha: 'abc1234', addressed: [], deferred: [],
+      verification: { typecheck: 'pass', test: 'pass' }, whiteLabel: false,
+      mergedBase: { base: 'main', files: [], rebased: true, flowsOnly: true },
+    });
+    expect(flows).toContain('changed flows');
+    expect(flows).not.toContain('CI config');
     expect(buildRevisionPrompt(pr, [item], { base: 'main', files: ['a.ts'], rebased: true })).toContain('mid-rebase onto its base');
     expect(buildRevisionPrompt(pr, [item], { base: 'main', files: ['a.ts'] })).toContain('mid-merge with its base');
   });

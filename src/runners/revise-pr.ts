@@ -852,7 +852,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         return { pass: verification?.passed !== false && weakened.length === 0, repaired: repair.iterations > 0 };
       };
 
-      // A branch that no longer merges into its base (or, in a merge-only round, any branch behind it) is merged here (a merge commit), or, when the base changed CI config and the branch is the factory's, rebased onto it:
+      // A branch that no longer merges into its base (or, in a merge-only round, any branch behind it) is merged here (a merge commit), or, when the base changed CI config or flows and the branch is the factory's, rebased onto it:
       // conflict markers are left in the worktree for the agent, and the gate below runs on the result.
       const baseName = baseBranchOrDefault(pr.baseRefName, `PR ${id}`);
       const baseMerge = await mergeBaseIntoWorktree(ctx.worktreePath, baseName, {
@@ -880,7 +880,9 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
       if (baseMerge.status === 'clean') await recordBaseMerge([]);
       if (baseMerge.status === 'skipped') log(`revise-pr ${id}: base merge check skipped (${baseMerge.reason})`);
       const conflicted = baseMerge.status === 'conflicted' ? baseMerge.files : [];
-      const mergedBase = baseMerge.status === 'conflicted' && !held ? { base: baseName, files: conflicted, ...(rebased ? { rebased: true } : {}) } : undefined;
+      const flowsOnly = baseMerge.status !== 'skipped' && baseMerge.flowsOnly === true;
+      const rebaseMark: { rebased?: boolean; flowsOnly?: boolean } = rebased ? { rebased, ...(flowsOnly ? { flowsOnly } : {}) } : {};
+      const mergedBase = baseMerge.status === 'conflicted' && !held ? { base: baseName, files: conflicted, ...rebaseMark } : undefined;
       const forceWithLease = rebased ? pr.headRefOid : undefined;
       // Never report success on a PR that still conflicts: say so on the PR and leave `needs revision`
       // for a human (only the in-flight label goes, as for a rate limit).
@@ -903,7 +905,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         return await holdForConflict(baseMerge.unresolvable, baseMerge.reason);
       }
       if (cleanMerged) {
-        log(`revise-pr ${id}: ${baseName} ${rebased ? 'changed CI config, branch rebased onto it' : 'merged cleanly'}`);
+        log(`revise-pr ${id}: ${baseName} ${rebased ? `changed ${flowsOnly ? 'flows' : 'CI config'}, branch rebased onto it` : 'merged cleanly'}`);
         await refreshSandboxWorkspace(ctx);
       }
       if (mergedBase !== undefined) {
@@ -1384,7 +1386,7 @@ async function runReviseRound(forge: ReviseForge, deps: ReviseGithubPrDeps, exha
         verification: { typecheck: verificationStatus, test: verificationStatus },
         whiteLabel,
         ...(followUps.checklist.length > 0 ? { checklist: followUps.checklist, followUps: followUps.records } : {}),
-        ...(mergedBase !== undefined ? { mergedBase } : cleanMerged ? { mergedBase: { base: baseName, files: [], ...(rebased ? { rebased: true } : {}) } } : {}),
+        ...(mergedBase !== undefined ? { mergedBase } : cleanMerged ? { mergedBase: { base: baseName, files: [], ...rebaseMark } } : {}),
         ...(mergeOnly ? { mergeOnly } : {}),
         ...(baseMerge.status === 'skipped' ? { baseCheckSkipped: { base: baseName, reason: baseMerge.reason } } : {}),
       });

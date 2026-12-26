@@ -312,8 +312,15 @@ export async function runSourcedIssue(
   const stop = async (reason: string): Promise<void> => {
     if (assigned && !implementerStarted) await persistAssignmentStopped(configuredDeps.repoPath, { taskId, reason }).catch(() => undefined);
   };
+  // The default flow is looked up once per run: every retry attempt reuses it, so none can switch flows mid-run.
+  const lookup = configuredDeps.repoDefaultFlow;
+  let defaultFlow: Promise<string | undefined> | undefined;
+  const runDeps: RunIssueDeps = lookup === undefined ? configuredDeps : { ...configuredDeps, repoDefaultFlow: () => (defaultFlow ??= lookup()) };
+  // Its stages too: a retry must not re-read a flow file the checkout changed after the first attempt.
+  let baseStages: ReturnType<typeof resolveBaseStages> | undefined;
+  const stagesOnce: typeof resolveBaseStages = (...args) => (baseStages ??= resolveBaseStages(...args));
   try {
-    const result = await withLimitRetries(issueRef, configuredDeps, (deps) =>
+    const result = await withLimitRetries(issueRef, runDeps, (deps) =>
       runSourcedIssueAttempt(
         issueRef,
         {
@@ -327,6 +334,7 @@ export async function runSourcedIssue(
         tracker,
         host,
         exhausted,
+        stagesOnce,
       ),
     );
     if (result.baseRed === true) await stop('preflight failure: base branch red');
@@ -343,6 +351,7 @@ async function runSourcedIssueAttempt(
   tracker: Tracker,
   host: ReviewHost,
   exhausted: Set<string>,
+  stagesOnce: typeof resolveBaseStages,
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
   const scoped = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
@@ -359,7 +368,7 @@ async function runSourcedIssueAttempt(
     // provider proxies, and the sandbox spin-up (the CLI mirror of the sidecar fail-fast, S5 D6).
     // `--flow <name>` selects a FLOWS builder or a repo `.taskcell/flows/*.hcl` flow; `--plan` is
     // the back-compat alias for flow 'plan'.
-    const baseStages = await resolveBaseStages(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
+    const baseStages = await stagesOnce(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
     const [{ task: fetchedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
     const cooldowns = await readCooldowns(deps.repoPath).catch(() => new Map<string, Date>());

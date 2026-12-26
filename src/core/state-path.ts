@@ -75,12 +75,17 @@ export async function showStateFile(repoPath: string, ref: string, file: string)
   const legacyPath = `${LEGACY_STATE_DIR_NAME}/${file}`;
   if (!shadowWarned.has(legacyPath)) {
     const legacy = await execa('git', ['cat-file', '-e', `${ref}:${legacyPath}`], { cwd: repoPath, reject: false });
-    if (legacy.exitCode === 0) {
-      shadowWarned.add(legacyPath);
-      console.warn(`taskcell: using ${STATE_DIR_NAME}/${file} at ${ref}; ${legacyPath} there is ignored`);
-    }
+    if (legacy.exitCode === 0) warnShadowedStateFile(ref, file);
   }
   return text;
+}
+
+/** Say once that the legacy copy of `file` at `ref` is ignored in favour of the current one. */
+export function warnShadowedStateFile(ref: string, file: string): void {
+  const legacyPath = `${LEGACY_STATE_DIR_NAME}/${file}`;
+  if (shadowWarned.has(legacyPath)) return;
+  shadowWarned.add(legacyPath);
+  console.warn(`taskcell: using ${STATE_DIR_NAME}/${file} at ${ref}; ${legacyPath} there is ignored`);
 }
 
 /** Test seam: forget resolved state dirs and re-arm the one-time warnings. */

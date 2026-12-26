@@ -1,5 +1,6 @@
 import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
+import { execa } from 'execa';
 import { assertStatePath, ensureStateDir, stateDir } from '../core/state-path.js';
 import { FLOWS } from '../api/capabilities.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
@@ -184,6 +185,39 @@ export async function unknownFlowError(name: string, repoPath: string): Promise<
 export async function assertFlowResolvable(name: string, repoPath: string): Promise<void> {
   if (Object.hasOwn(FLOWS, name)) return;
   if ((await findDeclaring(name, repoPath)) === undefined) throw await unknownFlowError(name, repoPath);
+}
+
+/**
+ * Refuse a flow named on `ref` whose definition in this checkout differs from the one on `ref` (flows load from
+ * the working tree): a stale checkout would run an old definition. Built-ins have no file. A flow with a `ref`
+ * stage also runs checkout modules and whatever they import, so no tracked JS/TS/JSON may differ from `ref`.
+ */
+export async function assertFlowMatchesRef(name: string, repoPath: string, ref: string, refLabel: string): Promise<void> {
+  if (Object.hasOwn(FLOWS, name)) return;
+  const stale = `this checkout (${repoPath}) may be stale: update it to ${refLabel}`;
+  const match = await findDeclaring(name, repoPath);
+  if (match === undefined) {
+    throw new FlowError(`${(await unknownFlowError(name, repoPath)).message}. app.json on ${refLabel} names it, so ${stale}`);
+  }
+  const assertSameFile = async (absolute: string): Promise<void> => {
+    const path = relative(repoPath, absolute).split(sep).join('/');
+    // hash-object applies the checkout's line-ending filters, so the ids compare like for like.
+    const local = await execa('git', ['hash-object', '--', path], { cwd: repoPath, reject: false });
+    // `./` keeps the path relative to repoPath, as the working-tree read is.
+    const committed = await execa('git', ['rev-parse', '--verify', '--quiet', `${ref}:./${path}`], { cwd: repoPath, reject: false });
+    if (local.exitCode !== 0 || committed.stdout !== local.stdout) {
+      throw new FlowError(`flow "${name}": ${path} differs from the copy on ${refLabel}, so ${stale}`);
+    }
+  };
+  await assertSameFile(join(flowsDir(repoPath), match.file));
+  const targets = match.doc.stages.flatMap((s) => (s.ref === undefined ? [] : [s.ref.split('#')[0]!]));
+  if (targets.length === 0) return;
+  for (const target of targets) await assertSameFile(resolve(stateDir(repoPath), target));
+  const modules = ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'json'].map((ext) => `:/*.${ext}`);
+  const changed = (await execa('git', ['diff', '--name-only', ref, '--', ...modules], { cwd: repoPath })).stdout;
+  if (changed !== '') {
+    throw new FlowError(`flow "${name}" uses a ref, and ${changed.split('\n')[0]} differs from the copy on ${refLabel}, so ${stale}`);
+  }
 }
 
 /** Read one flow file: raw bytes + parsed doc. Returns the doc even when semantically invalid — the editor is how a broken flow gets fixed. */

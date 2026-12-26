@@ -927,6 +927,34 @@ describe('runSourcedIssue', () => {
     log.mockRestore();
   });
 
+  it('looks the default flow up once and reuses it on a retry attempt', async () => {
+    const repoDefaultFlow = vi.fn<() => Promise<string | undefined>>().mockResolvedValueOnce('plan').mockResolvedValue('default');
+    const log = vi.spyOn(console, 'log');
+    runStages.mockImplementationOnce(async (_ctx: unknown, _stages: unknown, opts: { onEvent: (event: RunEvent) => void }) => {
+      opts.onEvent({ type: 'stage-start', name: 'implementer', index: 0, of: 2 });
+      throw new ProviderLimitError("You've hit your usage limit");
+    });
+    runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
+    await runSourcedIssue('group/project#1', { repoPath: '/repo', providerModel: 'claude/sonnet:1, claude/opus:1', repoDefaultFlow }, fakeAdapter([], STAGES));
+    expect(runStages).toHaveBeenCalledTimes(2);
+    expect(repoDefaultFlow).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls.filter(([line]) => line === 'taskcell: group/project#1 flow plan (from app.json)')).toHaveLength(2);
+    log.mockRestore();
+  });
+
+  it('resolves the flow stages once and reuses them on a retry attempt', async () => {
+    const adapter = fakeAdapter([], STAGES);
+    const stages = vi.spyOn(adapter, 'stages');
+    runStages.mockImplementationOnce(async (_ctx: unknown, _stages: unknown, opts: { onEvent: (event: RunEvent) => void }) => {
+      opts.onEvent({ type: 'stage-start', name: 'implementer', index: 0, of: 2 });
+      throw new ProviderLimitError("You've hit your usage limit");
+    });
+    runStages.mockImplementation(async (_ctx: unknown, lowered: PipelineStage[]) => lowered.map((s) => stageOutcome(s.name)));
+    await runSourcedIssue('group/project#1', { repoPath: '/repo', providerModel: 'claude/sonnet:1, claude/opus:1' }, adapter);
+    expect(runStages).toHaveBeenCalledTimes(2);
+    expect(stages).toHaveBeenCalledTimes(1);
+  });
+
   it('persists stage outcomes WITH pr.prUrl on the committed path', async () => {
     const adapter = fakeAdapter([], STAGES);
     await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter);

@@ -12,7 +12,7 @@ export type BaseMerge =
    * a merge commit, or, when the base changed CI config and the branch is factory-owned (same rules as below), the
    * branch rewritten onto the base (`rebased`, force-pushed with a lease). Any other branch is then held (`conflicted`).
    */
-  | { status: 'clean'; merged?: true; rebased?: true }
+  | { status: 'clean'; merged?: true; rebased?: true; flowsOnly?: true }
   /** The check could not run (no remote, unrelated histories, fetch failed): nothing was changed. */
   | { status: 'skipped'; reason: string }
   /**
@@ -27,12 +27,15 @@ export type BaseMerge =
    * no pushed commit carries a workflow change relative to the base. A hold lists the code conflicts (none
    * for a clean `mergeClean` merge held because the base changed CI config) and says why in `reason`.
    */
-  | { status: 'conflicted'; files: string[]; unresolvable: string[]; rebased?: true; reason?: string };
+  | { status: 'conflicted'; files: string[]; unresolvable: string[]; rebased?: true; flowsOnly?: true; reason?: string };
 
 const FETCH_TIMEOUT_MS = 60_000;
 const git = (cwd: string, args: string[]): ReturnType<typeof execa> => execa('git', hostGitArgs(args), { cwd });
 /** The paths a NUL-separated (`-z`) git listing prints. */
 const gitPaths = async (cwd: string, args: string[]): Promise<string[]> => String((await git(cwd, args)).stdout).split('\0').filter((p) => p !== '');
+const FLOW_PATH_RE = /^\.(?:taskcell|vanguard)\/flows(\/|$)/i;
+/** What to call a set of CI-config paths in a message: repo flows are held like CI config but are not it. */
+const heldName = (paths: string[]): string => (paths.every((p) => FLOW_PATH_RE.test(p)) ? 'flows' : 'CI config');
 const MARKER_RE = /^<{7}( |$)/m;
 const CLOSING_MARKER_RE = /^>{7}( |$)/m;
 
@@ -80,27 +83,30 @@ export async function mergeBaseIntoWorktree(worktreePath: string, base: string, 
   const probed = probe.status === 'conflicted' ? probe.files : [];
   // A clean merge commit would carry those CI files too: it goes through the same hold-or-rewrite gate.
   if (ciPaths.length > 0) {
+    const held = heldName(ciPaths);
+    const changed = `the base changed ${held}`;
+    const flows = held === 'flows' ? { flowsOnly: true as const } : {};
     // The hold names the code conflicts and why the branch stays put, never the base's CI files (the branch did not change them).
     const hold = (reason: string): BaseMerge => ({ status: 'conflicted', files: probed, unresolvable: probed, reason });
-    if (opts.factoryOwned !== true) return hold('the base changed CI config and this branch was not created by the factory');
-    if (tree === undefined) return hold('the base changed CI config and the merge could not be computed');
+    if (opts.factoryOwned !== true) return hold(`${changed} and this branch was not created by the factory`);
+    if (tree === undefined) return hold(`${changed} and the merge could not be computed`);
     // Rewriting the branch leaves no workflow change relative to the base, but it must not drop a human's
     // signature, and a commit of the branch that touched CI config (even one later reverted) would be replayed: both stay with a human.
     const range = ['log', 'FETCH_HEAD..HEAD'];
     const authors = String((await git(worktreePath, [...range, '--format=%ae'])).stdout).split('\n').filter((l) => l !== '');
-    if (authors.some((e) => e !== (opts.authorEmail ?? 'vanguard@local'))) return hold('the base changed CI config and the branch has commits by a human');
+    if (authors.some((e) => e !== (opts.authorEmail ?? 'vanguard@local'))) return hold(`${changed} and the branch has commits by a human`);
     const ownCi = (await gitPaths(worktreePath, [...range, '--no-merges', '--no-renames', '--name-only', '--format=', '-z'])).filter((p) => isCiConfigPath(p));
-    if (ownCi.length > 0) return hold('the base changed CI config and the branch changes CI config itself');
+    if (ownCi.length > 0) return hold(`${changed} and the branch changes ${heldName(ownCi)} itself`);
     const marked = new Map<string, string>();
     for (const file of probed) {
       const text = String((await git(worktreePath, ['show', `${tree}:${file}`]).catch(() => ({ stdout: '' }))).stdout);
-      if (!MARKER_RE.test(text)) return hold('the base changed CI config and some conflicts (modify/delete, rename or binary) have no markers to resolve');
+      if (!MARKER_RE.test(text)) return hold(`${changed} and some conflicts (modify/delete, rename or binary) have no markers to resolve`);
       marked.set(file, text);
     }
     const rewritten = (await rebaseOntoBase(worktreePath, identity, marked, tree)) || (await squashOntoBase(worktreePath, identity, marked, tree, base));
-    if (!rewritten) return hold('the base changed CI config and the branch could not be rewritten onto it');
+    if (!rewritten) return hold(`${changed} and the branch could not be rewritten onto it`);
     for (const [file, text] of marked) await writeFile(join(worktreePath, file), text);
-    return probe.status === 'clean' ? { status: 'clean', merged: true, rebased: true } : { status: 'conflicted', files: probed, unresolvable: [], rebased: true };
+    return probe.status === 'clean' ? { status: 'clean', merged: true, rebased: true, ...flows } : { status: 'conflicted', files: probed, unresolvable: [], rebased: true, ...flows };
   }
   if (probe.status === 'clean') return await mergeCleanBase(worktreePath, identity);
 

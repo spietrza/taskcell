@@ -1,6 +1,7 @@
 import { readEnv } from '../core/env.js';
 import { resolveRemoteBaseRef } from '../core/base-branch.js';
-import { showStateFile } from '../core/state-path.js';
+import { STATE_DIR_NAMES, warnShadowedStateFile } from '../core/state-path.js';
+import { assertFlowMatchesRef } from '../flows/repo.js';
 import { configuredFlow } from '../hub/app-config.js';
 import type { AppConfig } from '../hub/app-config.js';
 import { execa } from 'execa';
@@ -75,19 +76,22 @@ export function githubReviewHost(repoPath: string, gh: GhRunner = defaultGhRunne
 /**
  * The repository's default flow: `flow` in `.taskcell/app.json` as committed on the default branch, never the
  * checkout's copy. Undefined when the file or key is absent. A default branch or config that cannot be read
- * throws: falling back to the built-in flow would silently skip the configured one.
+ * throws: falling back to the built-in flow would silently skip the configured one. So does a repo flow whose
+ * file in the checkout differs from the default branch's.
  */
 export async function repoDefaultFlow(repoPath: string, repoSlug: string, gh: GhRunner = defaultGhRunner): Promise<string | undefined> {
   const branch = await githubDefaultBranch(repoSlug, gh);
   const ref = await resolveRemoteBaseRef(repoPath, branch, { label: 'flow', keepLocalIfAhead: false, requireRemote: true });
-  let raw: string;
-  try {
-    raw = await showStateFile(repoPath, ref, 'app.json');
-  } catch {
-    return undefined;
-  }
-  const config = JSON.parse(raw) as AppConfig | null;
-  return config === null ? undefined : configuredFlow(config);
+  // ls-tree succeeds with no output for an absent path, so every failure from here on is a real git error.
+  const candidates = STATE_DIR_NAMES.map((dir) => `${dir}/app.json`);
+  const present = (await execa('git', ['ls-tree', '--full-tree', '--name-only', ref, '--', ...candidates], { cwd: repoPath })).stdout.split('\n');
+  const file = candidates.find((path) => present.includes(path));
+  if (file === undefined) return undefined;
+  if (candidates.every((path) => present.includes(path))) warnShadowedStateFile(ref, 'app.json');
+  const config = JSON.parse((await execa('git', ['show', `${ref}:${file}`], { cwd: repoPath })).stdout) as AppConfig | null;
+  const flow = config === null ? undefined : configuredFlow(config);
+  if (flow !== undefined) await assertFlowMatchesRef(flow, repoPath, ref, `origin/${branch}`);
+  return flow;
 }
 
 /**
