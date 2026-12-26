@@ -501,3 +501,13 @@ test('a retry with a flow is audited with flow.<name>', async () => {
   expect((await rpc(alice, 'hub_task_retry', { repoPath: repo, id: 'hub-1', flow: 'plan' })).status).toBe(200);
   expect(await audit()).toContainEqual(expect.objectContaining({ action: 'task-schedule', target: `${repo}:hub-1`, detail: ['flow.plan'] }));
 });
+
+test('starting a card on a flow that failed validation reports that flow\'s own error', async () => {
+  await useHubBoard();
+  await create('A');
+  await mkdir(join(repo, '.taskcell', 'flows'), { recursive: true });
+  await writeFile(join(repo, '.taskcell', 'flows', 'sec.hcl'), 'flow "sec" {\n  label = "Sec"\n\n  stage {\n    name = "implementer"\n    skills = ["no-such-skill"]\n  }\n}\n');
+  const refused = await rpc(alice, 'hub_task_start', { repoPath: repo, id: 'hub-1', flow: 'sec' });
+  expect(refused.status).toBe(400);
+  expect(refused.body.error.message).toBe('flow "sec" (sec.hcl) cannot run: stage "implementer" names unknown skill "no-such-skill"');
+});

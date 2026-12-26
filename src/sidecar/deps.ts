@@ -33,7 +33,7 @@ import { FACTORY_REVIEW_AUTHOR } from '../runners/pr-review.js';
 import type { CredentialDeps } from '../runners/agent-session.js';
 import { hubGhRunner, hubIdentity } from '../hub/hub-gh.js';
 import { assertSkillsInstalled } from '../context/named-skills.js';
-import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
+import { hubSkillsDir, publicSkillsError, skillRegistryForRun } from '../context/skill-registry.js';
 import { readAppConfig, runAppSettings, type RunAppSettings } from '../hub/app-config.js';
 import { BadRequestError } from './sidecar.js';
 import { ACCOUNT_ENV, CREDENTIAL_NAMES } from '../hub/credentials.js';
@@ -425,8 +425,11 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // (A `Skills:` line is only known once the issue is fetched; runSourcedIssue refuses that before any model call.)
       const skillsDir = hubSkillsDir();
       if (params.skills !== undefined && params.skills.length > 0) {
+        const registry = await skillRegistryForRun(skillsDir, repoPath).catch((error: unknown) => {
+          throw new BadRequestError(publicSkillsError(repoPath, error));
+        });
         try {
-          assertSkillsInstalled(params.skills, (await skillRegistryForRun(skillsDir, repoPath)).ids());
+          assertSkillsInstalled(params.skills, registry.ids());
         } catch (error) {
           throw new BadRequestError(error instanceof Error ? error.message : String(error));
         }

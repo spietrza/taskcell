@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, test, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -334,5 +334,27 @@ describe('deleteRepoFlow (S8)', () => {
   it('maps a non-ENOENT failure to FlowError (delete target is a directory)', async () => {
     await mkdir(join(flowsDir(), 'dir.hcl'), { recursive: true });
     await expect(deleteRepoFlow(repo, 'dir.hcl')).rejects.toThrow(FlowError);
+  });
+});
+
+describe('a skill registry that cannot load', () => {
+  const skilled = 'flow "sec" {\n  label = "Sec"\n\n  stage {\n    name = "implementer"\n    skills = ["db"]\n  }\n}\n';
+
+  it('names no host path in the listing or on save, and logs the detail', async () => {
+    await seed('sec.hcl', skilled);
+    const dir = join(repo, 'no-such-dir');
+    vi.stubEnv('SKILLS_DIR', dir);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const message = 'Skills cannot be listed: the skills directory cannot be read; see the hub log.';
+      const [entry] = await listRepoFlows(repo);
+      expect(entry?.error).toBe(message);
+      const { doc } = await readRepoFlow(repo, 'sec.hcl');
+      await expect(writeRepoFlow(repo, 'sec.hcl', doc)).rejects.toThrow(new FlowError(message));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(dir));
+    } finally {
+      log.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -144,6 +144,7 @@ stage {
 - `prompt` is added to that stage's prompt only, escaped, inside `<stage_instructions>`. It is never expanded as a
   template. At most 4096 bytes. In a quoted HCL string, `${` and `%{` are template syntax and cannot be saved.
 - `skills` are ids from the run's skill registry (`--skills` / `SKILLS_DIR` plus `.github/vanguard-skills/`); only that
-  stage is told to load and follow them. At most 20. Installed skills stay discoverable by every stage, as before.
+  stage is told to load and follow them. At most 20. Installed skills stay discoverable by every stage, including a stage
+  pinned to another provider (`provider` or a flow pool): they are installed for that provider too.
 - An unknown id is an error naming it: in the flow list and on save (against the hub's `SKILLS_DIR`), and at run start
   (against the run's registry), before any model call.

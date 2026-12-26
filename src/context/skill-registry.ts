@@ -284,6 +284,13 @@ export function hubSkillsDir(env: NodeJS.ProcessEnv = process.env): string | und
   return env.SKILLS_DIR !== undefined && env.SKILLS_DIR !== '' ? env.SKILLS_DIR : undefined;
 }
 
+/** What a hub client is told when a registry cannot load: what is wrong, no host path (the detail goes to the hub log). */
+export function publicSkillsError(repoPath: string, error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  console.error(`vanguard-hub: skills cannot be listed for ${repoPath}: ${detail}`);
+  return `Skills cannot be listed: ${/lock/i.test(detail) ? 'a skills lock does not match its skills' : 'the skills directory cannot be read'}; see the hub log.`;
+}
+
 /** Where a target repo keeps its own skills, relative to the repo root. Merged in by skillRegistryForRun. */
 export const REPO_SKILLS_DIR = '.github/vanguard-skills';
 

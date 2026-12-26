@@ -212,12 +212,14 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   let gateRestart = run.gateRestart;
   let prior: ReturnType<typeof planResume>;
   let replayed: readonly StageOutcome[] = [];
+  const stageAgentNames = plan.flowPools.stages.flatMap((s) => (s.provider !== undefined ? [s.provider.name] : []));
   const ctx = await session.prepare(
     {
       taskId: runTaskId,
       localRepoPath: deps.repoPath,
       ...(agents.reviewAgent !== undefined ? { reviewAgentName: agents.reviewAgent.name } : {}),
       ...(agents.fallbackAgent !== undefined ? { fallbackAgentName: agents.fallbackAgent.name } : {}),
+      ...(stageAgentNames.length > 0 ? { stageAgentNames } : {}),
       // Cut from origin's copy of the base when it is ahead of the local one (on Actions the checkout is
       // the event SHA and main may already have moved), so the sandbox, verification and review see the
       // tree the PR will land on (#423). A reused branch keeps its own history.

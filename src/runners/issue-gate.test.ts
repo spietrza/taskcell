@@ -124,6 +124,20 @@ describe('runGatedStages', () => {
     expect(g.outcomes.at(-1)?.result.finalText).toBe('re-reviewed');
   });
 
+  it('gives the first repair of a resumed run the replayed implementer\'s prompt and skills', async () => {
+    const stages = [{ name: 'implementer', promptTemplate: 'IMPLEMENT', prompt: 'Mind the migrations.', skills: ['db'] }, reviewerStage] as PipelineStage[];
+    stagesWith([implementer(), reviewer('ok')]);
+    const fresh: RepairGateOptions<GateResult>['fresh'][] = [];
+    h.repair.mockImplementation(async (_c: unknown, o: RepairGateOptions<GateResult>) => {
+      fresh.push(o.fresh);
+      return { passed: true, iterations: 0, last: { pass: true, feedback: '' } };
+    });
+    await runGatedStages(ctx, stages, { ...opts(), resume: { outcomes: [implementer()], from: 1 } as GatedStagesOptions['resume'] });
+    expect(fresh[0]?.promptTemplate).toBe('IMPLEMENT\n\n{{STAGE_EXTRAS}}');
+    expect(fresh[0]?.variables?.STAGE_EXTRAS).toContain('MUST load and follow each of them (in addition to any others that apply): db.');
+    expect(fresh[0]?.variables?.STAGE_EXTRAS).toContain('<stage_instructions>\nMind the migrations.\n</stage_instructions>');
+  });
+
   describe('flow loop', () => {
     const looped = [
       { name: 'implementer', promptTemplate: 'p', loop: { until: 'review_clean', max: 3 } },
