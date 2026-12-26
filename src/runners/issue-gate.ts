@@ -1,4 +1,4 @@
-import { escapePromptTags } from '../context/escape.js';
+import { diffForPrompt, escapePromptTags } from '../context/escape.js';
 import { gateChangedFilesEnv } from '../core/gate-scope.js';
 import { isStructuredProviderLimit } from '../core/rate-limit-marker.js';
 import { loadLessonsForTask } from '../core/lessons.js';
@@ -71,6 +71,8 @@ export interface GateOutcome {
   reviewRepairSkippedForBudget: boolean;
   /** A flow `loop`: the rounds that ran, why it stopped, and the stages (the reviewer aside) that never ran. */
   loop?: { rounds: number; max: number; stopped: string; notRun?: string[] };
+  /** A stage gate stopped the run after this stage: nothing is to be delivered. */
+  pausedAt?: string;
 }
 
 /** The run-summary line for a flow loop. */
@@ -95,6 +97,8 @@ export interface GatedStagesOptions {
   onOutcomes: (outcomes: StageOutcome[]) => void;
   /** Told the limit a skipped stage's own provider hit: no outcome carries it, and the limit policy must see it. */
   onSkippedLimit?: (limit: { name: string; primaryLimitResetAt: string }) => void;
+  /** Resume after a stage gate: the recorded outcomes of the stages before it, which do not run again. */
+  resume?: RunStagesOptions['prior'];
 }
 
 /** The implementer's latest <deviation_table>, '' when it wrote none (every spec step is then a gap). */
@@ -157,6 +161,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   let gateIterations = 0;
   let gateFeedback = '';
   let loopRun: GateOutcome['loop'];
+  let pausedAt: string | undefined;
   let secretBlock: SecretBlock | undefined;
   const reviewerStage = pipeline.find((s) => s.name === STAGE.REVIEWER);
   // Unreported idle repair costs, shared by every repairUntilGreen call and the budget checks here.
@@ -257,6 +262,21 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     return { pass, feedback, ...(unchangedResume ? { stop: true } : {}) };
   };
 
+  // A resumed run that replays the implementer has no session to repair in.
+  const replayedImplementer = opts.resume !== undefined && opts.resume.outcomes.some((o) => o.name === STAGE.IMPLEMENTER)
+    ? pipeline.find((s, i) => s.name === STAGE.IMPLEMENTER && i < (opts.resume!.from ?? 0))
+    : undefined;
+
+  const handOver = (implementer: PipelineStage): Record<string, string> => {
+    const before = pipeline[pipeline.indexOf(implementer) - 1]?.name ?? '';
+    return {
+      ...variables,
+      PREVIOUS_STAGE: before,
+      PREVIOUS_FINAL: opts.resume?.outcomes.find((o) => o.name === before)?.result.finalText ?? '',
+      PREVIOUS_DIFF: diffForPrompt(opts.resume?.previousDiff ?? ''),
+    };
+  };
+
   // Shared by the gate loop and the review-findings round below, so the caps, the escalation rule
   // and the provider the implementer's session belongs to cannot drift between them.
   const repairOpts = (spentIterations = 0): Omit<RepairGateOptions<GateResult>, 'gate'> => {
@@ -267,6 +287,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       outcomes,
       pipeline,
       reserved,
+      ...(replayedImplementer !== undefined ? { fresh: { promptTemplate: replayedImplementer.promptTemplate, variables: handOver(replayedImplementer) } } : {}),
       // One cap for the whole run: later gate runs get what the pre-review gate left over.
       // NOTE: with an explicit --max-repair-iterations N, an incomplete implementer can be resumed up
       // to ~2N times total — N in-stage (resumeUntilComplete inside runStages) plus N here.
@@ -306,6 +327,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     frozenBeforeReview,
     reviewRepairSkippedForBudget,
     ...(loopRun !== undefined ? { loop: loopRun } : {}),
+    ...(pausedAt !== undefined ? { pausedAt } : {}),
   });
 
   const loopStages = pipeline.filter((s) => s.loop !== undefined);
@@ -389,7 +411,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       agent: agents.agent,
       variables,
       ...(prior !== undefined ? { prior } : {}),
-      ...(deps.forkN !== undefined && prior === undefined
+      ...(deps.forkN !== undefined && prior === opts.resume
         ? { fork: { n: deps.forkN, complete: sandboxComplete(ctx, agents.agent), ...(opts.forkScore !== undefined ? { score: opts.forkScore } : {}) } }
         : {}),
       onEvent: opts.onEvent,
@@ -416,6 +438,10 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       },
     });
     setOutcomes(staged.outcomes);
+    if (staged.status === 'completed' && staged.pausedAt !== undefined) {
+      pausedAt = staged.pausedAt;
+      return undefined;
+    }
     const reviewerRan = reviewSince(priorReview) !== undefined;
     // A timeout can also return (a clean CLI exit) instead of throwing into onStageSkipped: no verdict either way.
     if (outcomes.some((o) => o.name === STAGE.REVIEWER && !priorOutcomes.has(o) && !o.result.completed && o.result.exitReason === 'timeout')) reviewUnavailable = true;
@@ -504,8 +530,8 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
     let prior: RunStagesOptions['prior'];
     for (let round = 1; ; round++) {
       const priorReview = lastReview();
-      const frozen = await runRound(prior, feedbackStage);
-      if (loop === undefined || secretBlock !== undefined) return;
+      const frozen = await runRound(round === 1 ? opts.resume : prior, feedbackStage);
+      if (loop === undefined || secretBlock !== undefined || pausedAt !== undefined) return;
       const review = reviewSince(priorReview);
       const met = loop.until === 'verify_pass'
         ? gatePassed && verification?.passed === true
@@ -564,7 +590,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
   } finally {
     console.log(summarizeOutcomes(outcomes));
   }
-  if (secretBlock !== undefined) return result();
+  if (secretBlock !== undefined || pausedAt !== undefined) return result();
   if (loopRun !== undefined) console.log(`taskcell: ${loopNote(loopRun)} for ${task.id}`);
   console.log(`taskcell: verify rounds skipped: ${verifySkippedRounds}, reused: ${verifyReusedRounds}`);
   console.log(`taskcell: gate ${gatePassed ? 'PASSED' : 'FAILED — declaring partial scope'} for ${task.id}`);

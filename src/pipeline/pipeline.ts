@@ -1,4 +1,6 @@
 import type { LoopUntil } from '../flows/loop.js';
+import type { StageGate } from '../flows/types.js';
+import { gateFired } from './gate-question.js';
 import { diffSummary } from '../context/diff-summary.js';
 import { execa } from 'execa';
 import { hostGitArgs } from '../worktree/host-git.js';
@@ -136,6 +138,8 @@ export interface PipelineStage {
   timeoutMs?: number;
   /** Set on the stages a flow's `loop` block repeats; the delivery gate (runGatedStages) runs the rounds. */
   loop?: { until: LoopUntil; max: number };
+  /** A flow stage's human gate: the run stops after this stage (see src/runners/stage-gate.ts). */
+  gate?: StageGate;
 }
 
 export interface StageOutcome {
@@ -168,7 +172,8 @@ export interface FrozenRun {
   byRunBudget?: true;
 }
 
-export type PipelineResult = { status: 'completed'; outcomes: StageOutcome[] } | FrozenRun;
+/** `pausedAt`: a gate stopped the run after this stage; the later stages did not run. */
+export type PipelineResult = { status: 'completed'; outcomes: StageOutcome[]; pausedAt?: string } | FrozenRun;
 
 export function makeFrozenRun(
   ctx: RunContext,
@@ -244,7 +249,7 @@ export interface RunStagesOptions {
    * `spentUsd` counts against maxCostUsd. Only `rerun` stages run; each other stage hands its earlier result
    * to the next one, so a rerun stage gets the same input (plan, findings) as in the first round.
    */
-  prior?: { outcomes: StageOutcome[]; spentUsd: number; previousDiff: string; rerun: ReadonlySet<string> };
+  prior?: { outcomes: StageOutcome[]; spentUsd: number; previousDiff: string; rerun: ReadonlySet<string>; from?: number; baseDiff?: Uint8Array };
 }
 
 /**
@@ -409,8 +414,15 @@ export async function runBudgetedStages(
     emit({ type: 'cost', usdSpent: spentUsd });
     index += 1;
   };
-  for (const stage of stages) {
-    if (opts.prior !== undefined && !opts.prior.rerun.has(stage.name)) {
+  const replayed = (stage: PipelineStage, at: number): boolean =>
+    opts.prior !== undefined && (at < (opts.prior.from ?? 0) || !opts.prior.rerun.has(stage.name));
+  // A run that ends early must not deliver past an approve gate it never reached.
+  const endedAt = (from: number, ended: PipelineResult): PipelineResult => {
+    const held = stages.find((s, i) => i >= from && s.gate !== undefined && 'approve' in s.gate && !replayed(s, i));
+    return held === undefined ? ended : { status: 'completed', outcomes, pausedAt: held.name };
+  };
+  for (const [position, stage] of stages.entries()) {
+    if (replayed(stage, position)) {
       const earlier = outcomes.filter((o) => o.name === stage.name).at(-1);
       if (earlier !== undefined) {
         previous = earlier.result;
@@ -418,16 +430,16 @@ export async function runBudgetedStages(
       }
       continue;
     }
-    if (spentUsd >= maxCostUsd) return frozenByRunBudget();
+    if (spentUsd >= maxCostUsd) return endedAt(position, frozenByRunBudget());
     if (opts.skipStage?.(stage, previousDiff) === true) continue;
     if (stage.name === STAGE.REVIEWER && !gated && opts.gateBeforeReview !== undefined) {
       gated = true;
       const gate = await opts.gateBeforeReview(outcomes);
-      if (!gate.pass) break;
+      if (!gate.pass) return endedAt(position, { status: 'completed', outcomes });
       // Gate repairs fold their cost into the implementer's outcome, not into this loop's counter: re-sum so the
       // reviewer's cap (and the freeze) see what the repairs spent, plus any unreported idle cost the gate reserved.
       spentUsd = roundUsd(outcomes.reduce((sum, o) => sum + (o.result.costUsd ?? 0), gate.reservedUsd ?? 0));
-      if (spentUsd >= maxCostUsd) return frozenByRunBudget();
+      if (spentUsd >= maxCostUsd) return endedAt(position, frozenByRunBudget());
       if (gate.diff !== undefined) {
         // A repair changed the tree: the reviewer must not see the pre-repair implementer result.
         previousDiff = gate.diff;
@@ -472,6 +484,7 @@ export async function runBudgetedStages(
         score: opts.fork.score ?? makeDiffScorer(opts.fork.complete),
         variables,
         ...(resume && sessionId !== undefined ? { forkFromSessionId: sessionId } : {}),
+        ...(opts.prior?.baseDiff !== undefined ? { baseDiff: opts.prior.baseDiff } : {}),
         ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
         ...(isFiniteCap ? { stageBudgetUsd: effectiveCap } : {}),
         ...(isFiniteGlobal ? { remainingBudgetUsd: remainingGlobal } : {}),
@@ -483,11 +496,12 @@ export async function runBudgetedStages(
         .reduce((acc, loser) => mergeAttempts(loser.result, acc), forkResult.winner);
       const forkStageCost = roundUsd(result.costUsd ?? 0);
       recordOutcome(stage, result, agent.name, forkStageCost, stage.model !== undefined ? { model: stage.model } : {}, forkResult.winner.turns);
+      if (gateFired(stage.gate, result.finalText)) return { status: 'completed', outcomes, pausedAt: stage.name };
 
       // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
       if (isFiniteCap && forkStageCost >= effectiveCap) {
         const policy = stage.onStageBudgetExceeded ?? 'continue';
-        if (policy === 'freeze') return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
+        if (policy === 'freeze') return endedAt(position + 1, makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes));
       }
       continue;
     }
@@ -540,6 +554,7 @@ export async function runBudgetedStages(
         emit({ type: 'stage-end', name: stage.name, index, of, outcome: timeout !== undefined ? 'timeout' : 'error' });
         index += 1;
       }
+      if (gateFired(stage.gate, '')) return { status: 'completed', outcomes, pausedAt: stage.name };
       continue;
     }
     if (attempt.fellBack && stage.provider === undefined) primaryDown = true;
@@ -592,11 +607,12 @@ export async function runBudgetedStages(
     }
 
     recordOutcome(stage, result, effectiveAgent.name, stageCost, attemptFields(attempt), attempt.result.turns);
+    if (gateFired(stage.gate, result.finalText)) return { status: 'completed', outcomes, pausedAt: stage.name };
 
     // Orchestrator-side post-stage cap check (reactive; covers providers that ignore maxBudgetUsd).
     if (isFiniteCap && stageCost >= effectiveCap) {
       const policy = stage.onStageBudgetExceeded ?? 'continue';
-      if (policy === 'freeze') return makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes);
+      if (policy === 'freeze') return endedAt(position + 1, makeFrozenRun(ctx, 'budget_exceeded', spentUsd, outcomes));
       // 'continue' and 'skip': proceed to the next stage (reviewer runs against the partial diff).
     }
   }
@@ -965,6 +981,10 @@ export function assembleReviewPipeline(
   // The loop lives on its stages: with none left it would be ignored without a word.
   if (base.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) {
     throw new Error('the flow loop has no stage left to run: --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance');
+  }
+  const ungated = base.find((s) => s.gate !== undefined && 'approve' in s.gate && !pipeline.includes(s));
+  if (ungated !== undefined) {
+    throw new Error(`the approve gate of stage "${ungated.name}" would be skipped with its stage: --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance`);
   }
   // A flow may declare its own conformance stage: a second one would share its name, and so its record.
   if (deps.conformance === true && deps.hasSpec !== false && !pipeline.some((s) => s.name === STAGE.CONFORMANCE)) {

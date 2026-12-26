@@ -30,6 +30,9 @@ function emitStage(stage: StageDecl): string[] {
     if (value === undefined) continue;
     body.push(`    ${snake(field)} = ${typeof value === 'string' ? `"${quote(value)}"` : String(value)}`);
   }
+  if (stage.gate !== undefined) {
+    body.push('    gate {', 'approve' in stage.gate ? '      approve = true' : `      ask_when = "${quote(stage.gate.askWhen)}"`, '    }');
+  }
   if (stage.meta !== undefined) body.push(`    meta = ${emitValue(stage.meta, `stage "${stage.name}" meta`)}`);
   return ['  stage {', ...body, '  }'];
 }

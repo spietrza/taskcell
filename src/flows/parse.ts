@@ -1,6 +1,6 @@
 import { parse as hcl2json } from '@cdktf/hcl2json';
 import { FlowLoopError, loopError } from './loop.js';
-import type { FlowDoc, LoopDecl, StageDecl, StageOverrides } from './types.js';
+import type { FlowDoc, LoopDecl, StageDecl, StageGate, StageOverrides } from './types.js';
 
 /**
  * Parse an HCL flow file into a typed FlowDoc. Uses HashiCorp's real HCL parser (@cdktf/hcl2json,
@@ -73,7 +73,7 @@ function parseStage(block: Record<string, unknown>): StageDecl {
 
   const overrides: StageOverrides = {};
   for (const [key, value] of Object.entries(block)) {
-    if (key === 'name' || key === 'ref' || key === 'meta') continue;
+    if (key === 'name' || key === 'ref' || key === 'meta' || key === 'gate') continue;
     if (!OVERRIDE_KEYS.has(key)) throw new Error(`unknown key "${key}" in stage "${name}"`);
     applyOverride(overrides, key, value, name);
   }
@@ -82,12 +82,27 @@ function parseStage(block: Record<string, unknown>): StageDecl {
   if (ref !== undefined && typeof ref !== 'string') throw new Error(`stage "${name}" ref must be a string`);
 
   const meta = parseMeta(block['meta']);
+  const gate = parseGate(block['gate'], name);
   return {
     name,
     ...(typeof ref === 'string' ? { ref } : {}),
     overrides,
+    ...(gate !== undefined ? { gate } : {}),
     ...(meta !== undefined ? { meta } : {}),
   };
+}
+
+function parseGate(raw: unknown, stage: string): StageGate | undefined {
+  if (raw === undefined) return undefined;
+  const blocks = Array.isArray(raw) ? raw : [raw];
+  const block = blocks[0] as unknown;
+  if (blocks.length !== 1 || block === null || typeof block !== 'object') throw new Error(`stage "${stage}" takes one gate block`);
+  const { approve, ask_when: askWhen, ...rest } = block as Record<string, unknown>;
+  const unknown = Object.keys(rest)[0];
+  if (unknown !== undefined) throw new Error(`unknown key "${unknown}" in stage "${stage}" gate`);
+  if (approve === true && askWhen === undefined) return { approve: true };
+  if (approve === undefined && typeof askWhen === 'string' && askWhen.trim() !== '') return { askWhen };
+  throw new Error(`stage "${stage}" gate needs either approve = true or ask_when = "<condition>"`);
 }
 
 function applyOverride(o: StageOverrides, key: string, value: unknown, stage: string): void {

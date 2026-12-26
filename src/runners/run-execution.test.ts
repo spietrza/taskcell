@@ -1,12 +1,16 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execa } from 'execa';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeIssueRun, stagePicks } from './run-execution.js';
+import type { GateRecord } from './stage-gate.js';
+import { askingCards } from '../hub/asking.js';
+import { createHubTask, editHubTask } from '../hub/hub-tasks.js';
+import { OWNER } from '../hub/test-kit.js';
 import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { PoolEntryLimited, CredentialLimited, coolRescuedCredential } from './limit-policy.js';
 import { UsageCapError } from '../core/usage-cap.js';
@@ -132,6 +136,8 @@ interface RunOptions {
   agent?: AgentProvider;
   skillIds?: string[];
   exhausted?: Set<string>;
+  resume?: IssueRunExecution['resume'];
+  gateRestart?: string;
 }
 
 /** The context the last run() handed to executeIssueRun. */
@@ -180,7 +186,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
     },
   };
   const skills = { ids: () => [], inject: async () => {} } as unknown as SkillRegistry;
-  return executeIssueRun({ issueRef: 'group/project#1', plan, session, skills, tracker: f.tracker, host: f.host, exhausted });
+  return executeIssueRun({ issueRef: 'group/project#1', plan, session, skills, tracker: f.tracker, host: f.host, exhausted, ...(opts.resume !== undefined ? { resume: opts.resume } : {}), ...(opts.gateRestart !== undefined ? { gateRestart: opts.gateRestart } : {}) });
 }
 
 let fileSeq = 0;
@@ -1134,5 +1140,158 @@ describe('egress refusals on the run (real sidecar proxy, enclave reader and per
     } finally {
       await egress.stop();
     }
+  });
+});
+
+describe('executeIssueRun with a stage gate', () => {
+  const GATED: PipelineStage[] = [{ ...STAGES[0]!, gate: { approve: true } }, STAGES[1]!];
+  beforeAll(() => {
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: worktree });
+  });
+
+  const gatedFakes = (): Fakes & { records: GateRecord[] } => {
+    const f = fakes();
+    const records: GateRecord[] = [];
+    f.tracker.gate = { read: async () => undefined, pause: async (_ref, record) => { records.push(record); }, mark: async () => {}, restart: async () => {}, close: async () => {} };
+    return { ...f, records };
+  };
+
+  it('stops after the gated stage without delivering, then resumes at the next one with the answer', async () => {
+    const f = gatedFakes();
+    const first = scriptedAgent(() => ({ finalText: 'THE PLAN <promise>COMPLETE</promise>' }));
+    expect(await run(f, {}, [], { stages: GATED, agent: first.agent })).toEqual({ task, parked: true });
+    expect(first.calls).toHaveLength(1);
+    expect(f.targets).toEqual([]);
+    expect(f.records[0]).toMatchObject({ stage: 'implementer', kind: 'approve' });
+
+    const second = scriptedAgent(() => ({ finalText: 'No blocking issues. <promise>COMPLETE</promise>' }));
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve THE-ANSWER' }], approved: true };
+    await run(f, {}, [], { stages: GATED, agent: second.agent, resume });
+    expect(second.calls.map(isReview)).toEqual([true]);
+    expect(second.calls[0]!.prompt).toContain('THE-ANSWER');
+    expect(f.records).toHaveLength(1);
+  });
+
+  it('runs the gated stage again on a rejection, with the feedback', async () => {
+    const f = gatedFakes();
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+    const again = scriptedAgent();
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'SPLIT-STEP-2' }], approved: false };
+    expect(await run(f, {}, [], { stages: GATED, agent: again.agent, resume })).toEqual({ task, parked: true });
+    expect(again.calls.map(isReview)).toEqual([false]);
+    expect(again.calls[0]!.prompt).toContain('SPLIT-STEP-2');
+  });
+
+  it('scans the text of the tree, so a secret in a file git shows as binary is not posted', async () => {
+    const f = gatedFakes();
+    f.state.diff = SECRET_DIFF;
+    expect(await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent })).toMatchObject({ secretBlocked: true });
+    expect(f.records).toEqual([]);
+  });
+
+  it('repairs a red verify after an approval, in a fresh session', async () => {
+    const f = gatedFakes();
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+    f.state.execExits = [1];
+    const after = scriptedAgent();
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+    await run(f, { verifyCmd: 'pnpm test' }, [], { stages: GATED, agent: after.agent, resume });
+    const repair = after.calls.find((c) => !isReview(c))!;
+    expect(repair.prompt).toContain('IMPLEMENT');
+    expect(repair.resumeSessionId).toBeUndefined();
+  });
+
+  describe('that recorded file changes', () => {
+    const DIFF = 'diff --git a/gated.txt b/gated.txt\nnew file mode 100644\n--- /dev/null\n+++ b/gated.txt\n@@ -0,0 +1 @@\n+from the paused run\n';
+    /** Resume from a recorded diff; reports whether the first stage saw the change on the worktree and in the sandbox. */
+    const resumeWith = async (record: Partial<GateRecord>): Promise<{ onTree: boolean; inSandbox: boolean; firstIsReview: boolean; restart: ReturnType<typeof vi.fn> }> => {
+      const f = gatedFakes();
+      const restart = vi.fn(async () => {});
+      f.tracker.gate!.restart = restart;
+      await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+      f.exec.mockClear();
+      const seen: boolean[] = [];
+      const second = scriptedAgent(() => { seen.push(existsSync(join(worktree, 'gated.txt'))); return {}; });
+      const resume = { record: { ...f.records[0]!, diff: DIFF, ...record }, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+      try {
+        await run(f, {}, [], { stages: GATED, agent: second.agent, resume });
+      } finally {
+        execFileSync('git', ['reset', '-q', '--hard'], { cwd: worktree });
+        await rm(join(worktree, 'gated.txt'), { force: true });
+      }
+      return { onTree: seen[0]!, inSandbox: f.exec.mock.calls.some(([cmd]) => String(cmd).includes('git apply')), firstIsReview: isReview(second.calls[0]!), restart };
+    };
+
+    it('puts them back on the worktree and in the sandbox when it resumes', async () => {
+      const r = await resumeWith({});
+      expect(r).toMatchObject({ onTree: true, inSandbox: true, firstIsReview: true });
+      expect(r.restart).not.toHaveBeenCalled();
+    });
+
+    it('puts them nowhere when the flow changed: the run starts from the first stage on the clean base', async () => {
+      const r = await resumeWith({ flow: 'renamed' });
+      expect(r).toMatchObject({ onTree: false, inSandbox: false, firstIsReview: false });
+      expect(r.restart).toHaveBeenCalledWith('group/project#1', 'the flow changed since the gate');
+    });
+
+    it('puts them nowhere when they no longer apply', async () => {
+      const r = await resumeWith({ diff: DIFF.replace('new file mode 100644\n--- /dev/null', '--- a/gated.txt').replace('-0,0 +1', '-1 +1').replace('+from', '-gone\n+from') });
+      expect(r).toMatchObject({ onTree: false, inSandbox: false, firstIsReview: false });
+      expect(r.restart).toHaveBeenCalledWith('group/project#1', 'the recorded changes no longer apply to the base branch');
+    });
+  });
+
+  describe('on a hub card', () => {
+    let hubRepo: string;
+    let cfg: string;
+    beforeEach(async () => {
+      hubRepo = await mkdtemp(join(tmpdir(), 'gate-hub-repo-'));
+      cfg = await mkdtemp(join(tmpdir(), 'gate-hub-cfg-'));
+      await mkdir(join(hubRepo, '.taskcell'));
+      await writeFile(join(hubRepo, '.taskcell/app.json'), JSON.stringify({ taskSource: 'hub' }));
+      const owner = { actor: { login: 'token', admin: true }, caller: OWNER };
+      const card = await createHubTask(cfg, hubRepo, { title: 'T', body: 'D', owner });
+      await editHubTask(cfg, hubRepo, card.id, (t) => { t.status = 'failed'; });
+    });
+    afterEach(async () => {
+      await rm(hubRepo, { recursive: true, force: true });
+      await rm(cfg, { recursive: true, force: true });
+    });
+    const hubFakes = (): ReturnType<typeof gatedFakes> => {
+      const f = gatedFakes();
+      f.tracker.taskId = () => 'hub-1';
+      f.tracker.gate!.asksOnRecord = true;
+      return f;
+    };
+
+    it('asks the second gate\'s question after resuming past the first, under the card\'s id', async () => {
+      const f = hubFakes();
+      const pipeline: PipelineStage[] = [GATED[0]!, { name: 'simplifier', promptTemplate: 'SIMPLIFY', gate: { approve: true } }];
+      await run(f, { repoPath: hubRepo }, [], { stages: pipeline, agent: scriptedAgent().agent });
+      expect((await askingCards(cfg, hubRepo))[0]!.lastComment!.body).toContain('stage "implementer"');
+      const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+      await run(f, { repoPath: hubRepo }, [], { stages: pipeline, agent: scriptedAgent().agent, resume });
+      expect((await listRuns(runsRoot(hubRepo))).map((r) => [r.taskId, r.stages])).toEqual([['hub-1', ['implementer', 'simplifier']], ['hub-1', ['implementer']]]);
+      expect((await askingCards(cfg, hubRepo)).map((c) => [c.id, c.lastComment!.body])).toEqual([['hub-1', expect.stringContaining('stage "simplifier"')]]);
+    });
+
+    it('says on the card that a stale gate was not resumed', async () => {
+      await run(hubFakes(), { repoPath: hubRepo }, [], { stages: GATED, agent: scriptedAgent().agent, gateRestart: 'the task changed since the gate' });
+      expect((await askingCards(cfg, hubRepo))[0]!.lastComment!.body).toContain('Started again from the first stage: the task changed since the gate.');
+    });
+  });
+
+  it('writes no second metric line for a stage replayed from the paused run', async () => {
+    const f = gatedFakes();
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+    const metricStages = async (): Promise<unknown[]> => (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((m) => m.evt === 'run_complete').map((m) => m.stage);
+    const before = await metricStages();
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent, resume });
+    expect((await metricStages()).slice(before.length)).toEqual(['reviewer']);
+  });
+
+  it('refuses a gated flow where nothing can hold the question', async () => {
+    await expect(run(fakes(), {}, [], { stages: GATED })).rejects.toThrow('stage gate');
   });
 });

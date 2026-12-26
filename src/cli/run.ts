@@ -169,6 +169,10 @@ function report(result: RunIssueResult): void {
     console.log(`PR for review: ${result.prUrl} (linked back onto ${id})`);
     return;
   }
+  if (result.parked === true) {
+    console.log(`Waiting at a flow gate — no PR for ${id}.`);
+    return;
+  }
   console.log(
     result.secretBlocked === true
       ? `Secret scan blocked publish — no PR for ${id} (masked findings printed above).`
@@ -177,7 +181,7 @@ function report(result: RunIssueResult): void {
 }
 
 /** Print a fan-out summary (one line per task + totals). Shared by --parent and --project. */
-function reportFanOut<I extends { id: string }, T extends { prUrl?: string; secretBlocked?: boolean }>(
+function reportFanOut<I extends { id: string }, T extends { prUrl?: string; secretBlocked?: boolean; parked?: boolean }>(
   outcomes: ReadonlyArray<FanOutOutcome<I, T>>,
   total: number,
 ): void {
@@ -188,7 +192,7 @@ function reportFanOut<I extends { id: string }, T extends { prUrl?: string; secr
       if (outcome.value.prUrl !== undefined) opened += 1;
       const status =
         outcome.value.prUrl ??
-        (outcome.value.secretBlocked === true ? 'secret scan blocked (no PR)' : 'no changes (no PR)');
+        (outcome.value.secretBlocked === true ? 'secret scan blocked (no PR)' : outcome.value.parked === true ? 'waiting at a flow gate (no PR)' : 'no changes (no PR)');
       console.log(`  ${outcome.item.id}: ${status}`);
     } else {
       failed += 1;

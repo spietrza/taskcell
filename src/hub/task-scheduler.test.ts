@@ -38,6 +38,8 @@ test('a run whose agent stopped before finishing fails its task, even when it de
   expect(ended({ branch: 'chore/a', implementerIncomplete: true })).toEqual({ status: 'failed', reason: INCOMPLETE_REASON, result: 'branch chore/a' });
   expect(ended({ implementerIncomplete: true })).toEqual({ status: 'failed', reason: INCOMPLETE_REASON });
   expect(ended({ branch: 'chore/a' })).toEqual({ status: 'done', result: 'branch chore/a' });
+  // Waiting at a flow gate is not done either, so dependents must not start.
+  expect(ended({ parked: true })).toEqual({ status: 'failed', reason: expect.stringContaining('waiting at a flow gate') });
 });
 
 test('a finished run clears the reason an earlier end left on the task', async () => {

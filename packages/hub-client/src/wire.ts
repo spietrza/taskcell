@@ -135,6 +135,8 @@ export interface CreateRunResult {
   verificationFailed?: boolean;
   /** The implementer stopped before signalling it was done (e.g. it asked a question): any delivered result is partial. */
   implementerIncomplete?: boolean;
+  /** A flow stage gate stopped the run, or it still waits for an answer: nothing was delivered. */
+  parked?: true;
   /** A Local hub PR review (`prJob`): `reviewed` once the review completed (or the head already had one), `parked` when a provider limit parked it for a resume. */
   prJobOutcome?: 'reviewed' | 'parked';
   /** With `prJobOutcome: 'reviewed'`: the head SHA the review read (the PR loop's per-head dedupe key). */
@@ -150,12 +152,16 @@ export interface StageOverrides {
   resumePrevious?: boolean;
 }
 
+/** A stage's `gate {}` block: always wait for a human after the stage, or let the agent ask when the condition holds. */
+export type StageGate = { approve: true } | { askWhen: string };
+
 /** One `stage {}` block: a name (library key), an optional `ref` (Layer-2 escape hatch), and overrides. */
 export interface StageDecl {
   name: string;
   /** `"relpath#export"` resolved under `<repoPath>/.taskcell/`. Present ⇒ record comes from TS, not the library. */
   ref?: string;
   overrides: StageOverrides;
+  gate?: StageGate;
   /** Freeform pass-through block; never interpreted. */
   meta?: Record<string, unknown>;
 }
@@ -487,6 +493,8 @@ export interface EgressRefusedHost {
 }
 
 export interface RunRecord {
+  /** The question of the flow stage gate the run stopped at. */
+  asked?: string;
   taskId: string;
   completed: boolean;
   exitReason: string;

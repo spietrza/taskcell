@@ -254,7 +254,9 @@ async function parseRunSummaries(root: string): Promise<RunSummary[]> {
       // `incomplete`: the agent stopped on its own without its done signal (no turn cap, no timeout): it waits on a person.
       // Or it finished but delivered nothing: what it ended on (a question, a "nothing to do") waits on a person too.
       const stoppedEarly = records.find((r) => r.stage === 'implementer' && ((r.exitReason === 'incomplete' && r.stoppedBy === undefined) || (r.completed && r.noChanges === true)));
-      const asked = stoppedEarly === undefined ? undefined : askedText(stoppedEarly.finalText);
+      // A stage gate records its own question; it wins over the implementer's last words.
+      const gateAsked = records.find((r) => r.asked !== undefined)?.asked;
+      const asked = gateAsked !== undefined ? askedText(gateAsked) : stoppedEarly === undefined ? undefined : askedText(stoppedEarly.finalText);
       // The implementer ran on a fallback entry (a limit moved it): the entry it used and the ones it passed over.
       const moved = records.find((r) => r.stage === 'implementer')?.modelPick;
       const ranOn = moved !== undefined && (moved.pick === 'skip-limit' || moved.pick === 'fallback')
@@ -575,6 +577,8 @@ export interface WriteStagesOptions {
    * carries run data (the base-red run's `baseline` record holding its egress refusals), which must not change stats.
    */
   withoutMetric?: true;
+  /** Outcomes replayed from the run a stage gate paused: recorded, but that run already wrote their metrics. */
+  replayed?: readonly unknown[];
   /** Flow and provider names of the run, recorded on the exported trace (see otlp-sink). */
   flow?: string;
   provider?: string;
@@ -582,6 +586,8 @@ export interface WriteStagesOptions {
   baseBranch?: string;
   /** Gate-config files the delivered diff changed; recorded on every stage (any delivery kind). */
   configPaths?: readonly string[];
+  /** The question of a stage gate the run stopped at (`RunSummary.asked`), recorded on every stage; masked like the rest of the record. */
+  asked?: string;
   /** The run delivered nothing (an empty diff): its implementer's last words are what it waits on. Also on each metric line. */
   noChanges?: true;
   /** A PR review's outcome (`review-pr`), recorded as `verdict` on the stage's metric line. */
@@ -672,6 +678,7 @@ interface WriteRecordOptions {
   llmCredential?: { index: number; of: number; note?: string };
   baseBranch?: string;
   configPaths?: readonly string[];
+  asked?: string;
   noChanges?: true;
   reviewVerdict?: 'blocking' | 'clean' | 'incomplete';
   headSha?: string;
@@ -770,6 +777,7 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
     ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
     ...(opts.configPaths !== undefined && opts.configPaths.length > 0 ? { configPaths: [...opts.configPaths] } : {}),
     ...(opts.noChanges === true ? { noChanges: true } : {}),
+    ...(opts.asked !== undefined ? { asked: redactForPublish(opts.asked, opts.secretValues) } : {}),
     ...(opts.maxRepairIterations !== undefined ? { maxRepairIterations: opts.maxRepairIterations } : {}),
     ...(opts.credentialSource !== undefined ? { credentialSource: opts.credentialSource } : {}),
     ...(opts.credentialName !== undefined ? { credentialName: redactForPublish(opts.credentialName, opts.secretValues) } : {}),
@@ -910,7 +918,7 @@ export function beginRun(
           ...(opts.summary !== undefined ? { summary: opts.summary } : {}),
           ...(opts.egressRefused !== undefined ? { egressRefused: opts.egressRefused } : {}),
           ...(opts.egressRefusedIncomplete === true ? { egressRefusedIncomplete: true } : {}),
-          ...(opts.withoutMetric === true || (folded !== undefined && !foldedHere) ? { withoutMetric: true } : {}),
+          ...(opts.withoutMetric === true || opts.replayed?.includes(outcome) === true || (folded !== undefined && !foldedHere) ? { withoutMetric: true } : {}),
           ...(foldedHere ? { metricResult: folded.result, metricLabel: folded.label } : {}),
           ...(opts.runKind !== undefined ? { runKind: opts.runKind } : {}),
           ...(outcome.model !== undefined ? { requestedModel: outcome.model } : {}),
@@ -920,6 +928,7 @@ export function beginRun(
           ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
           ...(opts.configPaths !== undefined ? { configPaths: opts.configPaths } : {}),
           ...(opts.noChanges === true ? { noChanges: true } : {}),
+          ...(opts.asked !== undefined ? { asked: opts.asked } : {}),
           ...(opts.reviewVerdict !== undefined ? { reviewVerdict: opts.reviewVerdict } : {}),
           ...(opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
           ...(opts.maxRepairIterations !== undefined ? { maxRepairIterations: opts.maxRepairIterations } : {}),
@@ -937,11 +946,11 @@ export function beginRun(
         });
       }
       if (first === undefined || opts.withoutMetric === true) return;
-      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, reviewVerdict: _reviewVerdict, headSha: _headSha, runKind: _runKind, oneMetricLine: _oneMetricLine, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, replayed: _replayed, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, asked: _asked, reviewVerdict: _reviewVerdict, headSha: _headSha, runKind: _runKind, oneMetricLine: _oneMetricLine, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,
-        stages: outcomes.map((o) => stageMetric(o.result, o.name, o.model !== undefined ? { requestedModel: o.model } : undefined)),
+        stages: outcomes.filter((o) => opts.replayed?.includes(o) !== true).map((o) => stageMetric(o.result, o.name, o.model !== undefined ? { requestedModel: o.model } : undefined)),
         ...trace,
       });
     },

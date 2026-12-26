@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { answerCard, askingCards, cachedNeedsYou, forgetBoardWaiting, runsInCi } from './asking.js';
 import { createHubTask, editHubTask, listHubTasks, type HubTaskOwner } from './hub-tasks.js';
 import { OWNER } from './test-kit.js';
+import { hubGateStore } from '../runners/stage-gate-stores.js';
+import { openGate, taskHash } from '../runners/stage-gate.js';
 
 // The factory record lives in the user's hub dir: its state is stubbed per test (default: no factory).
 const factory = vi.hoisted(() => ({ state: 'none' }));
@@ -49,6 +51,19 @@ test('a hub card whose run stopped to ask waits as a Question until it is answer
   expect(task!.reason).toBeUndefined();
   expect(await askingCards(cfg, repo)).toEqual([]);
   await expect(answerCard({ configDir: cfg, repoPath: repo, id: 'hub-1', body: 'again', owner })).rejects.toThrow(/not waiting/);
+});
+
+test('an answer to a hub card that waits at a stage gate reaches the gate, so the next run resumes', async () => {
+  await appConfig({ taskSource: 'hub' });
+  const t = await createHubTask(cfg, repo, { title: 'Validate the config', body: 'AC', owner });
+  await editHubTask(cfg, repo, t.id, (x) => { x.status = 'failed'; x.reason = 'gate'; });
+  await record(t.id, { completed: true, exitReason: 'completed', finalText: 'the plan', asked: 'Approve?' });
+  const store = hubGateStore(repo, t.id);
+  await store.pause(t.id, { flow: 'f', stage: 'planner', kind: 'approve', hash: taskHash({ title: t.title, description: t.body }), outcomes: [], diff: '', answers: [] });
+  await answerCard({ configDir: cfg, repoPath: repo, id: t.id, body: 'approve', owner });
+  const [card] = await listHubTasks(cfg, repo);
+  const asTask = { id: t.id, title: card!.title, description: card!.body, labels: [], children: [], comments: [] };
+  expect(await openGate(store, t.id, asTask)).toMatchObject({ approved: true, answers: [{ stage: 'planner', text: 'approve' }] });
 });
 
 test('a run that finished, or a GitHub card whose run opened a PR, does not wait', async () => {

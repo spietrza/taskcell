@@ -16,6 +16,12 @@ export class FlowLoopError extends Error {
  * lowering, so a loop is run or refused, never ignored. Pure: no parser import (lazy WASM).
  */
 export function loopError(stages: readonly StageDecl[], loops: readonly LoopDecl[]): string | undefined {
+  const names = stages.map((s) => s.name);
+  for (const { name } of stages.filter((s) => s.gate !== undefined)) {
+    // A paused run is resumed by stage name, and a loop's rounds cannot wait for a person.
+    if (names.indexOf(name) !== names.lastIndexOf(name)) return `gated stage "${name}" is declared more than once in the flow`;
+    if (loops.some((l) => l.stages.includes(name))) return `stage "${name}" cannot have a gate and be part of a loop`;
+  }
   if (loops.length === 0) return undefined;
   if (loops.length > 1) return 'only one loop block per flow is supported';
   const loop = loops[0]!;
@@ -24,7 +30,6 @@ export function loopError(stages: readonly StageDecl[], loops: readonly LoopDecl
     return `unknown loop until "${loop.until}" — allowed values: ${LOOP_UNTIL.join(', ')}`;
   }
   if (loop.stages.length === 0) return 'a loop needs at least one stage';
-  const names = stages.map((s) => s.name);
   let from = 0;
   for (const name of loop.stages) {
     if (!names.includes(name)) return `loop names stage "${name}", which the flow does not declare`;
@@ -34,6 +39,10 @@ export function loopError(stages: readonly StageDecl[], loops: readonly LoopDecl
     if (at === -1) return `loop stage "${name}" is out of order: list loop stages in their declared order`;
     from = at + 1;
   }
+  // Later rounds change the code without running the other stages again, so an approval given there would go stale.
+  const first = names.indexOf(loop.stages[0]!);
+  const late = stages.find((s, i) => i > first && s.gate !== undefined && 'approve' in s.gate);
+  if (late !== undefined) return `stage "${late.name}" cannot have an approve gate after a loop starts: a later round could change the approved code`;
   // A `ref` stage is recorded under its export's name, which is not known here.
   if (loop.until === 'review_clean' && !stages.some((s) => loop.stages.includes(s.name) && (s.name === 'reviewer' || s.ref !== undefined))) {
     return 'a loop with until = "review_clean" must list the reviewer stage';

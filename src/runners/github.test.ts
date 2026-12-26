@@ -8,7 +8,9 @@ vi.mock('../tasks/github.js', async (importOriginal) => ({
   addPrGateLabel: vi.fn(async () => {}),
   addPrFailureLabel: vi.fn(async () => {}),
 }));
-import { addPrFailureLabel, addPrGateLabel } from '../tasks/github.js';
+import { GitHubTaskFetcher, addPrFailureLabel, addPrGateLabel } from '../tasks/github.js';
+import { renderGateComment } from './stage-gate-stores.js';
+import { taskHash } from './stage-gate.js';
 import { publishReviewVerdict } from '../pipeline/review-publish.js';
 import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives, vouchGuard, VouchRejectedError, repoDefaultFlow } from './github.js';
 import { GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
@@ -431,6 +433,41 @@ describe('githubIssueWatchPrimitives assignment metrics', () => {
       expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'owner/repo#9', issue: '9', trigger: 'ready for agent' });
       expect(lines[1]).toMatchObject({ evt: 'assignment_stopped', taskId: 'owner/repo#9', reason: 'triage needs info' });
     } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('githubIssueWatchPrimitives at a stage gate', () => {
+  it('a run that still waits releases its claim and marks the issue with the configured needs-info label', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-gh-gate-'));
+    const issue = { title: 'Validate the config file', description: 'Reject a config without a name.\n\n## Acceptance Criteria\n- [ ] a config without a name exits 1 with a message\n- [ ] a valid config still loads' };
+    const marker = renderGateComment({ flow: 'gated', stage: 'planner', kind: 'approve', hash: taskHash(issue), outcomes: [], diff: '', answers: [] });
+    const task: Task = { id: 'owner/repo#9', ...issue, labels: [], children: [], author: 'o', comments: [{ author: 'github-actions', authorAssociation: 'NONE', body: marker }] };
+    // The tracker talks to the default `gh`: the fetch is stubbed, and a fake CLI on PATH records the rest.
+    const fetch = vi.spyOn(GitHubTaskFetcher.prototype, 'fetch').mockResolvedValue(task);
+    const edits: string[][] = [];
+    const gh: GhRunner = async (args) => {
+      if (args[0] === 'issue' && args[1] === 'edit') edits.push(args);
+      if (args[0] === 'issue' && args[1] === 'view') return JSON.stringify({ labels: [{ name: 'taskcell:running' }] });
+      if (args[0] === 'api' && args[1]?.startsWith('repos/owner/repo/issues/9') === true) return JSON.stringify({ user: { login: 'o' }, author_association: 'MEMBER' });
+      return '[]';
+    };
+    try {
+      const bin = join(repo, 'bin');
+      const cliLog = join(repo, 'gh.log');
+      await mkdir(bin);
+      await writeFile(join(bin, 'gh'), `#!/bin/sh\necho "$*" >> '${cliLog}'\n`, { mode: 0o755 });
+      vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+      await mkdir(join(repo, '.taskcell', 'flows'), { recursive: true });
+      await writeFile(join(repo, '.taskcell', 'flows', 'gated.hcl'), 'flow "gated" {\n  label = "G"\n  stage {\n    name = "planner"\n    gate {\n      approve = true\n    }\n  }\n  stage {\n    name = "implementer"\n  }\n}\n');
+      const p = githubIssueWatchPrimitives({ deps: { repoPath: repo, repoSlug: 'owner/repo', flow: 'gated' }, label: 'ready for agent', claimedLabel: 'taskcell:running', reviewLabel: 'r', needsInfoLabel: 'ask a human', gh } as never);
+      await expect(p.runOne('owner/repo#9')).resolves.toMatchObject({ parked: true });
+      expect(await readFile(cliLog, 'utf8')).toContain('issue edit 9 --repo owner/repo --add-label ask a human');
+      expect(edits).toEqual([['issue', 'edit', '9', '--repo', 'owner/repo', '--remove-label', 'taskcell:running']]);
+    } finally {
+      vi.unstubAllEnvs();
+      fetch.mockRestore();
       await rm(repo, { recursive: true, force: true });
     }
   });

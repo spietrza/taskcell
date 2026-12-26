@@ -29,6 +29,38 @@ Repo flows with code refs stay a feature, but **off by default**, and the code i
   approved/merged diff.
 - Running `--flow` on a hostile clone locally remains trusted-repo-only, like `app.json`'s `runCommand`.
 
+## Human gates
+
+A stage can carry one `gate` block:
+
+```hcl
+stage {
+  name = "planner"
+  gate {
+    approve = true                      # or: ask_when = "the goal is unclear"
+  }
+}
+```
+
+- `approve`: the run always stops after the stage. A reply of `approve` (also `lgtm`, `ok`, `yes`, `ship it`,
+  `go ahead`, `looks good`) continues at the next stage. Any other reply is feedback and runs the gated stage again.
+- `ask_when`: the agent may stop with a question when the condition holds. The answered run runs that stage again
+  (it stopped before doing its work); the stages before it are not repeated.
+  If the run ends before an `approve` stage (a red check, a spent budget), it stops there too and delivers nothing;
+  the answer continues from the first stage that never ran.
+- A GitHub Projects item stays in the claimed status while it waits: move it back to the trigger status with the answer.
+- A stopped run delivers nothing and keeps no sandbox. It records its stage outputs and file changes: on GitHub in an
+  issue comment (and the issue gets `needs info`, or the watch's `--needs-info-label`), for a hub-board card in `.taskcell/gates/` on the hub's machine.
+  Answer in the hub's needs-you list, or comment on the issue and apply `ready for agent`. Only replies from people
+  with write access count (the rule PR comments use); without one, the run does not resume.
+- If the task's title or body changed since the gate, or the recorded changes no longer apply, the run starts from the
+  first stage and says so.
+- An `approve` gate is never dropped with its stage: `--no-simplify` on a gated simplifier, or an issue without a trusted
+  spec on a gated conformance stage, fails the run. The cheap review tier keeps a gated conformance stage.
+- Gates work for GitHub issues and hub-board tasks, not with `--commit-author`. A gated stage cannot be in a loop,
+  and an `approve` gate cannot come after a loop's first stage: a later round could change the approved code.
+- The record must fit in one issue comment (65536 characters); a run whose changes are too large to store fails.
+
 ## Picking the repository's default flow
 
 Set `flow` in `.taskcell/app.json` to a built-in name or a committed `.taskcell/flows/<name>.hcl`, and commit both

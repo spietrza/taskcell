@@ -9,7 +9,7 @@ import { STAGE_LIBRARY } from './library.js';
 import { FlowLoopError, LOOP_UNTIL, loopError } from './loop.js';
 import { lowerFlow } from './lower.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
-import type { FlowDoc, LoopDecl, StageDecl, StageOverrides } from './types.js';
+import type { FlowDoc, LoopDecl, StageDecl, StageGate, StageOverrides } from './types.js';
 
 /**
  * Repo flow discovery + resolution over `<repoPath>/.taskcell/flows/*.hcl` (S5). The parser is
@@ -276,7 +276,7 @@ export async function writeRepoFlow(repoPath: string, file: string, doc: FlowDoc
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const DOC_KEYS = new Set(['name', 'label', 'stages', 'loops', 'meta']);
-const STAGE_KEYS = new Set(['name', 'ref', 'overrides', 'meta']);
+const STAGE_KEYS = new Set(['name', 'ref', 'overrides', 'gate', 'meta']);
 const OVERRIDE_KEYS = new Set(['model', 'effort', 'maxTurns', 'provider', 'resumePrevious']);
 const LOOP_KEYS = new Set(['stages', 'until', 'max']);
 
@@ -312,12 +312,24 @@ function coerceStage(raw: unknown, i: number): StageDecl {
   if (typeof stage.name !== 'string' || stage.name.trim() === '') throw new FlowError(`stage[${i}].name must be a non-blank string`);
   if (stage.ref !== undefined && typeof stage.ref !== 'string') throw new FlowError(`stage[${i}].ref must be a string`);
   const meta = coerceMeta(stage.meta, `stage[${i}]`);
+  const gate = coerceGate(stage.gate, stage.name);
   return {
     name: stage.name,
     ...(typeof stage.ref === 'string' ? { ref: stage.ref } : {}),
     overrides: coerceOverrides(stage.overrides, stage.name),
+    ...(gate !== undefined ? { gate } : {}),
     ...(meta !== undefined ? { meta } : {}),
   };
+}
+
+function coerceGate(raw: unknown, stage: string): StageGate | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== null && typeof raw === 'object' && Object.keys(raw).length === 1) {
+    const { approve, askWhen } = raw as Record<string, unknown>;
+    if (approve === true) return { approve: true };
+    if (typeof askWhen === 'string' && askWhen.trim() !== '') return { askWhen };
+  }
+  throw new FlowError(`stage "${stage}" gate must be { approve: true } or { askWhen: "<condition>" }`);
 }
 
 function coerceOverrides(raw: unknown, stage: string): StageOverrides {

@@ -17,6 +17,7 @@ import { hasSpecTag } from '../tasks/triage.js';
 import { sandboxComplete, STAGE } from '../pipeline/pipeline.js';
 import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review-publish.js';
 import { buildMainLoopReviewComment } from './pr-review.js';
+import { captureDiff, discardChanges, gateAsk, gateRecord, planResume, restoreChanges, withGatePrompts, type OpenGate } from './stage-gate.js';
 import { runGatedStages, loopNote, deliveryDecision, implementerDeviationTable } from './issue-gate.js';
 import { generateGuidedReview } from './guided-review.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
@@ -48,6 +49,7 @@ import {
   commitLeakWarningBlock,
   prBodyGapWarningBlock,
 } from '../pipeline/conformance-gate.js';
+import { scanOutgoingForSecrets } from './deliver-change.js';
 import type { StageOutcome } from '../pipeline/pipeline.js';
 import type { RunEvent } from '../pipeline/events.js';
 import type { SkillRegistry } from '../context/skill-registry.js';
@@ -130,6 +132,10 @@ export interface IssueRunExecution {
   host: ReviewHost;
   /** Pool entries that hit a limit during this run: filled here, read by the next attempt. */
   exhausted: Set<string>;
+  /** An answered stage gate this run resumes from. */
+  resume?: OpenGate;
+  /** Why an earlier stage gate was dropped: this run starts from the first stage and says so. */
+  gateRestart?: string;
 }
 
 /**
@@ -187,6 +193,10 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     config: decisionProbeConfig(credentials.env, { whiteLabel }),
     ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
   });
+  let resume = run.resume;
+  let gateRestart = run.gateRestart;
+  let prior: ReturnType<typeof planResume>;
+  let replayed: readonly StageOutcome[] = [];
   const ctx = await session.prepare(
     {
       taskId: runTaskId,
@@ -262,7 +272,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       hasConformance: flowHasConformance,
     });
     const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
-    const pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
+    // An approve gate keeps its stage on the cheap tier: dropping it would deliver without the approval.
+    let pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE || (s.gate !== undefined && 'approve' in s.gate)) : tiered;
+    const flowName = flow ?? 'default';
+    if (pipeline.some((s) => s.gate !== undefined) && (tracker.gate === undefined || whiteLabel)) {
+      throw new TaskcellError(`flow "${flowName}" has a stage gate, which needs a GitHub issue or a hub-board task and cannot be used with --commit-author`);
+    }
     if (tiered.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) notes.push('loop: not run, the cheap review tier drops its only stage');
     if (tierChoice !== undefined) {
       reviewTier = tierChoice.tier;
@@ -302,11 +317,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.paidFallback !== undefined ? { paidFallback: deps.paidFallback } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[]; egressRefusedIncomplete?: true }> => ({
+    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[]; egressRefusedIncomplete?: true; replayed?: readonly StageOutcome[] }> => ({
       ...runMeta,
       ...await (recordedRefusals = egressRefusals()).then(({ egressRefused, incomplete }) => ({ ...(egressRefused !== undefined ? { egressRefused } : {}), ...(incomplete !== undefined ? { egressRefusedIncomplete: true as const } : {}) })),
       ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       ...(reviewTier !== undefined ? { reviewTier } : {}),
+      ...(replayed.length > 0 ? { replayed } : {}),
       lessonIds: [...lessonIds],
       skills: skillsRecord,
       maxRepairIterations: deps.maxRepairIterations ?? MAX_REPAIR_ITERATIONS,
@@ -401,9 +417,22 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         return { task, baseRed: true };
       }
     }
+    // The paused run's edits go on top of the clean base only here, once it is certain that the run resumes from them.
+    if (resume !== undefined) {
+      const planned = planResume(pipeline, flowName, resume, ctx);
+      prior = planned !== undefined && await restoreChanges(ctx, resume.record.diff) ? planned : undefined;
+      // A copy: the stage runner adds this run's own outcomes to `prior.outcomes`.
+      replayed = [...(prior?.outcomes ?? [])];
+      if (prior === undefined) {
+        gateRestart = planned === undefined ? 'the flow changed since the gate' : 'the recorded changes no longer apply to the base branch';
+        await tracker.gate!.restart(issueRef, gateRestart);
+        resume = undefined;
+      }
+    }
+    if (gateRestart !== undefined) notes.push(`gate: not resumed, started from the first stage (${gateRestart})`);
     // One set of prompt variables for the whole run: the final-diff re-review below renders the same
     // reviewer prompt, so it must see the same task.
-    const promptVerifyCmd = skipBaseline ? await resolveVerifyCommand(ctx.worktreePath, verifyOpts) : resolvedBase;
+    const promptVerifyCmd = skipBaseline || resume !== undefined ? await resolveVerifyCommand(ctx.worktreePath, verifyOpts) : resolvedBase;
     // Mutable: the gate refreshes the verify variables, so the reviewer (and the final re-review) see the host gate's result.
     const variables: Record<string, string> = {
       ...taskToVariables(task, { allowedAuthors: deps.feedbackAuthors }),
@@ -430,6 +459,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     );
     if (untrustedManifestDropped) console.log(`taskcell: ${task.id} ignoring <spec_manifest> from untrusted comment author(s) — declaring partial scope (Part of)`);
 
+    pipeline = withGatePrompts(pipeline, variables, resume);
+
     const endSecretBlocked = async (block: SecretBlock): Promise<RunIssueResult> => {
       // The blocked diff holds the secret the scan caught: keep it (and the bundle) off disk.
       await writer.writeStages(outcomes, { ...await stageMeta(), omitDiff: true });
@@ -455,6 +486,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       lessonIds,
       onOutcomes: (next) => { outcomes = next; },
       onSkippedLimit: (limit) => { skippedLimits.push(limit); },
+      ...(prior !== undefined ? { resume: prior } : {}),
     });
     outcomes = g.outcomes;
     if (g.verifySkippedRounds > 0 || g.verifyReusedRounds > 0) notes.push(`verify rounds skipped: ${g.verifySkippedRounds}, reused: ${g.verifyReusedRounds}`);
@@ -462,6 +494,20 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     if (g.loop !== undefined) notes.push(loopNote(g.loop));
     const { implementerDone, verification, weakened, reviewRepairSkippedForBudget, budgetSpentBeforeReview } = g;
     if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
+    if (g.pausedAt !== undefined) {
+      const record = gateRecord({ flow: flowName, stage: g.pausedAt, pipeline, outcomes, task, diff: await captureDiff(ctx.worktreePath), answers: resume?.answers ?? [], secretValues: credentials.secretValues() });
+      // The record leaves the machine (an issue comment): its diff meets the same secret gate as a delivery, its stage texts are masked by gateRecord.
+      const block = scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), task.id, 'stage gate', credentials.keyEnvNames);
+      if (block !== undefined) return await endSecretBlocked(block);
+      await tracker.gate!.pause(issueRef, record);
+      await writer.writeStages(outcomes, { ...await stageMeta(), ...(tracker.gate!.asksOnRecord === true ? { asked: gateAsk(record, gateRestart) } : {}) });
+      // Everything needed to resume is in the record: the worktree is left clean so it is removed with the sandbox.
+      await discardChanges(ctx.worktreePath);
+      notes.push(`gate: waiting for a human after ${g.pausedAt}`);
+      await stepSummary('completed');
+      onEvent({ type: 'run-end' });
+      return { task, parked: true };
+    }
 
     const visualProof = await resolveAndRunVisualProof(
       ctx.sandbox,

@@ -15,6 +15,7 @@ import type { PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import type { RunEvent } from '../pipeline/events.js';
 import { flowOf, planIssueRun, resolveBaseStages } from './run-plan.js';
 import { executeIssueRun } from './run-execution.js';
+import { isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-gate.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
 import { applyProjectEgress, finishRunProjectEgress } from '../sandbox/project-hosts.js';
 import { withLimitRetries } from './limit-policy.js';
@@ -257,6 +258,8 @@ export interface Tracker {
   signalBaseRed(issueRef: string, task: Task, body: string): Promise<void>;
   /** Forge CI lookup for the base SHA: green there lets the run skip its own baseline verify. Absent for Linear/local. */
   baseCi?: ForgeCi;
+  /** Where a flow's stage gate posts its question and reads the answer. Absent: the source cannot pause a run. */
+  gate?: GateStore;
   /** Write the PR link back onto the source issue. */
   linkPr(issueRef: string, task: Task, prUrl: string): Promise<void>;
 }
@@ -264,6 +267,8 @@ export interface Tracker {
 /** Shared result shape for all source-backed issue runners. */
 export interface RunIssueResult {
   task: Task;
+  /** A stage gate stopped the run, or it still waits for an answer: nothing was delivered. */
+  parked?: true;
   /** Absent when the agent produced no changes (no PR opened). */
   prUrl?: string;
   /** A `local` delivery: the branch that holds the committed result. */
@@ -338,6 +343,7 @@ export async function runSourcedIssue(
       ),
     );
     if (result.baseRed === true) await stop('preflight failure: base branch red');
+    if (result.parked === true) await stop('waiting at a stage gate');
     return result;
   } catch (error) {
     await stop(`${runStarted ? 'crash' : 'preflight failure'}: ${failureReason(error)}`);
@@ -370,7 +376,20 @@ async function runSourcedIssueAttempt(
     // the back-compat alias for flow 'plan'.
     const baseStages = await stagesOnce(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
-    const [{ task: fetchedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
+    const [{ task: preparedTask }, skills] = await Promise.all([tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
+    // Only a gated flow reads the gate state: a flow without gates runs exactly as before.
+    const opened = baseStages.some((s) => s.gate !== undefined) && tracker.gate !== undefined
+      ? await openGate(tracker.gate, issueRef, preparedTask)
+      : undefined;
+    if (opened === 'waiting') {
+      console.log(`taskcell: ${issueRef} still waits for an answer from someone with write access; not run`);
+      return { task: preparedTask, parked: true };
+    }
+    const gate = opened === 'stale' ? undefined : opened;
+    // The gate's own comments hold recorded state, not discussion: they never reach a prompt or the spec reader.
+    const fetchedTask = preparedTask.comments.some((c) => isGateComment(c.body))
+      ? { ...preparedTask, comments: preparedTask.comments.filter((c) => !isGateComment(c.body)) }
+      : preparedTask;
     const cooldowns = await readCooldowns(deps.repoPath).catch(() => new Map<string, Date>());
     const plan = await planIssueRun({
       fetchedTask,
@@ -397,7 +416,12 @@ async function runSourcedIssueAttempt(
     });
     // The session owns the provider sidecars, sandbox and context: closed on every exit path below.
     try {
-      return await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted });
+      const result = await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted, ...(gate !== undefined ? { resume: gate } : {}), ...(opened === 'stale' ? { gateRestart: TASK_CHANGED } : {}) });
+      if (gate !== undefined && result.parked !== true && result.secretBlocked !== true && result.baseRed !== true) {
+        // The result is already delivered: a failed close must not turn it into a failed run.
+        await tracker.gate!.close(issueRef).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not close its flow gate: ${failureReason(error)}`));
+      }
+      return result;
     } finally {
       await session.close();
     }

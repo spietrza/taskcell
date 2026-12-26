@@ -25,6 +25,7 @@ import type { AgentAuth } from '../agents/auth.js';
 import { githubForgeCi } from '../pipeline/base-ci.js';
 import { fanOut } from '../pipeline/fan-out.js';
 import { runSourcedIssue } from './source-adapter.js';
+import { githubGateStore } from './stage-gate-stores.js';
 import { renderSecretBlockComment } from '../core/secret-scan.js';
 import { githubFailureLabel, GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_RATE_LIMITED_LABEL } from '../github-labels.js';
 import type { Task } from '../tasks/fetcher.js';
@@ -38,6 +39,10 @@ import type { RunIssueDeps, RunIssueResult, Tracker, ReviewHost, ProofFailureKin
 
 /** Everything needed to run a single GitHub issue end to end. */
 export interface RunGithubIssueDeps extends RunIssueDeps {
+  /** How the gate comment says to resume; default: apply `ready for agent`. */
+  gateResumeBy?: string;
+  /** The label an issue waiting at a gate gets; default: `needs info`. */
+  needsInfoLabel?: string;
   repoSlug: string;
 }
 
@@ -108,6 +113,7 @@ export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGh
     },
     taskId: (task) => `gh-${task.id.replace(/[^a-zA-Z0-9]/g, '-')}`,
     stages: implementReviewSimplifyStages,
+    gate: githubGateStore(deps.repoSlug, deps.feedbackAuthors, gh, deps.gateResumeBy, deps.needsInfoLabel),
     closeIssueOnMerge: true,
     baseCi: githubForgeCi(deps.repoSlug, gh),
     async linkPr(issueRef: string, _task: Task, prUrl: string) {
@@ -350,7 +356,7 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
   const repo = opts.deps.repoSlug;
   const fetcher = new GitHubTaskFetcher(repo, opts.gh);
   const needsInfoLabel = opts.needsInfoLabel;
-  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label } : {}) };
+  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label, gateResumeBy: `apply \`${opts.label}\`` } : {}), ...(needsInfoLabel !== undefined ? { needsInfoLabel } : {}) };
   const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
   const agentLabels = opts.ownerLabel !== undefined ? [opts.ownerLabel, opts.label] : [opts.label];
   const guard = vouchGuard(repo, opts.deps.feedbackAuthors, opts.gh, [opts.label]);
@@ -362,6 +368,12 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
   // makes `gh issue edit` fail in a repo that never created it.
   const heldBefore = new Set<string>();
   const rateLimitedBefore = new Set<string>();
+  // A run waiting at a stage gate gives up its claim, so the trigger label applied with the answer picks it up again.
+  const releaseParked = async (id: string, run: Promise<RunGithubIssueResult>): Promise<RunGithubIssueResult> => {
+    const result = await run;
+    if (result.parked === true) await editGithubLabels(repo, id, { remove: [opts.claimedLabel] }, opts.gh, log);
+    return result;
+  };
   return {
     listReady: async () => {
       const listed =
@@ -412,9 +424,9 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       ),
     runOne:
       needsInfoLabel === undefined
-        ? (id) => runGithubIssue(id, runDeps, guard)
+        ? (id) => releaseParked(id, runGithubIssue(id, runDeps, guard))
         : (id) =>
-            triageAgentRun(id, guardedFetcher, (i, assignmentRecorded) => runGithubIssue(i, { ...runDeps, assignmentRecorded }, guard), {
+            triageAgentRun(id, guardedFetcher, (i, assignmentRecorded) => releaseParked(i, runGithubIssue(i, { ...runDeps, assignmentRecorded }, guard)), {
               comment: (body) => commentGithubIssue(repo, id, body, opts.gh),
               toNeedsInfo: () => editGithubLabels(repo, id, { remove: [opts.claimedLabel], add: [needsInfoLabel] }, opts.gh, log),
             }, opts.deps.feedbackAuthors, triageMetrics),
@@ -671,7 +683,8 @@ export function githubProjectWatchPrimitives(opts: WatchGithubProjectOptions, lo
         await editGithubLabels(id.slice(0, id.indexOf('#')), id, { remove: [GITHUB_SECRET_BLOCKED_LABEL] }, gh, log).catch(() => undefined);
       }
     },
-    runOne: (id) => runGithubIssue(id, { ...opts.deps, triggerLabel: opts.triggerStatus }),
+    // A run waiting at a gate keeps the claimed status (the trigger status would re-list it every poll).
+    runOne: (id) => runGithubIssue(id, { ...opts.deps, triggerLabel: opts.triggerStatus, gateResumeBy: `move it back to "${opts.triggerStatus}"` }),
     review: (id) => setStatus(id, opts.reviewStatus),
     onNoChange: (id) => commentAndRevert(commentGithubIssue(repo, id, NO_CHANGE_MSG, gh), setStatus(id, opts.triggerStatus)),
     // The only configured statuses are trigger/claimed/review and reverting to the trigger status
