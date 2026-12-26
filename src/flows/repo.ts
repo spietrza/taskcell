@@ -1,7 +1,7 @@
 import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 import { execa } from 'execa';
-import { assertStatePath, ensureStateDir, stateDir } from '../core/state-path.js';
+import { assertStatePath, ensureStateDir, stateDir, STATE_DIR_NAMES } from '../core/state-path.js';
 import { FLOWS } from '../api/capabilities.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
 import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
@@ -190,6 +190,15 @@ export async function unknownFlowError(name: string, repoPath: string): Promise<
     const hint = refused.error?.includes(allowed) || refused.error?.startsWith('next: ') ? '' : ` (loop until accepts: ${allowed})`;
     return new FlowError(`flow "${name}" (${refused.file}) cannot run: ${refused.error}${hint}`);
   }
+  return new FlowError(`unknown flow "${name}" — choose one of: ${flowNames(entries).join(', ')}`);
+}
+
+/** Built-ins plus the repo's valid flow names. */
+export async function availableFlows(repoPath: string): Promise<string[]> {
+  return flowNames(await scanFlows(repoPath));
+}
+
+function flowNames(entries: readonly ScanEntry[]): string[] {
   const repoNames = [
     ...new Set(
       entries
@@ -197,8 +206,7 @@ export async function unknownFlowError(name: string, repoPath: string): Promise<
         .map((e) => (e.doc as FlowDoc).name),
     ),
   ].filter((n) => !Object.hasOwn(FLOWS, n));
-  const all = [...Object.keys(FLOWS), ...repoNames];
-  return new FlowError(`unknown flow "${name}" — choose one of: ${all.join(', ')}`);
+  return [...Object.keys(FLOWS), ...repoNames];
 }
 
 /**
@@ -216,12 +224,12 @@ export async function assertFlowResolvable(name: string, repoPath: string): Prom
  * the working tree): a stale checkout would run an old definition. Built-ins have no file. The
  * target file of each `ref` stage must match too; modules it imports are not checked.
  */
-export async function assertFlowMatchesRef(name: string, repoPath: string, ref: string, refLabel: string): Promise<void> {
+export async function assertFlowMatchesRef(name: string, repoPath: string, ref: string, refLabel: string, namedBy = `app.json on ${refLabel}`): Promise<void> {
   if (Object.hasOwn(FLOWS, name)) return;
   const stale = `this checkout (${repoPath}) may be stale: update it to ${refLabel}`;
   const match = await findDeclaring(name, repoPath);
   if (match === undefined) {
-    throw new FlowError(`${(await unknownFlowError(name, repoPath)).message}. app.json on ${refLabel} names it, so ${stale}`);
+    throw new FlowError(`${(await unknownFlowError(name, repoPath)).message}. ${namedBy} names it, so ${stale}`);
   }
   const assertSameFile = async (absolute: string): Promise<void> => {
     const path = relative(repoPath, absolute).split(sep).join('/');
@@ -236,6 +244,21 @@ export async function assertFlowMatchesRef(name: string, repoPath: string, ref: 
   await assertSameFile(join(flowsDir(repoPath), match.file));
   const targets = match.doc.stages.flatMap((s) => (s.ref === undefined ? [] : [s.ref.split('#')[0]!]));
   for (const target of targets) await assertSameFile(resolve(stateDir(repoPath), target));
+}
+
+/** Whether a valid flow file committed on `ref` declares `name`, whatever the checkout holds. */
+export async function refDeclaresFlow(name: string, repoPath: string, ref: string): Promise<boolean> {
+  // `./` keeps the paths relative to repoPath, as the working-tree read is.
+  const dirs = STATE_DIR_NAMES.map((dir) => `./${dir}/flows/`);
+  const files = (await execa('git', ['ls-tree', '--name-only', ref, '--', ...dirs], { cwd: repoPath })).stdout.split('\n').filter((f) => f.endsWith('.hcl'));
+  if (files.length === 0) return false;
+  const { parseFlowHcl } = await import('./parse.js');
+  for (const file of files) {
+    const source = (await execa('git', ['show', `${ref}:./${file.replace(/^\.\//, '')}`], { cwd: repoPath })).stdout;
+    const doc = await parseFlowHcl(source).catch(() => undefined);
+    if (doc !== undefined && doc.name === name && flowDocError(doc) === undefined) return true;
+  }
+  return false;
 }
 
 /** Read one flow file: raw bytes + parsed doc. Returns the doc even when semantically invalid — the editor is how a broken flow gets fixed. */

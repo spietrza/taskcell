@@ -12,7 +12,7 @@ import { GitHubTaskFetcher, addPrFailureLabel, addPrGateLabel } from '../tasks/g
 import { renderGateComment } from './stage-gate-stores.js';
 import { taskHash } from './stage-gate.js';
 import { publishReviewVerdict } from '../pipeline/review-publish.js';
-import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives, vouchGuard, VouchRejectedError, repoDefaultFlow } from './github.js';
+import { githubTracker, githubReviewHost, sameRepoTasks, githubIssueWatchPrimitives, vouchGuard, VouchRejectedError, repoDefaultFlow, assertFlowOnDefaultBranch } from './github.js';
 import { GITHUB_GATE_CONFIG_LABEL, GITHUB_SECRET_BLOCKED_LABEL, GITHUB_VERIFY_FAILED_LABEL } from '../github-labels.js';
 import type { RunGithubIssueDeps } from './github.js';
 import type { GhRunner } from '../tasks/github.js';
@@ -82,6 +82,18 @@ describe('repoDefaultFlow', () => {
   it('refuses a flow that differs from the default branch', async () => {
     await writeFile(join(clone, '.taskcell', 'flows', 'mine.hcl'), flow.replace('"Mine"', '"Old"'));
     await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/differs from the copy on origin\/trunk.*may be stale/);
+  });
+
+  it('gives a flow named by a label the same stale-checkout check', async () => {
+    await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).resolves.toBeUndefined();
+    await writeFile(join(clone, '.taskcell', 'flows', 'mine.hcl'), flow.replace('"Mine"', '"Old"'));
+    await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).rejects.toThrow(/differs from the copy on origin\/trunk.*may be stale/);
+  });
+
+  it('reports a labelled flow the checkout lacks as stale, and leaves an undeclared name to the caller', async () => {
+    await rm(join(clone, '.taskcell', 'flows'), { recursive: true });
+    await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).rejects.toThrow(/unknown flow "mine".*flow:.*may be stale/s);
+    await expect(assertFlowOnDefaultBranch('nope', clone, 'o/r', gh)).resolves.toBeUndefined();
   });
 
   it('reads the root app.json for a subdirectory repoPath', async () => {
@@ -176,6 +188,25 @@ describe('githubTracker', () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]?.at(-1)).toContain('choose one of: default, plan');
     expect(calls.some((c) => c[0] === 'issue' && c[1] === 'edit' && c.includes('needs info'))).toBe(true);
+  });
+
+  it('trustedFlowLabels keeps only labels whose latest application was by a writer', async () => {
+    const event = (name: string, login: string, at: string) => ({ event: 'labeled', created_at: at, label: { name }, actor: { login, type: 'User' } });
+    const gh: GhRunner = async (args) => {
+      const a = args.join(' ');
+      if (a.includes('/timeline')) {
+        return JSON.stringify([[
+          event('flow:plan', 'maint', '2026-01-01T10:00:00Z'),
+          event('flow:default', 'maint', '2026-01-01T10:00:00Z'),
+          event('flow:default', 'triager', '2026-01-02T10:00:00Z'),
+          event('flow:listed', 'Friend', '2026-01-01T10:00:00Z'),
+          { ...event('flow:bot', 'maint', '2026-01-01T10:00:00Z'), actor: { login: 'maint', type: 'Bot' } },
+        ]]);
+      }
+      return JSON.stringify({ permission: a.includes('/maint/') ? 'write' : 'read' });
+    };
+    const tracker = githubTracker({ ...makeDeps(), feedbackAuthors: ['friend'] }, gh);
+    expect(await tracker.trustedFlowLabels!('owner/repo#7', ['flow:plan', 'flow:default', 'flow:listed', 'flow:bot'])).toEqual(['flow:plan', 'flow:listed']);
   });
 
   it('signalFlowEnd comments, and logs a failed comment', async () => {

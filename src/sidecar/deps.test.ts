@@ -32,7 +32,9 @@ const githubDepsFromEnv = vi.fn(async () => ({ repoPath: '/r', repoSlug: 'o/r' }
 const runGithubIssue = vi.fn(async (_issueRef: string, _opts: Record<string, unknown>) => ({
   prUrl: 'https://example/pr/1',
 }));
+const issueHasFlowLabel = vi.fn(async () => true);
 vi.mock('../runners/github.js', () => ({
+  issueHasFlowLabel: (): Promise<boolean> => issueHasFlowLabel(),
   githubDepsFromEnv: (...args: unknown[]): Promise<unknown> => githubDepsFromEnv(...(args as [])),
   runGithubIssue: (...args: unknown[]): Promise<unknown> =>
     runGithubIssue(...(args as [string, Record<string, unknown>])),
@@ -171,6 +173,18 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     const opts = runGithubIssue.mock.calls[0]?.[1] ?? {};
     expect(opts).not.toHaveProperty('flow');
     await expect((opts.repoDefaultFlow as () => Promise<string>)()).resolves.toBe('plan');
+  });
+
+  it('an unresolvable configured flow does not block a GitHub run, so the issue label can override it', async () => {
+    const repoPath = await plainRepo();
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {});
+    expect(runGithubIssue).toHaveBeenCalledTimes(1);
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone' }, () => {})).rejects.toThrow('unknown flow "gone"');
+    issueHasFlowLabel.mockResolvedValueOnce(false);
+    startSandboxContext.mockClear();
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {})).rejects.toThrow('unknown flow "gone"');
+    expect(startSandboxContext).not.toHaveBeenCalled();
   });
 
   it('without a hub list the run keeps the body line: no namedSkills are passed', async () => {

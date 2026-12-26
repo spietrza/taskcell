@@ -135,6 +135,51 @@ export async function isTrustedIssueAuthor(
   }
 }
 
+interface TimelineEvent {
+  event?: string;
+  created_at?: string;
+  label?: { name?: string };
+  actor?: { login?: string; type?: string } | null;
+}
+
+async function issueTimeline(repo: string, number: string, gh: GhRunner): Promise<TimelineEvent[]> {
+  return (JSON.parse(await gh(['api', `repos/${repo}/issues/${number}/timeline`, '--paginate', '--slurp'])) as unknown[]).flat() as TimelineEvent[];
+}
+
+/**
+ * The latest event of exactly these labels decides, whoever applied it: a bot re-applying a label
+ * (the factory's spec -> agent swap, a failure restore) must not revive an earlier human approval.
+ */
+function latestLabelling(events: readonly TimelineEvent[], labels: readonly string[]): TimelineEvent | undefined {
+  const wanted = new Set(labels.map((l) => l.toLowerCase()));
+  return events
+    .filter((e) => e.event === 'labeled' && wanted.has((e.label?.name ?? '').toLowerCase()))
+    .sort((a, b) => Date.parse(a.created_at ?? '') - Date.parse(b.created_at ?? ''))
+    .at(-1);
+}
+
+/** A human who is allowlisted or has write access to the repository. */
+async function isWriter(repo: string, actor: TimelineEvent['actor'], allowedAuthors: readonly string[] | undefined, gh: GhRunner): Promise<boolean> {
+  if (!actor?.login || actor.type !== 'User') return false;
+  const login = actor.login;
+  if ((allowedAuthors ?? []).some((a) => a.toLowerCase() === login.toLowerCase())) return true;
+  const perm = JSON.parse(await gh(['api', `repos/${repo}/collaborators/${login}/permission`])) as { permission?: string };
+  return ['admin', 'maintain', 'write'].includes(perm.permission ?? '');
+}
+
+/** The `labels` whose latest application on the issue was by an allowlisted user or one with write access. */
+export async function labelsAppliedByWriters(
+  repo: string,
+  number: number | string,
+  labels: readonly string[],
+  allowedAuthors: readonly string[] | undefined,
+  gh: GhRunner = defaultGhRunner,
+): Promise<string[]> {
+  const events = await issueTimeline(repo, issueNumber(String(number)), gh);
+  const trusted = await Promise.all(labels.map((label) => isWriter(repo, latestLabelling(events, [label])?.actor, allowedAuthors, gh)));
+  return labels.filter((_, i) => trusted[i]);
+}
+
 /**
  * Whether the most recent trigger-label event on an untrusted author's issue was applied by a trusted,
  * human actor (read from the timeline, never from issue text) and the title/body were not edited at or
@@ -148,28 +193,10 @@ async function labellerVouches(
   gh: GhRunner,
   snapshot?: IssueText,
 ): Promise<'vouched' | 'no-trusted-labeller' | 'edited-after-label'> {
-  const events = (JSON.parse(await gh(['api', `repos/${repo}/issues/${number}/timeline`, '--paginate', '--slurp'])) as unknown[]).flat() as Array<{
-    event?: string;
-    created_at?: string;
-    label?: { name?: string };
-    actor?: { login?: string; type?: string } | null;
-  }>;
-  const wanted = new Set(labels.map((l) => l.toLowerCase()));
-  // The latest event of exactly these labels decides, whoever applied it: a bot re-applying a label
-  // (the factory's spec -> agent swap, a failure restore) must not revive an earlier human approval.
-  const labelled = events
-    .filter((e) => e.event === 'labeled' && wanted.has((e.label?.name ?? '').toLowerCase()))
-    .sort((a, b) => Date.parse(a.created_at ?? '') - Date.parse(b.created_at ?? ''))
-    .at(-1);
-  const actor = labelled?.actor;
+  const events = await issueTimeline(repo, number, gh);
+  const labelled = latestLabelling(events, labels);
   const labelledAt = Date.parse(labelled?.created_at ?? '');
-  if (!actor?.login || actor.type !== 'User' || Number.isNaN(labelledAt)) return 'no-trusted-labeller';
-  const login = actor.login;
-  const allowed = (allowedAuthors ?? []).some((a) => a.toLowerCase() === login.toLowerCase());
-  if (!allowed) {
-    const perm = JSON.parse(await gh(['api', `repos/${repo}/collaborators/${login}/permission`])) as { permission?: string };
-    if (!['admin', 'maintain', 'write'].includes(perm.permission ?? '')) return 'no-trusted-labeller';
-  }
+  if (Number.isNaN(labelledAt) || !(await isWriter(repo, labelled?.actor, allowedAuthors, gh))) return 'no-trusted-labeller';
   const [owner, name] = repo.split('/');
   const gql = JSON.parse(
     await gh(['api', 'graphql', '-f', `query=query{repository(owner:"${owner}",name:"${name}"){issue(number:${number}){title body lastEditedAt}}}`]),

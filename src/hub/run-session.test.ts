@@ -41,6 +41,17 @@ describe('run-session', () => {
     expect(published[0]?.payload).toMatchObject({ event: { type: 'run-accepted', repoPath: '/repo' } });
   });
 
+  test('a run that returns early without a terminal gets run-end, and the project accepts a new run', async () => {
+    const published: { runId: string; event: { type: string } }[] = [];
+    const session = createRunSession(fakeDeps(async () => ({ parked: true })), (_n, p) => published.push(p as (typeof published)[number]));
+    const params = { issueRef: '1', repoPath: '/repo' } as CreateRunParams;
+    await session.createRun(params);
+    expect(published.map((p) => p.event.type)).toEqual(['run-accepted', 'run-end']);
+    expect(session.activeRun()).toBeNull();
+    await session.createRun(params);
+    expect(published.filter((p) => p.event.type === 'run-end')).toHaveLength(2);
+  });
+
   test('T-43 blank/absent repoPath is rejected before a runId is minted', async () => {
     const deps = fakeDeps(async () => ({}));
     const published: unknown[] = [];

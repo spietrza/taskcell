@@ -13,8 +13,8 @@ import type { AgentAuth } from '../agents/auth.js';
 import type { ProviderChoice } from '../agents/registry.js';
 import type { PipelineStage, StageOutcome } from '../pipeline/pipeline.js';
 import type { RunEvent } from '../pipeline/events.js';
-import { flowOf, flowsFromLabels, planIssueRun, resolveBaseStages } from './run-plan.js';
-import { assertFlowResolvable, FlowError } from '../flows/repo.js';
+import { FLOW_LABEL_PREFIX, flowOf, flowsFromLabels, planIssueRun, resolveBaseStages } from './run-plan.js';
+import { assertFlowResolvable, availableFlows, FlowError } from '../flows/repo.js';
 import { executeIssueRun } from './run-execution.js';
 import { isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-gate.js';
 import { scopeToRun } from '../sandbox/egress-refusals.js';
@@ -147,6 +147,10 @@ export function pickRunOptions(cmd: Readonly<Partial<RunOptions>>): RunOptions {
 export interface RunIssueDeps extends RunOptions, CredentialDeps {
   /** Read when the run names no flow (`--flow` / `--plan`): the repository's default flow. Unset = the built-in default. */
   repoDefaultFlow?: () => Promise<string | undefined>;
+  /** Set with a default-branch `repoDefaultFlow`: throws when a label's flow differs from the default branch's copy. */
+  assertLabelFlow?: (flow: string) => Promise<void>;
+  /** Holds the `flow:` label check of one run. A caller that restarts a run (hub account rotation) passes the same object to every attempt. */
+  labelMemo?: { choice?: Promise<LabelChoice> };
   /** `plan` came from app.json, not `--plan`: a repository default, which a `flow:` label beats. */
   planIsDefault?: boolean;
   /** Where the run's flow came from, for the run summary; set by the run itself. */
@@ -266,6 +270,8 @@ export interface Tracker {
    * task and mark it `needs info`. Best-effort: must never throw.
    */
   refuseFlowLabel?(issueRef: string, task: Task, problem: string): Promise<void>;
+  /** The `flow:` labels that count: those applied by someone with write access. Absent: all of them. */
+  trustedFlowLabels?(issueRef: string, labels: string[]): Promise<string[]>;
   /** Forge CI lookup for the base SHA: green there lets the run skip its own baseline verify. Absent for Linear/local. */
   baseCi?: ForgeCi;
   /** Where a flow's stage gate posts its question and reads the answer. Absent: the source cannot pause a run. */
@@ -306,16 +312,35 @@ async function readSpecFile(path: string): Promise<string> {
   }
 }
 
-/** Why the task's `flow:` labels cannot pick a flow, else undefined. */
-async function flowLabelProblem(names: string[], repoPath: string): Promise<string | undefined> {
-  if (names.length > 1) return `more than one flow label: ${names.map((n) => `flow:${n}`).join(', ')}`;
+/** What the task's `flow:` labels say: the flow they pick, or why they cannot pick one. Neither: no label counts. */
+export interface LabelChoice {
+  flow?: string;
+  problem?: string;
+}
+
+async function chooseLabelFlow(issueRef: string, task: Task, deps: RunIssueDeps, tracker: Tracker): Promise<LabelChoice> {
+  const present = task.labels.filter((l) => l.startsWith(FLOW_LABEL_PREFIX));
+  if (present.length === 0) return {};
+  const counted = tracker.trustedFlowLabels === undefined ? present : await tracker.trustedFlowLabels(issueRef, present);
+  const ignored = present.filter((l) => !counted.includes(l));
+  if (ignored.length > 0) console.log(`taskcell: ${issueRef} ignored ${ignored.join(', ')}: not applied by someone with write access`);
+  const names = flowsFromLabels(counted);
+  const flow = names[0];
+  if (flow === undefined) return {};
+  if (names.length > 1) {
+    const all = (await availableFlows(deps.repoPath)).join(', ');
+    return { problem: `more than one flow label: ${names.map((n) => `flow:${n}`).join(', ')} — choose one of: ${all}` };
+  }
+  // Before the resolvability check: a flow the checkout lacks but the default branch has means a stale checkout, not a
+  // bad label. A stale checkout fails the run, as it does for the app.json default.
+  await deps.assertLabelFlow?.(flow);
   try {
-    await assertFlowResolvable(names[0]!, repoPath);
-    return undefined;
+    await assertFlowResolvable(flow, deps.repoPath);
   } catch (error) {
-    if (error instanceof FlowError) return error.message;
+    if (error instanceof FlowError) return { problem: error.message };
     throw error;
   }
+  return { flow };
 }
 
 /**
@@ -350,9 +375,9 @@ export async function runSourcedIssue(
   // Its stages too: a retry must not re-read a flow file the checkout changed after the first attempt.
   let baseStages: ReturnType<typeof resolveBaseStages> | undefined;
   const stagesOnce: typeof resolveBaseStages = (...args) => (baseStages ??= resolveBaseStages(...args));
-  // And the flow labels: the first attempt's choice holds for the run.
-  let flowLabels: string[] | undefined;
-  const flowLabelsOnce = (task: Task): string[] => (flowLabels ??= flowsFromLabels(task.labels));
+  // And the flow labels: checked once, so a retry cannot refuse or change a run that already started.
+  const labelMemo = configuredDeps.labelMemo ?? {};
+  const labelChoiceOnce: typeof chooseLabelFlow = (...args) => (labelMemo.choice ??= chooseLabelFlow(...args));
   try {
     const result = await withLimitRetries(issueRef, runDeps, (deps) =>
       runSourcedIssueAttempt(
@@ -369,7 +394,7 @@ export async function runSourcedIssue(
         host,
         exhausted,
         stagesOnce,
-        flowLabelsOnce,
+        labelChoiceOnce,
       ),
     );
     if (result.baseRed === true) await stop('preflight failure: base branch red');
@@ -389,7 +414,7 @@ async function runSourcedIssueAttempt(
   host: ReviewHost,
   exhausted: Set<string>,
   stagesOnce: typeof resolveBaseStages,
-  flowLabelsOnce: (task: Task) => string[],
+  labelChoiceOnce: typeof chooseLabelFlow,
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
   const scoped = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
@@ -400,16 +425,14 @@ async function runSourcedIssueAttempt(
     const named = flowOf(scoped.planIsDefault === true ? { ...scoped, plan: false } : scoped);
     // Only a label can pick the flow of an unnamed run before the default does, so only then is the task fetched first.
     const early = named === undefined && tracker.refuseFlowLabel !== undefined ? await tracker.prepare(issueRef) : undefined;
-    const labelled = early === undefined ? [] : flowLabelsOnce(early.task);
-    if (early !== undefined && labelled.length > 0) {
-      const problem = await flowLabelProblem(labelled, scoped.repoPath);
-      if (problem !== undefined) {
-        console.log(`taskcell: ${issueRef} not run: ${problem}`);
-        await tracker.refuseFlowLabel!(issueRef, early.task, problem);
-        return { task: early.task, parked: true, unknownFlow: true };
-      }
+    const label = early === undefined ? {} : await labelChoiceOnce(issueRef, early.task, scoped, tracker);
+    if (early !== undefined && label.problem !== undefined) {
+      console.log(`taskcell: ${issueRef} not run: ${label.problem}`);
+      scoped.onEvent?.({ type: 'warning', message: `not run: ${label.problem}` });
+      await tracker.refuseFlowLabel!(issueRef, early.task, label.problem);
+      return { task: early.task, parked: true, unknownFlow: true };
     }
-    const labelFlow = labelled[0];
+    const labelFlow = label.flow;
     const repoFlow = named === undefined && labelFlow === undefined ? (await scoped.repoDefaultFlow?.()) ?? flowOf(scoped) : undefined;
     const flowSource: FlowSource = named !== undefined ? 'input' : labelFlow !== undefined ? 'label' : repoFlow !== undefined ? 'app.json' : 'built-in';
     const picked = labelFlow ?? repoFlow;
@@ -428,6 +451,7 @@ async function runSourcedIssueAttempt(
       : undefined;
     if (opened === 'waiting') {
       console.log(`taskcell: ${issueRef} still waits for an answer from someone with write access; not run`);
+      deps.onEvent?.({ type: 'warning', message: 'still waits for an answer from someone with write access; not run' });
       return { task: preparedTask, parked: true };
     }
     const gate = opened === 'stale' ? undefined : opened;
