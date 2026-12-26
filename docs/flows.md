@@ -83,3 +83,22 @@ A default branch or `app.json` that cannot be read fails the run rather than fal
 the worker's checkout must match the default branch's, else the run fails: update the checkout. A flow with a `ref`
 stage also needs its target file to match; modules the target imports are not checked. The default is
 looked up once per run. A factory edit to `app.json` is disclosed and escalated like other rule files.
+
+## Per-stage prompt and skills
+
+A stage can carry its own instructions and skills:
+
+```hcl
+stage {
+  name   = "reviewer"
+  prompt = "Focus on security: authorization checks, injection and secret handling."
+  skills = ["security-review"]
+}
+```
+
+- `prompt` is added to that stage's prompt only, escaped, inside `<stage_instructions>`. It is never expanded as a
+  template. At most 4096 bytes. In a quoted HCL string, `${` and `%{` are template syntax and cannot be saved.
+- `skills` are ids from the run's skill registry (`--skills` / `SKILLS_DIR` plus `.github/vanguard-skills/`); only that
+  stage is told to load and follow them. At most 20. Installed skills stay discoverable by every stage, as before.
+- An unknown id is an error naming it: in the flow list and on save (against the hub's `SKILLS_DIR`), and at run start
+  (against the run's registry), before any model call.

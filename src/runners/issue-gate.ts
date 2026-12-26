@@ -6,7 +6,7 @@ import { summarizeOutcomes } from '../core/run-summary.js';
 import { redactForPublish, type SecretBlock } from '../core/secret-scan.js';
 import { roundUsd } from '../core/usd.js';
 import type { RunContext } from '../core/taskcell.js';
-import { attemptFields } from '../pipeline/stage-attempt.js';
+import { attemptFields, withStageExtras } from '../pipeline/stage-attempt.js';
 import type { StageAttempt } from '../pipeline/stage-attempt.js';
 import type { RunEvent } from '../pipeline/events.js';
 import {
@@ -287,7 +287,7 @@ export async function runGatedStages(ctx: RunContext, pipeline: PipelineStage[],
       outcomes,
       pipeline,
       reserved,
-      ...(replayedImplementer !== undefined ? { fresh: { promptTemplate: replayedImplementer.promptTemplate, variables: handOver(replayedImplementer) } } : {}),
+      ...(replayedImplementer !== undefined ? { fresh: { variables: {}, ...withStageExtras(replayedImplementer, replayedImplementer.promptTemplate, handOver(replayedImplementer)) } } : {}),
       // One cap for the whole run: later gate runs get what the pre-review gate left over.
       // NOTE: with an explicit --max-repair-iterations N, an incomplete implementer can be resumed up
       // to ~2N times total — N in-stage (resumeUntilComplete inside runStages) plus N here.

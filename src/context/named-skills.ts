@@ -86,8 +86,8 @@ export function namedSkillsProblem(names: readonly string[]): string | undefined
 }
 
 /** The prompt text that makes the agent use the named skills; empty when none are named. */
-export function namedSkillsPrompt(named: readonly string[]): string {
-  return named.length === 0 ? '' : `The task names these skills; you MUST load and follow each of them (in addition to any others that apply): ${named.join(', ')}.`;
+export function namedSkillsPrompt(named: readonly string[], namer = 'The task'): string {
+  return named.length === 0 ? '' : `${namer} names these skills; you MUST load and follow each of them (in addition to any others that apply): ${named.join(', ')}.`;
 }
 
 /**

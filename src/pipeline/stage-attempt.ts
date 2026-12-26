@@ -6,6 +6,8 @@ import { enforceUsageCap, UsageCapError } from '../core/usage-cap.js';
 import type { RunContext, StageInput } from '../core/taskcell.js';
 import type { RunResult } from '../core/types.js';
 import { agentCapabilities } from '../agents/provider.js';
+import { escapePromptTags } from '../context/escape.js';
+import { namedSkillsPrompt } from '../context/named-skills.js';
 import { literalPrompt } from '../context/prompt-engine.js';
 import type { AgentProvider } from '../agents/provider.js';
 import type { PipelineStage } from './pipeline.js';
@@ -37,14 +39,32 @@ export function followUpOverrides(agent: AgentProvider, priorPrompt: string | un
   return { promptTemplate, variables, ...(resumes && sessionId !== undefined ? { resumeSessionId: sessionId } : {}) };
 }
 
+/**
+ * `template` and `variables` plus the stage's own `skills` and `prompt`. The text goes in as a variable,
+ * so it is never expanded (no `!cmd`, no `{{KEY}}`), and it is escaped so it cannot open or close a block.
+ */
+export function withStageExtras(
+  stage: Pick<PipelineStage, 'prompt' | 'skills'>,
+  template: string,
+  variables?: Record<string, string>,
+): { promptTemplate: string; variables?: Record<string, string> } {
+  const parts = [
+    namedSkillsPrompt(stage.skills ?? [], 'This stage'),
+    stage.prompt !== undefined ? `<stage_instructions>\n${escapePromptTags(stage.prompt)}\n</stage_instructions>` : '',
+  ].filter((part) => part !== '');
+  if (parts.length === 0) return { promptTemplate: template, ...(variables !== undefined ? { variables } : {}) };
+  return { promptTemplate: `${template}\n\n{{STAGE_EXTRAS}}`, variables: { ...variables, STAGE_EXTRAS: parts.join('\n\n') } };
+}
+
 /** The one PipelineStage → StageInput mapping. */
 export function stageInput(stage: PipelineStage, agent: AgentProvider, o: StageInputOverrides): StageInput {
   const model = 'model' in o ? o.model : stage.model;
+  // A replacement template is a follow-up turn: the session, or the prior prompt it carries, already has the extras.
+  const extras = o.promptTemplate !== undefined ? {} : stage;
   return {
-    promptTemplate: o.promptTemplate ?? stage.promptTemplate,
+    ...withStageExtras(extras, o.promptTemplate ?? stage.promptTemplate, o.variables),
     agent,
     stageName: stage.name,
-    ...(o.variables !== undefined ? { variables: o.variables } : {}),
     ...(stage.effort !== undefined ? { effort: stage.effort } : {}),
     ...(stage.maxTurns !== undefined ? { maxTurns: stage.maxTurns } : {}),
     ...(model !== undefined ? { model } : {}),

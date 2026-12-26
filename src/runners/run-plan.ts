@@ -217,6 +217,8 @@ export async function planIssueRun(input: IssueRunPlanInput): Promise<IssueRunPl
   // A `Skills:` line that is not a list of skill ids (prose) selects nothing and leaves a note; it never refuses the run.
   const namedSkills = normalizeSkillNames([...(configuredDeps.namedSkills ?? []), ...(configuredDeps.namedSkillsOnly === true ? [] : skillsLine.skills)]);
   assertSkillsInstalled(namedSkills, input.skillIds);
+  // Flow stages' own `skills`, against the registry this run loads.
+  assertSkillsInstalled(normalizeSkillNames(baseStages.flatMap((s) => s.skills ?? [])), input.skillIds);
   // --spec-file: layered onto the fetched task as a virtual comment, so the implementer prompt
   // ({{COMMENTS}}), triage and the conformance manifest read it like a posted spec. Copy, don't mutate.
   const task: Task =

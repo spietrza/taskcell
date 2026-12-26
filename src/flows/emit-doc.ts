@@ -1,7 +1,7 @@
 import type { FlowDoc, LoopDecl, StageDecl } from './types.js';
 
 /** Override fields in canonical output order. HCL keys are the snake_case of these. */
-const OVERRIDE_ORDER = ['model', 'effort', 'maxTurns', 'provider', 'resumePrevious'] as const;
+const OVERRIDE_ORDER = ['model', 'effort', 'maxTurns', 'provider', 'resumePrevious', 'prompt', 'skills'] as const;
 
 const snake = (s: string): string => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 
@@ -28,7 +28,7 @@ function emitStage(stage: StageDecl): string[] {
   for (const field of OVERRIDE_ORDER) {
     const value = stage.overrides[field];
     if (value === undefined) continue;
-    body.push(`    ${snake(field)} = ${typeof value === 'string' ? `"${quote(value)}"` : String(value)}`);
+    body.push(`    ${snake(field)} = ${emitValue(value, `stage "${stage.name}" ${snake(field)}`)}`);
   }
   if (stage.gate !== undefined) {
     body.push('    gate {', 'approve' in stage.gate ? '      approve = true' : `      ask_when = "${quote(stage.gate.askWhen)}"`, '    }');

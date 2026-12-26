@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { Button, Input } from '@/ui';
+import { Button, Input, Textarea } from '@/ui';
 import { Plus, Trash2 } from 'lucide-react';
 import { formatPoolRows, isPoolValue, parsePoolRows, type PoolRow } from './modelPool';
+import { SkillPicker } from '../board/SkillPicker';
 import { EnumSelect } from '../inspector/EnumSelect';
 import { providerLabel, selectableProviders } from '../settings/customProviders';
 import type { StageDecl, StageOverrides } from '../../ipc';
@@ -26,6 +27,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
  * library)" so a broken hand-authored flow can be FIXED here rather than being unopenable.
  */
 export function StageInspector({
+  project,
   stage,
   palette,
   providers,
@@ -34,6 +36,8 @@ export function StageInspector({
   onSetOverride,
   onRemove,
 }: {
+  /** The repository whose installed skills the picker lists. */
+  project: string;
   stage: StageDecl;
   palette: string[];
   providers: string[];
@@ -163,6 +167,10 @@ export function StageInspector({
           ]}
         />
       </Field>
+      <Field label="prompt (extra instructions for this stage only)">
+        <Textarea value={o.prompt ?? ''} onChange={(e) => onSetOverride('prompt', e.target.value || undefined)} rows={4} className="w-full text-xs" />
+      </Field>
+      <SkillPicker project={project} value={o.skills ?? []} onChange={(skills) => onSetOverride('skills', skills.length > 0 ? skills : undefined)} />
       <Button variant="text" color="secondary" onClick={onRemove} startIcon={<Trash2 className="size-4" />}>
         Remove stage
       </Button>
