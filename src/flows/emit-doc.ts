@@ -33,6 +33,7 @@ function emitStage(stage: StageDecl): string[] {
   if (stage.gate !== undefined) {
     body.push('    gate {', 'approve' in stage.gate ? '      approve = true' : `      ask_when = "${quote(stage.gate.askWhen)}"`, '    }');
   }
+  for (const next of stage.next ?? []) body.push('    next {', `      to = "${quote(next.to)}"`, `      when = "${quote(next.when)}"`, '    }');
   if (stage.meta !== undefined) body.push(`    meta = ${emitValue(stage.meta, `stage "${stage.name}" meta`)}`);
   return ['  stage {', ...body, '  }'];
 }

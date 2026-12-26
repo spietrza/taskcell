@@ -69,6 +69,9 @@ export function gitlabTracker(deps: RunGitlabIssueDeps, glab?: GlabRunner): Trac
       // No recovery procedure here (the watch primitive that holds the issue posts the resume line).
       await Promise.all([label, commentGitlabIssue(deps.project, issueRef, renderSecretBlockComment(block), glab).catch(() => undefined)]);
     },
+    async signalFlowEnd(issueRef: string, _task: Task, body: string) {
+      await commentGitlabIssue(deps.project, issueRef, body, glab).catch(() => undefined);
+    },
     async signalBaseRed(issueRef: string, _task: Task, body: string) {
       // Note only, no label (see Tracker); best-effort, like every other issue write-back.
       await commentGitlabIssue(deps.project, issueRef, body, glab).catch(() => undefined);
@@ -341,6 +344,7 @@ export function gitlabWatchPrimitives(opts: WatchGitlabOptions): WatchPrimitives
     review: (id) =>
       // Explicitly remove claimedLabel for robustness when non-scoped labels are configured.
       editGitlabLabels(project, id, { remove: [opts.claimedLabel], add: [opts.reviewLabel] }, glab),
+    onEnded: (id) => editGitlabLabels(project, id, { remove: [opts.claimedLabel] }, glab),
     onNoChange: async (id) => {
       await commentGitlabIssue(project, id, NO_CHANGE_MSG, glab);
       await editGitlabLabels(project, id, { remove: [opts.claimedLabel] }, glab);

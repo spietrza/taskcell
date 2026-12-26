@@ -43,6 +43,8 @@ export function ended(result: CreateRunResult): Pick<HubTask, 'status' | 'reason
   // A partial result is not done (a turn cap, a timeout, or a question), so dependents must not start. Whether the agent
   // asked is the run record's to say (RunSummary.asked): the board and the inbox read it there, never from this reason.
   if (result.parked === true) return { status: 'failed', reason: GATE_REASON };
+  // Not done: a dependent must not start on a task that changed nothing.
+  if (result.ended !== undefined) return { status: 'failed', reason: `the flow ended without a change: ${result.ended}` };
   if (result.implementerIncomplete === true) {
     const where = result.prUrl ?? (result.branch !== undefined ? `branch ${result.branch}` : undefined);
     return { status: 'failed', reason: INCOMPLETE_REASON, ...(where !== undefined ? { result: where } : {}) };

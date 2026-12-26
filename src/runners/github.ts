@@ -129,6 +129,9 @@ export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGh
       // whose release steps differ. The watch primitive that holds the issue posts the resume line.
       await Promise.all([label, commentGithubIssue(deps.repoSlug, issueRef, renderSecretBlockComment(block), gh).catch(() => undefined)]);
     },
+    async signalFlowEnd(issueRef: string, _task: Task, body: string) {
+      await commentGithubIssue(deps.repoSlug, issueRef, body, gh).catch(() => undefined);
+    },
     async signalBaseRed(issueRef: string, _task: Task, body: string) {
       // Comment only, no label (see Tracker); best-effort, like every other issue write-back.
       await commentGithubIssue(deps.repoSlug, issueRef, body, gh).catch(() => undefined);
@@ -438,6 +441,7 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
       ),
     // The trigger label was removed on claim, so dropping the claim leaves the issue idle until a
     // human re-applies the trigger — what the base-red comment asks for. No no-change comment.
+    onEnded: (id) => editGithubLabels(repo, id, { remove: [opts.claimedLabel] }, opts.gh, log),
     onBaseRed: (id) => editGithubLabels(repo, id, { remove: [opts.claimedLabel] }, opts.gh, log),
     // One edit swaps claimed -> secret-blocked, so the claim is never released without the hold
     // label landing. `gh issue edit --add-label` fails on a label the repo never created, so the edit

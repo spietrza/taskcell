@@ -1,7 +1,7 @@
 import { parse as hcl2json } from '@cdktf/hcl2json';
 import { FlowLoopError, loopError } from './loop.js';
 import { stagePromptProblem, stageSkillsProblem } from './stage-extras.js';
-import type { FlowDoc, LoopDecl, StageDecl, StageGate, StageOverrides } from './types.js';
+import type { FlowDoc, LoopDecl, StageDecl, StageGate, StageOverrides, StageTransition } from './types.js';
 
 /**
  * Parse an HCL flow file into a typed FlowDoc. Uses HashiCorp's real HCL parser (@cdktf/hcl2json,
@@ -74,7 +74,7 @@ function parseStage(block: Record<string, unknown>): StageDecl {
 
   const overrides: StageOverrides = {};
   for (const [key, value] of Object.entries(block)) {
-    if (key === 'name' || key === 'ref' || key === 'meta' || key === 'gate') continue;
+    if (key === 'name' || key === 'ref' || key === 'meta' || key === 'gate' || key === 'next') continue;
     if (!OVERRIDE_KEYS.has(key)) throw new Error(`unknown key "${key}" in stage "${name}"`);
     applyOverride(overrides, key, value, name);
   }
@@ -84,11 +84,13 @@ function parseStage(block: Record<string, unknown>): StageDecl {
 
   const meta = parseMeta(block['meta']);
   const gate = parseGate(block['gate'], name);
+  const next = parseNext(block['next'], name);
   return {
     name,
     ...(typeof ref === 'string' ? { ref } : {}),
     overrides,
     ...(gate !== undefined ? { gate } : {}),
+    ...(next !== undefined ? { next } : {}),
     ...(meta !== undefined ? { meta } : {}),
   };
 }
@@ -104,6 +106,20 @@ function parseGate(raw: unknown, stage: string): StageGate | undefined {
   if (approve === true && askWhen === undefined) return { approve: true };
   if (approve === undefined && typeof askWhen === 'string' && askWhen.trim() !== '') return { askWhen };
   throw new Error(`stage "${stage}" gate needs either approve = true or ask_when = "<condition>"`);
+}
+
+function parseNext(raw: unknown, stage: string): StageTransition[] | undefined {
+  if (raw === undefined) return undefined;
+  const bad = (): Error => new Error(`stage "${stage}" next needs to = "<stage or end>" and when = "<condition>"`);
+  if (!Array.isArray(raw)) throw bad();
+  return raw.map((entry: unknown) => {
+    if (entry === null || typeof entry !== 'object') throw bad();
+    const { to, when, ...rest } = entry as Record<string, unknown>;
+    const unknown = Object.keys(rest)[0];
+    if (unknown !== undefined) throw new Error(`unknown key "${unknown}" in stage "${stage}" next`);
+    if (typeof to !== 'string' || to === '' || typeof when !== 'string' || when.trim() === '') throw bad();
+    return { to, when };
+  });
 }
 
 function applyOverride(o: StageOverrides, key: string, value: unknown, stage: string): void {

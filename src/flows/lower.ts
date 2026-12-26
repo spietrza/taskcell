@@ -6,6 +6,7 @@ import type { CustomProviderEntry } from '../agents/registry.js';
 import { STAGE, type PipelineStage } from '../pipeline/pipeline.js';
 import { STAGE_LIBRARY } from './library.js';
 import { loopError, type LoopUntil } from './loop.js';
+import { FLOW_END, nextError } from './next.js';
 import type { FlowDoc, StageDecl, StageOverrides } from './types.js';
 import { assertStatePath, stateDir } from '../core/state-path.js';
 
@@ -30,6 +31,8 @@ export async function lowerFlow(
   // Loop stages are matched in declared order (loopError checked the list is a subsequence).
   let looped = 0;
   const out: PipelineStage[] = [];
+  // Transitions name HCL blocks; the run knows stages by their lowered names (a `ref` export's own).
+  const lowered = new Map<string, string>([[FLOW_END, FLOW_END]]);
   for (const decl of doc.stages) {
     const base = await resolveBase(decl, opts.repoPath, opts.allowRefs === true);
     // The run records a stage under its lowered name (a `ref` export's own `name`, not the HCL block's), and
@@ -38,7 +41,9 @@ export async function lowerFlow(
       throw new Error(`stage name "${base.name}" is reserved: the "after-" prefix is used for records of steps after a stage`);
     }
     const overridden = applyOverrides(base, decl.overrides, opts.customProviders);
-    const stage = decl.gate !== undefined ? { ...overridden, gate: decl.gate } : overridden;
+    const gated = decl.gate !== undefined ? { ...overridden, gate: decl.gate } : overridden;
+    const stage = decl.next !== undefined ? { ...gated, next: decl.next } : gated;
+    lowered.set(decl.name, stage.name);
     if (loop !== undefined && loop.stages[looped] === decl.name) {
       looped += 1;
       out.push({ ...stage, loop: { until: loop.until as LoopUntil, max: loop.max } });
@@ -50,7 +55,11 @@ export async function lowerFlow(
   if (loop?.until === 'review_clean' && !out.some((s) => s.loop !== undefined && s.name === STAGE.REVIEWER)) {
     throw new Error('a loop with until = "review_clean" must list the reviewer stage');
   }
-  return out;
+  const named = out.map((s) => s.next === undefined ? s : { ...s, next: s.next.map((n) => ({ ...n, to: lowered.get(n.to)! })) });
+  // Again on the lowered names: a `ref` stage may turn out to be a reviewer, or to share a name.
+  const unfollowable = nextError(named, named.filter((s) => s.loop !== undefined).map((s) => s.name));
+  if (unfollowable !== undefined) throw new Error(unfollowable);
+  return named;
 }
 
 async function resolveBase(decl: StageDecl, repoPath: string, allowRefs: boolean): Promise<PipelineStage> {

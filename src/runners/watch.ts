@@ -142,7 +142,7 @@ export async function watchOnce(primitives: WatchPrimitives, opts: WatchOnceOpti
       }
       operatorLog(opts, `${phase} ${item.id}: claim -> running`);
       try {
-        const { prUrl, parked, secretBlocked, baseRed } = await primitives.runOne(item.id);
+        const { prUrl, parked, secretBlocked, baseRed, ended } = await primitives.runOne(item.id);
         if (baseRed === true) {
           operatorLog(opts, `${phase} ${item.id}: base branch red -> held, no re-run until re-labelled`);
           await primitives.onBaseRed?.(item.id);
@@ -153,6 +153,11 @@ export async function watchOnce(primitives: WatchPrimitives, opts: WatchOnceOpti
           operatorLog(opts, `${phase} ${item.id}: secret blocked -> held for a human`);
           await primitives.onSecretBlocked?.(item.id);
           return { id: item.id, kind: 'secretBlocked' };
+        }
+        if (ended !== undefined) {
+          await primitives.onEnded?.(item.id);
+          operatorLog(opts, `${phase} ${item.id}: flow ended -> idle`);
+          return { id: item.id, kind: 'noChange' };
         }
         if (prUrl === undefined) {
           if (parked !== true) await primitives.onNoChange(item.id);

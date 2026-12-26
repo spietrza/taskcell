@@ -44,6 +44,7 @@ export function jiraTracker(deps: RunJiraIssueDeps): Tracker {
     stages: implementReviewSimplifyStages,
     linkPr: (_issueRef: string, task: Task, url: string) => linkJiraReview(request, task.id, url),
     signalSecretBlock: (_issueRef: string, task: Task, block: SecretBlock) => best(task.id, renderSecretBlockComment(block)),
+    signalFlowEnd: (_issueRef: string, task: Task, body: string) => best(task.id, body),
     signalBaseRed: (_issueRef: string, task: Task, body: string) => best(task.id, body),
   };
 }

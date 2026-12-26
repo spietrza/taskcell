@@ -11,7 +11,7 @@ import { STAGE_LIBRARY } from './library.js';
 import { FlowLoopError, LOOP_UNTIL, loopError } from './loop.js';
 import { lowerFlow } from './lower.js';
 import type { CustomProviderEntry } from '../agents/registry.js';
-import type { FlowDoc, LoopDecl, StageDecl, StageGate, StageOverrides } from './types.js';
+import type { FlowDoc, LoopDecl, StageDecl, StageGate, StageOverrides, StageTransition } from './types.js';
 
 /**
  * Repo flow discovery + resolution over `<repoPath>/.taskcell/flows/*.hcl` (S5). The parser is
@@ -187,7 +187,7 @@ export async function unknownFlowError(name: string, repoPath: string): Promise<
   const refused = entries.find((e) => e.loopRefused === name);
   if (refused !== undefined) {
     const allowed = LOOP_UNTIL.join(', ');
-    const hint = refused.error?.includes(allowed) ? '' : ` (loop until accepts: ${allowed})`;
+    const hint = refused.error?.includes(allowed) || refused.error?.startsWith('next: ') ? '' : ` (loop until accepts: ${allowed})`;
     return new FlowError(`flow "${name}" (${refused.file}) cannot run: ${refused.error}${hint}`);
   }
   const repoNames = [
@@ -307,7 +307,7 @@ export async function writeRepoFlow(repoPath: string, file: string, doc: FlowDoc
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const DOC_KEYS = new Set(['name', 'label', 'stages', 'loops', 'meta']);
-const STAGE_KEYS = new Set(['name', 'ref', 'overrides', 'gate', 'meta']);
+const STAGE_KEYS = new Set(['name', 'ref', 'overrides', 'gate', 'next', 'meta']);
 const OVERRIDE_KEYS = new Set(['model', 'effort', 'maxTurns', 'provider', 'resumePrevious', 'prompt', 'skills']);
 const LOOP_KEYS = new Set(['stages', 'until', 'max']);
 
@@ -344,11 +344,13 @@ function coerceStage(raw: unknown, i: number): StageDecl {
   if (stage.ref !== undefined && typeof stage.ref !== 'string') throw new FlowError(`stage[${i}].ref must be a string`);
   const meta = coerceMeta(stage.meta, `stage[${i}]`);
   const gate = coerceGate(stage.gate, stage.name);
+  const next = coerceNext(stage.next, stage.name);
   return {
     name: stage.name,
     ...(typeof stage.ref === 'string' ? { ref: stage.ref } : {}),
     overrides: coerceOverrides(stage.overrides, stage.name),
     ...(gate !== undefined ? { gate } : {}),
+    ...(next !== undefined ? { next } : {}),
     ...(meta !== undefined ? { meta } : {}),
   };
 }
@@ -361,6 +363,18 @@ function coerceGate(raw: unknown, stage: string): StageGate | undefined {
     if (typeof askWhen === 'string' && askWhen.trim() !== '') return { askWhen };
   }
   throw new FlowError(`stage "${stage}" gate must be { approve: true } or { askWhen: "<condition>" }`);
+}
+
+function coerceNext(raw: unknown, stage: string): StageTransition[] | undefined {
+  if (raw === undefined) return undefined;
+  const bad = (): FlowError => new FlowError(`stage "${stage}" next must be a list of { to, when }`);
+  if (!Array.isArray(raw) || raw.length === 0) throw bad();
+  return raw.map((entry: unknown) => {
+    if (entry === null || typeof entry !== 'object' || Object.keys(entry).length !== 2) throw bad();
+    const { to, when } = entry as Record<string, unknown>;
+    if (typeof to !== 'string' || to === '' || typeof when !== 'string' || when.trim() === '') throw bad();
+    return { to, when };
+  });
 }
 
 function coerceOverrides(raw: unknown, stage: string): StageOverrides {

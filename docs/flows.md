@@ -61,6 +61,32 @@ stage {
   and an `approve` gate cannot come after a loop's first stage: a later round could change the approved code.
 - The record must fit in one issue comment (65536 characters); a run whose changes are too large to store fails.
 
+## Branching: `next`
+
+A stage can list the stages the agent may go to when it finishes:
+
+```hcl
+stage {
+  name = "planner"
+  next {
+    to   = "implementer"
+    when = "the task is clear"
+  }
+  next {
+    to   = "end"
+    when = "the task is a duplicate"
+  }
+}
+```
+
+- At the end of the stage the agent names one target and a one-line reason. A missing or undeclared target, or a
+  missing reason, fails the run. Without `next`, the run goes to the following stage.
+- `end` is reserved: the run finishes without a PR and posts the reason on the task (not with `--commit-author`).
+- A target is declared after its stage; stages repeat only through a `loop` block. Every stage must be reachable.
+- A target cannot skip a `reviewer`, `conformance`, loop or `approve`-gated stage. The verify gate and secret scan run
+  on every path to a PR. A loop stage cannot have `next`.
+- The run summary lists the path taken and each choice's reason.
+
 ## Picking the repository's default flow
 
 Set `flow` in `.taskcell/app.json` to a built-in name or a committed `.taskcell/flows/<name>.hcl`, and commit both

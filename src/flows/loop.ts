@@ -1,3 +1,4 @@
+import { nextError } from './next.js';
 import type { LoopDecl, StageDecl } from './types.js';
 
 /** The `until` conditions the runner can check without a model. */
@@ -16,6 +17,8 @@ export class FlowLoopError extends Error {
  * lowering, so a loop is run or refused, never ignored. Pure: no parser import (lazy WASM).
  */
 export function loopError(stages: readonly StageDecl[], loops: readonly LoopDecl[]): string | undefined {
+  const next = nextError(stages, loops.flatMap((l) => l.stages));
+  if (next !== undefined) return next;
   const names = stages.map((s) => s.name);
   for (const { name } of stages.filter((s) => s.gate !== undefined)) {
     // A paused run is resumed by stage name, and a loop's rounds cannot wait for a person.

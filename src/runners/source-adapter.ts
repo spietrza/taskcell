@@ -256,6 +256,8 @@ export interface Tracker {
    * is green. Best-effort: must never throw (mirrors signalSecretBlock).
    */
   signalBaseRed(issueRef: string, task: Task, body: string): Promise<void>;
+  /** Say on the task why a flow ended without a PR (`body` is publish-safe). Best-effort: must never throw. */
+  signalFlowEnd(issueRef: string, task: Task, body: string): Promise<void>;
   /** Forge CI lookup for the base SHA: green there lets the run skip its own baseline verify. Absent for Linear/local. */
   baseCi?: ForgeCi;
   /** Where a flow's stage gate posts its question and reads the answer. Absent: the source cannot pause a run. */
@@ -269,6 +271,8 @@ export interface RunIssueResult {
   task: Task;
   /** A stage gate stopped the run, or it still waits for an answer: nothing was delivered. */
   parked?: true;
+  /** A flow stage chose `end`: the reason. Nothing was delivered. */
+  ended?: string;
   /** Absent when the agent produced no changes (no PR opened). */
   prUrl?: string;
   /** A `local` delivery: the branch that holds the committed result. */

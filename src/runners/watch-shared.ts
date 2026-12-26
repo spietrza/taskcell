@@ -56,6 +56,8 @@ export async function commentAndRevert(comment: Promise<void>, revert?: Promise<
 export interface WatchRunOutcome {
   prUrl?: string;
   parked?: boolean;
+  /** A flow stage chose `end`: the reason is already on the task, so no no-change comment. */
+  ended?: string;
   secretBlocked?: boolean;
   /** The base branch was already red and the adapter commented. Not a no-change: never revert the claim to the trigger. */
   baseRed?: boolean;
@@ -72,6 +74,8 @@ export interface WatchPrimitives {
   review: (id: string) => Promise<void>;
   /** No PR AND not parked: undo the claim so the issue is not stuck on the claimed marker. */
   onNoChange: (id: string) => Promise<void>;
+  /** Release the claim of a run a flow ended. Absent (state sources): the claim stays, as restoring the trigger would re-run it. */
+  onEnded?: (id: string) => Promise<void>;
   /**
    * The secret scan withheld the PR. Mark the hold WITHOUT restoring the trigger (a revert would
    * re-list the issue next poll) and tell the human how to release it: label sources swap the
