@@ -195,3 +195,19 @@ test('refuses a loop stage whose name a ref stage repeats', async () => {
   await expect(lowerFlow(doc, { repoPath, allowRefs: true })).rejects.toThrow(/"implementer" is declared more than once/);
   await rm(repoPath, { recursive: true, force: true });
 });
+
+test('refuses a gated ref stage whose lowered name another stage has', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'lower-twin-'));
+  try {
+    await mkdir(join(repo, '.taskcell/scripts'), { recursive: true });
+    await writeFile(join(repo, '.taskcell/scripts/twin.mjs'), "export const stage = { name: 'implementer', promptTemplate: 'x' };\n");
+    const twin = { name: 'x', ref: 'scripts/twin.mjs#stage', overrides: {} };
+    const gate = { approve: true as const };
+    const lower = (stages: FlowDoc['stages']): Promise<unknown> => lowerFlow(doc(stages), { repoPath: repo, allowRefs: true });
+    for (const stages of [[{ name: 'implementer', overrides: {} }, { ...twin, gate }], [{ name: 'implementer', overrides: {}, gate }, twin]]) {
+      await expect(lower(stages)).rejects.toThrow('gated stage "implementer" is declared more than once in the flow');
+    }
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});

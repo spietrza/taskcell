@@ -626,6 +626,8 @@ export interface WriteStagesOptions {
    * flag, a stage diff that `scanForSecrets` flags is withheld with `diffOmitted: 'secret-scan'`.
    */
   omitDiff?: OmitDiff;
+  /** No `.bundle`: the result's `worktreePath` holds no work of this run. */
+  withoutBundle?: boolean;
   /** Ids of the lessons injected into the run's prompts, recorded on every stage. */
   lessonIds?: readonly string[];
   skills?: RunSkills;
@@ -674,6 +676,7 @@ interface WriteRecordOptions {
   withoutMetric?: true;
   requestedModel?: string;
   omitDiff?: OmitDiff;
+  withoutBundle?: true;
   imageDigest?: string;
   llmCredential?: { index: number; of: number; note?: string };
   baseBranch?: string;
@@ -821,13 +824,15 @@ async function writeRecord(repoPath: string, taskId: string, timestamp: string, 
       await assertStatePath(repoPath, `${base}.diff`);
       await writeFile(`${base}.diff`, diff);
     }
-    const bundlePath = `${base}.bundle`;
-    await assertStatePath(repoPath, bundlePath);
-    try {
-      await execa('git', hostGitArgs(['-C', result.worktreePath, 'bundle', 'create', bundlePath, 'HEAD']));
-    } catch {
-      // best-effort: remove any partial file git may have opened before it failed
-      await unlink(bundlePath).catch(() => undefined);
+    if (opts.withoutBundle !== true) {
+      const bundlePath = `${base}.bundle`;
+      await assertStatePath(repoPath, bundlePath);
+      try {
+        await execa('git', hostGitArgs(['-C', result.worktreePath, 'bundle', 'create', bundlePath, 'HEAD']));
+      } catch {
+        // best-effort: remove any partial file git may have opened before it failed
+        await unlink(bundlePath).catch(() => undefined);
+      }
     }
   }
 
@@ -923,6 +928,7 @@ export function beginRun(
           ...(opts.runKind !== undefined ? { runKind: opts.runKind } : {}),
           ...(outcome.model !== undefined ? { requestedModel: outcome.model } : {}),
           ...(opts.omitDiff ? { omitDiff: opts.omitDiff } : {}),
+          ...(opts.withoutBundle === true ? { withoutBundle: true } : {}),
           ...(opts.imageDigest !== undefined ? { imageDigest: opts.imageDigest } : {}),
           ...(opts.llmCredential !== undefined ? { llmCredential: opts.llmCredential } : {}),
           ...(opts.baseBranch !== undefined ? { baseBranch: opts.baseBranch } : {}),
@@ -946,7 +952,7 @@ export function beginRun(
         });
       }
       if (first === undefined || opts.withoutMetric === true) return;
-      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, replayed: _replayed, omitDiff: _omitDiff, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, asked: _asked, reviewVerdict: _reviewVerdict, headSha: _headSha, runKind: _runKind, oneMetricLine: _oneMetricLine, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
+      const { summary: _summary, egressRefused: _egressRefused, egressRefusedIncomplete: _egressRefusedIncomplete, withoutMetric: _withoutMetric, replayed: _replayed, omitDiff: _omitDiff, withoutBundle: _withoutBundle, credentialName: _credentialName, paidFallback: _paidFallback, reviewTier: _reviewTier, llmCredential: _llmCredential, baseBranch: _baseBranch, configPaths: _configPaths, noChanges: _noChanges, asked: _asked, reviewVerdict: _reviewVerdict, headSha: _headSha, runKind: _runKind, oneMetricLine: _oneMetricLine, maxRepairIterations: _maxRepairIterations, lessonIds: _lessonIds, skills: _skills, skillIds: _skillIds, modelPicks: _modelPicks, ...trace } = opts;
       await exportRunTrace({
         taskId,
         timestamp,

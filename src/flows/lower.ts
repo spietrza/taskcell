@@ -50,8 +50,13 @@ export async function lowerFlow(
     } else out.push(stage);
   }
   // loopError cannot see a `ref` stage's name; the lowered one is known here.
-  const repeated = out.find((s) => s.loop !== undefined && out.some((o) => o !== s && o.name === s.name));
+  const repeatedWhere = (match: (s: (typeof out)[number]) => boolean): (typeof out)[number] | undefined =>
+    out.find((s) => match(s) && out.some((o) => o !== s && o.name === s.name));
+  const repeated = repeatedWhere((s) => s.loop !== undefined);
   if (repeated !== undefined) throw new Error(`loop stage "${repeated.name}" is declared more than once in the flow`);
+  // A paused run is resumed by stage name, so a gated stage must not share its lowered name.
+  const twin = repeatedWhere((s) => s.gate !== undefined);
+  if (twin !== undefined) throw new Error(`gated stage "${twin.name}" is declared more than once in the flow`);
   if (loop?.until === 'review_clean' && !out.some((s) => s.loop !== undefined && s.name === STAGE.REVIEWER)) {
     throw new Error('a loop with until = "review_clean" must list the reviewer stage');
   }

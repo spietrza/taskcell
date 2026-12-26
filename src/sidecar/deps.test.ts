@@ -629,6 +629,10 @@ describe('createRun credential rotation', () => {
     await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {}, credA, mkRotation(credB) as never);
     expect(runGithubIssue).toHaveBeenCalledTimes(2);
     expect(issueHasFlowLabel).toHaveBeenCalledTimes(1);
+    // The stage gate's memo is shared the same way, so a restart reason survives the account rotation.
+    const [first, second] = runGithubIssue.mock.calls.slice(-2).map(([, opts]) => (opts as { gateMemo?: object }).gateMemo);
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
   });
 
   it('continues on the next account in a fresh sandbox holding only that secret, and keeps both redacted until the end', async () => {

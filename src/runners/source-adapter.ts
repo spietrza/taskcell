@@ -20,7 +20,8 @@ import { isGateComment, openGate, TASK_CHANGED, type GateStore } from './stage-g
 import { scopeToRun } from '../sandbox/egress-refusals.js';
 import { applyProjectEgress, finishRunProjectEgress } from '../sandbox/project-hosts.js';
 import { withLimitRetries } from './limit-policy.js';
-import { issueNumberOf, persistAssigned, persistAssignmentStopped } from '../core/run-store.js';
+import { beginRun, issueNumberOf, listRuns, newestRuns, persistAssigned, persistAssignmentStopped, runsRoot } from '../core/run-store.js';
+import { taskRefKey } from '../tasks/board.js';
 import { failureReason } from '../core/errors.js';
 import { STAGE } from '../pipeline/pipeline.js';
 
@@ -143,6 +144,48 @@ export function pickRunOptions(cmd: Readonly<Partial<RunOptions>>): RunOptions {
   };
 }
 
+/** What the attempts of one run share about its stage gate. */
+export interface GateMemo {
+  /** Why the gate was dropped: the dropping attempt removed it, so a retry cannot find this out again. */
+  restarted?: string;
+  /** The run records' task id, once the task was fetched. */
+  taskId?: string;
+}
+
+/**
+ * Call before a run starts; call the result when the run throws. A run that had an answer to resume from and wrote no
+ * record would leave the paused run the newest, and its answered question would be asked again. Best effort: a failed
+ * write must not replace the run's error.
+ */
+export async function watchGateFailure(
+  issueRef: string,
+  gate: GateStore,
+  memo: GateMemo,
+  deps: Pick<RunIssueDeps, 'repoPath' | 'startedBy' | 'customProviders'>,
+): Promise<(error: unknown) => Promise<void>> {
+  const newest = async (): Promise<ReturnType<typeof newestRuns<Awaited<ReturnType<typeof listRuns>>[number]>>> =>
+    newestRuns(await listRuns(runsRoot(deps.repoPath)).catch(() => []));
+  const before = await newest();
+  return async (error) => {
+    try {
+      // Only a store that records its question on the run names the task by its ref, fetched or not.
+      const taskId = memo.taskId ?? (gate.asksOnRecord === true ? issueRef : undefined);
+      if (taskId === undefined || (memo.restarted === undefined && !(await gate.read(issueRef))?.replies.length)) return;
+      const key = taskRefKey(taskId);
+      if ((await newest()).get(key)?.timestamp !== before.get(key)?.timestamp) return;
+      const result = { taskId, completed: false, exitReason: 'error' as const, turns: 0, worktreePath: deps.repoPath, worktreePreserved: false, finalText: failureReason(error) };
+      const writer = beginRun(deps.repoPath, taskId, undefined, {
+        secretEnvVars: deps.customProviders?.flatMap((c) => c.spec?.keyEnv ?? []) ?? [],
+        ...(deps.startedBy !== undefined ? { startedBy: deps.startedBy } : {}),
+      });
+      // No bundle: the path is the operator's checkout, not work of this run.
+      await writer.writeStages([{ name: 'run', result }], { withoutMetric: true, withoutBundle: true });
+    } catch (writeError) {
+      console.warn(`taskcell: ${issueRef} could not record the failed run: ${failureReason(writeError)}`);
+    }
+  };
+}
+
 /** Shared dependencies for all source-backed issue runners. */
 export interface RunIssueDeps extends RunOptions, CredentialDeps {
   /** Read when the run names no flow (`--flow` / `--plan`): the repository's default flow. Unset = the built-in default. */
@@ -151,6 +194,8 @@ export interface RunIssueDeps extends RunOptions, CredentialDeps {
   assertLabelFlow?: (flow: string) => Promise<void>;
   /** Holds the `flow:` label check of one run. A caller that restarts a run (hub account rotation) passes the same object to every attempt. */
   labelMemo?: { choice?: Promise<LabelChoice> };
+  /** Like `labelMemo`, for the stage gate. */
+  gateMemo?: GateMemo;
   /** `plan` came from app.json, not `--plan`: a repository default, which a `flow:` label beats. */
   planIsDefault?: boolean;
   /** Where the run's flow came from, for the run summary; set by the run itself. */
@@ -378,6 +423,8 @@ export async function runSourcedIssue(
   // And the flow labels: checked once, so a retry cannot refuse or change a run that already started.
   const labelMemo = configuredDeps.labelMemo ?? {};
   const labelChoiceOnce: typeof chooseLabelFlow = (...args) => (labelMemo.choice ??= chooseLabelFlow(...args));
+  const gateMemo = configuredDeps.gateMemo ?? {};
+  const recordGateFailure = tracker.gate === undefined ? undefined : await watchGateFailure(issueRef, tracker.gate, gateMemo, configuredDeps);
   try {
     const result = await withLimitRetries(issueRef, runDeps, (deps) =>
       runSourcedIssueAttempt(
@@ -395,6 +442,7 @@ export async function runSourcedIssue(
         exhausted,
         stagesOnce,
         labelChoiceOnce,
+        gateMemo,
       ),
     );
     if (result.baseRed === true) await stop('preflight failure: base branch red');
@@ -402,6 +450,7 @@ export async function runSourcedIssue(
     if (result.ended !== undefined) await stop('flow ended without a change');
     return result;
   } catch (error) {
+    await recordGateFailure?.(error);
     await stop(`${runStarted ? 'crash' : 'preflight failure'}: ${failureReason(error)}`);
     throw error;
   }
@@ -415,6 +464,7 @@ async function runSourcedIssueAttempt(
   exhausted: Set<string>,
   stagesOnce: typeof resolveBaseStages,
   labelChoiceOnce: typeof chooseLabelFlow,
+  gateMemo: GateMemo,
 ): Promise<RunIssueResult> {
   // The run's own proxy credential: a `watch` worker's runs share one enclave proxy, each reports only its own refusals.
   const scoped = attemptDeps.sandboxContext !== undefined ? { ...attemptDeps, sandboxContext: scopeToRun(attemptDeps.sandboxContext) } : attemptDeps;
@@ -445,6 +495,7 @@ async function runSourcedIssueAttempt(
     const baseStages = await stagesOnce(flowOf(deps), deps.repoPath, tracker, deps.customProviders, deps.allowFlowRefs);
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
     const [{ task: preparedTask }, skills] = await Promise.all([early ?? tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
+    gateMemo.taskId = tracker.taskId(preparedTask);
     // Only a gated flow reads the gate state: a flow without gates runs exactly as before.
     const opened = baseStages.some((s) => s.gate !== undefined) && tracker.gate !== undefined
       ? await openGate(tracker.gate, issueRef, preparedTask)
@@ -455,6 +506,7 @@ async function runSourcedIssueAttempt(
       return { task: preparedTask, parked: true };
     }
     const gate = opened === 'stale' ? undefined : opened;
+    if (opened === 'stale') gateMemo.restarted = TASK_CHANGED;
     // The gate's own comments hold recorded state, not discussion: they never reach a prompt or the spec reader.
     const fetchedTask = preparedTask.comments.some((c) => isGateComment(c.body))
       ? { ...preparedTask, comments: preparedTask.comments.filter((c) => !isGateComment(c.body)) }
@@ -485,7 +537,7 @@ async function runSourcedIssueAttempt(
     });
     // The session owns the provider sidecars, sandbox and context: closed on every exit path below.
     try {
-      const result = await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted, ...(gate !== undefined ? { resume: gate } : {}), ...(opened === 'stale' ? { gateRestart: TASK_CHANGED } : {}) });
+      const result = await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted, ...(gate !== undefined ? { resume: gate } : {}), ...(gate === undefined && gateMemo.restarted !== undefined ? { gateRestart: gateMemo.restarted } : {}), onGateRestart: (why) => { gateMemo.restarted = why; } });
       if (gate !== undefined && result.parked !== true && result.secretBlocked !== true && result.baseRed !== true) {
         // The result is already delivered: a failed close must not turn it into a failed run.
         await tracker.gate!.close(issueRef).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not close its flow gate: ${failureReason(error)}`));

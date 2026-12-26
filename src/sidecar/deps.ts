@@ -21,7 +21,9 @@ import { createGithubIssue, createGitlabIssue, createLinearIssue } from '../task
 import { beginRun, endRun } from './cancel.js';
 import { readOnlyRunEnvRequest, resolveRunAuth, startRunSandbox, type RunEnvRequest } from '../runners/run-environment.js';
 import { SANDBOX_STAGE, withSandboxStage } from './sandbox-stage.js';
-import type { RunIssueDeps } from '../runners/source-adapter.js';
+import type { GateMemo, RunIssueDeps } from '../runners/source-adapter.js';
+import { watchGateFailure } from '../runners/source-adapter.js';
+import { hubGateStore } from '../runners/stage-gate-stores.js';
 import { githubDepsFromEnv, issueHasFlowLabel, runGithubIssue } from '../runners/github.js';
 import { gitlabDepsFromEnv, runGitlabIssue } from '../runners/gitlab.js';
 import { runLinearIssue } from '../runners/linear.js';
@@ -312,6 +314,11 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
       const secrets = new Set<string>();
       // Shared by every account attempt, so the `flow:` label is checked once per run.
       const labelMemo: NonNullable<RunIssueDeps['labelMemo']> = {};
+      const gateMemo: GateMemo = {};
+      // A hub run can fail before runSourcedIssue (flow check, sandbox start): its answered question must not come back either.
+      const recordGateFailure = params.transport === 'hub' && params.prJob === undefined
+        ? await watchGateFailure(params.issueRef, hubGateStore(params.repoPath, params.issueRef), gateMemo, { repoPath: params.repoPath, ...(params.startedBy !== undefined ? { startedBy: params.startedBy } : {}) })
+        : undefined;
       try {
         for (;;) {
           for (const v of credentialSecretValues(current)) {
@@ -320,7 +327,7 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
             registerInjectedSecretValue(v);
           }
           try {
-            const attempt = (): Promise<CreateRunResult> => createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv, labelMemo, paid);
+            const attempt = (): Promise<CreateRunResult> => createRunAttempt(params, onEvent, current, chainOnly && rotation !== undefined ? { ...rotation, hasNext: async () => false } : rotation, current === credential, hostEnv, labelMemo, gateMemo, paid);
             // Plan-window use the CLI reports during the attempt is stored against the account the attempt runs on.
             return await withAccountUsage(rotation, current?.accountId, attempt);
           } catch (error) {
@@ -343,6 +350,9 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
             current = next;
           }
         }
+      } catch (error) {
+        await recordGateFailure?.(error);
+        throw error;
       } finally {
         for (const v of secrets) forgetInjectedSecretValue(v);
       }
@@ -350,7 +360,7 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
   };
 }
 
-async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv, labelMemo: NonNullable<RunIssueDeps['labelMemo']>, paid?: string): Promise<CreateRunResult> {
+async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv, labelMemo: NonNullable<RunIssueDeps['labelMemo']>, gateMemo: GateMemo, paid?: string): Promise<CreateRunResult> {
       // FIRST statements, before beginRun() and the sandbox: an unresolvable flow (typo, broken or
       // duplicate .hcl) or provider (unknown name, broken customs entry, http custom on this
       // always-egress path) must cost nothing and classify bad-request — and must not leave an
@@ -454,6 +464,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           onEvent: withSandboxStage(onEvent),
           signal,
           labelMemo,
+          gateMemo,
           ...(provider !== undefined ? { provider } : {}),
           ...(params.fallbackProvider !== undefined ? { fallbackProvider: params.fallbackProvider } : {}),
           ...(params.fallbackModel !== undefined ? { fallbackModel: params.fallbackModel } : {}),

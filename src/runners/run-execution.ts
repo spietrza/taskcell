@@ -149,6 +149,8 @@ export interface IssueRunExecution {
   resume?: OpenGate;
   /** Why an earlier stage gate was dropped: this run starts from the first stage and says so. */
   gateRestart?: string;
+  /** Told when this run drops the gate it was to resume from, so a retry can still say why. */
+  onGateRestart?: (why: string) => void;
 }
 
 /**
@@ -441,6 +443,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       if (prior === undefined) {
         gateRestart = planned === undefined ? 'the flow changed since the gate' : 'the recorded changes no longer apply to the base branch';
         await tracker.gate!.restart(issueRef, gateRestart);
+        run.onGateRestart?.(gateRestart);
         resume = undefined;
       }
     }

@@ -2,7 +2,7 @@ import { writeStageMarker, clearStageMarker } from '../core/run-stage-marker.js'
 vi.mock('../core/run-stage-marker.js', () => ({ writeStageMarker: vi.fn(async () => {}), clearStageMarker: vi.fn(async () => {}) }));
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -1060,6 +1060,89 @@ describe('runSourcedIssue', () => {
       expect((await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter)).prUrl).toBe(MR_URL);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('gh: 502'));
       warn.mockRestore();
+    });
+
+    const limitThenDeliver = (): void => {
+      runStages.mockImplementationOnce(async (_ctx: unknown, _stages: unknown, opts: { onEvent: (event: RunEvent) => void }) => {
+        opts.onEvent({ type: 'stage-start', name: 'implementer', index: 0, of: 2 });
+        throw new ProviderLimitError("You've hit your usage limit");
+      });
+    };
+
+    it.each([
+      [{ hash: 'old' }, 'the task changed since the gate'],
+      [{ flow: 'renamed' }, 'the flow changed since the gate'],
+    ])('keeps the restart reason on the retry after a provider limit (%o)', async (changed, why) => {
+      const worktreePath = await tmpGitRepo();
+      execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: worktreePath });
+      const summary = join(worktreePath, '..', `${relative(tmpdir(), worktreePath)}-summary.md`);
+      vi.stubEnv('GITHUB_STEP_SUMMARY', summary);
+      const ctx = { taskId: 'gl-1', sandbox: {}, worktreePath, baseBranch: 'main', startRef: '0000sha', wm: { diff: wmDiff, outgoingDiff: wmDiff, commitMessages: wmCommitMessages } } as never;
+      vi.mocked(prepareContext).mockResolvedValueOnce(ctx).mockResolvedValueOnce(ctx);
+      const adapter = gatedAdapter(['approve']);
+      const stale = await adapter.gate.read('group/project#1');
+      // Restarting removes the gate, so the retry finds none.
+      vi.mocked(adapter.gate.read).mockReset().mockResolvedValueOnce({ ...stale!, record: { ...stale!.record, ...changed } }).mockResolvedValue(undefined);
+      adapter.gate.asksOnRecord = true;
+      limitThenDeliver();
+      runStages.mockResolvedValueOnce({ status: 'completed', outcomes: [stageOutcome('implementer')], pausedAt: 'implementer' });
+      try {
+        await runSourcedIssue('group/project#1', { repoPath: '/repo', providerModel: 'claude/sonnet:1, claude/opus:1' }, adapter);
+        expect(writeStages).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ asked: expect.stringContaining(`Started again from the first stage: ${why}.`) }));
+        expect(await readFile(summary, 'utf8')).toContain(`not resumed, started from the first stage (${why})`);
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(worktreePath, { recursive: true, force: true });
+        await rm(summary, { force: true });
+      }
+    });
+
+    it('keeps the restart reason for a caller that restarts the run itself (hub account rotation)', async () => {
+      const adapter = gatedAdapter(['approve']);
+      const found = await adapter.gate.read('group/project#1');
+      vi.mocked(adapter.gate.read).mockReset().mockResolvedValueOnce({ ...found!, record: { ...found!.record, hash: 'old' } }).mockResolvedValue(undefined);
+      const gateMemo = {};
+      const log = vi.spyOn(console, 'log');
+      limitThenDeliver();
+      await expect(runSourcedIssue('group/project#1', { repoPath: '/repo', gateMemo }, adapter)).rejects.toThrow('usage limit');
+      runStages.mockResolvedValueOnce([stageOutcome('implementer'), stageOutcome('reviewer')]);
+      await runSourcedIssue('group/project#1', { repoPath: '/repo', gateMemo }, adapter);
+      expect(gateMemo).toMatchObject({ restarted: 'the task changed since the gate' });
+      log.mockRestore();
+    });
+
+    it('records a failure that happens before the gate is read', async () => {
+      const repo = await mkdtemp(join(tmpdir(), 'vg-early-fail-'));
+      try {
+        const adapter = gatedAdapter(['approve']);
+        adapter.gate.asksOnRecord = true;
+        vi.mocked(adapter.prepare).mockRejectedValueOnce(new Error('fetch failed'));
+        await expect(runSourcedIssue('hub-1', { repoPath: repo, startedBy: 'ann' }, adapter)).rejects.toThrow('fetch failed');
+        expect(beginRun).toHaveBeenLastCalledWith(repo, 'hub-1', undefined, { secretEnvVars: [], startedBy: 'ann' });
+        expect(writeStages).toHaveBeenLastCalledWith([expect.objectContaining({ name: 'run' })], { withoutMetric: true, withoutBundle: true });
+      } finally {
+        await rm(repo, { recursive: true, force: true });
+      }
+    });
+
+    it('records a resumed run that fails, so the answered question does not come back', async () => {
+      const repo = await mkdtemp(join(tmpdir(), 'vg-resume-fail-'));
+      const actual = await vi.importActual<typeof import('../core/run-store.js')>('../core/run-store.js');
+      const fake = beginRun.getMockImplementation()!;
+      beginRun.mockImplementation(actual.beginRun as never);
+      try {
+        await actual.beginRun(repo, 'gl-1', '2026-01-01T00:00:00.000Z').writeStages([stageOutcome('implementer')], { asked: 'Approve?' });
+        runStages.mockRejectedValueOnce(new Error('boom'));
+        await expect(runSourcedIssue('group/project#1', { repoPath: repo }, gatedAdapter(['approve']))).rejects.toThrow('boom');
+        const runs = await actual.listRuns(actual.runsRoot(repo));
+        const newest = actual.newestRuns(runs).get('gl-1')!;
+        expect(runs).toHaveLength(2);
+        expect(newest.asked).toBeUndefined();
+        expect((await readdir(join(actual.runsRoot(repo), 'gl-1'))).filter((f) => f.endsWith('-run.bundle'))).toEqual([]);
+      } finally {
+        beginRun.mockImplementation(fake);
+        await rm(repo, { recursive: true, force: true });
+      }
     });
   });
 
