@@ -16,6 +16,7 @@ import { loadRetrospectiveMemory } from '../core/retrospective-memory.js';
 import { pickRunOptions, runSourcedIssue as runWith, conventionalCommitMessage } from './source-adapter.js';
 import { runCredentialContext } from './agent-session.js';
 import { runHubTask } from './hub.js';
+import { taskHash, type GateRecord, type GateStore } from './stage-gate.js';
 import { localEgressEnclave, proxyAuthOf, rawProxyRequest } from '../sandbox/egress-sidecar.fixture.js';
 import type { AgentAuth } from '../agents/auth.js';
 import type { RunIssueDeps, Tracker, ReviewHost } from './source-adapter.js';
@@ -925,6 +926,38 @@ describe('runSourcedIssue', () => {
     expect(runStart !== undefined && 'flow' in runStart ? runStart.flow : undefined).toBe(flow);
     expect(log).toHaveBeenCalledWith(`taskcell: group/project#1 flow ${flow} (from ${source})`);
     log.mockRestore();
+  });
+
+  describe('a flow with a stage gate', () => {
+    const GATED: PipelineStage[] = [{ ...STAGES[0]!, gate: { approve: true } }, STAGES[1]!];
+    const gatedAdapter = (replies: string[]): SourceAdapter & { gate: GateStore } => {
+      const record: GateRecord = { flow: 'default', stage: 'implementer', kind: 'approve', hash: taskHash(task), outcomes: [{ name: 'implementer', finalText: 'done', completed: true }], diff: '', answers: [] };
+      const gate: GateStore = { read: vi.fn(async () => ({ record, replies })), pause: vi.fn(async () => {}), mark: vi.fn(async () => {}), restart: vi.fn(async () => {}), close: vi.fn(async () => {}) };
+      return { ...fakeAdapter([], GATED), gate };
+    };
+
+    it('does not run while nobody answered', async () => {
+      runStages.mockClear();
+      const adapter = gatedAdapter([]);
+      expect(await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter)).toEqual({ task, parked: true });
+      expect(runStages).not.toHaveBeenCalled();
+      expect(adapter.gate.close).not.toHaveBeenCalled();
+    });
+
+    it('closes the gate once the resumed run delivered', async () => {
+      const adapter = gatedAdapter(['approve']);
+      expect((await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter)).prUrl).toBe(MR_URL);
+      expect(adapter.gate.close).toHaveBeenCalledExactlyOnceWith('group/project#1');
+    });
+
+    it('a close that fails leaves the delivered result alone', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const adapter = gatedAdapter(['approve']);
+      vi.mocked(adapter.gate.close).mockRejectedValueOnce(new Error('gh: 502'));
+      expect((await runSourcedIssue('group/project#1', { repoPath: '/repo' }, adapter)).prUrl).toBe(MR_URL);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('gh: 502'));
+      warn.mockRestore();
+    });
   });
 
   it('looks the default flow up once and reuses it on a retry attempt', async () => {

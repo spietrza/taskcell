@@ -50,11 +50,13 @@ stage {
   the answer continues from the first stage that never ran.
 - A GitHub Projects item stays in the claimed status while it waits: move it back to the trigger status with the answer.
 - A stopped run delivers nothing and keeps no sandbox. It records its stage outputs and file changes: on GitHub in an
-  issue comment (and the issue gets `needs info`), for a hub-board card in `.taskcell/gates/` on the hub's machine.
+  issue comment (and the issue gets `needs info`, or the watch's `--needs-info-label`), for a hub-board card in `.taskcell/gates/` on the hub's machine.
   Answer in the hub's needs-you list, or comment on the issue and apply `ready for agent`. Only replies from people
   with write access count (the rule PR comments use); without one, the run does not resume.
 - If the task's title or body changed since the gate, or the recorded changes no longer apply, the run starts from the
   first stage and says so.
+- An `approve` gate is never dropped with its stage: `--no-simplify` on a gated simplifier, or an issue without a trusted
+  spec on a gated conformance stage, fails the run. The cheap review tier keeps a gated conformance stage.
 - Gates work for GitHub issues and hub-board tasks, not with `--commit-author`. A gated stage cannot be in a loop.
 - The record must fit in one issue comment (65536 characters); a run whose changes are too large to store fails.
 

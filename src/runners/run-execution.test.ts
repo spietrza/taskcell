@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execa } from 'execa';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1195,6 +1195,56 @@ describe('executeIssueRun with a stage gate', () => {
     const repair = after.calls.find((c) => !isReview(c))!;
     expect(repair.prompt).toContain('IMPLEMENT');
     expect(repair.resumeSessionId).toBeUndefined();
+  });
+
+  describe('that recorded file changes', () => {
+    const DIFF = 'diff --git a/gated.txt b/gated.txt\nnew file mode 100644\n--- /dev/null\n+++ b/gated.txt\n@@ -0,0 +1 @@\n+from the paused run\n';
+    /** Resume from a recorded diff; reports whether the first stage saw the change on the worktree and in the sandbox. */
+    const resumeWith = async (record: Partial<GateRecord>): Promise<{ onTree: boolean; inSandbox: boolean; firstIsReview: boolean; restart: ReturnType<typeof vi.fn> }> => {
+      const f = gatedFakes();
+      const restart = vi.fn(async () => {});
+      f.tracker.gate!.restart = restart;
+      await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+      f.exec.mockClear();
+      const seen: boolean[] = [];
+      const second = scriptedAgent(() => { seen.push(existsSync(join(worktree, 'gated.txt'))); return {}; });
+      const resume = { record: { ...f.records[0]!, diff: DIFF, ...record }, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+      try {
+        await run(f, {}, [], { stages: GATED, agent: second.agent, resume });
+      } finally {
+        execFileSync('git', ['reset', '-q', '--hard'], { cwd: worktree });
+        await rm(join(worktree, 'gated.txt'), { force: true });
+      }
+      return { onTree: seen[0]!, inSandbox: f.exec.mock.calls.some(([cmd]) => String(cmd).includes('git apply')), firstIsReview: isReview(second.calls[0]!), restart };
+    };
+
+    it('puts them back on the worktree and in the sandbox when it resumes', async () => {
+      const r = await resumeWith({});
+      expect(r).toMatchObject({ onTree: true, inSandbox: true, firstIsReview: true });
+      expect(r.restart).not.toHaveBeenCalled();
+    });
+
+    it('puts them nowhere when the flow changed: the run starts from the first stage on the clean base', async () => {
+      const r = await resumeWith({ flow: 'renamed' });
+      expect(r).toMatchObject({ onTree: false, inSandbox: false, firstIsReview: false });
+      expect(r.restart).toHaveBeenCalledWith('group/project#1', 'the flow changed since the gate');
+    });
+
+    it('puts them nowhere when they no longer apply', async () => {
+      const r = await resumeWith({ diff: DIFF.replace('new file mode 100644\n--- /dev/null', '--- a/gated.txt').replace('-0,0 +1', '-1 +1').replace('+from', '-gone\n+from') });
+      expect(r).toMatchObject({ onTree: false, inSandbox: false, firstIsReview: false });
+      expect(r.restart).toHaveBeenCalledWith('group/project#1', 'the recorded changes no longer apply to the base branch');
+    });
+  });
+
+  it('writes no second metric line for a stage replayed from the paused run', async () => {
+    const f = gatedFakes();
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+    const metricStages = async (): Promise<unknown[]> => (await readFile(join(runsRoot(repo), 'metrics.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((m) => m.evt === 'run_complete').map((m) => m.stage);
+    const before = await metricStages();
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent, resume });
+    expect((await metricStages()).slice(before.length)).toEqual(['reviewer']);
   });
 
   it('refuses a gated flow where nothing can hold the question', async () => {

@@ -249,7 +249,7 @@ export interface RunStagesOptions {
    * `spentUsd` counts against maxCostUsd. Only `rerun` stages run; each other stage hands its earlier result
    * to the next one, so a rerun stage gets the same input (plan, findings) as in the first round.
    */
-  prior?: { outcomes: StageOutcome[]; spentUsd: number; previousDiff: string; rerun: ReadonlySet<string>; from?: number };
+  prior?: { outcomes: StageOutcome[]; spentUsd: number; previousDiff: string; rerun: ReadonlySet<string>; from?: number; baseDiff?: Uint8Array };
 }
 
 /**
@@ -484,7 +484,7 @@ export async function runBudgetedStages(
         score: opts.fork.score ?? makeDiffScorer(opts.fork.complete),
         variables,
         ...(resume && sessionId !== undefined ? { forkFromSessionId: sessionId } : {}),
-        ...(opts.prior?.from !== undefined ? { baseDiff: opts.prior.previousDiff } : {}),
+        ...(opts.prior?.baseDiff !== undefined ? { baseDiff: opts.prior.baseDiff } : {}),
         ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
         ...(isFiniteCap ? { stageBudgetUsd: effectiveCap } : {}),
         ...(isFiniteGlobal ? { remainingBudgetUsd: remainingGlobal } : {}),
@@ -981,6 +981,10 @@ export function assembleReviewPipeline(
   // The loop lives on its stages: with none left it would be ignored without a word.
   if (base.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) {
     throw new Error('the flow loop has no stage left to run: --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance');
+  }
+  const ungated = base.find((s) => s.gate !== undefined && 'approve' in s.gate && !pipeline.includes(s));
+  if (ungated !== undefined) {
+    throw new Error(`the approve gate of stage "${ungated.name}" would be skipped with its stage: --no-simplify drops the simplifier, and an issue without a trusted spec drops conformance`);
   }
   // A flow may declare its own conformance stage: a second one would share its name, and so its record.
   if (deps.conformance === true && deps.hasSpec !== false && !pipeline.some((s) => s.name === STAGE.CONFORMANCE)) {

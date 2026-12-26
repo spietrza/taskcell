@@ -41,6 +41,8 @@ import type { RunIssueDeps, RunIssueResult, Tracker, ReviewHost, ProofFailureKin
 export interface RunGithubIssueDeps extends RunIssueDeps {
   /** How the gate comment says to resume; default: apply `ready for agent`. */
   gateResumeBy?: string;
+  /** The label an issue waiting at a gate gets; default: `needs info`. */
+  needsInfoLabel?: string;
   repoSlug: string;
 }
 
@@ -111,7 +113,7 @@ export function githubTracker(deps: RunGithubIssueDeps, gh: GhRunner = defaultGh
     },
     taskId: (task) => `gh-${task.id.replace(/[^a-zA-Z0-9]/g, '-')}`,
     stages: implementReviewSimplifyStages,
-    gate: githubGateStore(deps.repoSlug, deps.feedbackAuthors, gh, deps.gateResumeBy),
+    gate: githubGateStore(deps.repoSlug, deps.feedbackAuthors, gh, deps.gateResumeBy, deps.needsInfoLabel),
     closeIssueOnMerge: true,
     baseCi: githubForgeCi(deps.repoSlug, gh),
     async linkPr(issueRef: string, _task: Task, prUrl: string) {
@@ -354,7 +356,7 @@ export function githubIssueWatchPrimitives(opts: WatchGithubOptions, log?: (msg:
   const repo = opts.deps.repoSlug;
   const fetcher = new GitHubTaskFetcher(repo, opts.gh);
   const needsInfoLabel = opts.needsInfoLabel;
-  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label, gateResumeBy: `apply \`${opts.label}\`` } : {}) };
+  const runDeps = { ...opts.deps, ...(opts.label !== undefined ? { triggerLabel: opts.label, gateResumeBy: `apply \`${opts.label}\`` } : {}), ...(needsInfoLabel !== undefined ? { needsInfoLabel } : {}) };
   const triageMetrics = { repoPath: opts.deps.repoPath, ...(opts.label !== undefined ? { trigger: opts.label } : {}) };
   const agentLabels = opts.ownerLabel !== undefined ? [opts.ownerLabel, opts.label] : [opts.label];
   const guard = vouchGuard(repo, opts.deps.feedbackAuthors, opts.gh, [opts.label]);

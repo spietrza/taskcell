@@ -17,7 +17,7 @@ import { hasSpecTag } from '../tasks/triage.js';
 import { sandboxComplete, STAGE } from '../pipeline/pipeline.js';
 import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review-publish.js';
 import { buildMainLoopReviewComment } from './pr-review.js';
-import { captureDiff, discardChanges, gateAsk, gateRecord, planResume, restoreDiff, withGatePrompts, type OpenGate } from './stage-gate.js';
+import { captureDiff, discardChanges, gateAsk, gateRecord, planResume, restoreChanges, withGatePrompts, type OpenGate } from './stage-gate.js';
 import { runGatedStages, loopNote, deliveryDecision, implementerDeviationTable } from './issue-gate.js';
 import { generateGuidedReview } from './guided-review.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
@@ -192,8 +192,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
   });
   let resume = run.resume;
-  let restored = true;
-  let baseVerifyCmd: string | undefined;
+  let prior: ReturnType<typeof planResume>;
+  let replayed: readonly StageOutcome[] = [];
   const ctx = await session.prepare(
     {
       taskId: runTaskId,
@@ -208,14 +208,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.keepLocalIfAhead !== undefined ? { keepLocalIfAhead: deps.keepLocalIfAhead } : {}),
       ...(whiteLabel ? { branchPrefix: 'feat/', branchId: branchIdFromTaskId(runTaskId) } : {}),
     },
-    {
-      skills,
-      // The paused run's edits, back on the tree before the sandbox copies it in.
-      ...(resume !== undefined ? { seedWorktree: async (path: string) => {
-        baseVerifyCmd = await resolveVerifyCommand(path, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
-        restored = await restoreDiff(path, resume!.record.diff);
-      } } : {}),
-    },
+    { skills },
   );
   ctx.gateConfig = await loadGateConfig(deps.repoPath, baseBranch);
   ctx.ruleFiles = ctx.gateConfig.ruleFiles;
@@ -276,7 +269,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       hasConformance: flowHasConformance,
     });
     const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
-    let pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
+    // An approve gate keeps its stage on the cheap tier: dropping it would deliver without the approval.
+    let pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE || (s.gate !== undefined && 'approve' in s.gate)) : tiered;
     const flowName = flow ?? 'default';
     if (pipeline.some((s) => s.gate !== undefined) && (tracker.gate === undefined || whiteLabel)) {
       throw new TaskcellError(`flow "${flowName}" has a stage gate, which needs a GitHub issue or a hub-board task and cannot be used with --commit-author`);
@@ -320,11 +314,12 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.paidFallback !== undefined ? { paidFallback: deps.paidFallback } : {}),
     };
     // Lessons are only all known once the gate repairs have run, so read them at write time.
-    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[]; egressRefusedIncomplete?: true }> => ({
+    const stageMeta = async (): Promise<typeof runMeta & { reviewTier?: string; lessonIds: string[]; skills: RunSkills; maxRepairIterations: number; modelPicks?: Record<string, StagePick>; llmCredential?: ProxyCredential; egressRefused?: EgressRefusal[]; egressRefusedIncomplete?: true; replayed?: readonly StageOutcome[] }> => ({
       ...runMeta,
       ...await (recordedRefusals = egressRefusals()).then(({ egressRefused, incomplete }) => ({ ...(egressRefused !== undefined ? { egressRefused } : {}), ...(incomplete !== undefined ? { egressRefusedIncomplete: true as const } : {}) })),
       ...await proxyCredential(deps.sandboxContext?.llmProxy?.host).then((c) => (c !== undefined ? { llmCredential: c } : {})),
       ...(reviewTier !== undefined ? { reviewTier } : {}),
+      ...(replayed.length > 0 ? { replayed } : {}),
       lessonIds: [...lessonIds],
       skills: skillsRecord,
       maxRepairIterations: deps.maxRepairIterations ?? MAX_REPAIR_ITERATIONS,
@@ -390,7 +385,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // would fail there on a perfectly green base and stop every task.
     // `taskcell:base-red-ok` on the issue is the escape hatch for tasks whose job IS fixing the red base.
     const skipBaseline = deps.reuse === true || hasLabel(task.labels, BASE_RED_OK_LABEL);
-    const resolvedBase = skipBaseline ? undefined : resume !== undefined ? baseVerifyCmd : await resolveVerifyCommand(ctx.worktreePath, verifyOpts);
+    const resolvedBase = skipBaseline ? undefined : await resolveVerifyCommand(ctx.worktreePath, verifyOpts);
     const baselineCmd = resolvedBase !== undefined && SELF_INSTALLING_VERIFY_RE.test(resolvedBase) ? resolvedBase : undefined;
     // Green forge CI on the base SHA stands in for the baseline run (a fresh runner never hits the SHA cache).
     const forgeGreen = baselineCmd !== undefined ? await tracker.baseCi?.greenOn(ctx.startRef) : undefined;
@@ -417,6 +412,18 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
         await stepSummary('base-red', {});
         onEvent({ type: 'run-end' });
         return { task, baseRed: true };
+      }
+    }
+    // The paused run's edits go on top of the clean base only here, once it is certain that the run resumes from them.
+    if (resume !== undefined) {
+      const planned = planResume(pipeline, flowName, resume);
+      prior = planned !== undefined && await restoreChanges(ctx, resume.record.diff) ? planned : undefined;
+      // A copy: the stage runner adds this run's own outcomes to `prior.outcomes`.
+      replayed = [...(prior?.outcomes ?? [])];
+      if (prior === undefined) {
+        notes.push('gate: not resumed, started from the first stage');
+        await tracker.gate!.restart(issueRef, planned === undefined ? 'the flow changed since the gate' : 'the recorded changes no longer apply to the base branch');
+        resume = undefined;
       }
     }
     // One set of prompt variables for the whole run: the final-diff re-review below renders the same
@@ -448,17 +455,6 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     );
     if (untrustedManifestDropped) console.log(`taskcell: ${task.id} ignoring <spec_manifest> from untrusted comment author(s) — declaring partial scope (Part of)`);
 
-    let prior: ReturnType<typeof planResume>;
-    if (resume !== undefined) {
-      prior = restored ? planResume(pipeline, flowName, resume) : undefined;
-      if (prior === undefined) {
-        await discardChanges(ctx.worktreePath);
-        await ctx.sandbox.exec(`cd ${SANDBOX_WORKDIR} && git reset -q --hard && git clean -qfd`);
-        notes.push('gate: not resumed, started from the first stage');
-        await tracker.gate!.restart(issueRef, restored ? 'the flow changed since the gate' : 'the recorded changes no longer apply to the base branch');
-        resume = undefined;
-      }
-    }
     pipeline = withGatePrompts(pipeline, variables, resume);
 
     const endSecretBlocked = async (block: SecretBlock): Promise<RunIssueResult> => {

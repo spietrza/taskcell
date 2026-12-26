@@ -416,7 +416,10 @@ async function runSourcedIssueAttempt(
     // The session owns the provider sidecars, sandbox and context: closed on every exit path below.
     try {
       const result = await executeIssueRun({ issueRef, plan, session, skills, tracker, host, exhausted, ...(gate !== undefined ? { resume: gate } : {}) });
-      if (gate !== undefined && result.parked !== true && result.secretBlocked !== true && result.baseRed !== true) await tracker.gate!.close(issueRef);
+      if (gate !== undefined && result.parked !== true && result.secretBlocked !== true && result.baseRed !== true) {
+        // The result is already delivered: a failed close must not turn it into a failed run.
+        await tracker.gate!.close(issueRef).catch((error: unknown) => console.warn(`taskcell: ${issueRef} could not close its flow gate: ${failureReason(error)}`));
+      }
       return result;
     } finally {
       await session.close();

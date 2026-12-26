@@ -12,11 +12,14 @@ const CLOSED = `${GATE_MARKER}-closed -->`;
 /** GitHub refuses a comment body longer than 65536 characters. */
 const MAX_COMMENT_LENGTH = 65_000;
 const MAX_SHOWN_OUTPUT = 10_000;
-/** Comments Taskcell posts with a person's token (a local run) are not that person's answer. */
-const OWN_NOTICE_RE = /^(?:<!--|Triage note:|[^\p{L}\p{N}]{0,8}Taskcell\b)|<!-- (?:taskcell|vanguard)[:-]/u;
+/**
+ * Comments Taskcell posts with a person's token (a local run) are not that person's answer. The notices' own openings,
+ * not just the name: "Taskcell should use the v2 API" is an answer.
+ */
+const OWN_NOTICE_RE = /^(?:<!--|Triage note:|[^\p{L}\p{N}]{0,8}Taskcell (?:blocked publish|cannot start this issue|could not (?:check|start)|held this issue|opened a PR for review|paused at the usage cap|Research\b|run (?:failed|produced no changes)|spec failed|stopped before implementing|tech spec:|will not (?:retry automatically|start this issue)))|<!-- (?:taskcell|vanguard)[:-]/u;
 
 /** Agent text shown in a comment: fenced (no mentions fire), and unable to close the fence or open a marker. */
-const fenced = (text: string): string => `~~~~text\n${text.replaceAll('~~~~', '~~~').replaceAll('<!--', '<! --')}\n~~~~`;
+const fenced = (text: string): string => `~~~~text\n${text.replace(/~{4,}/g, '~~~').replaceAll('<!--', '<! --')}\n~~~~`;
 
 export function renderGateComment(record: GateRecord, resumeBy = 'apply `ready for agent`'): string {
   const marker = `${GATE_MARKER} ${gzipSync(JSON.stringify(record)).toString('base64')} -->`;
@@ -42,12 +45,12 @@ export function parseGateComment(body: string): GateRecord | undefined {
   }
 }
 
-export function githubGateStore(repoSlug: string, allowedAuthors: readonly string[] | undefined, gh: GhRunner = defaultGhRunner, resumeBy?: string): GateStore {
+export function githubGateStore(repoSlug: string, allowedAuthors: readonly string[] | undefined, gh: GhRunner = defaultGhRunner, resumeBy?: string, needsInfoLabel: string = DEFAULT_GITHUB_NEEDS_INFO_LABEL): GateStore {
   const comment = (issueRef: string, body: string): Promise<void> => commentGithubIssue(repoSlug, issueRef, body, gh);
   const label = (issueRef: string, waiting: boolean): Promise<void> =>
     editGithubLabels(repoSlug, issueRef, waiting
-      ? { add: [DEFAULT_GITHUB_NEEDS_INFO_LABEL], ensure: [DEFAULT_GITHUB_NEEDS_INFO_LABEL] }
-      : { remove: [DEFAULT_GITHUB_NEEDS_INFO_LABEL] }, gh).then(() => undefined);
+      ? { add: [needsInfoLabel], ensure: [needsInfoLabel] }
+      : { remove: [needsInfoLabel] }, gh).then(() => undefined);
   return {
     async read(issueRef) {
       const { comments } = await new GitHubTaskFetcher(repoSlug, gh).fetch(issueRef);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -9,7 +9,7 @@ import { coerceFlowDoc } from '../flows/repo.js';
 import { lowerFlow } from '../flows/lower.js';
 import { gateFired } from '../pipeline/gate-question.js';
 import { runBudgetedStages, type PipelineStage } from '../pipeline/pipeline.js';
-import { captureDiff, discardChanges, gateQuestion, gateRecord, openGate, planResume, restoreDiff, withGatePrompts, type GateRecord, type GateStore } from './stage-gate.js';
+import { captureDiff, restoreChanges, discardChanges, gateQuestion, gateRecord, openGate, planResume, restoreDiff, withGatePrompts, type GateRecord, type GateStore } from './stage-gate.js';
 import { answerHubGate, githubGateStore, hubGateStore, parseGateComment, renderGateComment } from './stage-gate-stores.js';
 import type { Task } from '../tasks/fetcher.js';
 
@@ -127,6 +127,22 @@ describe('githubGateStore', () => {
     expect((await read([marker, ...notices]))!.replies).toEqual([]);
   });
 
+  it('reads a reply that only starts with the product name as an answer', async () => {
+    const marker = { author: 'github-actions', authorAssociation: 'NONE', body: renderGateComment(await paused(stages({ approve: true }))) };
+    const reply = { author: 'maint', authorAssociation: 'OWNER', body: 'Taskcell should use the v2 API' };
+    expect((await read([marker, reply]))!.replies).toEqual([reply.body]);
+    const notices = ['Taskcell run failed: x', 'Taskcell opened a PR for review: u', 'Taskcell will not start this issue yet: x', '## Taskcell Research (iteration 1)'].map((body) => ({ ...reply, body }));
+    expect((await read([marker, ...notices]))!.replies).toEqual([]);
+  });
+
+  it('keeps agent text inside the fence, however many tildes it holds', async () => {
+    ran.replies.set('planner', 'plan\n~~~~~\n@someone');
+    const body = renderGateComment(await paused(stages({ approve: true })));
+    ran.replies.clear();
+    expect(body).toContain('@someone');
+    expect(body.match(/^~{4,}.*$/gm)).toEqual(['~~~~text', '~~~~', '~~~~text', '~~~~']);
+  });
+
   it('puts the state marker after the question', async () => {
     const body = renderGateComment(await paused(stages({ approve: true })));
     expect(body.startsWith('**Taskcell is waiting for you**')).toBe(true);
@@ -193,6 +209,49 @@ describe('recorded changes', () => {
       await expect(readFile(join(dir, '.github/workflows/x.yml'))).rejects.toThrow();
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('restoreChanges', () => {
+  it('leaves the sandbox with the changes uncommitted on the clean baseline, whatever the encoding or the user\'s diff config', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'gate-'));
+    const host = join(root, 'host');
+    const box = join(root, 'box');
+    const git = (cwd: string, ...args: string[]) => execa('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
+    const latin1 = (text: string): Buffer => Buffer.from(text, 'latin1');
+    try {
+      for (const dir of [host, box]) {
+        await mkdir(dir);
+        await git(dir, 'init', '-q');
+        await writeFile(join(dir, 'old.txt'), latin1('caf\xe9\n'));
+        await writeFile(join(dir, 'gone.txt'), 'gone\n');
+        await git(dir, 'add', '-A');
+        await git(dir, 'commit', '-qm', 'base');
+      }
+      await git(host, 'config', 'diff.noprefix', 'true');
+      await writeFile(join(host, 'old.txt'), latin1('caf\xe9 cr\xe8me\n'));
+      await writeFile(join(host, 'new.txt'), latin1('na\xefve\n'));
+      await rm(join(host, 'gone.txt'));
+      // Through JSON, as the stores keep it.
+      const diff = JSON.parse(JSON.stringify(await captureDiff(host))) as string;
+      await discardChanges(host);
+
+      const sandbox = {
+        copyIn: async (from: string, to: string) => { await cp(from, join(root, to), { recursive: true }); },
+        exec: async (command: string) => {
+          const r = await execa('bash', ['-c', command.replaceAll('/tmp/taskcell-gate', join(root, 'tmp/taskcell-gate')).replaceAll('/workspace', box)], { reject: false });
+          return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode ?? 1 };
+        },
+      };
+      expect(await restoreChanges({ worktreePath: host, sandbox } as never, diff)).toBe(true);
+      for (const dir of [host, box]) {
+        expect(await readFile(join(dir, 'old.txt'))).toEqual(latin1('caf\xe9 cr\xe8me\n'));
+        expect(await readFile(join(dir, 'new.txt'))).toEqual(latin1('na\xefve\n'));
+      }
+      expect((await git(box, 'diff', '--name-status', 'HEAD')).stdout.split('\n')).toEqual(['D\tgone.txt', 'M\told.txt']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

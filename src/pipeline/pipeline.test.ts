@@ -1239,6 +1239,13 @@ describe('assembleReviewPipeline', () => {
     expect(assembleReviewPipeline(base.map((s) => ({ ...s, loop })), { agent }, { noSimplify: true })).toHaveLength(2);
   });
 
+  it('refuses to drop a stage with an approve gate; an ask_when gate goes with its stage', () => {
+    const gated = (name: string, gate: PipelineStage['gate']): PipelineStage[] => [...base, { name: 'conformance', promptTemplate: 'c' }].map((s) => (s.name === name ? { ...s, gate: gate! } : s));
+    expect(() => assembleReviewPipeline(gated('simplifier', { approve: true }), { agent }, { noSimplify: true })).toThrow(/approve gate of stage "simplifier"/);
+    expect(() => assembleReviewPipeline(gated('conformance', { approve: true }), { agent }, { hasSpec: false })).toThrow(/approve gate of stage "conformance"/);
+    expect(assembleReviewPipeline(gated('simplifier', { askWhen: 'x' }), { agent }, { noSimplify: true })).toHaveLength(3);
+  });
+
   it('a flow-pinned model yields to a per-task label model and to a provider-forced model', () => {
     const flowBase: PipelineStage[] = [{ name: 'implementer', promptTemplate: 'i', model: 'opus', modelFromFlow: true }];
     expect(assembleReviewPipeline(flowBase, { agent }, { providerModel: 'label-m', providerModelIsLabel: true })[0]?.model).toBe('label-m');

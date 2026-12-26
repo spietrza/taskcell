@@ -1,14 +1,19 @@
 // Human gates between flow stages (`gate {}`): what a paused run records, and how the next run resumes from it.
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { execa } from 'execa';
 import { escapePromptTags } from '../context/escape.js';
+import { SandboxError } from '../core/errors.js';
 import { redactForPublish } from '../core/secret-scan.js';
-import { workflowPaths } from '../core/taskcell.js';
+import { workflowPaths, type RunContext } from '../core/taskcell.js';
 import { hostGitArgs } from '../worktree/host-git.js';
 import { GATE_QUESTION_TAG } from '../pipeline/gate-question.js';
 import { extractTag } from '../structured/extract.js';
 import type { PipelineStage, RunStagesOptions, StageOutcome } from '../pipeline/pipeline.js';
 import type { Task } from '../tasks/fetcher.js';
+import { SANDBOX_WORKDIR } from './ui-screens.js';
 
 /** A recorded stage's closing text is cut to its end: the deviation table, notes and questions are there. */
 const MAX_OUTPUT_LENGTH = 8000;
@@ -29,7 +34,7 @@ export interface GateRecord {
   hash: string;
   /** Every stage that ran, the gated one included. */
   outcomes: RecordedStage[];
-  /** The paused run's changes against the base, as a binary git diff. */
+  /** The paused run's changes against the base, as a binary git diff: one character per byte (latin1), so no file encoding is lost. */
   diff: string;
   /** Answers given to earlier gates of this run. */
   answers: GateAnswer[];
@@ -160,7 +165,8 @@ export function planResume(pipeline: readonly PipelineStage[], flow: string, gat
       result: { taskId: '', completed: o.completed, exitReason: o.completed ? 'completed' as const : 'incomplete' as const, turns: 0, worktreePath: '', worktreePreserved: false, finalText: o.finalText },
     })),
     spentUsd: 0,
-    previousDiff: record.diff,
+    previousDiff: Buffer.from(record.diff, 'latin1').toString('utf8'),
+    baseDiff: Buffer.from(record.diff, 'latin1'),
     rerun: new Set(pipeline.slice(from).map((s) => s.name)),
     from,
   };
@@ -192,10 +198,11 @@ const intentToAdd = async (worktreePath: string): Promise<void> => {
   await execa('git', hostGitArgs(['add', '-A', '-N']), { cwd: worktreePath });
 };
 
-/** The worktree's uncommitted changes, new and binary files included. */
+/** The worktree's uncommitted changes, new and binary files included, in {@link GateRecord.diff}'s encoding. */
 export async function captureDiff(worktreePath: string): Promise<string> {
   await intentToAdd(worktreePath);
-  return (await execa('git', hostGitArgs(['diff', '--binary', '--no-ext-diff', 'HEAD']), { cwd: worktreePath, stripFinalNewline: false })).stdout;
+  // Explicit prefixes: the user's diff.noprefix would make a diff `git apply` cannot read.
+  return (await execa('git', hostGitArgs(['diff', '--binary', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD']), { cwd: worktreePath, stripFinalNewline: false, encoding: 'latin1' })).stdout;
 }
 
 export async function discardChanges(worktreePath: string): Promise<void> {
@@ -210,9 +217,33 @@ export async function discardChanges(worktreePath: string): Promise<void> {
  */
 export async function restoreDiff(worktreePath: string, diff: string): Promise<boolean> {
   if (diff === '') return true;
-  const applied = await execa('git', hostGitArgs(['apply', '--3way', '--whitespace=nowarn']), { cwd: worktreePath, input: diff, reject: false });
+  const applied = await execa('git', hostGitArgs(['apply', '--3way', '--whitespace=nowarn']), { cwd: worktreePath, input: Buffer.from(diff, 'latin1'), reject: false });
   const changed = (await execa('git', hostGitArgs(['diff', '--name-only', '--no-renames', '-z', 'HEAD']), { cwd: worktreePath })).stdout.split('\0').filter(Boolean);
   if (applied.exitCode === 0 && workflowPaths(changed).length === 0) return true;
   await discardChanges(worktreePath);
   return false;
+}
+
+const SANDBOX_PATCH_DIR = '/tmp/taskcell-gate';
+
+/**
+ * Put a recorded diff back on the worktree and in the sandbox, there as uncommitted edits on the clean baseline, so a
+ * stage's `git diff HEAD` shows them. False (both left clean) when {@link restoreDiff} refuses it.
+ */
+export async function restoreChanges(ctx: Pick<RunContext, 'worktreePath' | 'sandbox'>, diff: string): Promise<boolean> {
+  if (diff === '') return true;
+  if (!(await restoreDiff(ctx.worktreePath, diff))) return false;
+  const dir = await mkdtemp(join(tmpdir(), 'taskcell-gate-'));
+  try {
+    // Read back from the worktree: after a 3-way merge the recorded diff no longer matches the sandbox's base.
+    const patch = await captureDiff(ctx.worktreePath);
+    if (patch === '') return true;
+    await writeFile(join(dir, 'changes.patch'), patch, 'latin1');
+    await ctx.sandbox.copyIn(dir, SANDBOX_PATCH_DIR);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  const applied = await ctx.sandbox.exec(`cd ${SANDBOX_WORKDIR} && git apply --whitespace=nowarn ${SANDBOX_PATCH_DIR}/changes.patch`);
+  if (applied.exitCode !== 0) throw new SandboxError(`Could not restore the changes made before the gate in the sandbox: ${applied.stderr}`);
+  return true;
 }
