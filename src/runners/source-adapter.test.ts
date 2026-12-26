@@ -14,7 +14,7 @@ import { resolveVerifyCommand, runVerification } from '../pipeline/verify.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof } from '../pipeline/visual-proof.js';
 import { loadRetrospectiveMemory } from '../core/retrospective-memory.js';
-import { pickRunOptions, runSourcedIssue as runWith, conventionalCommitMessage } from './source-adapter.js';
+import { pickRunOptions, runSourcedIssue as runWith, conventionalCommitMessage, watchGateFailure } from './source-adapter.js';
 import { runCredentialContext } from './agent-session.js';
 import { runHubTask } from './hub.js';
 import { taskHash, type GateRecord, type GateStore } from './stage-gate.js';
@@ -1045,6 +1045,16 @@ describe('runSourcedIssue', () => {
       expect(log).toHaveBeenCalledWith('taskcell: group/project#1 ignored flow:plan: not applied by someone with write access');
       log.mockRestore();
     });
+
+    it('reports an ignored label once, as a warning and an issue comment naming the flow used', async () => {
+      runStages.mockImplementation(async (_ctx: unknown, stages: PipelineStage[]) => stages.map((s) => stageOutcome(s.name)));
+      const adapter = { ...labelled('flow:plan'), trustedFlowLabels: vi.fn(async () => []) };
+      const events: RunEvent[] = [];
+      await runSourcedIssue('group/project#1', { repoPath: '/repo', onEvent: (e) => events.push(e) }, adapter);
+      const message = 'ignored flow:plan (not applied by someone with write access); used the default flow (from built-in) instead';
+      expect(events).toContainEqual({ type: 'warning', message });
+      expect(adapter.signalFlowEnd).toHaveBeenCalledExactlyOnceWith('group/project#1', expect.anything(), expect.stringContaining(message));
+    });
   });
 
   describe('a flow with a stage gate', () => {
@@ -1141,8 +1151,20 @@ describe('runSourcedIssue', () => {
       }
     });
 
+    it('does not read the gate after a failed run of a flow without one', async () => {
+      const adapter = gatedAdapter(['approve']);
+      const gate = adapter.gate;
+      const record = await watchGateFailure('group/project#1', gate, { taskId: 'gl-1', gated: false }, { repoPath: '/repo' });
+      vi.mocked(gate.read).mockClear();
+      await record(new Error('boom'));
+      expect(gate.read).not.toHaveBeenCalled();
+    });
+
     it('records a resumed run that fails, so the answered question does not come back', async () => {
       const repo = await mkdtemp(join(tmpdir(), 'vg-resume-fail-'));
+      // A repo with a commit, so a bundle could be written.
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: repo });
       const actual = await vi.importActual<typeof import('../core/run-store.js')>('../core/run-store.js');
       const fake = beginRun.getMockImplementation()!;
       beginRun.mockImplementation(actual.beginRun as never);

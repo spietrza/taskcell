@@ -25,6 +25,7 @@ import type { GateMemo, RunIssueDeps } from '../runners/source-adapter.js';
 import { watchGateFailure } from '../runners/source-adapter.js';
 import { hubGateStore } from '../runners/stage-gate-stores.js';
 import { githubDepsFromEnv, issueHasFlowLabel, runGithubIssue } from '../runners/github.js';
+import { defaultGhRunner } from '../tasks/github.js';
 import { gitlabDepsFromEnv, runGitlabIssue } from '../runners/gitlab.js';
 import { runLinearIssue } from '../runners/linear.js';
 import { runHubTask } from '../runners/hub.js';
@@ -360,6 +361,30 @@ export function productionDeps(hostEnv: NodeJS.ProcessEnv): SidecarDeps {
   };
 }
 
+/** How long the label lookup may take before the run fails with the configuration error. */
+const LABEL_LOOKUP_TIMEOUT_MS = 60_000;
+
+/**
+ * Whether the issue's `flow:` label may replace the broken default. Armed like a run, so Stop reaches the `gh` calls.
+ * A failed lookup throws `configError` with the failure as its cause.
+ */
+async function lookUpFlowLabel({ repoPath, issueRef }: CreateRunParams, hostEnv: NodeJS.ProcessEnv, configError: unknown): Promise<boolean> {
+  const signal = beginRun();
+  try {
+    const cancelSignal = AbortSignal.any([signal, AbortSignal.timeout(LABEL_LOOKUP_TIMEOUT_MS)]);
+    const { repoSlug } = await githubDepsFromEnv(repoPath, undefined, {}, hostEnv, {});
+    const found = await issueHasFlowLabel(repoSlug, issueRef, (args, env) => defaultGhRunner(args, env, { cancelSignal }));
+    signal.throwIfAborted();
+    return found;
+  } catch (lookupError) {
+    if (signal.aborted) throw new Error('run cancelled', { cause: lookupError });
+    if (configError instanceof Error) configError.cause = lookupError;
+    throw configError;
+  } finally {
+    endRun();
+  }
+}
+
 async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEvent) => void, fullCredential: RunCredential | undefined, rotation: CredentialRotation | undefined, firstAttempt: boolean, hostEnv: NodeJS.ProcessEnv, labelMemo: NonNullable<RunIssueDeps['labelMemo']>, gateMemo: GateMemo, paid?: string): Promise<CreateRunResult> {
       // FIRST statements, before beginRun() and the sandbox: an unresolvable flow (typo, broken or
       // duplicate .hcl) or provider (unknown name, broken customs entry, http custom on this
@@ -374,10 +399,7 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
           const overridable = rawParams.flowIsDefault === true && rawParams.prJob === undefined && (rawParams.transport ?? 'github') === 'github';
           if (!overridable) throw error;
           // Once an attempt has checked the labels, its choice holds: an account rotation must not refuse a started run.
-          if (labelMemo.choice === undefined) {
-            const { repoSlug } = await githubDepsFromEnv(rawParams.repoPath, undefined, {}, hostEnv, {});
-            if (!(await issueHasFlowLabel(repoSlug, rawParams.issueRef))) throw error;
-          }
+          if (labelMemo.choice === undefined && !(await lookUpFlowLabel(rawParams, hostEnv, error))) throw error;
         }
       }
       // verifyCmd / reviewProvider / budgetUsd come from the repo's app.json (.taskcell/ or legacy .vanguard/), never the client.

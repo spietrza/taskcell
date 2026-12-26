@@ -187,6 +187,15 @@ describe('beginRun — estimate', () => {
 });
 
 describe('beginRun — writing', () => {
+  it('skips the bundle with withoutBundle, in a repo that could be bundled', async () => {
+    await withWorktree(async (wt) => {
+      await beginRun(repo, 'TES-B', TS).writeStages([{ name: 'run', result: { ...result, taskId: 'TES-B', worktreePath: wt } }]);
+      await beginRun(repo, 'TES-NB', TS).writeStages([{ name: 'run', result: { ...result, taskId: 'TES-NB', worktreePath: wt } }], { withoutBundle: true });
+      expect(await recordFiles('TES-B')).toContain(`${PREFIX}-run.bundle`);
+      expect((await recordFiles('TES-NB')).filter((f) => f.endsWith('.bundle'))).toEqual([]);
+    });
+  });
+
   it('writes trace.json beside the transcript, masked, and the timing aggregate on record and metric line', async () => {
     const secret = 'acme-opaque-key-5532719';
     vi.stubEnv('ACME_KEY', secret);

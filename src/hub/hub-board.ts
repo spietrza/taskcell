@@ -7,6 +7,7 @@ import { MAX_CONCURRENT_RUNS } from './run-session.js';
 import { planSchedule } from './schedule.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { newestRuns } from './card-view.js';
+import { hubQuestionAnswered } from '../runners/stage-gate-stores.js';
 import { taskRefKey } from '../tasks/board.js';
 import type { BoardChip, BoardTask } from '../wire.js';
 
@@ -38,10 +39,10 @@ export async function listHubBoard(configDir: string, repoPath: string, queued: 
   const plan = planSchedule(tasks, { now, limit: await parallelLimit(repoPath), timeZone, queued, ...(served ? {} : { only: (t: HubTask) => t.startRequested === true }) });
   // Each task's newest run record; empty when the records cannot be read (the board still shows the store).
   const lastRun = newestRuns(await listRunSummaries(defaultRunsRoot(repoPath)).catch(() => []));
-  const cards: BoardTask[] = tasks.map((t) => {
+  const cards: BoardTask[] = await Promise.all(tasks.map(async (t): Promise<BoardTask> => {
     const run = lastRun.get(taskRefKey(t.id));
     // Only the run record says the agent asked (`exitReason: 'incomplete'`, never a turn cap or a timeout); Home's inbox reads the same.
-    const asked = t.status === 'failed' && run?.asked !== undefined;
+    const asked = t.status === 'failed' && run?.asked !== undefined && !(await hubQuestionAnswered(repoPath, t.id, run.timestamp));
     const planned = plan.byId.get(t.id)!;
     const schedule = asked ? { ...planned, reason: ASKED_REASON, label: `failed: ${ASKED_REASON}` } : planned;
     const warn = t.status === 'done' && t.accepted !== true && run?.anyFailed === true && run.stoppedBy === undefined;
@@ -65,7 +66,7 @@ export async function listHubBoard(configDir: string, repoPath: string, queued: 
       schedule,
       timeZone,
     };
-  });
+  }));
   // Entries of the store that are not valid tasks are kept in the file and shown, never dropped or run.
   if (invalid > 0) {
     const reason = `${invalid} ${invalid > 1 ? 'entries' : 'entry'} of this board's task store ${invalid > 1 ? 'are' : 'is'} not a valid task; kept in the file, never run`;

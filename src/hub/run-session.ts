@@ -266,7 +266,8 @@ export function createRunSession(
       const wasCancelled = cancelledRunId === runId;
       if (wasCancelled) cancelledRunId = null;
 
-      if (result !== undefined) {
+      // A run cancelled before an early return did not end on its own: it is a cancellation, not "no changes".
+      if (result !== undefined && !(wasCancelled && !hasTerminal(runId))) {
         // The pipeline normally streamed `run-end`; an early return (refused flow label, unanswered gate) did not,
         // and a strip with no terminal stays live.
         if (!hasTerminal(runId)) emit(runId, { type: 'run-end' });
@@ -278,7 +279,7 @@ export function createRunSession(
         // throw) — "exactly one terminal" must hold even on that path.
         if (!hasTerminal(runId)) emit(runId, terminal);
         await flushLog(runId);
-        reject(new Error(errMessage ?? 'run failed'));
+        reject(new Error(errMessage ?? (wasCancelled ? 'run cancelled' : 'run failed')));
       }
     } finally {
       if (eventLog?.runId === runId) eventLog = null;

@@ -17,7 +17,7 @@ const MAX_SHOWN_OUTPUT = 10_000;
  * Comments Taskcell posts with a person's token (a local run) are not that person's answer. The notices' own openings,
  * not just the name: "Taskcell should use the v2 API" is an answer.
  */
-const OWN_NOTICE_RE = /^(?:<!--|Triage note:|[^\p{L}\p{N}]{0,8}Taskcell (?:blocked publish|cannot start this issue|could not (?:check|start)|ended the run|held this issue|opened a PR for review|paused at the usage cap|Research\b|run (?:failed|produced no changes)|spec failed|stopped before implementing|tech spec:|will not (?:retry automatically|start this issue)))|<!-- (?:taskcell|vanguard)[:-]/u;
+const OWN_NOTICE_RE = /^(?:<!--|Triage note:|[^\p{L}\p{N}]{0,8}Taskcell (?:blocked publish|cannot start this issue|could not (?:check|start)|ended the run|held this issue|opened a PR for review|paused at the usage cap|Research\b|run (?:failed|produced no changes)|ignored a flow label|spec failed|stopped before implementing|tech spec:|will not (?:retry automatically|start this issue)))|<!-- (?:taskcell|vanguard)[:-]/u;
 
 /** Agent text shown in a comment: fenced (no mentions fire), and unable to close the fence or open a marker. */
 const fenced = (text: string): string => `~~~~text\n${text.replace(/~{4,}/g, '~~~').replaceAll('<!--', '<! --')}\n~~~~`;
@@ -85,6 +85,8 @@ export function githubGateStore(repoSlug: string, allowedAuthors: readonly strin
 interface HubGate {
   record: GateRecord;
   replies: string[];
+  /** When the latest reply was stored. */
+  answeredAt?: string;
 }
 
 const hubGateFile = (repoPath: string, id: string): string => join(stateDir(repoPath), 'gates', `${id.replace(/[^a-zA-Z0-9-]/g, '-')}.json`);
@@ -115,7 +117,17 @@ export async function answerHubGate(repoPath: string, id: string, reply: string,
   const gate = await readHubGate(repoPath, id);
   if (gate === undefined || gate.record.hash !== taskHash({ title: card.title, description: card.before })) return;
   const record = { ...gate.record, hash: taskHash({ title: card.title, description: card.after }) };
-  await writeHubGate(repoPath, id, { record, replies: [...gate.replies, reply] });
+  await writeHubGate(repoPath, id, { record, replies: [...gate.replies, reply], answeredAt: new Date().toISOString() });
+}
+
+/**
+ * Whether the question of the run started at `askedAt` already has its reply: a resumed run can end without a record
+ * (red base, cancel while queued, hub restart), which leaves the paused run the newest. A later run asks anew.
+ */
+export async function hubQuestionAnswered(repoPath: string, id: string, askedAt: string): Promise<boolean> {
+  const gate = await readHubGate(repoPath, id).catch(() => undefined);
+  if (gate === undefined || gate.replies.length === 0) return false;
+  return gate.answeredAt === undefined || askedAt <= gate.answeredAt;
 }
 
 export function hubGateStore(repoPath: string, id: string): GateStore {

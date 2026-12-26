@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginRun as beginStoredRun, runsRoot, sanitizeTimestamp } from '../core/run-store.js';
+import { beginRun as beginStoredRun, listRuns, runsRoot, sanitizeTimestamp } from '../core/run-store.js';
 import { CredentialLimited } from '../runners/limit-policy.js';
 import { ProviderLimitError } from '../core/errors.js';
 import { invokeCoreMethod } from './sidecar.js';
@@ -32,9 +32,9 @@ const githubDepsFromEnv = vi.fn(async () => ({ repoPath: '/r', repoSlug: 'o/r' }
 const runGithubIssue = vi.fn(async (_issueRef: string, _opts: Record<string, unknown>) => ({
   prUrl: 'https://example/pr/1',
 }));
-const issueHasFlowLabel = vi.fn(async () => true);
+const issueHasFlowLabel = vi.fn(async (..._args: unknown[]) => true);
 vi.mock('../runners/github.js', () => ({
-  issueHasFlowLabel: (): Promise<boolean> => issueHasFlowLabel(),
+  issueHasFlowLabel: (...args: unknown[]): Promise<boolean> => issueHasFlowLabel(...args),
   githubDepsFromEnv: (...args: unknown[]): Promise<unknown> => githubDepsFromEnv(...(args as [])),
   runGithubIssue: (...args: unknown[]): Promise<unknown> =>
     runGithubIssue(...(args as [string, Record<string, unknown>])),
@@ -185,6 +185,43 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     startSandboxContext.mockClear();
     await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {})).rejects.toThrow('unknown flow "gone"');
     expect(startSandboxContext).not.toHaveBeenCalled();
+  });
+
+  it('Stop during the label lookup cancels the run, and reaches the gh calls', async () => {
+    const repoPath = await plainRepo();
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    const controller = new AbortController();
+    beginRun.mockReturnValueOnce(controller.signal);
+    issueHasFlowLabel.mockImplementationOnce(async () => {
+      controller.abort();
+      return true;
+    });
+    await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {})).rejects.toThrow('run cancelled');
+    expect(endRun).toHaveBeenCalledOnce();
+    expect(startSandboxContext).not.toHaveBeenCalled();
+    const gh = issueHasFlowLabel.mock.lastCall?.[2] as (args: string[]) => Promise<string>;
+    await expect(gh(['--version'])).rejects.toMatchObject({ isCanceled: true });
+  });
+
+  it('a failed label lookup rethrows the flow error, with the lookup failure as its cause', async () => {
+    const repoPath = await plainRepo();
+    const lookup = new Error('gh: 502');
+    issueHasFlowLabel.mockRejectedValueOnce(lookup);
+    const error = await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath, flow: 'gone', flowIsDefault: true }, () => {}).then(() => undefined, (e: unknown) => e as Error);
+    expect(error?.message).toContain('unknown flow "gone"');
+    expect(error?.cause).toBe(lookup);
+  });
+
+  it('records a hub run that fails before runSourcedIssue, so its answered question does not come back', async () => {
+    const repoPath = await plainRepo();
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
+    await mkdir(join(repoPath, '.taskcell', 'gates'), { recursive: true });
+    await writeFile(join(repoPath, '.taskcell', 'gates', 'hub-1.json'), JSON.stringify({ record: {}, replies: ['approve'] }));
+    startSandboxContext.mockRejectedValueOnce(new SandboxError('no docker'));
+    const params = { issueRef: 'hub-1', repoPath, transport: 'hub', hubTask: { id: 'hub-1', title: 't', body: 'b' } } as unknown as CreateRunParams;
+    await expect(productionDeps(process.env).createRun(params, () => {})).rejects.toThrow('no docker');
+    const [run] = await listRuns(runsRoot(repoPath));
+    expect(run).toMatchObject({ taskId: 'hub-1', anyFailed: true });
   });
 
   it('without a hub list the run keeps the body line: no namedSkills are passed', async () => {

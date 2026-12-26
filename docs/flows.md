@@ -47,7 +47,8 @@ stage {
 - `ask_when`: the agent may stop with a question when the condition holds. The answered run runs that stage again
   (it stopped before doing its work); the stages before it are not repeated.
   If the run ends before an `approve` stage (a red check, a spent budget), it stops there too and delivers nothing;
-  the answer continues from the first stage that never ran.
+  the answer continues from the first stage that never ran. On a flow with `next` blocks, a stage without a record may
+  have been jumped over, so it continues after the last stage that ran (never past the `approve` stage).
 - A GitHub Projects item stays in the claimed status while it waits: move it back to the trigger status with the answer.
 - A stopped run delivers nothing and keeps no sandbox. It records its stage outputs and file changes: on GitHub in an
   issue comment (and the issue gets `needs info`, or the watch's `--needs-info-label`), for a hub-board card in `.taskcell/gates/` on the hub's machine.
@@ -80,7 +81,9 @@ stage {
 ```
 
 - At the end of the stage the agent names one target and a one-line reason. A missing or undeclared target, or a
-  missing reason, fails the run. Without `next`, the run goes to the following stage.
+  missing reason, fails the run. The implementer is first asked once more, in the same session, for the choice only (not
+  when it stopped to ask at an `ask_when` gate, has no session to resume, or its budget is spent). Without `next`, the
+  run goes to the following stage.
 - `end` is reserved: the run finishes without a PR and posts the reason on the task (not with `--commit-author`).
 - A target is declared after its stage; stages repeat only through a `loop` block. Every stage must be reachable.
 - A target cannot skip a `reviewer`, `conformance`, loop or `approve`-gated stage. The verify gate and secret scan run
@@ -122,7 +125,8 @@ repository default. The run summary names the flow as `(from label)`.
 
 A `flow:` label counts only when the latest application of it was by a person with write access to the repository (or a
 `--feedback-authors` user), because it can replace a default flow that has a human gate. Any other `flow:` label,
-including one added by a bot or an issue template, is ignored with a log line.
+including one added by a bot or an issue template, is ignored: the run shows a warning and comments on the issue with the
+label and the flow used instead (no comment with `--commit-author`).
 
 A name no flow declares, or two different `flow:` labels, stops the run before any model call: one comment on the issue
 lists the available flows and the issue gets `needs info` (the watch's `--needs-info-label`). Fix the label and apply

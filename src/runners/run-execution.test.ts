@@ -3,7 +3,7 @@ import type { Mock } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execa } from 'execa';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeIssueRun, stagePicks } from './run-execution.js';
@@ -63,7 +63,7 @@ interface Fakes {
   /** Arguments of each `gh pr create` the fake command runner saw. */
   prCreates: string[][];
   /** `execExits` are consumed one per sandbox command, then `execExit` applies: a gate can go red, then green. */
-  state: { dirty: boolean; diff: string; execExit: number; execExits: number[]; failWith?: Error };
+  state: { dirty: boolean; diff: string; execExit: number; execExits: number[]; scanError?: Error; failWith?: Error };
 }
 
 /** `openPr`: deliver as a real new-pr target over a recording command runner (nothing is pushed), else a local branch. */
@@ -173,7 +173,10 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
         return f.state.dirty;
       },
       diff: async () => f.state.diff,
-      outgoingDiff: async () => f.state.diff,
+      outgoingDiff: async () => {
+        if (f.state.scanError !== undefined) throw f.state.scanError;
+        return f.state.diff;
+      },
       commitMessages: async () => [],
       changedPaths: async () => ['x.txt'],
     },
@@ -1404,6 +1407,65 @@ describe('executeIssueRun on a branching flow', () => {
     const f = fakes();
     await expect(run(f, {}, [], { stages: BRANCHING, agent: scriptedAgent().agent })).rejects.toThrow('named no next stage');
     expect(JSON.stringify(await latest())).toContain('not-scanned');
+  });
+
+  it('reads the answer to the nudge on its own, and keeps both transcripts', async () => {
+    const f = fakes();
+    await dirtyTree(f);
+    const choose = '<next_stage>reviewer</next_stage><next_reason>risky</next_reason>';
+    const s = scriptedAgent((input, n) => {
+      if (isReview(input)) return {};
+      return n === 0 ? { finalText: 'I will name <next_stage> later <promise>COMPLETE</promise>', transcript: 'the work' } : { finalText: choose, transcript: 'the nudge' };
+    });
+    await run(f, {}, [], { stages: BRANCHING, agent: s.agent });
+    expect(s.calls.map(isReview)).toEqual([false, false, true]);
+    const dir = join(runsRoot(repo), 'gl-1');
+    const logs = (await readdir(dir)).filter((n) => n.endsWith('-implementer.transcript.log')).sort();
+    expect(await readFile(join(dir, logs.at(-1)!), 'utf8')).toBe('the work\nthe nudge');
+    execFileSync('git', ['clean', '-qfd'], { cwd: worktree });
+  });
+
+  it('ends an aborted nudge as cancelled, not as a missing choice', async () => {
+    const f = fakes();
+    const abort = new AbortController();
+    const s = scriptedAgent((_input, n) => {
+      if (n === 0) return {};
+      abort.abort();
+      return new Error('run aborted');
+    });
+    await expect(run(f, { signal: abort.signal }, [], { stages: BRANCHING, agent: s.agent })).rejects.toThrow('run aborted');
+  });
+
+  it.each([
+    ['a secret in the diff', 'secret-blocked', (f: Fakes): void => { f.state.diff = SECRET_DIFF; }],
+    ['a scan that throws', 'not-scanned', (f: Fakes): void => { f.state.scanError = new Error('scan broke'); }],
+  ])('stores no diff of a failed choice with %s', async (_name, omitted, arrange) => {
+    const f = fakes();
+    await dirtyTree(f);
+    arrange(f);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(run(f, {}, [], { stages: BRANCHING, agent: scriptedAgent().agent })).rejects.toThrow('named no next stage');
+    const record = JSON.stringify(await latest());
+    expect(record).toContain(omitted);
+    expect(record).not.toContain('+hello');
+    expect(record).not.toContain('ghp_');
+    execFileSync('git', ['clean', '-qfd'], { cwd: worktree });
+  });
+
+  it('puts the path and the earlier reasons in the summary of a failed choice', async () => {
+    const f = fakes();
+    const summary = join(repo, 'failed-choice-summary.md');
+    vi.stubEnv('GITHUB_STEP_SUMMARY', summary);
+    try {
+      const stages: PipelineStage[] = [{ name: 'planner', promptTemplate: 'PLAN', maxTurns: 5, next: [{ to: 'implementer', when: 'always' }] }, ...BRANCHING];
+      const s = scriptedAgent((_input, n) => (n === 0 ? { finalText: '<next_stage>implementer</next_stage><next_reason>clear task</next_reason>' } : {}));
+      await expect(run(f, {}, [], { stages, agent: s.agent })).rejects.toThrow('named no next stage');
+      const text = await readFile(summary, 'utf8');
+      expect(text).toContain('path: planner → implementer');
+      expect(text).toContain('planner chose implementer: clear task');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('stops at a gate after the choice, then resumes on the chosen path', async () => {

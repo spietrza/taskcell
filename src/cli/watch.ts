@@ -296,9 +296,9 @@ export async function watchGithubProjectSource(
   if (cmd.specOnly === true) throw new Error('--spec-only is not supported with --source project');
   // parseCli guarantees --project for the project source.
   const projectNumber = cmd.projectNumber!;
-  const deps = await buildGithubDeps(cmd, auth, ctx);
+  const built = await buildGithubDeps(cmd, auth, ctx);
   await watchGithubProject({
-    deps,
+    deps: { ...built, assertLabelFlow: (flow: string) => assertFlowOnDefaultBranch(flow, cmd.repoPath, built.repoSlug) },
     projectNumber,
     triggerStatus: cmd.triggerState ?? 'Todo',
     claimedStatus: cmd.claimedState ?? 'In Progress',

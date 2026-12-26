@@ -151,6 +151,8 @@ export interface GateMemo {
   restarted?: string;
   /** The run records' task id, once the task was fetched. */
   taskId?: string;
+  /** Whether the flow declares a gate, once it is resolved. */
+  gated?: boolean;
 }
 
 /**
@@ -171,9 +173,10 @@ export async function watchGateFailure(
     try {
       // Only a store that records its question on the run names the task by its ref, fetched or not.
       const taskId = memo.taskId ?? (gate.asksOnRecord === true ? issueRef : undefined);
-      if (taskId === undefined || (memo.restarted === undefined && !(await gate.read(issueRef))?.replies.length)) return;
+      if (taskId === undefined || memo.gated === false) return;
       const key = taskRefKey(taskId);
       if ((await newest()).get(key)?.timestamp !== before.get(key)?.timestamp) return;
+      if (memo.restarted === undefined && !(await gate.read(issueRef))?.replies.length) return;
       const result = { taskId, completed: false, exitReason: 'error' as const, turns: 0, worktreePath: deps.repoPath, worktreePreserved: false, finalText: failureReason(error) };
       const writer = beginRun(deps.repoPath, taskId, undefined, {
         secretEnvVars: deps.customProviders?.flatMap((c) => c.spec?.keyEnv ?? []) ?? [],
@@ -370,6 +373,8 @@ export interface LabelChoice {
   problem?: string;
   /** The verified document of a repo flow: the run uses it instead of reading the checkout again. */
   doc?: FlowDoc;
+  /** `flow:` labels that do not count, until the run has reported them. */
+  ignored?: string[];
 }
 
 async function chooseLabelFlow(issueRef: string, task: Task, deps: RunIssueDeps, tracker: Tracker): Promise<LabelChoice> {
@@ -378,12 +383,13 @@ async function chooseLabelFlow(issueRef: string, task: Task, deps: RunIssueDeps,
   const counted = tracker.trustedFlowLabels === undefined ? present : await tracker.trustedFlowLabels(issueRef, present);
   const ignored = present.filter((l) => !counted.includes(l));
   if (ignored.length > 0) console.log(`taskcell: ${issueRef} ignored ${ignored.join(', ')}: not applied by someone with write access`);
+  const skipped = ignored.length > 0 ? { ignored } : {};
   const names = flowsFromLabels(counted);
   const flow = names[0];
-  if (flow === undefined) return {};
+  if (flow === undefined) return skipped;
   if (names.length > 1) {
     const all = (await availableFlows(deps.repoPath)).join(', ');
-    return { problem: `more than one flow label: ${names.map((n) => `flow:${n}`).join(', ')} — choose one of: ${all}` };
+    return { ...skipped, problem: `more than one flow label: ${names.map((n) => `flow:${n}`).join(', ')} — choose one of: ${all}` };
   }
   // Before the resolvability check: a flow the checkout lacks but the default branch has means a stale checkout, not a
   // bad label. A stale checkout fails the run, as it does for the app.json default.
@@ -391,10 +397,10 @@ async function chooseLabelFlow(issueRef: string, task: Task, deps: RunIssueDeps,
   try {
     await assertFlowResolvable(flow, deps.repoPath);
   } catch (error) {
-    if (error instanceof FlowError) return { problem: error.message };
+    if (error instanceof FlowError) return { ...skipped, problem: error.message };
     throw error;
   }
-  return { flow, ...(doc ? { doc } : {}) };
+  return { ...skipped, flow, ...(doc ? { doc } : {}) };
 }
 
 /**
@@ -506,14 +512,24 @@ async function runSourcedIssueAttempt(
     // Every source gets the same skills: the --skills dir plus the repo's own .github/vanguard-skills/.
     const [{ task: preparedTask }, skills] = await Promise.all([early ?? tracker.prepare(issueRef), skillRegistryForRun(deps.skillsDir, deps.repoPath)]);
     gateMemo.taskId = tracker.taskId(preparedTask);
+    gateMemo.gated = baseStages.some((s) => s.gate !== undefined);
     // Only a gated flow reads the gate state: a flow without gates runs exactly as before.
-    const opened = baseStages.some((s) => s.gate !== undefined) && tracker.gate !== undefined
+    const opened = gateMemo.gated && tracker.gate !== undefined
       ? await openGate(tracker.gate, issueRef, preparedTask)
       : undefined;
     if (opened === 'waiting') {
       console.log(`taskcell: ${issueRef} still waits for an answer from someone with write access; not run`);
       deps.onEvent?.({ type: 'warning', message: 'still waits for an answer from someone with write access; not run' });
       return { task: preparedTask, parked: true };
+    }
+    // After the waiting check: a run that does not start uses no flow. The labels are checked once per run, so is this.
+    if (label.ignored !== undefined) {
+      const names = label.ignored.join(', ');
+      delete label.ignored;
+      const message = `ignored ${names} (not applied by someone with write access); used the ${flowOf(deps) ?? 'default'} flow (from ${flowSource}) instead`;
+      deps.onEvent?.({ type: 'warning', message });
+      // White-label runs keep the automation invisible in the client repo. Indented: the label text stays literal.
+      if (deps.commitAuthor === undefined) await tracker.signalFlowEnd(issueRef, preparedTask, `**Taskcell ignored a flow label.**\n\n    ${message}`);
     }
     const gate = opened === 'stale' ? undefined : opened;
     if (opened === 'stale') gateMemo.restarted = TASK_CHANGED;
