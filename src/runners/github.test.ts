@@ -90,6 +90,15 @@ describe('repoDefaultFlow', () => {
     await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).rejects.toThrow(/differs from the copy on origin\/trunk.*may be stale/);
   });
 
+  it('tells a flow renamed upstream from one never committed', async () => {
+    await git(origin, 'mv', '.taskcell/flows/mine.hcl', '.taskcell/flows/renamed.hcl');
+    await commitAll();
+    await git(clone, 'fetch');
+    await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).rejects.toThrow(/changed or removed upstream.*may be stale/);
+    await writeFile(join(clone, '.taskcell', 'flows', 'new.hcl'), flow.replace('"mine"', '"new"'));
+    await expect(assertFlowOnDefaultBranch('new', clone, 'o/r', gh)).rejects.toThrow(/is not committed on origin\/trunk/);
+  });
+
   it('reports a labelled flow the checkout lacks as stale, and leaves an undeclared name to the caller', async () => {
     await rm(join(clone, '.taskcell', 'flows'), { recursive: true });
     await expect(assertFlowOnDefaultBranch('mine', clone, 'o/r', gh)).rejects.toThrow(/unknown flow "mine".*flow:.*may be stale/s);

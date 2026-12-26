@@ -2,9 +2,9 @@ import { readdir, lstat, stat, readFile, mkdtemp, writeFile, rm, realpath } from
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { agentFamily } from '../agents/provider.js';
-import { TaskcellError } from '../core/errors.js';
+import { SkillsLoadError, TaskcellError } from '../core/errors.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
-import { verifySkills } from './skill-lock.js';
+import { SkillLockError, verifySkills } from './skill-lock.js';
 
 const SKILLS_DIR = '/workspace/.vanguard/skills';
 const CURSOR_RULES_DIR = '/workspace/.cursor/rules';
@@ -288,11 +288,17 @@ export function hubSkillsDir(env: NodeJS.ProcessEnv = process.env): string | und
 export function publicSkillsError(repoPath: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
   console.error(`vanguard-hub: skills cannot be listed for ${repoPath}: ${detail}`);
-  return `Skills cannot be listed: ${/lock/i.test(detail) ? 'a skills lock does not match its skills' : 'the skills directory cannot be read'}; see the hub log.`;
+  // The load error's own message names the directory; its cause says what is wrong.
+  const root = error instanceof SkillsLoadError ? error.cause : error;
+  if (root instanceof SkillLockError) return 'Skills cannot be listed: a skills.lock.json is invalid or does not match its skills; see the hub log.';
+  // Only a message known to be repo-relative passes: a filesystem error can name a relative SKILLS_DIR.
+  const isPublic = root instanceof Error && root.message === REPO_SKILLS_NOT_A_DIR;
+  return `Skills cannot be listed: ${isPublic ? root.message : 'the skills directory cannot be read; see the hub log.'}`;
 }
 
 /** Where a target repo keeps its own skills, relative to the repo root. Merged in by skillRegistryForRun. */
 export const REPO_SKILLS_DIR = '.github/vanguard-skills';
+const REPO_SKILLS_NOT_A_DIR = `${REPO_SKILLS_DIR} is not a directory; make it a directory of <name>/SKILL.md skills or remove it.`;
 
 /**
  * Skills only the spec pass may load. tech-spec fires on an under-specified task and forbids editing
@@ -331,7 +337,7 @@ async function skillsInNamed(dir: string): Promise<Record<string, string>> {
   try {
     return await skillsIn(dir);
   } catch (error) {
-    throw new TaskcellError(`Skills directory ${dir} (SKILLS_DIR / --skills) cannot be loaded: ${error instanceof Error ? error.message : String(error)}`);
+    throw new SkillsLoadError(`Skills directory ${dir} (SKILLS_DIR / --skills) cannot be loaded: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 }
 
@@ -358,7 +364,7 @@ async function repoSkills(repoPath: string): Promise<Record<string, string>> {
     throw new TaskcellError(`${REPO_SKILLS_DIR} resolves outside the repo (${dir}); keep the skills in the repo itself.`);
   }
   if (!(await stat(dir)).isDirectory()) {
-    throw new TaskcellError(`${REPO_SKILLS_DIR} is not a directory; make it a directory of <name>/SKILL.md skills or remove it.`);
+    throw new TaskcellError(REPO_SKILLS_NOT_A_DIR);
   }
   return skillsIn(dir);
 }
@@ -374,7 +380,12 @@ export async function skillRegistryForRun(
   repoPath: string,
   opts: { includeSpecSkills?: boolean } = {},
 ): Promise<SkillRegistry> {
-  const [base, repo] = await Promise.all([skillsDir === undefined ? {} : skillsInNamed(skillsDir), repoSkills(repoPath)]);
+  const [base, repo] = await Promise.all([
+    skillsDir === undefined ? {} : skillsInNamed(skillsDir),
+    repoSkills(repoPath).catch((error: unknown) => {
+      throw new SkillsLoadError(error instanceof Error ? error.message : String(error), { cause: error });
+    }),
+  ]);
   const skills: Record<string, string> = { ...base, ...repo };
   // After the merge, so a repo-supplied copy is dropped too. Its author gets a signal; a bundled drop stays silent.
   if (opts.includeSpecSkills !== true) {

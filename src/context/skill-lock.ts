@@ -7,6 +7,9 @@ import { TaskcellError } from '../core/errors.js';
 export const SKILL_LOCK_FILE = 'skills.lock.json';
 const MAX_LOCK_BYTES = 1024 * 1024;
 
+/** A lock that is unreadable as a lock, or that its skills do not match. */
+export class SkillLockError extends TaskcellError {}
+
 /** A source URL is printed in lists and errors, so it must not carry credentials. */
 function hasNoUserinfo(source: string): boolean {
   try {
@@ -40,16 +43,16 @@ export function parseSkillLock(text: string, label = SKILL_LOCK_FILE): Record<st
   try {
     json = JSON.parse(text);
   } catch {
-    throw new TaskcellError(`${label} is not valid JSON.`);
+    throw new SkillLockError(`${label} is not valid JSON.`);
   }
   const parsed = SkillLock.safeParse(json);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    throw new TaskcellError(`${label} is invalid: ${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim());
+    throw new SkillLockError(`${label} is invalid: ${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim());
   }
   const entries: Record<string, SkillLockEntry> = {};
   for (const entry of parsed.data.skills) {
-    if (Object.hasOwn(entries, entry.name)) throw new TaskcellError(`${label} lists skill "${entry.name}" twice.`);
+    if (Object.hasOwn(entries, entry.name)) throw new SkillLockError(`${label} lists skill "${entry.name}" twice.`);
     entries[entry.name] = entry;
   }
   return entries;
@@ -64,13 +67,13 @@ export async function readSkillLock(dir: string): Promise<Record<string, SkillLo
   let size: number;
   try {
     const info = await lstat(file);
-    if (!info.isFile()) throw new TaskcellError(`${file} is not a regular file (a symlink or directory is refused); make it a plain file or remove it.`);
+    if (!info.isFile()) throw new SkillLockError(`${file} is not a regular file (a symlink or directory is refused); make it a plain file or remove it.`);
     size = info.size;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
-  if (size > MAX_LOCK_BYTES) throw new TaskcellError(`${file} is larger than ${MAX_LOCK_BYTES} bytes.`);
+  if (size > MAX_LOCK_BYTES) throw new SkillLockError(`${file} is larger than ${MAX_LOCK_BYTES} bytes.`);
   return parseSkillLock(await readFile(file, 'utf-8'), file);
 }
 
@@ -113,7 +116,7 @@ export async function verifySkills(dir: string, skills: Record<string, string>):
     const entry = lockEntry(lock, name);
     if (entry === undefined) local.push(name);
     else if ((await skillStatus(skillDir, entry)) === 'modified') {
-      throw new TaskcellError(
+      throw new SkillLockError(
         `Skill "${name}" (${skillDir}) does not match ${SKILL_LOCK_FILE}: SKILL.md differs from the pinned sha256 of ${entry.source} @ ${entry.commit.slice(0, 7)}. ` +
           `Restore the pinned content, or update the lock entry if the change is intended.`,
       );

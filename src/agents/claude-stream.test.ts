@@ -262,6 +262,14 @@ describe('runClaudeCli', () => {
     expect(error).not.toBeInstanceOf(ProviderLimitError);
   });
 
+  it.each(['session limit reached', 'usage limit reached'])('types the short refusal "%s" as a provider limit', async (text) => {
+    const stdout = [
+      JSON.stringify({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text }] } }),
+      JSON.stringify({ type: 'result', subtype: 'success', result: '' }),
+    ].join('\n');
+    await expect(drain(fakeSandbox(stdout))).rejects.toBeInstanceOf(ProviderLimitError);
+  });
+
   it('does not fire the synthetic guard when a real assistant turn also streamed', async () => {
     const mixed = [
       JSON.stringify({

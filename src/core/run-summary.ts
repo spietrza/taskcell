@@ -15,6 +15,8 @@ export interface SummaryOutcome {
   primaryFailed?: string;
   primaryLimitResetAt?: string;
   fallbackLimit?: { resetAt?: string };
+  /** With the primary skipped, the fallback failed for its own reason before its retry ran. */
+  fallbackErrored?: true;
   providerName?: string;
 }
 

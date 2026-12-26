@@ -33,10 +33,14 @@ export class FallbackFailedError extends AgentError {
     readonly fallback: string,
     primaryMessage: string,
     fallbackMessage: string,
+    /** The first failure was a limit, typed or by wording: the run still parks (the message alone loses the type). */
+    readonly primaryLimited = false,
   ) {
     super(`fallback provider ${fallback} failed (${fallbackMessage}) after primary provider ${primary} failed: ${primaryMessage}`);
   }
 }
+/** A run's skills registry could not load. The message names host paths: hub clients get publicSkillsError instead. */
+export class SkillsLoadError extends TaskcellError {}
 /** A stage hit its own wall-clock limit. Not an AgentError: the provider did not fail, so no fallback and no rate-limit hold. */
 export class StageTimeoutError extends TaskcellError {
   /** What the dropped attempt reported before it was cut, so its cost still counts. */
@@ -216,7 +220,7 @@ export function isProviderLimitRefusal(refusal: string): boolean {
  * typed at the provider boundary, or carrying the CLI's own refusal line.
  */
 export function isProviderLimitError(error: unknown): boolean {
-  return error instanceof ProviderLimitError || isRateLimitError(error);
+  return error instanceof ProviderLimitError || (error instanceof FallbackFailedError && error.primaryLimited) || isRateLimitError(error);
 }
 
 /**

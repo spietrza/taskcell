@@ -15,6 +15,7 @@ vi.mock('../runners/watch.js', () => ({
 }));
 vi.mock('../runners/github.js', () => ({
   githubDepsFromEnv: vi.fn(async (repoPath: string, repoSlug: string) => ({ repoPath, repoSlug })),
+  assertFlowOnDefaultBranch: vi.fn(async () => undefined),
 }));
 vi.mock('../runners/gitlab.js', () => ({
   gitlabDepsFromEnv: vi.fn(async (repoPath: string, project: string) => ({ repoPath, project })),
@@ -43,6 +44,7 @@ import {
   watchGithubProjectSource,
   watchGitlabSource,
 } from './watch.js';
+import { assertFlowOnDefaultBranch } from '../runners/github.js';
 import { RUN_OPTIONS } from './run-options.fixture.js';
 import { setRunTrigger } from '../core/run-store.js';
 import { readAppConfig } from '../hub/app-config.js';
@@ -90,6 +92,13 @@ describe('watch deps builders thread RunOptions', () => {
   it('buildGithubDeps carries every option field', async () => {
     const deps = await buildGithubDeps(watchCommand(), undefined, ctx);
     expect(deps).toMatchObject(RUN_OPTIONS);
+  });
+
+  it('watchGithubProjectSource checks a labelled flow against the default branch', async () => {
+    await watchGithubProjectSource(watchCommand({ source: 'project', projectNumber: 7 }), undefined, ctx, signal);
+    const deps = vi.mocked(watchGithubProject).mock.calls[0]![0].deps;
+    await deps.assertLabelFlow!('mine');
+    expect(assertFlowOnDefaultBranch).toHaveBeenCalledWith('mine', '/repo', deps.repoSlug);
   });
 
   it('buildGithubDeps hands the worker\'s sandbox context, with its egress hooks, to each run', async () => {

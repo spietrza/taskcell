@@ -4,7 +4,7 @@ import { assertFlowResolvable, deleteRepoFlow, listRepoFlows, readRepoFlow, writ
 import { fetchTaskSpec, listBoardTasks } from '../tasks/board-list.js';
 import { listRepoFiles, readRepoFile } from '../tasks/repo-files.js';
 import { listRuns as listRunSummaries, readRun as readRunDetail, runsRoot } from '../core/run-store.js';
-import { TaskcellError } from '../core/errors.js';
+import { TaskcellError, SkillsLoadError } from '../core/errors.js';
 import { loadCustomProviders } from '../agents/custom.js';
 import { stateDir } from '../core/state-path.js';
 import {
@@ -446,12 +446,15 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
       // A skill the hub named that is not installed costs nothing: refused before the sandbox context exists.
       // (A `Skills:` line is only known once the issue is fetched; runSourcedIssue refuses that before any model call.)
       const skillsDir = hubSkillsDir();
-      if (params.skills !== undefined && params.skills.length > 0) {
+      // Every issue run loads the registry: a broken one is refused here too, before its path can reach a client.
+      // A PR review loads its own from the PR's worktree (mapped below), so only a named list is checked up front.
+      const named = params.skills ?? [];
+      if (params.prJob === undefined || named.length > 0) {
         const registry = await skillRegistryForRun(skillsDir, repoPath).catch((error: unknown) => {
           throw new BadRequestError(publicSkillsError(repoPath, error));
         });
         try {
-          assertSkillsInstalled(params.skills, registry.ids());
+          assertSkillsInstalled(named, registry.ids());
         } catch (error) {
           throw new BadRequestError(error instanceof Error ? error.message : String(error));
         }
@@ -588,6 +591,10 @@ async function createRunAttempt(rawParams: CreateRunParams, onEvent: (e: RunEven
         // A configured flow is the repository default, not an input: the issue's `flow:` label beats it.
         const { flow, ...unnamed } = common;
         return await runGithubIssue(params.issueRef, { ...deps, ...(params.flowIsDefault === true && flow !== undefined ? { ...unnamed, repoDefaultFlow: async () => ({ flow }) } : common) });
+      } catch (error) {
+        // A registry that broke after the check above, or a PR head's own.
+        if (error instanceof SkillsLoadError) throw new BadRequestError(publicSkillsError(repoPath, error));
+        throw error;
       } finally {
         await ctx.destroy();
         endRun();

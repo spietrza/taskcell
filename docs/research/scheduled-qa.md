@@ -32,7 +32,7 @@ Limits:
 Finding fields: `surface` (`hub-web` | `landing`), `check` (one of the fixed values below), `location`, `title`, `steps`, `expected`, `actual`, `acceptanceCriteria` (at least one), `security` (boolean). Anything that does not match is dropped.
 
 - `check` is one of `crash`, `console-error`, `broken-link`, `layout-overflow`, `missing-content`, `wrong-behavior`, `accessibility`.
-- `location` is `<path>#<element>`: the page path without query string (the demo hub URL carries a token), then a slug of the control or section at fault, for example `/pl/#pricing-table`. At most 120 characters of `a-z 0-9 / . _ - #`, so it cannot close the HTML comment that holds it.
+- `location` is `<page>#<element>`, where `<element>` is a slug of the control or section at fault. For `landing`, `<page>` is the path without query string (`/pl/#pricing-table`). The hub routes by query (`?screen=…&section=…`, `apps/desktop/src/screenUrl.ts`) and every screen has path `/`, so for `hub-web`, `<page>` is `/<screen>`, plus `/<section>` when there is one (`/board#empty-state`). The demo hub URL carries its token in the fragment (`/#token=…`); the fragment of a URL is never copied. At most 120 characters of `a-z 0-9 / . _ - #`, so it cannot close the HTML comment that holds it.
 
 Issue the host writes (title `QA: <title>`):
 
@@ -54,17 +54,17 @@ Found by the scheduled QA run at <commit sha>. Not verified by a human.
 Rules, all enforced by the host:
 
 - **Labels** are the constants `needs triage` and `qa`. Never `ready for agent`, `ready for spec` or `needs research`. Issues created with `GITHUB_TOKEN` also start no workflows.
-- **Dedup.** The hidden `surface/check/location` marker is matched exactly against the run's own QA issues in all states: open skips, closed as "not planned" mutes, closed as completed allows a new issue. This follows `src/cli/retro-file.ts`. Each skipped or muted finding is logged with its marker key and the matched issue number, so a wrong match is visible; a `security` finding is never logged this way. A model may still word `location` differently for the same bug, so the prompt also gets the titles of all open issues and of muted QA issues (as escaped, untrusted data) and is told not to repeat them.
+- **Dedup.** The hidden `surface/check/location` marker is matched exactly against the run's own QA issues in all states: open skips, closed as "not planned" mutes, closed as completed allows a new issue. This follows `src/cli/retro-file.ts`. Each skipped or muted finding is logged with its marker key and the matched issue number, so a wrong match is visible (the key is validated first: fixed `surface` and `check` values, `location` in its format); a `security` finding is never logged this way. A model may still word `location` differently for the same bug, so the prompt also gets the titles of all open issues and of muted QA issues (as escaped, untrusted data) and is told not to repeat them. Muted titles accumulate, so only the 50 most recently closed go in, each cut to 120 characters.
 - **Caps.** At most 3 new issues per run. When 10 QA issues are already open, the run exits before any model call.
 - **Text is untrusted**, because a human may later promote it to an agent prompt. Bound each field's length, put steps and actual output in code fences, neutralise `@mentions` (`neutralizeMentions` in `src/context/escape.ts`) and HTML comments, and drop a finding that matches the secret patterns in `src/core/secret-scan.ts`.
 - **Security findings are not filed.** The repo is public: a finding marked `security` is counted in the log without its content, before dedup. No failure path may print the agent's output either (below). The flag is the model's judgement, so this is not a guarantee. Triage should watch for it.
-- **No agent output in the log, on success or failure.** The Actions log is public, and `redactForPublish` masks credentials, not vulnerability details. Today these paths print it:
+- **No agent output in the log, on success or failure.** The only exceptions: validated marker keys and matched issue numbers are logged (a marker's `location` is model-chosen, within its format); `--dry-run` prints the agent-written findings, so it is for local use only, never in CI; and the PR description of a change gets the dry run's cost, duration and finding count only. The Actions log is public, and `redactForPublish` masks credentials, not vulnerability details. Today these paths print it:
   - `src/agents/claude-stream.ts`, when the CLI exits without a result: `console.error` prints up to 20,000 characters of raw stdout and 5,000 of stderr.
   - The errors thrown there carry output tails (or, for a provider error, the reply text), and `src/cli/index.ts` prints the whole error, `cause` included (a stage timeout wraps the crash error as its `cause`).
   - A `JSON.parse` error message quotes the reply it failed on.
   - `runAgent` logs each agent turn when `TASKCELL_LOG_LEVEL=debug`.
 
-  So the QA stage needs a new stage option, passed to the provider, that turns off the `console.error` dump in `claude-stream.ts` and the debug turn log. `taskcell qa` must also catch every error from the stage and the parser, print only a fixed message, and exit non-zero.
+  So the QA stage needs a new stage option, passed to the provider, that turns off the `console.error` dump in `claude-stream.ts` and the debug turn log. `taskcell qa` must also catch every error from the stage and the parser, print a fixed message for its class plus the CLI's exit code (when there is one), and exit non-zero. The classes are `StageTimeoutError`, `ProviderLimitError`, `AgentError` and parse failure; anything else gets a generic message.
 
 ## 3. How does it fit the epic?
 
@@ -113,7 +113,7 @@ Host-side filer only: it reads findings from JSON and writes issues as described
 - A module takes the findings JSON, a repo slug and `--max-new` (default 3) and creates issues in the format of section 2, including `## Acceptance criteria`.
 - The module returns the titles of muted QA issues for the prompt of issue 2.
 - The only labels applied are `needs triage` and `qa`; a test proves they share nothing with the routing labels.
-- `check` is validated against the fixed list and `location` against its format (section 2).
+- `check` is validated against the fixed list and `location` against its format (section 2); for `hub-web` it is built from screen and section.
 - A finding whose `surface/check/location` marker is on an open or "not planned" QA issue is not filed, and is logged with that issue number (`security` findings excepted); one closed as completed can be filed again. Only issues authored by the run's own identity count.
 - No more than `--max-new` issues per call, and none when 10 QA issues are open.
 - Invalid findings and findings matching a secret pattern are dropped; `security` findings are not filed and their content is not logged.
@@ -126,13 +126,15 @@ Depends on issue 1.
 ## Acceptance criteria
 
 - `taskcell qa --github-repo <owner/repo> --repo <path> [--llm-proxy] [--provider-model <m>] [--max-new <n>] [--dry-run]` runs one sandboxed `explore` stage with `copyBack: false`, a 40-turn cap, a $3 budget cap and `timeoutMs` of 15 minutes (well below the job's `timeout-minutes: 30`).
-- The prompt names the two surfaces of section 1, how to start them and the Chromium path, passes open issue titles and muted QA issue titles as escaped untrusted data, lists the allowed `check` values and the `location` format, and asks for findings as JSON.
+- The prompt names the two surfaces of section 1, how to start them and the Chromium path, passes open issue titles and muted QA issue titles (the 50 most recently closed, each cut to 120 characters) as escaped untrusted data, lists the allowed `check` values and the `location` format, and asks for findings as JSON.
 - No agent transcript or unparseable reply is printed on any failure path, at any log level. This includes the crash path in `src/agents/claude-stream.ts` (CLI exits without a result: stdout/stderr tails and the thrown error), provider errors, stage timeouts and JSON parse errors (see section 2). Tests put a sentinel string in the agent output and prove it appears in no log line and no printed error.
+- A failure prints a fixed message per error class (`StageTimeoutError`, `ProviderLimitError`, `AgentError`, parse failure) plus the exit code.
+- The log holds no agent-written text except validated marker keys and issue numbers. `--dry-run` is for local use only.
 - The sandbox gets no GitHub token; only the host calls `gh`, through the filer of issue 1.
 - With 10 QA issues open, no model is called.
 - `--dry-run` prints the issues it would file and writes nothing.
 - A final reply that is not valid findings JSON makes the command exit non-zero.
-- `docs/cli.md` documents the command. One manual `--dry-run` result, with its real cost and duration, is in the PR description.
+- `docs/cli.md` documents the command. The cost, duration and finding count of one manual local `--dry-run`, and nothing else from it, are in the PR description.
 
 ## The cron workflow a human adds
 

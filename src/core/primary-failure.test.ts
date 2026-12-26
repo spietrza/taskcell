@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AgentError } from './errors.js';
-import { classifyPrimaryFailure, emitFallbackWarning, fallbackReviewNote, primaryFailureReason } from './primary-failure.js';
+import { classifyPrimaryFailure, emitFallbackWarning, fallbackReviewNote, primaryFailureReason, outcomeFallbackNote } from './primary-failure.js';
 
 const CODEX_REFRESH = 'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
 
@@ -60,5 +60,13 @@ describe('the run summary line', () => {
     const note = fallbackReviewNote({ provider: 'codex', kind: 'auth' }, 'claude');
     expect(md).toContain(`- Notice: ${note}`);
     expect(md.split('\n').filter((l) => l.startsWith('- Notice:'))).toHaveLength(1);
+  });
+});
+
+describe('a fallback that failed after a skipped primary', () => {
+  it('is named as the cause of an error', () => {
+    const note = outcomeFallbackNote({ primaryFailed: 'claude', providerName: 'codex', fallbackErrored: true });
+    expect(note).toContain('codex failed (outage');
+    expect(note).not.toContain('claude failed (outage');
   });
 });
