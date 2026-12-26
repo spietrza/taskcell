@@ -16,7 +16,7 @@ vi.mock('./factory-checklist.js', async (orig) => ({ ...(await orig<object>()), 
 
 vi.mock('./hub-tasks.js', async (orig) => {
   const actual = await orig<typeof import('./hub-tasks.js')>();
-  return { ...actual, editHubTask: vi.fn(actual.editHubTask) };
+  return { ...actual, editHubTask: vi.fn(actual.editHubTask), listHubTasks: vi.fn(actual.listHubTasks) };
 });
 
 const owner: HubTaskOwner = { actor: { login: 'token', admin: true }, caller: OWNER };
@@ -352,7 +352,31 @@ test('a card write that fails after the card was stored keeps the gate reply, so
   expect(await openGate(store, t.id, { id: t.id, title: card.title, description: card.body } as Parameters<typeof openGate>[2])).toMatchObject({ approved: true });
 });
 
-test.each(['{}', 'null', 'not json', '{"replies":3}', '{"replies":[null]}', '{"replies":["approve"]}', '{"record":{},"replies":["approve"]}'])('a gate file holding %s reads as unanswered and the board still loads', async (content) => {
+test('a failed card write whose board cannot be re-read keeps the gate reply: the card may hold the answer', async () => {
+  await appConfig({ taskSource: 'hub' });
+  const t = await createHubTask(cfg, repo, { title: 'Validate the config', body: 'AC', owner });
+  await editHubTask(cfg, repo, t.id, (x) => { x.status = 'failed'; x.reason = 'gate'; });
+  await record(t.id, { completed: true, exitReason: 'completed', finalText: 'the plan', asked: 'Approve?' });
+  const store = hubGateStore(repo, t.id);
+  await store.pause(t.id, { flow: 'f', stage: 'planner', kind: 'approve', hash: taskHash({ title: t.title, description: t.body }), outcomes: [], diff: '', answers: [] });
+  const actual = await vi.importActual<typeof import('./hub-tasks.js')>('./hub-tasks.js');
+  vi.mocked(editHubTask).mockImplementationOnce(async (...args) => {
+    await actual.editHubTask(...args);
+    vi.mocked(listHubTasks).mockRejectedValueOnce(new Error('unreadable'));
+    throw new Error('journal removal failed');
+  });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await expect(answerCard({ configDir: cfg, repoPath: repo, id: t.id, body: 'approve', owner })).rejects.toThrow('journal removal failed');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('gate reply is kept'));
+  } finally {
+    warn.mockRestore();
+  }
+  const card = (await listHubTasks(cfg, repo))[0]!;
+  expect(await openGate(store, t.id, { id: t.id, title: card.title, description: card.body } as Parameters<typeof openGate>[2])).toMatchObject({ approved: true });
+});
+
+test.each(['{}', 'null', 'not json', '{"replies":3}', '{"replies":[null]}', '{"replies":["approve"]}', '{"record":{},"replies":["approve"]}'])('a gate file holding %s reads as unanswered, the board still loads and the card can be answered', async (content) => {
   await appConfig({ taskSource: 'hub' });
   const t = await createHubTask(cfg, repo, { title: 'Validate the config', body: 'AC', owner });
   await editHubTask(cfg, repo, t.id, (x) => { x.status = 'failed'; x.reason = 'gate'; });
@@ -360,4 +384,6 @@ test.each(['{}', 'null', 'not json', '{"replies":3}', '{"replies":[null]}', '{"r
   await mkdir(join(repo, '.taskcell', 'gates'), { recursive: true });
   await writeFile(join(repo, '.taskcell', 'gates', t.id + '.json'), content);
   expect((await listHubBoard(cfg, repo)).tasks[0]).toMatchObject({ asked: true });
+  await answerCard({ configDir: cfg, repoPath: repo, id: t.id, body: 'approve', owner });
+  expect((await listHubTasks(cfg, repo))[0]).toMatchObject({ status: 'todo', body: 'AC\n\n## Answer\napprove' });
 });

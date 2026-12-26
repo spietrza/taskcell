@@ -298,8 +298,13 @@ export async function answerCard(
       t.owner = opts.owner;
     }).catch(async (error: unknown) => {
       // The write can fail after the card was stored (the journal's removal): the answer stands, and so does its gate reply.
-      const stored = await listHubTasks(configDir, repoPath).catch(() => []);
-      if (written !== undefined && stored.some((t) => t.id === id && t.body === written)) {
+      const stored = written === undefined ? [] : await listHubTasks(configDir, repoPath).catch(() => undefined);
+      if (stored === undefined) {
+        // The card may hold the answer: taking the reply back could leave it with a stale gate.
+        console.warn(`taskcell: ${id} may have taken the answer (its board cannot be read), so its gate reply is kept`);
+        throw error;
+      }
+      if (stored.some((t) => t.id === id && t.body === written)) {
         console.warn(`taskcell: ${id} took the answer, but its write did not finish: ${failureReason(error)}`);
         return;
       }

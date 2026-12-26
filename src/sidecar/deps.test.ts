@@ -217,7 +217,7 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     const repoPath = await plainRepo();
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
     await mkdir(join(repoPath, '.taskcell', 'gates'), { recursive: true });
-    await writeFile(join(repoPath, '.taskcell', 'gates', 'hub-1.json'), JSON.stringify({ record: {}, replies: ['approve'] }));
+    await writeFile(join(repoPath, '.taskcell', 'gates', 'hub-1.json'), JSON.stringify({ record: { flow: 'f', stage: 'planner', kind: 'approve', hash: 'h', outcomes: [], diff: '', answers: [] }, replies: ['approve'] }));
     startSandboxContext.mockRejectedValueOnce(new SandboxError('no docker'));
     const params = { issueRef: 'hub-1', repoPath, transport: 'hub', hubTask: { id: 'hub-1', title: 't', body: 'b' } } as unknown as CreateRunParams;
     await expect(productionDeps(process.env).createRun(params, () => {})).rejects.toThrow('no docker');

@@ -94,13 +94,17 @@ interface HubGate {
 
 const hubGateFile = (repoPath: string, id: string): string => join(stateDir(repoPath), 'gates', `${id.replace(/[^a-zA-Z0-9-]/g, '-')}.json`);
 
+/** The card's gate, or undefined when there is none. A malformed file counts as none, so the board loads and the card can be answered. */
 async function readHubGate(repoPath: string, id: string): Promise<HubGate | undefined> {
   const file = hubGateFile(repoPath, id);
   await assertStatePath(repoPath, file);
   try {
-    return JSON.parse(await readFile(file, 'utf8')) as HubGate;
+    const gate = JSON.parse(await readFile(file, 'utf8')) as Partial<HubGate> | null;
+    if (!isGateRecord(gate?.record) || typeof gate.record.hash !== 'string') return undefined;
+    if (!Array.isArray(gate.replies) || !gate.replies.every((r) => typeof r === 'string')) return undefined;
+    return gate as HubGate;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if (err instanceof SyntaxError || (err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
 }
@@ -131,9 +135,7 @@ export async function answerHubGate(repoPath: string, id: string, reply: string,
  */
 export async function hubQuestionAnswered(repoPath: string, id: string, askedAt: string): Promise<boolean> {
   const gate = await readHubGate(repoPath, id).catch(() => undefined);
-  // Any JSON parses: a malformed file must not throw and take the whole board with it.
-  if (!isGateRecord(gate?.record) || typeof gate.record.hash !== 'string') return false;
-  if (!Array.isArray(gate.replies) || gate.replies.length === 0 || !gate.replies.every((r) => typeof r === 'string')) return false;
+  if (gate === undefined || gate.replies.length === 0) return false;
   return gate.answeredAt === undefined || askedAt <= gate.answeredAt;
 }
 
