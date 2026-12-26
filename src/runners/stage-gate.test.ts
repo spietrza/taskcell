@@ -336,12 +336,44 @@ describe('hubGateStore', () => {
       const file = join(dir, '.taskcell', 'gates', 'hub-1.json');
       for (const text of ['{"record":', '{"replies":[]}']) {
         await writeFile(file, text);
-        warn.mockClear();
         await expect(openGate(hub, 'hub-1', task)).rejects.toThrow(`${file} is damaged`);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining(file));
         expect(await answerHubGate(dir, 'hub-1', 'approve', { title: 'T', before: 'D', after: 'D+answer' })).toBeUndefined();
         expect(await readFile(file, 'utf8')).toBe(text);
       }
+      // Two different damaged contents at one path: still one warning, the poll reads it again and again.
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(file));
+    } finally {
+      warn.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('warns once about a damaged gate file until it is written or read cleanly', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const hub = hubGateStore(dir, 'hub-1');
+      await hub.pause('hub-1', await paused(stages({ approve: true })));
+      const file = join(dir, '.taskcell', 'gates', 'hub-1.json');
+      const clean = await readFile(file, 'utf8');
+      const damage = async (): Promise<void> => {
+        await writeFile(file, '{"record":');
+        await expect(openGate(hub, 'hub-1', task)).rejects.toThrow('is damaged');
+        await expect(openGate(hub, 'hub-1', task)).rejects.toThrow('is damaged');
+        await answerHubGate(dir, 'hub-1', 'approve', { title: 'T', before: 'D', after: 'D+answer' });
+      };
+      await damage();
+      expect(warn).toHaveBeenCalledOnce();
+      // A clean read (the file restored by hand) clears the warning, so the next damage is reported again.
+      await writeFile(file, clean);
+      expect(await openGate(hub, 'hub-1', task)).toBe('waiting');
+      await damage();
+      expect(warn).toHaveBeenCalledTimes(2);
+      // A write clears it too.
+      await hub.pause('hub-1', await paused(stages({ approve: true })));
+      await damage();
+      expect(warn).toHaveBeenCalledTimes(3);
     } finally {
       warn.mockRestore();
       await rm(dir, { recursive: true, force: true });
