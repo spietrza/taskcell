@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SkillRegistry, skillRegistryFromDirectory, skillRegistryForRun, parseSkillMeta, REPO_SKILLS_DIR } from './skill-registry.js';
+import { SkillRegistry, skillRegistryFromDirectory, skillRegistryForRun, parseSkillMeta, publicSkillsError, REPO_SKILLS_DIR } from './skill-registry.js';
+import { SkillsLoadError } from '../core/errors.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
 
 interface FakeSandbox {
@@ -677,5 +678,40 @@ describe('skillRegistryForRun', () => {
     expect(Object.keys(await injected(await skillRegistryForRun(undefined, repo)))).toEqual(['ok']);
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/skipping skill .*linked: its SKILL\.md is a symlink$/));
     warn.mockRestore();
+  });
+});
+
+describe('publicSkillsError', () => {
+  const told = (error: unknown): string => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      return publicSkillsError('/home/me/repo', error);
+    } finally {
+      log.mockRestore();
+    }
+  };
+
+  it('does not take "lock" in a host path for a lock problem', () => {
+    const error = new SkillsLoadError('cannot load', { cause: new Error("ENOENT: no such file or directory, scandir '/home/locke/skills'") });
+    expect(told(error)).toBe('Skills cannot be listed: the skills directory cannot be read; see the hub log.');
+  });
+
+  it('does not name a relative SKILLS_DIR that cannot be read', async () => {
+    const dir = 'private-layout/skills';
+    const error: unknown = await skillRegistryForRun(dir, tmpdir()).catch((e: unknown) => e);
+    expect((error as Error).message).toContain(dir);
+    expect(told(error)).toBe('Skills cannot be listed: the skills directory cannot be read; see the hub log.');
+  });
+
+  it('passes a repo-relative message through', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-skills-public-'));
+    try {
+      await mkdir(join(repo, '.github'));
+      await writeFile(join(repo, REPO_SKILLS_DIR), 'a file');
+      const error: unknown = await skillRegistryForRun(undefined, repo).catch((e: unknown) => e);
+      expect(told(error)).toBe('Skills cannot be listed: ' + REPO_SKILLS_DIR + ' is not a directory; make it a directory of <name>/SKILL.md skills or remove it.');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 });

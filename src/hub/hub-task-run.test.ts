@@ -511,3 +511,13 @@ test('starting a card on a flow that failed validation reports that flow\'s own 
   expect(refused.status).toBe(400);
   expect(refused.body.error.message).toBe('flow "sec" (sec.hcl) cannot run: stage "implementer" names unknown skill "no-such-skill"');
 });
+
+test('starting a card on a flow that failed to parse reports that parse error', async () => {
+  await useHubBoard();
+  await create('A');
+  await mkdir(join(repo, '.taskcell', 'flows'), { recursive: true });
+  await writeFile(join(repo, '.taskcell', 'flows', 'other-name.hcl'), 'flow "sec" {\n  label = "Sec"\n  colour = "red"\n}\n');
+  const refused = await rpc(alice, 'hub_task_start', { repoPath: repo, id: 'hub-1', flow: 'sec' });
+  expect(refused.status).toBe(400);
+  expect(refused.body.error.message).toBe('flow "sec" (other-name.hcl) cannot run: unknown key "colour" in flow "sec"');
+});

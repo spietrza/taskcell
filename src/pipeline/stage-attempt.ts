@@ -93,21 +93,26 @@ export interface StageAttempt {
   /** With the primary skipped, the fallback hit a limit and its retry ran; `resetAt` only when the refusal named one. Cools nothing. */
   fallbackLimit?: { resetAt?: string };
   primaryAuthRefused?: string;
+  /** With the primary skipped, the fallback failed for its own reason (no limit, no auth refusal) and its retry ran. */
+  fallbackErrored?: true;
   /** The stage's own provider failed (any cause) and the fallback ran it: that provider's name. */
   primaryFailed?: string;
   /** The stage ran on its fallback rather than the requested agent. */
   fellBack: boolean;
 }
 
-type AttemptFields = Pick<StageAttempt, 'model' | 'primaryLimitResetAt' | 'fallbackLimit' | 'primaryAuthRefused' | 'primaryFailed'>;
+type AttemptFields = Pick<StageAttempt, 'model' | 'primaryLimitResetAt' | 'fallbackLimit' | 'primaryAuthRefused' | 'fallbackErrored' | 'primaryFailed'>;
 
 /** The attempt's fields a stage outcome records, absent ones left out. */
-export function attemptFields({ model, primaryLimitResetAt, fallbackLimit, primaryAuthRefused, primaryFailed }: AttemptFields): AttemptFields {
+export function attemptFields({ model, primaryLimitResetAt, fallbackLimit, primaryAuthRefused, fallbackErrored, primaryFailed }: {
+  [K in keyof AttemptFields]: AttemptFields[K] | undefined;
+}): AttemptFields {
   return {
     ...(model !== undefined ? { model } : {}),
     ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
     ...(fallbackLimit !== undefined ? { fallbackLimit } : {}),
     ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
+    ...(fallbackErrored !== undefined ? { fallbackErrored } : {}),
     ...(primaryFailed !== undefined ? { primaryFailed } : {}),
   };
 }
@@ -163,6 +168,7 @@ export async function attemptStage(
   let primaryLimitResetAt: string | undefined;
   let fallbackLimit: { resetAt?: string } | undefined;
   let primaryAuthRefused: string | undefined;
+  let fallbackErrored: true | undefined;
   let primaryFailed: string | undefined;
 
   // User-set usage cap: do not start the stage on a provider at/over it. A capped primary falls back
@@ -185,11 +191,7 @@ export async function attemptStage(
   const done = (result: RunResult): StageAttempt => ({
     result,
     agent: effectiveAgent,
-    ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-    ...(primaryLimitResetAt !== undefined ? { primaryLimitResetAt } : {}),
-    ...(fallbackLimit !== undefined ? { fallbackLimit } : {}),
-    ...(primaryAuthRefused !== undefined ? { primaryAuthRefused } : {}),
-    ...(primaryFailed !== undefined ? { primaryFailed } : {}),
+    ...attemptFields({ model: effectiveModel, primaryLimitResetAt, fallbackLimit, primaryAuthRefused, fallbackErrored, primaryFailed }),
     fellBack: usingFallback,
   });
 
@@ -214,6 +216,7 @@ export async function attemptStage(
             : `${stage.name} provider unavailable — falling back to ${fallback.provider.name}`,
       );
       if (authRefused) primaryAuthRefused = effectiveAgent.name;
+      else if (skipPrimary && !isProviderLimitError(err)) fallbackErrored = true;
       // The stage's own provider, also when it was skipped and the fallback is what just failed.
       primaryFailed = agent.name;
       // A fallback on the SAME provider (the --review-model shape: a reviewer degrading to the
@@ -252,7 +255,7 @@ export async function attemptStage(
       } catch (fallbackErr) {
         // A fallback that fails for its own reason (not a limit) is named, not hidden behind the primary's error.
         if (fallbackErr instanceof AgentError && !isProviderLimitError(fallbackErr) && !(fallbackErr instanceof UsageCapError)) {
-          throw new FallbackFailedError(agent.name, effectiveAgent.name, err.message, fallbackErr.message);
+          throw new FallbackFailedError(agent.name, effectiveAgent.name, err.message, fallbackErr.message, rateLimited);
         }
         throw fallbackErr;
       }

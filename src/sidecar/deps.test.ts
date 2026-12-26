@@ -49,6 +49,7 @@ const { productionDeps, credentialEnv } = await import('./deps.js');
 const { injectedSecretValues } = await import('../core/secret-scan.js');
 const { BadRequestError } = await import('./sidecar.js');
 const { SandboxError } = await import('../core/errors.js');
+const { skillRegistryForRun } = await import('../context/skill-registry.js');
 
 async function repoWith(customProviders: unknown): Promise<string> {
   const repo = await mkdtemp(join(tmpdir(), 'vg-deps-'));
@@ -216,7 +217,7 @@ describe('createRun hand-picked skills: the hub lists and runs from one skills d
     const repoPath = await plainRepo();
     setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x', ANTHROPIC_API_KEY: undefined });
     await mkdir(join(repoPath, '.taskcell', 'gates'), { recursive: true });
-    await writeFile(join(repoPath, '.taskcell', 'gates', 'hub-1.json'), JSON.stringify({ record: {}, replies: ['approve'] }));
+    await writeFile(join(repoPath, '.taskcell', 'gates', 'hub-1.json'), JSON.stringify({ record: { flow: 'f', stage: 'planner', kind: 'approve', hash: 'h', outcomes: [], diff: '', answers: [] }, replies: ['approve'] }));
     startSandboxContext.mockRejectedValueOnce(new SandboxError('no docker'));
     const params = { issueRef: 'hub-1', repoPath, transport: 'hub', hubTask: { id: 'hub-1', title: 't', body: 'b' } } as unknown as CreateRunParams;
     await expect(productionDeps(process.env).createRun(params, () => {})).rejects.toThrow('no docker');
@@ -978,5 +979,46 @@ describe('createRun budgetUsd 0', () => {
     // No maxCostUsd → the pipeline applies its default cap (DEFAULT_RUN_MAX_COST_USD for repairs, see run-execution).
     expect(runGithubIssue).toHaveBeenCalledTimes(1);
     expect(runGithubIssue.mock.calls[0]?.[1]).not.toHaveProperty('maxCostUsd');
+  });
+});
+
+describe('createRun: a skills registry that cannot load', () => {
+  const lock = JSON.stringify({ skills: 'no' });
+
+  it('names no host path on a run with no stage skills, and costs nothing', async () => {
+    const repoPath = await plainRepo();
+    const dir = join(repoPath, 'no-such-dir');
+    setEnv({ SKILLS_DIR: dir, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test' });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const error: unknown = await productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, () => {}).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect((error as Error).message).toBe('Skills cannot be listed: the skills directory cannot be read; see the hub log.');
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(dir));
+      expect(startSandboxContext).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      await rm(repoPath, { recursive: true, force: true });
+    }
+  });
+
+  it('maps a load error raised by the run itself (a PR head, or a dir that broke after the check)', async () => {
+    const repoPath = await plainRepo();
+    setEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test' });
+    await mkdir(join(repoPath, '.github', 'vanguard-skills'), { recursive: true });
+    runGithubIssue.mockImplementationOnce(async () => {
+      await writeFile(join(repoPath, '.github', 'vanguard-skills', 'skills.lock.json'), lock);
+      await skillRegistryForRun(undefined, repoPath);
+      return { prUrl: 'unreachable' };
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(productionDeps(process.env).createRun({ issueRef: 'o/r#1', repoPath }, () => {})).rejects.toThrow(
+        new BadRequestError('Skills cannot be listed: a skills.lock.json is invalid or does not match its skills; see the hub log.'),
+      );
+    } finally {
+      log.mockRestore();
+      await rm(repoPath, { recursive: true, force: true });
+    }
   });
 });
