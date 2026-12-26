@@ -38,3 +38,10 @@ test('output parses back and preserves stage order', () => {
   expect(hcl.indexOf('planner')).toBeLessThan(hcl.indexOf('implementer'));
   expect((hcl.match(/stage \{/g) ?? []).length).toBe(2);
 });
+
+test('emits a stage prompt and skills', () => {
+  const stages: PipelineStage[] = [{ name: 'reviewer', promptTemplate: 'p', prompt: 'Focus on security.', skills: ['security-review', 'db'] }];
+  const hcl = emitFlowHcl(stages, { name: 'f', label: 'L' });
+  expect(hcl).toContain('prompt = "Focus on security."');
+  expect(hcl).toContain('skills = ["security-review", "db"]');
+});

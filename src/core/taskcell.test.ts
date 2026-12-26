@@ -1058,3 +1058,21 @@ it('disposes a clean review worktree after committing a changed instruction over
   await disposeContext(ctx);
   expect(existsSync(ctx.worktreePath)).toBe(false);
 });
+
+describe('prepareContext skills', () => {
+  it('installs skills for the providers flow stages are pinned to', async () => {
+    const dir = join(repo, 'skills', 'db');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'SKILL.md'), '---\nname: db\n---\n');
+    const { sandbox } = makeSandbox();
+    const copied: string[] = [];
+    sandbox.copyIn = async (_from: string, to: string): Promise<void> => void copied.push(to);
+    const ctx = await prepareContext(
+      { taskId: 't-pinned', localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox, agentName: 'claude', stageAgentNames: ['codex'], logger: captureLogger().logger },
+      { skills: await skillRegistryForRun(join(repo, 'skills'), repo) },
+    );
+    await disposeContext(ctx);
+    expect(copied).toContain('/root/AGENTS.md'); // the Codex skill index; the fake answers every $HOME command with /root
+    expect(copied).toContain('/workspace/.vanguard/skills/db');
+  });
+});

@@ -1,7 +1,7 @@
 // Hub commands: the task board and creating/starting tasks. One module per feature — contract, validation and handler live here;
 // `pnpm gen:wire` derives Commands, COMMAND_NAMES and dispatch from it (see CONTRIBUTING.md).
 import { assertSkillsInstalled, namedSkillsProblem } from '../../context/named-skills.js';
-import { hubSkillsDir, skillRegistryForRun } from '../../context/skill-registry.js';
+import { hubSkillsDir, publicSkillsError, skillRegistryForRun } from '../../context/skill-registry.js';
 import { TaskcellError, visibleError } from '../../core/errors.js';
 import { resolveTaskRef } from '../../tasks/board.js';
 import { setTaskSkills } from '../../tasks/create.js';
@@ -130,9 +130,7 @@ async function installedSkills(repoPath: string): Promise<string[]> {
   try {
     return (await skillRegistryForRun(hubSkillsDir(), repoPath)).ids().sort();
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error(`vanguard-hub: skills cannot be listed for ${repoPath}: ${detail}`);
-    throw new BadRequestError(`Skills cannot be listed: ${/lock/i.test(detail) ? 'a skills lock does not match its skills' : 'the skills directory cannot be read'}; see the hub log.`);
+    throw new BadRequestError(publicSkillsError(repoPath, error));
   }
 }
 
@@ -184,9 +182,11 @@ async function requestedFlow(args: Record<string, unknown>, real: string): Promi
   if (args.flow !== undefined && typeof args.flow !== 'string') throw new BadRequestError('flow must be a string');
   const flow = optionalString(args, 'flow');
   if (flow === undefined) return undefined;
-  const known = Object.hasOwn(FLOWS, flow) || (await listRepoFlows(real)).some((f) => f.name === flow && f.error === undefined);
-  if (!known) throw new BadRequestError((await unknownFlowError(flow, real)).message);
-  return flow;
+  if (Object.hasOwn(FLOWS, flow)) return flow;
+  const declared = (await listRepoFlows(real)).filter((f) => f.name === flow);
+  if (declared.some((f) => f.error === undefined)) return flow;
+  const broken = declared[0];
+  throw new BadRequestError(broken !== undefined ? `flow "${flow}" (${broken.file}) cannot run: ${broken.error}` : (await unknownFlowError(flow, real)).message);
 }
 
 /** Audit detail of a start/retry: `flow.<name>` when a flow was chosen. */

@@ -143,6 +143,8 @@ interface RunOptions {
 
 /** The context the last run() handed to executeIssueRun. */
 let lastCtx: RunContext | undefined;
+/** The options the last run() prepared its session with. */
+let lastPrepare: Parameters<IssueRunExecution['session']['prepare']>[0] | undefined;
 
 async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[] = [], opts: RunOptions = {}): Promise<Awaited<ReturnType<typeof executeIssueRun>>> {
   const all: RunIssueDeps = { repoPath: repo, onEvent: (e) => events.push(e), ...deps };
@@ -180,7 +182,8 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
   const session: IssueRunExecution['session'] = {
     agents: { agent: opts.agent ?? ({ name: 'claude' } as AgentProvider), secrets: {}, proxySecrets: {}, injectAnthropicAuth: false },
     credentials: runCredentialContext(all),
-    prepare: async () => {
+    prepare: async (options) => {
+      lastPrepare = options;
       f.prepare();
       lastCtx = ctx;
       return ctx;
@@ -233,6 +236,12 @@ describe('executeIssueRun', () => {
     const events: RunEvent[] = [];
     await run(f, { baseBranch: 'dev' }, events);
     expect(events[0]).toMatchObject({ type: 'run-start', taskId: 'gl-1', flow: 'default', provider: 'claude', baseBranch: 'dev' });
+  });
+
+  it('asks for skills for the provider a flow stage is pinned to', async () => {
+    const codex = { ...scriptedAgent().agent, name: 'codex' };
+    await run(fakes(), {}, [], { stages: [{ name: 'implementer', promptTemplate: 'IMPLEMENT', provider: codex, skills: ['db'] }], skillIds: ['db'], agent: scriptedAgent().agent });
+    expect(lastPrepare?.stageAgentNames).toEqual(['codex']);
   });
 
   it('a red base stops before implementing and tells the tracker', async () => {

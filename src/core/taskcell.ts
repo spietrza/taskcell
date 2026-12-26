@@ -58,6 +58,8 @@ export interface PrepareOptions {
   reviewAgentName?: string;
   /** Provider name of the implementer fallback; its family gets skills too, or the rescued stage runs without them. */
   fallbackAgentName?: string;
+  /** Providers that flow stages are pinned to; their families get skills too. */
+  stageAgentNames?: string[];
   sandbox: IsolatedSandboxProvider;
   logger?: TaskcellLogger;
 }
@@ -249,7 +251,7 @@ export async function prepareContext(opts: PrepareOptions, deps: RunDeps = {}): 
     await opts.sandbox.copyIn(wt.path, WORKDIR);
     await seedSandboxGit(opts.sandbox);
     const skills = typeof deps.skills === 'function' ? await deps.skills(wt.path) : (deps.skills ?? new SkillRegistry({}));
-    await skills.injectAll(opts.sandbox, home, opts.agentName, opts.reviewAgentName, opts.fallbackAgentName);
+    await skills.injectAll(opts.sandbox, home, opts.agentName, opts.reviewAgentName, opts.fallbackAgentName, ...(opts.stageAgentNames ?? []));
     // Unlistable: an empty snapshot, so the overlay drops every sandbox-only instruction file (fails closed).
     const provisionedInstructions = await snapshotSandboxInstructions(opts.sandbox).catch(() => new Map<string, string>());
     // No fallback: an empty snapshot would silently strip every skill from the review stages.

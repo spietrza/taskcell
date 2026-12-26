@@ -5,7 +5,7 @@ import { execa } from 'execa';
 import { assertStatePath, ensureStateDir, LEGACY_STATE_DIR_NAME, stateDir, STATE_DIR_NAME } from '../core/state-path.js';
 import { FLOWS } from '../api/capabilities.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
-import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
+import { hubSkillsDir, publicSkillsError, skillRegistryForRun } from '../context/skill-registry.js';
 import { stagePromptProblem, stageSkillsProblem } from './stage-extras.js';
 import { emitFlowDoc } from './emit-doc.js';
 import { STAGE_LIBRARY } from './library.js';
@@ -108,9 +108,13 @@ async function scanFlows(repoPath: string): Promise<ScanEntry[]> {
 
 const usesSkills = (doc: FlowDoc): boolean => doc.stages.some((s) => s.overrides.skills !== undefined);
 
-/** The hub's installed skills: the registry its runs load (see hubSkillsDir). */
+/** The hub's installed skills: the registry its runs load (see hubSkillsDir). A load error names no host path. */
 async function installedSkillIds(repoPath: string): Promise<string[]> {
-  return (await skillRegistryForRun(hubSkillsDir(), repoPath)).ids();
+  try {
+    return (await skillRegistryForRun(hubSkillsDir(), repoPath)).ids();
+  } catch (err) {
+    throw new FlowError(publicSkillsError(repoPath, err));
+  }
 }
 
 /** Discovery for the editor rail + run-builder dropdown (sidecar `listFlows`). */
@@ -307,10 +311,7 @@ export async function writeRepoFlow(repoPath: string, file: string, doc: FlowDoc
   );
   if (other !== undefined) throw new FlowError(`flow "${doc.name}" is already declared in ${other.file}`);
   if (usesSkills(doc)) {
-    const ids = await installedSkillIds(repoPath).catch((e: unknown) => {
-      throw new FlowError(e instanceof Error ? e.message : String(e));
-    });
-    const problem = flowDocError(doc, ids);
+    const problem = flowDocError(doc, await installedSkillIds(repoPath));
     if (problem !== undefined) throw new FlowError(problem);
   }
   let source: string;
