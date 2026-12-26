@@ -456,6 +456,24 @@ describe('runBudgetedStages', () => {
     await disposeContext(ctx);
   });
 
+  it.each([
+    ['typed', new ProviderLimitError('session limit reached'), true],
+    ['not a limit', new AgentError('crashed'), false],
+  ])('parks only when the primary failure was a limit (%s), after the fallback fails', async (_case, primaryError, parks) => {
+    const failing = (name: string, error: Error): AgentProvider => ({
+      name,
+      async *run(): AsyncGenerator<AgentTurn, AgentRunOutput, void> {
+        throw error;
+      },
+    });
+    const stages = withStageFallback([{ name: 'reviewer', promptTemplate: 'review', provider: failing('claude', primaryError) }], { provider: failing('codex', new AgentError('os error 11')) });
+    const ctx = await prepareContext({ taskId: 'fb-park-' + String(parks), localRepoPath: repo, baseBranch: 'main', start: 'base', sandbox: makeSandbox() }, { worktrees: new WorktreeManager(repo) });
+    const err = await runBudgetedStages(ctx, stages, { agent: recordingAgent([]), maxCostUsd: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FallbackFailedError);
+    expect(isRateLimitHold(err)).toBe(parks);
+    await disposeContext(ctx);
+  });
+
   describe('same-provider fallback after a session limit', () => {
     const limited = (name: string): AgentProvider => ({
       name,

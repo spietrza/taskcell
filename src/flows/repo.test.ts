@@ -366,3 +366,10 @@ describe('a skill registry that cannot load', () => {
     }
   });
 });
+
+describe('a flow file too broken to claim a name', () => {
+  it('is matched by its file name', async () => {
+    await seed('sec.hcl', 'flow {');
+    expect((await unknownFlowError('sec', repo)).message).toMatch(/^flow "sec" \(sec\.hcl\) cannot run: /);
+  });
+});

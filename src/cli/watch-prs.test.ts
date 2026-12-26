@@ -345,7 +345,7 @@ describe('watchPrsCommand on a provider limit', () => {
       if (primary !== undefined) recordPrimaryFailure('o/r', '12', 'claude', primary);
       // This process records a limit, then fails otherwise, so the pin is retried.
       const reviewPr = vi.fn(async () => {
-        recordPrimaryFailure('o/r', '12', 'codex', new AgentError('session limit reached'));
+        recordPrimaryFailure('o/r', '12', 'codex', new ProviderLimitError('session limit reached'));
         throw new Error('crash');
       });
       const { exitCode, labels, comments } = await pinnedRun('codex', reviewPr);

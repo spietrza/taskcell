@@ -44,8 +44,8 @@ export function fallbackReviewNote(failure: PrimaryFailure, fallbackProvider?: s
 }
 
 /** The note for a stage outcome whose primary failed. */
-export function outcomeFallbackNote(o: { primaryFailed: string; providerName?: string; primaryAuthRefused?: string; primaryLimitResetAt?: string; fallbackLimit?: { resetAt?: string } }): string {
-  const cause = o.primaryAuthRefused ?? (o.fallbackLimit !== undefined ? o.providerName : undefined);
+export function outcomeFallbackNote(o: { primaryFailed: string; providerName?: string; primaryAuthRefused?: string; primaryLimitResetAt?: string; fallbackLimit?: { resetAt?: string }; fallbackErrored?: true }): string {
+  const cause = o.primaryAuthRefused ?? (o.fallbackLimit !== undefined || o.fallbackErrored === true ? o.providerName : undefined);
   return fallbackReviewNote({ provider: o.primaryFailed, kind: outcomeFailureKind(o), until: o.fallbackLimit?.resetAt, cause }, o.providerName);
 }
 

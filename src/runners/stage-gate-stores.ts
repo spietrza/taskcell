@@ -112,12 +112,14 @@ async function writeHubGate(repoPath: string, id: string, gate: HubGate): Promis
 /**
  * Store a hub reply beside the card's gate. The reply is also in the card's body (`after`), where an ungated flow reads
  * it, so the record follows that one edit; a card edited since the gate stays stale. The hub checks who may reply.
+ * Returns the undo for a card edit that then fails; undefined when nothing was stored.
  */
-export async function answerHubGate(repoPath: string, id: string, reply: string, card: { title: string; before: string; after: string }): Promise<void> {
+export async function answerHubGate(repoPath: string, id: string, reply: string, card: { title: string; before: string; after: string }): Promise<(() => Promise<void>) | undefined> {
   const gate = await readHubGate(repoPath, id);
-  if (gate === undefined || gate.record.hash !== taskHash({ title: card.title, description: card.before })) return;
+  if (gate === undefined || gate.record.hash !== taskHash({ title: card.title, description: card.before })) return undefined;
   const record = { ...gate.record, hash: taskHash({ title: card.title, description: card.after }) };
   await writeHubGate(repoPath, id, { record, replies: [...gate.replies, reply], answeredAt: new Date().toISOString() });
+  return () => writeHubGate(repoPath, id, gate);
 }
 
 /**
@@ -126,7 +128,8 @@ export async function answerHubGate(repoPath: string, id: string, reply: string,
  */
 export async function hubQuestionAnswered(repoPath: string, id: string, askedAt: string): Promise<boolean> {
   const gate = await readHubGate(repoPath, id).catch(() => undefined);
-  if (gate === undefined || gate.replies.length === 0) return false;
+  // Any JSON parses: a malformed file must not throw and take the whole board with it.
+  if (!Array.isArray(gate?.replies) || gate.replies.length === 0) return false;
   return gate.answeredAt === undefined || askedAt <= gate.answeredAt;
 }
 

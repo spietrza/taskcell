@@ -71,6 +71,8 @@ interface ScanEntry {
   error?: string;
   /** The flow name of a file refused for its loop (it has no `doc`). */
   loopRefused?: string;
+  /** The flow name an otherwise unparseable file claims. */
+  claimed?: string;
 }
 
 /** Read + parse every conforming `*.hcl` in the flows dir. Broken files become error entries, never throws. */
@@ -93,10 +95,14 @@ async function scanFlows(repoPath: string): Promise<ScanEntry[]> {
       out.push({ file, error: 'file name must be lowercase [a-z0-9._-] ending in .hcl' });
       continue;
     }
+    let source = '';
     try {
-      out.push({ file, doc: await parseFlowHcl(await readFile(join(flowsDir(repoPath), file), 'utf8')) });
+      source = await readFile(join(flowsDir(repoPath), file), 'utf8');
+      out.push({ file, doc: await parseFlowHcl(source) });
     } catch (err) {
+      const claimed = /^\s*flow\s+"([^"]+)"/m.exec(source)?.[1];
       out.push({
+        ...(claimed !== undefined ? { claimed } : {}),
         file,
         error: err instanceof Error ? err.message : String(err),
         ...(err instanceof FlowLoopError ? { loopRefused: err.flowName } : {}),
@@ -196,6 +202,9 @@ export async function unknownFlowError(name: string, repoPath: string): Promise<
     const hint = refused.error?.includes(allowed) || refused.error?.startsWith('next: ') ? '' : ` (loop until accepts: ${allowed})`;
     return new FlowError(`flow "${name}" (${refused.file}) cannot run: ${refused.error}${hint}`);
   }
+  // A file that does not parse has no name to match: take the one it claims, else the canonical file name.
+  const broken = entries.find((e) => e.doc === undefined && e.loopRefused === undefined && (e.claimed === name || (e.claimed === undefined && e.file === `${name}.hcl`)));
+  if (broken !== undefined) return new FlowError(`flow "${name}" (${broken.file}) cannot run: ${broken.error}`);
   return new FlowError(`unknown flow "${name}" — choose one of: ${flowNames(entries).join(', ')}`);
 }
 
@@ -244,6 +253,9 @@ export async function assertFlowMatchesRef(name: string, repoPath: string, ref: 
     // `./` keeps the path relative to repoPath, as the working-tree read is.
     const committed = await execa('git', ['rev-parse', '--verify', '--quiet', `${ref}:./${path}`], { cwd: repoPath, reject: false });
     if (committed.exitCode !== 0) {
+      // History on the ref that names the path means it was there once: removed or renamed, not never committed.
+      const history = await execa('git', ['log', '-1', '--format=%H', ref, '--', path], { cwd: repoPath, reject: false });
+      if (history.stdout !== '') throw new FlowError(`flow "${name}": ${path} was changed or removed upstream (renamed or deleted on ${refLabel}), so ${stale}`);
       throw new FlowError(`flow "${name}": ${path} is not committed on ${refLabel}: commit it there (a git-ignored file needs a .gitignore negation)`);
     }
     if (!existsSync(absolute)) throw new FlowError(`flow "${name}": ${path} is missing in this checkout, so ${stale}`);
@@ -254,10 +266,11 @@ export async function assertFlowMatchesRef(name: string, repoPath: string, ref: 
     return committed.stdout;
   };
   const blob = await assertSameFile(join(flowsDir(repoPath), match.file));
-  const targets = match.doc.stages.flatMap((s) => (s.ref === undefined ? [] : [s.ref.split('#')[0]!]));
-  for (const target of targets) await assertSameFile(resolve(stateDir(repoPath), target));
   const { parseFlowHcl } = await import('./parse.js');
-  return parseFlowHcl((await execa('git', ['cat-file', 'blob', blob], { cwd: repoPath })).stdout);
+  const committed = await parseFlowHcl((await execa('git', ['cat-file', 'blob', blob], { cwd: repoPath })).stdout);
+  const targets = committed.stages.flatMap((s) => (s.ref === undefined ? [] : [s.ref.split('#')[0]!]));
+  for (const target of targets) await assertSameFile(resolve(stateDir(repoPath), target));
+  return committed;
 }
 
 /**

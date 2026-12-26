@@ -7,6 +7,7 @@ import { readAppConfig, type AppConfig } from './app-config.js';
 import { isRunLocation } from './projects.js';
 import { readLocalWorker } from './local-worker.js';
 import { factoryState } from './factory-checklist.js';
+import { failureReason } from '../core/errors.js';
 import { answerHubGate, hubQuestionAnswered } from '../runners/stage-gate-stores.js';
 import { editHubTask, listHubTasks, MAX_BODY_LENGTH, type HubTaskOwner } from './hub-tasks.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
@@ -282,11 +283,11 @@ export async function answerCard(
   if ((await readAppConfig(repoPath)).taskSource === 'hub') {
     const card = (await listHubTasks(configDir, repoPath)).find((t) => t.id === id);
     const answered = (text: string): string => `${text}\n\n## Answer\n${body}`;
-    if (card !== undefined && answered(card.body).length <= MAX_BODY_LENGTH) {
-      await answerHubGate(repoPath, id, body, { title: card.title, before: card.body, after: answered(card.body) });
-    }
+    const undo = card !== undefined && answered(card.body).length <= MAX_BODY_LENGTH
+      ? await answerHubGate(repoPath, id, body, { title: card.title, before: card.body, after: answered(card.body) })
+      : undefined;
     await editHubTask(configDir, repoPath, id, (t) => {
-      const next = `${t.body}\n\n## Answer\n${body}`;
+      const next = answered(t.body);
       if (next.length > MAX_BODY_LENGTH) throw new BadRequestError(`the answer makes the task body longer than ${MAX_BODY_LENGTH} characters`);
       t.body = next;
       t.status = 'todo';
@@ -294,6 +295,10 @@ export async function answerCard(
       delete t.result;
       delete t.accepted;
       t.owner = opts.owner;
+    }).catch(async (error: unknown) => {
+      // The card did not move: take the reply back, so the question stays and a Retry finds the gate as it was.
+      await undo?.().catch((e: unknown) => console.warn(`taskcell: ${id} could not take the gate reply back: ${failureReason(e)}`));
+      throw error;
     });
     return;
   }

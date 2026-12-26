@@ -2,9 +2,9 @@ import { readdir, lstat, stat, readFile, mkdtemp, writeFile, rm, realpath } from
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { agentFamily } from '../agents/provider.js';
-import { TaskcellError } from '../core/errors.js';
+import { SkillsLoadError, TaskcellError } from '../core/errors.js';
 import type { IsolatedSandboxProvider } from '../sandbox/provider.js';
-import { verifySkills } from './skill-lock.js';
+import { SkillLockError, verifySkills } from './skill-lock.js';
 
 const SKILLS_DIR = '/workspace/.vanguard/skills';
 const CURSOR_RULES_DIR = '/workspace/.cursor/rules';
@@ -284,11 +284,18 @@ export function hubSkillsDir(env: NodeJS.ProcessEnv = process.env): string | und
   return env.SKILLS_DIR !== undefined && env.SKILLS_DIR !== '' ? env.SKILLS_DIR : undefined;
 }
 
+/** An absolute or home-relative path (POSIX, Windows, UNC); a repo-relative one such as REPO_SKILLS_DIR does not count. */
+const HOST_PATH_RE = /(?:^|[\s("'`=:,[])(?:\/|~|[A-Za-z]:[\\/]|\\\\)/;
+
 /** What a hub client is told when a registry cannot load: what is wrong, no host path (the detail goes to the hub log). */
 export function publicSkillsError(repoPath: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
   console.error(`vanguard-hub: skills cannot be listed for ${repoPath}: ${detail}`);
-  return `Skills cannot be listed: ${/lock/i.test(detail) ? 'a skills lock does not match its skills' : 'the skills directory cannot be read'}; see the hub log.`;
+  // The load error's own message names the directory; its cause says what is wrong.
+  const root = error instanceof SkillsLoadError ? error.cause : error;
+  if (root instanceof SkillLockError) return 'Skills cannot be listed: a skills.lock.json is invalid or does not match its skills; see the hub log.';
+  const message = root instanceof Error ? root.message : String(root);
+  return `Skills cannot be listed: ${HOST_PATH_RE.test(message) ? 'the skills directory cannot be read; see the hub log.' : message}`;
 }
 
 /** Where a target repo keeps its own skills, relative to the repo root. Merged in by skillRegistryForRun. */
@@ -331,7 +338,7 @@ async function skillsInNamed(dir: string): Promise<Record<string, string>> {
   try {
     return await skillsIn(dir);
   } catch (error) {
-    throw new TaskcellError(`Skills directory ${dir} (SKILLS_DIR / --skills) cannot be loaded: ${error instanceof Error ? error.message : String(error)}`);
+    throw new SkillsLoadError(`Skills directory ${dir} (SKILLS_DIR / --skills) cannot be loaded: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 }
 
@@ -374,7 +381,12 @@ export async function skillRegistryForRun(
   repoPath: string,
   opts: { includeSpecSkills?: boolean } = {},
 ): Promise<SkillRegistry> {
-  const [base, repo] = await Promise.all([skillsDir === undefined ? {} : skillsInNamed(skillsDir), repoSkills(repoPath)]);
+  const [base, repo] = await Promise.all([
+    skillsDir === undefined ? {} : skillsInNamed(skillsDir),
+    repoSkills(repoPath).catch((error: unknown) => {
+      throw new SkillsLoadError(error instanceof Error ? error.message : String(error), { cause: error });
+    }),
+  ]);
   const skills: Record<string, string> = { ...base, ...repo };
   // After the merge, so a repo-supplied copy is dropped too. Its author gets a signal; a bundled drop stays silent.
   if (opts.includeSpecSkills !== true) {
