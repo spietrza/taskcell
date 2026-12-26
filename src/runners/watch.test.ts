@@ -1940,3 +1940,20 @@ describe('GitLab watch dependency gate', () => {
     }
   });
 });
+
+describe('watchOnce with a flow-ended run', () => {
+  it('releases the claim through onEnded, not onNoChange', async () => {
+    const calls: string[] = [];
+    const tick = await watchOnce({
+      listReady: async () => [{ id: 'A' }],
+      claim: async () => {},
+      runOne: async () => ({ ended: 'duplicate' }),
+      review: async () => { calls.push('review'); },
+      onNoChange: async () => { calls.push('nochange'); },
+      onEnded: async (id) => { calls.push(`ended:${id}`); },
+      onFailure: async () => { calls.push('fail'); },
+    });
+    expect(calls).toEqual(['ended:A']);
+    expect(tick.opened).toEqual([]);
+  });
+});

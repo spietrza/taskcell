@@ -42,6 +42,10 @@ test('a run whose agent stopped before finishing fails its task, even when it de
   expect(ended({ parked: true })).toEqual({ status: 'failed', reason: expect.stringContaining('waiting at a flow gate') });
 });
 
+test('a run a flow ended fails its task with the reason', () => {
+  expect(ended({ ended: 'duplicate' })).toEqual({ status: 'failed', reason: 'the flow ended without a change: duplicate' });
+});
+
 test('a finished run clears the reason an earlier end left on the task', async () => {
   const { editHubTask } = await import('./hub-tasks.js');
   const t = await createHubTask(dir, repo, { title: 'A', owner });

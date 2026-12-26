@@ -9,7 +9,7 @@ import { limitPolicy } from './limit-policy.js';
 import type { AgentSession } from './agent-session.js';
 import { probeTaskDifficulty, decisionProbeConfig } from '../core/decision-probe.js';
 import { applyReviewTier, reviewTierConfig, selectReviewTier, tierReviewModel, withTierReviewModel } from '../core/review-tier.js';
-import { FlowTransitionError, TaskcellError } from '../core/errors.js';
+import { failureReason, FlowTransitionError, TaskcellError } from '../core/errors.js';
 import { inTransition } from '../flows/next.js';
 import { entryKey } from '../core/model-pool.js';
 import type { StagePick } from './model-pool-routing.js';
@@ -21,7 +21,7 @@ import { buildMainLoopReviewComment } from './pr-review.js';
 import { captureDiff, discardChanges, gateAsk, gateRecord, planResume, restoreChanges, withGatePrompts, type OpenGate } from './stage-gate.js';
 import { runGatedStages, loopNote, deliveryDecision, implementerDeviationTable } from './issue-gate.js';
 import { generateGuidedReview } from './guided-review.js';
-import { beginRun, persistDecisionProbe } from '../core/run-store.js';
+import { beginRun, persistDecisionProbe, type OmitDiff } from '../core/run-store.js';
 import { proxyCredential } from '../sandbox/llm-proxy.js';
 import type { ProxyCredential } from '../sandbox/llm-proxy.js';
 import { runRefusals } from '../sandbox/egress-refusals.js';
@@ -243,7 +243,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   const notes = [...skillNotes, ...(deps.credentialName !== undefined ? [`credential: ${deps.credentialName}`] : [])];
   // On Actions each run leaves one block in the job's Summary tab, built from the same outcomes as
   // the run record + metrics.jsonl so the two never disagree. No GITHUB_STEP_SUMMARY ⇒ no-op.
-  const stepSummary = async (exit: StepSummaryExit, extra: Pick<StepSummary, 'prUrl' | 'error'> = {}): Promise<void> => {
+  const stepSummary = async (exit: StepSummaryExit, extra: Pick<StepSummary, 'prUrl' | 'error' | 'omitDiff'> = {}): Promise<void> => {
     const model = outcomes.find((o) => o.name === STAGE.IMPLEMENTER)?.result.model ?? labelModel ?? deps.providerModel;
     // Same snapshot as the record this exit wrote; read fresh only when no record was written (an early error exit).
     const { egressRefused, incomplete } = await (recordedRefusals ?? egressRefusals());
@@ -264,6 +264,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     });
   };
   let reviewTier: string | undefined;
+  // What a failed choice's records were written with, for the error summary.
+  let failedChoiceOmit: OmitDiff | undefined;
   let markerWrites = Promise.resolve();
   let activeStage = 'run';
   let persistProviderStop: (() => Promise<void>) | undefined;
@@ -484,6 +486,8 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       onEvent({ type: 'run-end', secretBlocked: true });
       return { task, secretBlocked: true };
     };
+    const scanStageDiff = async (): Promise<SecretBlock | undefined> =>
+      scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), task.id, 'stage gate', credentials.keyEnvNames);
     const g = await runGatedStages(ctx, pipeline, {
       task,
       runTaskId,
@@ -501,8 +505,21 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       onSkippedLimit: (limit) => { skippedLimits.push(limit); },
       ...(prior !== undefined ? { resume: prior } : {}),
     }).catch(async (error: unknown) => {
-      // The failed choice keeps its stage records. No secret scan ran, so no diff is stored.
-      if (error instanceof FlowTransitionError) await writer.writeStages(error.outcomes as StageOutcome[], { ...await stageMeta(), omitDiff: true });
+      // The failed choice keeps its stage records, and their diffs once the worktree passes the publish secret scan.
+      if (error instanceof FlowTransitionError) {
+        outcomes = error.outcomes as StageOutcome[];
+        notes.push(...flowPathNotes(outcomes, credentials.secretValues()));
+        failedChoiceOmit = 'not-scanned';
+        if (outcomes.some((o) => (o.result.diff ?? '') !== '')) {
+          try {
+            const block = await scanStageDiff();
+            failedChoiceOmit = block === undefined ? undefined : true;
+          } catch (scanError) {
+            console.warn(`taskcell: ${task.id} could not scan the diff, not stored: ${failureReason(scanError)}`);
+          }
+        }
+        await writer.writeStages(outcomes, { ...await stageMeta(), ...(failedChoiceOmit !== undefined ? { omitDiff: failedChoiceOmit } : {}) });
+      }
       throw error;
     });
     outcomes = g.outcomes;
@@ -510,26 +527,26 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     notes.push(...g.verifyStepNotes, ...g.skippedStageNotes);
     if (g.loop !== undefined) notes.push(loopNote(g.loop));
     const { implementerDone, verification, weakened, reviewRepairSkippedForBudget, budgetSpentBeforeReview } = g;
-    if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
     if (pipeline.some((s) => s.next !== undefined)) {
       const path = flowPathNotes(outcomes, credentials.secretValues());
       notes.push(...path);
       for (const line of path) console.log(`taskcell: ${task.id} ${line}`);
     }
+    if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
     if (g.ended !== undefined) {
       const reason = publicReason(g.ended.reason, credentials.secretValues());
       // White-label runs keep the automation invisible in the client repo.
       if (!whiteLabel) await tracker.signalFlowEnd(issueRef, task, `**Taskcell ended the run without a pull request** (after stage \`${g.ended.stage}\`): ${reason}`);
-      await writer.writeStages(outcomes, { ...await stageMeta(), noChanges: true, omitDiff: true });
+      await writer.writeStages(outcomes, { ...await stageMeta(), noChanges: true, omitDiff: 'not-scanned' });
       await discardChanges(ctx.worktreePath);
-      await stepSummary('no-changes');
+      await stepSummary('no-changes', { omitDiff: 'not-scanned' });
       onEvent({ type: 'run-end' });
       return { task, ended: reason };
     }
     if (g.pausedAt !== undefined) {
       const record = gateRecord({ flow: flowName, stage: g.pausedAt, pipeline, outcomes, task, diff: await captureDiff(ctx.worktreePath), answers: resume?.answers ?? [], secretValues: credentials.secretValues() });
       // The record leaves the machine (an issue comment): its diff meets the same secret gate as a delivery, its stage texts are masked by gateRecord.
-      const block = scanOutgoingForSecrets(await ctx.wm.outgoingDiff(ctx.worktreePath), task.id, 'stage gate', credentials.keyEnvNames);
+      const block = await scanStageDiff();
       if (block !== undefined) return await endSecretBlocked(block);
       await tracker.gate!.pause(issueRef, record);
       await writer.writeStages(outcomes, { ...await stageMeta(), ...(tracker.gate!.asksOnRecord === true ? { asked: gateAsk(record, gateRestart) } : {}) });
@@ -718,7 +735,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
   } catch (error) {
     // Throws CredentialLimited or PoolEntryLimited when another credential or pool entry can take over; else the original error.
     await limits.onRunError(error, activeStage);
-    await stepSummary('error', { error: String(error) });
+    await stepSummary('error', { error: String(error), ...(failedChoiceOmit !== undefined ? { omitDiff: failedChoiceOmit } : {}) });
     throw error;
   } finally {
     await limits.afterRun([...outcomes, ...skippedLimits]);

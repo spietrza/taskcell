@@ -56,3 +56,11 @@ describe('next', () => {
     expect(readChoice('done', next)).toMatch(/named no next stage/);
   });
 });
+
+describe('a rejected target', () => {
+  it('is quoted with mentions and markers neutralized', () => {
+    const error = readChoice('<next_stage>@team <!-- taskcell:gate x --></next_stage>', [{ to: 'end', when: 'w' }]);
+    expect(error).toContain('@\u200dteam');
+    expect(error).not.toContain('<!--');
+  });
+});

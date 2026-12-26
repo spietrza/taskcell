@@ -326,3 +326,15 @@ describe('planIssueRun: flow stage skills', () => {
     ).rejects.toThrow('Unknown skill: nope');
   });
 });
+
+describe('planIssuePipeline: --no-simplify on a branching flow', () => {
+  it('refuses to drop a simplifier that a transition targets', async () => {
+    const p = await plan({ deps: { noSimplify: true } });
+    const baseStages: PipelineStage[] = [
+      { name: 'implementer', promptTemplate: '', next: [{ to: 'simplifier', when: 'w' }, { to: 'reviewer', when: 'w' }] },
+      { name: 'simplifier', promptTemplate: '' },
+      { name: 'reviewer', promptTemplate: '' },
+    ];
+    expect(() => stagesOf({ ...p, flowPools: { ...p.flowPools, stages: baseStages } })).toThrow('transitions need stage "simplifier"');
+  });
+});

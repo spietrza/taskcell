@@ -178,6 +178,16 @@ describe('githubTracker', () => {
     expect(calls.some((c) => c[0] === 'issue' && c[1] === 'edit' && c.includes('needs info'))).toBe(true);
   });
 
+  it('signalFlowEnd comments, and logs a failed comment', async () => {
+    const { gh, calls } = makeGh();
+    await githubTracker(makeDeps(), gh).signalFlowEnd('owner/repo#7', task, 'the end');
+    expect(calls[0]?.slice(0, 3)).toEqual(['issue', 'comment', '7']);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(githubTracker(makeDeps(), makeGh(() => true).gh).signalFlowEnd('owner/repo#7', task, 'the end')).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not post the end comment'));
+    warn.mockRestore();
+  });
+
   it('signalBaseRed comments only, and never throws', async () => {
     const { gh, calls } = makeGh((a) => a[0] === 'issue');
     await expect(githubTracker(makeDeps(), gh).signalBaseRed('owner/repo#7', task, 'base is red')).resolves.toBeUndefined();

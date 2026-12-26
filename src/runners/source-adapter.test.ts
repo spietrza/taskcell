@@ -1,6 +1,7 @@
 import { writeStageMarker, clearStageMarker } from '../core/run-stage-marker.js';
 vi.mock('../core/run-stage-marker.js', () => ({ writeStageMarker: vi.fn(async () => {}), clearStageMarker: vi.fn(async () => {}) }));
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -316,6 +317,23 @@ describe('runSourcedIssue', () => {
       expect(lines.filter((l) => l.evt === 'assigned')).toHaveLength(1);
       expect(lines[0]).toMatchObject({ evt: 'assigned', taskId: 'group/project#1', issue: '1', trigger: 'ready for agent' });
       expect(lines.some((l) => l.evt === 'assignment_stopped')).toBe(false);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('writes a stop line for a run a flow ended before the implementer', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'vg-assigned-'));
+    // An ended run discards its changes, so it needs a real worktree with a commit.
+    const worktreePath = await tmpGitRepo();
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: worktreePath });
+    vi.mocked(prepareContext).mockResolvedValueOnce({ taskId: 'gl-1', sandbox: {}, worktreePath, baseBranch: 'main', startRef: '0000sha', wm: { diff: wmDiff, outgoingDiff: wmDiff, commitMessages: wmCommitMessages } } as never);
+    try {
+      vi.mocked(resolveVerifyCommand).mockResolvedValue('npm test');
+      vi.mocked(runVerification).mockResolvedValue({ passed: true } as never);
+      runStages.mockImplementationOnce(async () => ({ status: 'completed', outcomes: [stageOutcome('planner')], ended: { stage: 'planner', reason: 'duplicate' } }));
+      await runSourcedIssue('group/project#9', { repoPath: repo }, fakeAdapter([], STAGES));
+      expect((await metricLines(repo)).filter((l) => l.evt === 'assignment_stopped')).toMatchObject([{ reason: 'flow ended without a change' }]);
     } finally {
       await rm(repo, { recursive: true, force: true });
     }
