@@ -14,6 +14,7 @@ import { resolveVerifyCommand, runVerification } from '../pipeline/verify.js';
 import { resolveBaselineVerify } from '../pipeline/baseline-verify.js';
 import { resolveAndRunVisualProof } from '../pipeline/visual-proof.js';
 import { loadRetrospectiveMemory } from '../core/retrospective-memory.js';
+import { DamagedGateError } from './stage-gate.js';
 import { pickRunOptions, runSourcedIssue as runWith, conventionalCommitMessage, watchGateFailure } from './source-adapter.js';
 import { runCredentialContext } from './agent-session.js';
 import { runHubTask } from './hub.js';
@@ -1146,6 +1147,21 @@ describe('runSourcedIssue', () => {
         await expect(runSourcedIssue('hub-1', { repoPath: repo, startedBy: 'ann' }, adapter)).rejects.toThrow('fetch failed');
         expect(beginRun).toHaveBeenLastCalledWith(repo, 'hub-1', undefined, { secretEnvVars: [], startedBy: 'ann' });
         expect(writeStages).toHaveBeenLastCalledWith([expect.objectContaining({ name: 'run' })], { withoutMetric: true, withoutBundle: true });
+      } finally {
+        await rm(repo, { recursive: true, force: true });
+      }
+    });
+
+    it('records a run that stops on a damaged gate, so the card reports it', async () => {
+      const repo = await mkdtemp(join(tmpdir(), 'vg-damaged-gate-'));
+      try {
+        const adapter = gatedAdapter(['approve']);
+        adapter.gate.asksOnRecord = true;
+        vi.mocked(adapter.gate.read).mockRejectedValue(new DamagedGateError('/gates/hub-1.json'));
+        runStages.mockClear();
+        await expect(runSourcedIssue('hub-1', { repoPath: repo }, adapter)).rejects.toThrow('is damaged');
+        expect(runStages).not.toHaveBeenCalled();
+        expect(writeStages).toHaveBeenLastCalledWith([expect.objectContaining({ name: 'run', result: expect.objectContaining({ finalText: expect.stringContaining('/gates/hub-1.json is damaged') }) })], { withoutMetric: true, withoutBundle: true });
       } finally {
         await rm(repo, { recursive: true, force: true });
       }

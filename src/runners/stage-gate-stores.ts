@@ -1,5 +1,6 @@
 // Where a gate waits: an issue comment with a machine-readable marker on GitHub, a state file for a hub-board task.
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { assertStatePath, ensureStateDir, stateDir } from '../core/state-path.js';
@@ -7,7 +8,7 @@ import { failureReason } from '../core/errors.js';
 import { DEFAULT_GITHUB_NEEDS_INFO_LABEL } from '../core/labels.js';
 import { classifyAuthor } from '../tasks/comment-trust.js';
 import { GitHubTaskFetcher, commentGithubIssue, defaultGhRunner, editGithubLabels, type GhRunner } from '../tasks/github.js';
-import { GATE_HEADER, GATE_MARKER, GATE_STATE_RE, gateQuestion, gatedOutput, isGateComment, taskHash, type GateRecord, type GateStore } from './stage-gate.js';
+import { DamagedGateError, GATE_HEADER, GATE_MARKER, GATE_STATE_RE, gateQuestion, gatedOutput, isGateComment, taskHash, type GateRecord, type GateStore } from './stage-gate.js';
 
 const CLOSED = `${GATE_MARKER}-closed -->`;
 /** GitHub refuses a comment body longer than 65536 characters. */
@@ -94,26 +95,42 @@ interface HubGate {
 
 const hubGateFile = (repoPath: string, id: string): string => join(stateDir(repoPath), 'gates', `${id.replace(/[^a-zA-Z0-9-]/g, '-')}.json`);
 
-/** The card's gate, or undefined when there is none. A malformed file counts as none, so the board loads and the card can be answered. */
+/** The card's gate, or undefined when there is none. Warns and throws {@link DamagedGateError} for a malformed file. */
 async function readHubGate(repoPath: string, id: string): Promise<HubGate | undefined> {
   const file = hubGateFile(repoPath, id);
   await assertStatePath(repoPath, file);
+  let text: string;
   try {
-    const gate = JSON.parse(await readFile(file, 'utf8')) as Partial<HubGate> | null;
-    if (!isGateRecord(gate?.record) || typeof gate.record.hash !== 'string') return undefined;
-    if (!Array.isArray(gate.replies) || !gate.replies.every((r) => typeof r === 'string')) return undefined;
-    return gate as HubGate;
+    text = await readFile(file, 'utf8');
   } catch (err) {
-    if (err instanceof SyntaxError || (err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
+  try {
+    const gate = JSON.parse(text) as Partial<HubGate> | null;
+    if (isGateRecord(gate?.record) && typeof gate.record.hash === 'string'
+      && Array.isArray(gate.replies) && gate.replies.every((r) => typeof r === 'string')) return gate as HubGate;
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+  }
+  const damaged = new DamagedGateError(file);
+  console.warn(`taskcell: ${id} ${damaged.message}`);
+  throw damaged;
 }
 
 async function writeHubGate(repoPath: string, id: string, gate: HubGate): Promise<void> {
   await ensureStateDir(repoPath, join(stateDir(repoPath), 'gates'));
   const file = hubGateFile(repoPath, id);
   await assertStatePath(repoPath, file);
-  await writeFile(file, JSON.stringify(gate), 'utf8');
+  // Renamed over the file: a failed write leaves the previous gate intact.
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(gate), { encoding: 'utf8', flag: 'wx' });
+    await rename(tmp, file);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -122,7 +139,11 @@ async function writeHubGate(repoPath: string, id: string, gate: HubGate): Promis
  * Returns the undo for a card edit that then fails; undefined when nothing was stored.
  */
 export async function answerHubGate(repoPath: string, id: string, reply: string, card: { title: string; before: string; after: string }): Promise<(() => Promise<void>) | undefined> {
-  const gate = await readHubGate(repoPath, id);
+  // A damaged gate takes no reply, but the card can still be answered; the next run reports the damage.
+  const gate = await readHubGate(repoPath, id).catch((error: unknown) => {
+    if (error instanceof DamagedGateError) return undefined;
+    throw error;
+  });
   if (gate === undefined || gate.record.hash !== taskHash({ title: card.title, description: card.before })) return undefined;
   const record = { ...gate.record, hash: taskHash({ title: card.title, description: card.after }) };
   await writeHubGate(repoPath, id, { record, replies: [...gate.replies, reply], answeredAt: new Date().toISOString() });
