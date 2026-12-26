@@ -265,9 +265,9 @@ export async function assertFlowMatchesRef(name: string, repoPath: string, ref: 
  * conforming file names, exactly one valid declaration.
  */
 export async function refDeclaresFlow(name: string, repoPath: string, ref: string): Promise<boolean> {
-  // `./` keeps the paths relative to repoPath, as the working-tree read is.
+  // Paths are relative to repoPath, as the working-tree read is: `ls-tree` does that itself, `<ref>:` needs `./`.
   const list = async (path: string): Promise<string[]> =>
-    (await execa('git', ['ls-tree', '--name-only', ref, '--', `./${path}`], { cwd: repoPath })).stdout.split('\n').filter((f) => f !== '');
+    (await execa('git', ['ls-tree', '--name-only', ref, '--', path], { cwd: repoPath })).stdout.split('\n').filter((f) => f !== '');
   // `.taskcell/` shadows the legacy directory even when it is only local (untracked run state).
   const current = existsSync(join(repoPath, STATE_DIR_NAME)) || (await list(STATE_DIR_NAME)).length > 0;
   const files = (await list(`${current ? STATE_DIR_NAME : LEGACY_STATE_DIR_NAME}/flows/`)).filter((f) => FLOW_FILE_RE.test(basename(f)));

@@ -469,12 +469,15 @@ export async function runBudgetedStages(
         ...(remainingUsd !== undefined ? { remainingBudgetUsd: roundUsd(remainingUsd - cost) } : {}),
       }));
     } catch (err) {
-      if (isStructuredProviderLimit(err) || isRateLimitHold(err) || isProviderAuthError(err)) throw err;
+      if (opts.signal?.aborted === true || isStructuredProviderLimit(err) || isRateLimitHold(err) || isProviderAuthError(err)) throw err;
       ctx.log.warn({ taskId: ctx.taskId, stage: stage.name, errorKind: err instanceof Error ? err.name : typeof err }, 'choice nudge failed — keeping the earlier result');
       return result;
     }
     // The answer only adds the choice: completion and the closing text of the work stand.
-    return { ...mergeAttempts(result, answer), completed: result.completed, exitReason: result.exitReason, finalText: `${result.finalText}\n${answer.finalText}` };
+    // A valid answer is read on its own: a tag the first reply left unclosed would otherwise swallow it.
+    const work = typeof readChoice(answer.finalText, next) === 'string' ? result.finalText : result.finalText.replace(/<(\/?next_(?:stage|reason))>/gi, '($1)');
+    const transcript = [result.transcript, answer.transcript].filter(Boolean).join('\n');
+    return { ...mergeAttempts(result, answer), completed: result.completed, exitReason: result.exitReason, finalText: `${work}\n${answer.finalText}`, ...(transcript !== '' ? { transcript } : {}) };
   };
   for (const [position, stage] of stages.entries()) {
     if (jumpTo !== undefined && stage.name !== jumpTo) continue;

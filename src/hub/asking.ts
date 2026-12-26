@@ -7,7 +7,7 @@ import { readAppConfig, type AppConfig } from './app-config.js';
 import { isRunLocation } from './projects.js';
 import { readLocalWorker } from './local-worker.js';
 import { factoryState } from './factory-checklist.js';
-import { answerHubGate } from '../runners/stage-gate-stores.js';
+import { answerHubGate, hubQuestionAnswered } from '../runners/stage-gate-stores.js';
 import { editHubTask, listHubTasks, MAX_BODY_LENGTH, type HubTaskOwner } from './hub-tasks.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { newestRuns } from './card-view.js';
@@ -90,6 +90,7 @@ export async function askingCards(configDir: string, repoPath: string, github?: 
     // A hub card waits while it is failed (an answer, a Retry or an Accept moves it on); hub-board.ts marks the same cards `asked`.
     if (tasks !== undefined ? task?.status !== 'failed' : run.prUrl !== undefined) continue;
     if (number === undefined || !Number.isInteger(number)) continue;
+    if (task !== undefined && (await hubQuestionAnswered(repoPath, task.id, run.timestamp))) continue;
     if (tasks === undefined && github !== undefined && (await issueAwaitsAnswer(github, number)) === false) continue;
     items.push({
       id: key,

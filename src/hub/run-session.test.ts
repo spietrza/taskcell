@@ -52,6 +52,18 @@ describe('run-session', () => {
     expect(published.filter((p) => p.event.type === 'run-end')).toHaveLength(2);
   });
 
+  test('a cancelled run that returns early is reported as cancelled, not as ended', async () => {
+    const published: { runId: string; event: { type: string } }[] = [];
+    let finish: ((r: CreateRunResult) => void) | undefined;
+    const session = createRunSession(fakeDeps(() => new Promise<CreateRunResult>((resolve) => (finish = resolve))), (_n, p) => published.push(p as (typeof published)[number]));
+    const promise = session.createRun({ issueRef: '1', repoPath: '/repo' } as CreateRunParams);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    session.cancel();
+    finish!({ parked: true });
+    await expect(promise).rejects.toThrow('run cancelled');
+    expect(published.map((p) => p.event.type)).toEqual(['run-accepted', 'run-cancelled']);
+  });
+
   test('T-43 blank/absent repoPath is rejected before a runId is minted', async () => {
     const deps = fakeDeps(async () => ({}));
     const published: unknown[] = [];
