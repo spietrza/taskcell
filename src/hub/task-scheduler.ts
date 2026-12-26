@@ -37,9 +37,12 @@ const key = (repoPath: string, id: string): string => `${repoPath}\n${id}`;
 
 export { INCOMPLETE_REASON };
 
+const GATE_REASON = 'waiting at a flow gate: answer it in Needs you';
+
 export function ended(result: CreateRunResult): Pick<HubTask, 'status' | 'reason' | 'result'> {
   // A partial result is not done (a turn cap, a timeout, or a question), so dependents must not start. Whether the agent
   // asked is the run record's to say (RunSummary.asked): the board and the inbox read it there, never from this reason.
+  if (result.parked === true) return { status: 'failed', reason: GATE_REASON };
   if (result.implementerIncomplete === true) {
     const where = result.prUrl ?? (result.branch !== undefined ? `branch ${result.branch}` : undefined);
     return { status: 'failed', reason: INCOMPLETE_REASON, ...(where !== undefined ? { result: where } : {}) };

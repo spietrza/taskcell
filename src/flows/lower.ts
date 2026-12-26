@@ -37,7 +37,8 @@ export async function lowerFlow(
     if (base.name.startsWith('after-')) {
       throw new Error(`stage name "${base.name}" is reserved: the "after-" prefix is used for records of steps after a stage`);
     }
-    const stage = applyOverrides(base, decl.overrides, opts.customProviders);
+    const overridden = applyOverrides(base, decl.overrides, opts.customProviders);
+    const stage = decl.gate !== undefined ? { ...overridden, gate: decl.gate } : overridden;
     if (loop !== undefined && loop.stages[looped] === decl.name) {
       looped += 1;
       out.push({ ...stage, loop: { until: loop.until as LoopUntil, max: loop.max } });

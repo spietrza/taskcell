@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeIssueRun, stagePicks } from './run-execution.js';
+import type { GateRecord } from './stage-gate.js';
 import { reviseVerifyInstruction } from '../pipeline/verify-prompt.js';
 import { PoolEntryLimited, CredentialLimited, coolRescuedCredential } from './limit-policy.js';
 import { UsageCapError } from '../core/usage-cap.js';
@@ -132,6 +133,7 @@ interface RunOptions {
   agent?: AgentProvider;
   skillIds?: string[];
   exhausted?: Set<string>;
+  resume?: IssueRunExecution['resume'];
 }
 
 /** The context the last run() handed to executeIssueRun. */
@@ -180,7 +182,7 @@ async function run(f: Fakes, deps: Partial<RunIssueDeps> = {}, events: RunEvent[
     },
   };
   const skills = { ids: () => [], inject: async () => {} } as unknown as SkillRegistry;
-  return executeIssueRun({ issueRef: 'group/project#1', plan, session, skills, tracker: f.tracker, host: f.host, exhausted });
+  return executeIssueRun({ issueRef: 'group/project#1', plan, session, skills, tracker: f.tracker, host: f.host, exhausted, ...(opts.resume !== undefined ? { resume: opts.resume } : {}) });
 }
 
 let fileSeq = 0;
@@ -1134,5 +1136,68 @@ describe('egress refusals on the run (real sidecar proxy, enclave reader and per
     } finally {
       await egress.stop();
     }
+  });
+});
+
+describe('executeIssueRun with a stage gate', () => {
+  const GATED: PipelineStage[] = [{ ...STAGES[0]!, gate: { approve: true } }, STAGES[1]!];
+  beforeAll(() => {
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: worktree });
+  });
+
+  const gatedFakes = (): Fakes & { records: GateRecord[] } => {
+    const f = fakes();
+    const records: GateRecord[] = [];
+    f.tracker.gate = { read: async () => undefined, pause: async (_ref, record) => { records.push(record); }, mark: async () => {}, restart: async () => {}, close: async () => {} };
+    return { ...f, records };
+  };
+
+  it('stops after the gated stage without delivering, then resumes at the next one with the answer', async () => {
+    const f = gatedFakes();
+    const first = scriptedAgent(() => ({ finalText: 'THE PLAN <promise>COMPLETE</promise>' }));
+    expect(await run(f, {}, [], { stages: GATED, agent: first.agent })).toEqual({ task, parked: true });
+    expect(first.calls).toHaveLength(1);
+    expect(f.targets).toEqual([]);
+    expect(f.records[0]).toMatchObject({ stage: 'implementer', kind: 'approve' });
+
+    const second = scriptedAgent(() => ({ finalText: 'No blocking issues. <promise>COMPLETE</promise>' }));
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve THE-ANSWER' }], approved: true };
+    await run(f, {}, [], { stages: GATED, agent: second.agent, resume });
+    expect(second.calls.map(isReview)).toEqual([true]);
+    expect(second.calls[0]!.prompt).toContain('THE-ANSWER');
+    expect(f.records).toHaveLength(1);
+  });
+
+  it('runs the gated stage again on a rejection, with the feedback', async () => {
+    const f = gatedFakes();
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+    const again = scriptedAgent();
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'SPLIT-STEP-2' }], approved: false };
+    expect(await run(f, {}, [], { stages: GATED, agent: again.agent, resume })).toEqual({ task, parked: true });
+    expect(again.calls.map(isReview)).toEqual([false]);
+    expect(again.calls[0]!.prompt).toContain('SPLIT-STEP-2');
+  });
+
+  it('scans the text of the tree, so a secret in a file git shows as binary is not posted', async () => {
+    const f = gatedFakes();
+    f.state.diff = SECRET_DIFF;
+    expect(await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent })).toMatchObject({ secretBlocked: true });
+    expect(f.records).toEqual([]);
+  });
+
+  it('repairs a red verify after an approval, in a fresh session', async () => {
+    const f = gatedFakes();
+    await run(f, {}, [], { stages: GATED, agent: scriptedAgent().agent });
+    f.state.execExits = [1];
+    const after = scriptedAgent();
+    const resume = { record: f.records[0]!, answers: [{ stage: 'implementer', text: 'approve' }], approved: true };
+    await run(f, { verifyCmd: 'pnpm test' }, [], { stages: GATED, agent: after.agent, resume });
+    const repair = after.calls.find((c) => !isReview(c))!;
+    expect(repair.prompt).toContain('IMPLEMENT');
+    expect(repair.resumeSessionId).toBeUndefined();
+  });
+
+  it('refuses a gated flow where nothing can hold the question', async () => {
+    await expect(run(fakes(), {}, [], { stages: GATED })).rejects.toThrow('stage gate');
   });
 });

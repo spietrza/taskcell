@@ -17,6 +17,8 @@ export interface ForkSelectOptions {
   n?: number;
   /** Session ID to fork from (passed as resumeSessionId + forkSession: true). */
   forkFromSessionId?: string;
+  /** Uncommitted changes every variant starts from (a resumed gate's); a reset to HEAD alone would drop them. */
+  baseDiff?: string;
   /** Score a variant's diff. Higher score wins; ties go to the earliest variant. */
   score: (diff: string, result: RunResult) => Promise<EvalVerdict>;
   variables?: Record<string, string>;
@@ -75,6 +77,7 @@ export async function forkAndSelect(
 
     if (i > 0) {
       await resetWorktree();
+      if (opts.baseDiff) await execa('git', hostGitArgs(['apply', '--3way', '--whitespace=nowarn']), { cwd: ctx.worktreePath, input: opts.baseDiff });
       // Re-seed the sandbox so the next variant starts from the same clean filesystem state.
       await ctx.sandbox.copyIn(ctx.worktreePath, WORKDIR);
     }

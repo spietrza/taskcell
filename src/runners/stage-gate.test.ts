@@ -1,0 +1,218 @@
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execa } from 'execa';
+import { parseFlowHcl } from '../flows/parse.js';
+import { emitFlowDoc } from '../flows/emit-doc.js';
+import { coerceFlowDoc } from '../flows/repo.js';
+import { lowerFlow } from '../flows/lower.js';
+import { gateFired } from '../pipeline/gate-question.js';
+import { runBudgetedStages, type PipelineStage } from '../pipeline/pipeline.js';
+import { captureDiff, discardChanges, gateQuestion, gateRecord, openGate, planResume, restoreDiff, withGatePrompts, type GateRecord, type GateStore } from './stage-gate.js';
+import { answerHubGate, githubGateStore, hubGateStore, parseGateComment, renderGateComment } from './stage-gate-stores.js';
+import type { Task } from '../tasks/fetcher.js';
+
+const ran = vi.hoisted(() => ({ names: [] as string[], replies: new Map<string, string>() }));
+vi.mock('../pipeline/stage-attempt.js', async (original) => ({
+  ...await original<typeof import('../pipeline/stage-attempt.js')>(),
+  stageInput: (stage: { name: string }) => ({ stage: stage.name }),
+  attemptStage: async (_ctx: unknown, stage: { name: string }, { agent }: { agent: unknown }) => {
+    ran.names.push(stage.name);
+    return { agent, fellBack: false, result: { taskId: 't', completed: true, exitReason: 'completed', turns: 1, worktreePath: '', worktreePreserved: false, finalText: ran.replies.get(stage.name) ?? `${stage.name} output` } };
+  },
+}));
+
+const task: Task = { id: 'o/r#1', title: 'T', description: 'D', labels: [], children: [], comments: [] };
+const stages = (gate: PipelineStage['gate']): PipelineStage[] => [
+  { name: 'planner', promptTemplate: 'plan', ...(gate !== undefined ? { gate } : {}) },
+  { name: 'implementer', promptTemplate: 'implement' },
+];
+const run = async (pipeline: PipelineStage[], prior?: ReturnType<typeof planResume>): ReturnType<typeof runBudgetedStages> => {
+  ran.names = [];
+  return runBudgetedStages({ taskId: 't' } as never, pipeline, { agent: { name: 'claude' } as never, ...(prior !== undefined ? { prior } : {}) });
+};
+const paused = async (pipeline: PipelineStage[]): Promise<GateRecord> => {
+  const result = await run(pipeline);
+  return gateRecord({ flow: 'f', stage: 'planner', pipeline, outcomes: result.outcomes, task, diff: '', answers: [], secretValues: [] });
+};
+const store = (record: GateRecord, replies: string[]): GateStore => ({
+  read: async () => ({ record, replies }),
+  pause: async () => {}, mark: async () => {}, restart: vi.fn(async () => {}), close: async () => {},
+});
+
+describe('gate block', () => {
+  const src = 'flow "g" {\n  label = "G"\n  stage {\n    name = "planner"\n    gate {\n      approve = true\n    }\n  }\n  stage {\n    name = "implementer"\n    gate {\n      ask_when = "the goal is unclear"\n    }\n  }\n}\n';
+
+  it('parses, round-trips, lowers and passes the write check', async () => {
+    const doc = await parseFlowHcl(src);
+    expect(doc.stages.map((s) => s.gate)).toEqual([{ approve: true }, { askWhen: 'the goal is unclear' }]);
+    expect(await parseFlowHcl(emitFlowDoc(doc))).toEqual(doc);
+    expect(coerceFlowDoc(doc)).toEqual(doc);
+    expect((await lowerFlow(doc, { repoPath: '/nowhere' })).map((s) => s.gate)).toEqual(doc.stages.map((s) => s.gate));
+  });
+
+  it('refuses a bad gate, and a gate inside a loop', async () => {
+    await expect(parseFlowHcl(src.replace('approve = true', 'approve = false'))).rejects.toThrow('either approve');
+    await expect(parseFlowHcl(src.replace(/\}\n$/, '  loop {\n    stages = ["implementer"]\n    until = "verify_pass"\n    max = 2\n  }\n}\n'))).rejects.toThrow('part of a loop');
+    const doc = await parseFlowHcl(src);
+    expect(() => coerceFlowDoc({ ...doc, stages: [{ ...doc.stages[0], gate: { approve: true, askWhen: 'x' } }] })).toThrow('gate must be');
+  });
+});
+
+describe('a gated run', () => {
+  it('stops after an approve gate and resumes at the next stage with the recorded output', async () => {
+    const pipeline = stages({ approve: true });
+    const record = await paused(pipeline);
+    expect(ran.names).toEqual(['planner']);
+
+    const gate = await openGate(store(record, ['Approve.']), '1', task);
+    if (gate === undefined || gate === 'waiting') throw new Error('not open');
+    const result = await run(pipeline, planResume(pipeline, 'f', gate));
+    expect(ran.names).toEqual(['implementer']);
+    expect(result.outcomes[0]!.result.finalText).toBe('planner output');
+    const variables: Record<string, string> = {};
+    expect(withGatePrompts(pipeline, variables, gate)[1]!.promptTemplate).toContain('{{GATE_ANSWER}}');
+    expect(variables.GATE_ANSWER).toContain('Approve.');
+  });
+
+  it('re-runs the gated stage on a rejection, and stops there again', async () => {
+    const pipeline = stages({ approve: true });
+    const gate = await openGate(store(await paused(pipeline), ['ok, but split step 2']), '1', task);
+    if (gate === undefined || gate === 'waiting') throw new Error('not open');
+    const result = await run(pipeline, planResume(pipeline, 'f', gate));
+    expect(ran.names).toEqual(['planner']);
+    expect(result).toMatchObject({ pausedAt: 'planner' });
+    const variables: Record<string, string> = {};
+    expect(withGatePrompts(pipeline, variables, gate)[0]!.promptTemplate).toContain('{{GATE_PREVIOUS}}');
+  });
+
+  it('does not stop at an ask_when gate that does not fire, and does when it does', async () => {
+    const pipeline = stages({ askWhen: 'unclear' });
+    await run(pipeline);
+    expect(ran.names).toEqual(['planner', 'implementer']);
+    ran.replies.set('planner', '<gate_question>Which API?</gate_question>');
+    const record = await paused(pipeline);
+    ran.replies.clear();
+    expect(ran.names).toEqual(['planner']);
+    expect(gateQuestion(record)).toBe('Which API?');
+    expect(gateFired({ askWhen: 'x' }, '<gate_question> </gate_question>')).toBe(false);
+  });
+
+  it('waits without an answer, and starts over when the task changed', async () => {
+    const record = await paused(stages({ approve: true }));
+    expect(await openGate(store(record, []), '1', task)).toBe('waiting');
+    const stale = store(record, ['approve']);
+    expect(await openGate(stale, '1', { ...task, description: 'edited' })).toBeUndefined();
+    expect(stale.restart).toHaveBeenCalledOnce();
+  });
+});
+
+describe('githubGateStore', () => {
+  const read = async (comments: { author: string; authorAssociation: string; body: string }[]): ReturnType<GateStore['read']> =>
+    githubGateStore('o/r', undefined, async (args) => {
+      if (args[0] === 'api') return 'factory-user';
+      return JSON.stringify({ number: 1, title: 'T', body: 'D', labels: [], comments: comments.map((c) => ({ ...c, author: { login: c.author }, createdAt: '' })) });
+    }).read('1');
+
+  it('trusts no marker from a deleted account when the own login is unknown, and reads no factory notice as an answer', async () => {
+    const record = await paused(stages({ approve: true }));
+    const marker = { author: 'github-actions', authorAssociation: 'NONE', body: renderGateComment(record) };
+    const noUser = githubGateStore('o/r', undefined, async (args) => {
+      if (args[0] === 'api') throw new Error('Resource not accessible by integration');
+      return JSON.stringify({ number: 1, title: 'T', body: 'D', labels: [], comments: [{ ...marker, author: null, createdAt: '' }] });
+    });
+    expect(await noUser.read('1')).toBeUndefined();
+    const notices = ['🚧 Taskcell stopped before implementing', '🔒 Taskcell blocked publish'].map((body) => ({ author: 'maint', authorAssociation: 'OWNER', body }));
+    expect((await read([marker, ...notices]))!.replies).toEqual([]);
+  });
+
+  it('puts the state marker after the question', async () => {
+    const body = renderGateComment(await paused(stages({ approve: true })));
+    expect(body.startsWith('**Taskcell is waiting for you**')).toBe(true);
+    expect(body.indexOf('Approve the output')).toBeLessThan(body.indexOf('<!-- taskcell:gate'));
+  });
+
+  it('counts only answers from people with write access, after the factory’s own marker', async () => {
+    const record = await paused(stages({ approve: true }));
+    const marker = { author: 'github-actions', authorAssociation: 'NONE', body: renderGateComment(record) };
+    expect(parseGateComment(marker.body)).toEqual(record);
+    const outsider = { author: 'mallory', authorAssociation: 'NONE', body: 'approve' };
+    expect((await read([marker, outsider]))!.replies).toEqual([]);
+    expect((await read([marker, outsider, { author: 'maint', authorAssociation: 'MEMBER', body: 'approve' }]))!.replies).toEqual(['approve']);
+    expect(await read([{ ...marker, author: 'mallory' }, outsider])).toBeUndefined();
+  });
+});
+
+describe('an approve gate the run never reaches', () => {
+  const late: PipelineStage[] = [
+    { name: 'implementer', promptTemplate: 'implement' },
+    { name: 'reviewer', promptTemplate: 'review', gate: { approve: true } },
+  ];
+
+  it('still stops it, and resumes at the first stage that never ran', async () => {
+    ran.names = [];
+    const result = await runBudgetedStages({ taskId: 't' } as never, late, { agent: { name: 'claude' } as never, gateBeforeReview: async () => ({ pass: false }) });
+    expect(result).toMatchObject({ pausedAt: 'reviewer' });
+    const record = gateRecord({ flow: 'f', stage: 'reviewer', pipeline: late, outcomes: result.outcomes, task, diff: '', answers: [], secretValues: [] });
+    expect(planResume(late, 'f', { record, answers: [], approved: true })!.from).toBe(1);
+  });
+
+  it('does not re-run a same-named stage before the resume point', async () => {
+    const twice: PipelineStage[] = [{ name: 'reviewer', promptTemplate: 'a' }, { name: 'planner', promptTemplate: 'p', gate: { approve: true } }, { name: 'reviewer', promptTemplate: 'b' }];
+    const first = await run(twice);
+    const record = gateRecord({ flow: 'f', stage: 'planner', pipeline: twice, outcomes: first.outcomes, task, diff: '', answers: [], secretValues: [] });
+    await run(twice, planResume(twice, 'f', { record, answers: [], approved: true }));
+    expect(ran.names).toEqual(['reviewer']);
+  });
+});
+
+describe('recorded changes', () => {
+  it('are restored on a fresh tree, binary and new files included, but never into CI config', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    try {
+      const git = (...args: string[]): Promise<unknown> => execa('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir });
+      await git('init', '-q');
+      await writeFile(join(dir, 'a.txt'), 'one\n');
+      await git('add', '-A');
+      await git('commit', '-qm', 'base');
+      await writeFile(join(dir, 'a.txt'), 'two\n');
+      await writeFile(join(dir, 'b.bin'), Buffer.from([0, 1, 2, 0]));
+      const diff = await captureDiff(dir);
+      await discardChanges(dir);
+      expect(await restoreDiff(dir, diff)).toBe(true);
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('two\n');
+      expect([...await readFile(join(dir, 'b.bin'))]).toEqual([0, 1, 2, 0]);
+
+      await discardChanges(dir);
+      await mkdir(join(dir, '.github/workflows'), { recursive: true });
+      await writeFile(join(dir, '.github/workflows/x.yml'), 'on: push\n');
+      const ci = await captureDiff(dir);
+      await discardChanges(dir);
+      expect(await restoreDiff(dir, ci)).toBe(false);
+      await expect(readFile(join(dir, '.github/workflows/x.yml'))).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('hubGateStore', () => {
+  it('keeps the record and the reply for a card', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    try {
+      const hub = hubGateStore(dir, 'hub-1');
+      const record = await paused(stages({ approve: true }));
+      await hub.pause('hub-1', record);
+      await answerHubGate(dir, 'hub-1', 'approve', { title: 'T', before: 'D', after: 'D+answer' });
+      expect(await openGate(hub, 'hub-1', { ...task, description: 'D+answer' })).toMatchObject({ approved: true });
+      // A card edited since the gate stays stale.
+      await answerHubGate(dir, 'hub-1', 'again', { title: 'T', before: 'edited', after: 'edited+answer' });
+      expect((await hub.read('hub-1'))!.replies).toEqual(['approve']);
+      await hub.close('hub-1');
+      expect(await hub.read('hub-1')).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

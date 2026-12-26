@@ -7,6 +7,7 @@ import { readAppConfig, type AppConfig } from './app-config.js';
 import { isRunLocation } from './projects.js';
 import { readLocalWorker } from './local-worker.js';
 import { factoryState } from './factory-checklist.js';
+import { answerHubGate } from '../runners/stage-gate-stores.js';
 import { editHubTask, listHubTasks, MAX_BODY_LENGTH, type HubTaskOwner } from './hub-tasks.js';
 import { defaultRunsRoot, listRunSummaries } from './runs.js';
 import { newestRuns } from './card-view.js';
@@ -278,6 +279,11 @@ export async function answerCard(
   const github = opts.repoSlug !== undefined ? { repoSlug: opts.repoSlug, ...(opts.agentLabel !== undefined ? { agentLabel: opts.agentLabel } : {}), ...(opts.gh !== undefined ? { gh: opts.gh } : {}) } : undefined;
   if (!(await askingCards(configDir, repoPath, github)).some((i) => i.id === id)) throw new BadRequestError(`${id} is not waiting for an answer`);
   if ((await readAppConfig(repoPath)).taskSource === 'hub') {
+    const card = (await listHubTasks(configDir, repoPath)).find((t) => t.id === id);
+    const answered = (text: string): string => `${text}\n\n## Answer\n${body}`;
+    if (card !== undefined && answered(card.body).length <= MAX_BODY_LENGTH) {
+      await answerHubGate(repoPath, id, body, { title: card.title, before: card.body, after: answered(card.body) });
+    }
     await editHubTask(configDir, repoPath, id, (t) => {
       const next = `${t.body}\n\n## Answer\n${body}`;
       if (next.length > MAX_BODY_LENGTH) throw new BadRequestError(`the answer makes the task body longer than ${MAX_BODY_LENGTH} characters`);

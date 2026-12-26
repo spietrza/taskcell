@@ -107,6 +107,11 @@ export function FlowCanvas({
                       <span className="mt-1 block truncate font-mono text-xs text-muted-foreground">
                         {unknown ? 'not in library — pick a name or add a ref' : overrides.length > 0 ? overrides.join(' ') : 'library defaults'}
                       </span>
+                      {stage.gate !== undefined && (
+                        <span className="mt-1 block truncate text-xs text-warning" title={'approve' in stage.gate ? undefined : stage.gate.askWhen}>
+                          {'approve' in stage.gate ? 'gate: approve' : `gate: ask when ${stage.gate.askWhen}`}
+                        </span>
+                      )}
                     </button>
                     <div className="mt-2 flex gap-1">
                       <button

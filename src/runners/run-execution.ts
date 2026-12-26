@@ -17,6 +17,7 @@ import { hasSpecTag } from '../tasks/triage.js';
 import { sandboxComplete, STAGE } from '../pipeline/pipeline.js';
 import { buildReviewerAttribution, hasBlockingFinding } from '../pipeline/review-publish.js';
 import { buildMainLoopReviewComment } from './pr-review.js';
+import { captureDiff, discardChanges, gateAsk, gateRecord, planResume, restoreDiff, withGatePrompts, type OpenGate } from './stage-gate.js';
 import { runGatedStages, loopNote, deliveryDecision, implementerDeviationTable } from './issue-gate.js';
 import { generateGuidedReview } from './guided-review.js';
 import { beginRun, persistDecisionProbe } from '../core/run-store.js';
@@ -48,6 +49,7 @@ import {
   commitLeakWarningBlock,
   prBodyGapWarningBlock,
 } from '../pipeline/conformance-gate.js';
+import { scanOutgoingForSecrets } from './deliver-change.js';
 import type { StageOutcome } from '../pipeline/pipeline.js';
 import type { RunEvent } from '../pipeline/events.js';
 import type { SkillRegistry } from '../context/skill-registry.js';
@@ -130,6 +132,8 @@ export interface IssueRunExecution {
   host: ReviewHost;
   /** Pool entries that hit a limit during this run: filled here, read by the next attempt. */
   exhausted: Set<string>;
+  /** An answered stage gate this run resumes from. */
+  resume?: OpenGate;
 }
 
 /**
@@ -187,6 +191,9 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     config: decisionProbeConfig(credentials.env, { whiteLabel }),
     ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
   });
+  let resume = run.resume;
+  let restored = true;
+  let baseVerifyCmd: string | undefined;
   const ctx = await session.prepare(
     {
       taskId: runTaskId,
@@ -201,7 +208,14 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       ...(deps.keepLocalIfAhead !== undefined ? { keepLocalIfAhead: deps.keepLocalIfAhead } : {}),
       ...(whiteLabel ? { branchPrefix: 'feat/', branchId: branchIdFromTaskId(runTaskId) } : {}),
     },
-    { skills },
+    {
+      skills,
+      // The paused run's edits, back on the tree before the sandbox copies it in.
+      ...(resume !== undefined ? { seedWorktree: async (path: string) => {
+        baseVerifyCmd = await resolveVerifyCommand(path, deps.verifyCmd !== undefined ? { cmd: deps.verifyCmd } : {});
+        restored = await restoreDiff(path, resume!.record.diff);
+      } } : {}),
+    },
   );
   ctx.gateConfig = await loadGateConfig(deps.repoPath, baseBranch);
   ctx.ruleFiles = ctx.gateConfig.ruleFiles;
@@ -262,7 +276,11 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       hasConformance: flowHasConformance,
     });
     const tiered = withTierReviewModel(planIssuePipeline({ ...plan, deps: tierDeps }, agents, hasSpec), tierReviewModel(tier, tierConfig), STAGE.REVIEWER);
-    const pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
+    let pipeline = tier === 'cheap' ? tiered.filter((s) => s.name !== STAGE.CONFORMANCE) : tiered;
+    const flowName = flow ?? 'default';
+    if (pipeline.some((s) => s.gate !== undefined) && (tracker.gate === undefined || whiteLabel)) {
+      throw new TaskcellError(`flow "${flowName}" has a stage gate, which needs a GitHub issue or a hub-board task and cannot be used with --commit-author`);
+    }
     if (tiered.some((s) => s.loop !== undefined) && !pipeline.some((s) => s.loop !== undefined)) notes.push('loop: not run, the cheap review tier drops its only stage');
     if (tierChoice !== undefined) {
       reviewTier = tierChoice.tier;
@@ -372,7 +390,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     // would fail there on a perfectly green base and stop every task.
     // `taskcell:base-red-ok` on the issue is the escape hatch for tasks whose job IS fixing the red base.
     const skipBaseline = deps.reuse === true || hasLabel(task.labels, BASE_RED_OK_LABEL);
-    const resolvedBase = skipBaseline ? undefined : await resolveVerifyCommand(ctx.worktreePath, verifyOpts);
+    const resolvedBase = skipBaseline ? undefined : resume !== undefined ? baseVerifyCmd : await resolveVerifyCommand(ctx.worktreePath, verifyOpts);
     const baselineCmd = resolvedBase !== undefined && SELF_INSTALLING_VERIFY_RE.test(resolvedBase) ? resolvedBase : undefined;
     // Green forge CI on the base SHA stands in for the baseline run (a fresh runner never hits the SHA cache).
     const forgeGreen = baselineCmd !== undefined ? await tracker.baseCi?.greenOn(ctx.startRef) : undefined;
@@ -403,7 +421,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     }
     // One set of prompt variables for the whole run: the final-diff re-review below renders the same
     // reviewer prompt, so it must see the same task.
-    const promptVerifyCmd = skipBaseline ? await resolveVerifyCommand(ctx.worktreePath, verifyOpts) : resolvedBase;
+    const promptVerifyCmd = skipBaseline || resume !== undefined ? await resolveVerifyCommand(ctx.worktreePath, verifyOpts) : resolvedBase;
     // Mutable: the gate refreshes the verify variables, so the reviewer (and the final re-review) see the host gate's result.
     const variables: Record<string, string> = {
       ...taskToVariables(task, { allowedAuthors: deps.feedbackAuthors }),
@@ -430,6 +448,19 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     );
     if (untrustedManifestDropped) console.log(`taskcell: ${task.id} ignoring <spec_manifest> from untrusted comment author(s) — declaring partial scope (Part of)`);
 
+    let prior: ReturnType<typeof planResume>;
+    if (resume !== undefined) {
+      prior = restored ? planResume(pipeline, flowName, resume) : undefined;
+      if (prior === undefined) {
+        await discardChanges(ctx.worktreePath);
+        await ctx.sandbox.exec(`cd ${SANDBOX_WORKDIR} && git reset -q --hard && git clean -qfd`);
+        notes.push('gate: not resumed, started from the first stage');
+        await tracker.gate!.restart(issueRef, restored ? 'the flow changed since the gate' : 'the recorded changes no longer apply to the base branch');
+        resume = undefined;
+      }
+    }
+    pipeline = withGatePrompts(pipeline, variables, resume);
+
     const endSecretBlocked = async (block: SecretBlock): Promise<RunIssueResult> => {
       // The blocked diff holds the secret the scan caught: keep it (and the bundle) off disk.
       await writer.writeStages(outcomes, { ...await stageMeta(), omitDiff: true });
@@ -455,6 +486,7 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
       lessonIds,
       onOutcomes: (next) => { outcomes = next; },
       onSkippedLimit: (limit) => { skippedLimits.push(limit); },
+      ...(prior !== undefined ? { resume: prior } : {}),
     });
     outcomes = g.outcomes;
     if (g.verifySkippedRounds > 0 || g.verifyReusedRounds > 0) notes.push(`verify rounds skipped: ${g.verifySkippedRounds}, reused: ${g.verifyReusedRounds}`);
@@ -462,6 +494,20 @@ export async function executeIssueRun(run: IssueRunExecution): Promise<RunIssueR
     if (g.loop !== undefined) notes.push(loopNote(g.loop));
     const { implementerDone, verification, weakened, reviewRepairSkippedForBudget, budgetSpentBeforeReview } = g;
     if (g.secretBlock !== undefined) return await endSecretBlocked(g.secretBlock);
+    if (g.pausedAt !== undefined) {
+      const record = gateRecord({ flow: flowName, stage: g.pausedAt, pipeline, outcomes, task, diff: await captureDiff(ctx.worktreePath), answers: resume?.answers ?? [], secretValues: credentials.secretValues() });
+      // The record leaves the machine (an issue comment): the same secret gate as a delivery.
+      const block = scanOutgoingForSecrets(`${await ctx.wm.outgoingDiff(ctx.worktreePath)}\n${JSON.stringify(record.outcomes)}`, task.id, 'stage gate', credentials.keyEnvNames);
+      if (block !== undefined) return await endSecretBlocked(block);
+      await tracker.gate!.pause(issueRef, record);
+      await writer.writeStages(outcomes, { ...await stageMeta(), ...(tracker.gate!.asksOnRecord === true ? { asked: gateAsk(record) } : {}) });
+      // Everything needed to resume is in the record: the worktree is left clean so it is removed with the sandbox.
+      await discardChanges(ctx.worktreePath);
+      notes.push(`gate: waiting for a human after ${g.pausedAt}`);
+      await stepSummary('completed');
+      onEvent({ type: 'run-end' });
+      return { task, parked: true };
+    }
 
     const visualProof = await resolveAndRunVisualProof(
       ctx.sandbox,

@@ -67,6 +67,8 @@ export interface RepairGateOptions<G extends GateResult> {
   /** The pipeline the outcomes came from (turn cap and cost fraction of the implementer stage). */
   pipeline: readonly PipelineStage[];
   maxIterations: number;
+  /** Set when the implementer outcome is a replayed record with no session: the first repair runs its prompt afresh. */
+  fresh?: { promptTemplate: string; variables: Record<string, string> };
   /** The run's budget in USD (app.json `budgetUsd` on hub runs); unset = DEFAULT_RUN_MAX_COST_USD for the per-call cap and no run-wide cap. */
   maxCostUsd?: number;
   /** Unreported idle cost reserved so far; shared across calls when the caller passes one (a fresh one otherwise). */
@@ -123,7 +125,7 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
   let iterations = 0;
   for (;;) {
     const last = await opts.gate();
-    if (last.pass || last.stop === true || iterations >= opts.maxIterations || resumeSessionId === undefined) {
+    if (last.pass || last.stop === true || iterations >= opts.maxIterations || (resumeSessionId === undefined && (opts.fresh === undefined || iterations > 0))) {
       return { passed: last.pass, iterations, last };
     }
     const remaining = remainingUsd();
@@ -145,8 +147,10 @@ export async function repairUntilGreen<G extends GateResult>(ctx: RunContext, op
       // Gate output is author-controlled text (test output, spec); see literalPrompt.
       // A provider that cannot resume gets the implementer's original prompt ahead of the feedback.
       const repairPrompt = `${last.feedback}\n\nWhen every gap above is addressed, write <promise>COMPLETE</promise>.`;
-      const attempt = (sessionId: string, capUsd: number | undefined): Promise<RunResult> => {
-        const followUp = followUpOverrides(resumeAgent, opts.outcomes[implementerIdx]?.result.prompt, sessionId, repairPrompt);
+      const attempt = (sessionId: string | undefined, capUsd: number | undefined): Promise<RunResult> => {
+        const followUp = sessionId === undefined && opts.fresh !== undefined
+          ? { promptTemplate: `${opts.fresh.promptTemplate}\n\n{{REPAIR_FEEDBACK}}`, variables: { ...opts.fresh.variables, REPAIR_FEEDBACK: repairPrompt } }
+          : followUpOverrides(resumeAgent, opts.outcomes[implementerIdx]?.result.prompt, sessionId, repairPrompt);
         return run(ctx, stageInput(
           { name: STAGE.IMPLEMENTER, promptTemplate: followUp.promptTemplate, ...(maxTurns !== undefined ? { maxTurns } : {}) },
           resumeAgent,

@@ -59,3 +59,10 @@ test('a cancelled drag (dragend without drop) disarms the source — a later str
   fireEvent.drop(screen.getByTestId('stage-block-2')); // stray drop later
   expect(onMove).not.toHaveBeenCalled();
 });
+
+test('a gated stage shows its gate', () => {
+  const doc: FlowDoc = { ...DOC, loops: [], stages: [{ name: 'planner', overrides: {}, gate: { approve: true } }, { name: 'implementer', overrides: {}, gate: { askWhen: 'the goal is unclear' } }] };
+  render(<FlowCanvas doc={doc} palette={PALETTE} selected={null} onSelect={vi.fn()} onMove={vi.fn()} />);
+  expect(screen.getByTestId('stage-block-0')).toHaveTextContent('gate: approve');
+  expect(screen.getByTestId('stage-block-1')).toHaveTextContent('gate: ask when the goal is unclear');
+});
