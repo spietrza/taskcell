@@ -9,8 +9,9 @@ import { isCiConfigPath } from '../sandbox/copy-back.js';
 export type BaseMerge =
   /**
    * Git merges the base without conflicts. `merged`: the branch was brought up to the base (only with `mergeClean`):
-   * a merge commit, or, when the base changed CI config and the branch is factory-owned (same rules as below), the
+   * a merge commit, or, when the base changed CI config or repo flows and the branch is factory-owned (same rules as below), the
    * branch rewritten onto the base (`rebased`, force-pushed with a lease). Any other branch is then held (`conflicted`).
+   * `flowsOnly` (only with `rebased`): the held base changes were all repo flows, so messages name flows, not CI config.
    */
   | { status: 'clean'; merged?: true; rebased?: true; flowsOnly?: true }
   /** The check could not run (no remote, unrelated histories, fetch failed): nothing was changed. */
@@ -20,12 +21,12 @@ export type BaseMerge =
    * as a local commit that keeps the branch's side of each conflicted file, and the worktree holds the
    * conflict-marked versions of `files` as uncommitted edits for the agent to resolve. Otherwise (modify/
    * delete, rename or binary conflicts, which have no markers an agent could resolve, or a base that
-   * changed CI config, which the push token may not carry into the branch) nothing was merged. The
-   * exception is a factory-owned branch whose own commits leave CI config alone: it is rebased onto the
+   * changed CI config or repo flows, which may not be carried into the branch) nothing was merged. The
+   * exception is a factory-owned branch whose own commits leave those paths alone: it is rebased onto the
    * base instead (`rebased`), or rebuilt as one commit on the base with the merge tree when a rebase would
    * drift from it (earlier merge commits). Same marker handling, so the caller force-pushes with a lease and
-   * no pushed commit carries a workflow change relative to the base. A hold lists the code conflicts (none
-   * for a clean `mergeClean` merge held because the base changed CI config) and says why in `reason`.
+   * no pushed commit carries a change to those paths relative to the base. `flowsOnly` is as for `clean`. A hold lists the code conflicts (none
+   * for a clean `mergeClean` merge held because the base changed those paths) and says why in `reason`.
    */
   | { status: 'conflicted'; files: string[]; unresolvable: string[]; rebased?: true; flowsOnly?: true; reason?: string };
 

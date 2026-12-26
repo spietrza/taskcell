@@ -49,5 +49,5 @@ order, and the run summary names which one applied:
 
 A default branch or `app.json` that cannot be read fails the run rather than falling back. A repo flow's file in
 the worker's checkout must match the default branch's, else the run fails: update the checkout. A flow with a `ref`
-stage also needs its target, and every tracked JS/TS/JSON file, to match. The default is
+stage also needs its target file to match; modules the target imports are not checked. The default is
 looked up once per run. A factory edit to `app.json` is disclosed and escalated like other rule files.

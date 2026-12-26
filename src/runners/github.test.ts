@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { execa } from 'execa';
 import { tmpdir } from 'node:os';
@@ -34,72 +34,93 @@ function makeGh(failOn?: (args: string[]) => boolean): { gh: GhRunner; calls: st
 const task: Task = { id: 'owner/repo#7', title: 't', description: '', labels: [], children: [], comments: [] };
 
 describe('repoDefaultFlow', () => {
+  const git = (cwd: string, ...args: string[]) => execa('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
+  const gh: GhRunner = async () => JSON.stringify({ defaultBranchRef: { name: 'trunk' } });
+  const flow = 'flow "mine" {\n  label = "Mine"\n  stage {\n    name = "implementer"\n  }\n}\n';
+  let root: string;
+  let origin: string;
+  let clone: string;
+  const commitAll = async (): Promise<void> => {
+    await git(origin, 'add', '-A');
+    await git(origin, 'commit', '-m', 'change');
+  };
+
+  // The default branch names the flow `mine`, and the checkout is up to date with it.
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'vg-gh-flow-'));
+    origin = join(root, 'origin');
+    clone = join(root, 'clone');
+    await mkdir(join(origin, '.taskcell', 'flows'), { recursive: true });
+    await writeFile(join(origin, '.taskcell', 'app.json'), '{"flow":"mine"}');
+    await writeFile(join(origin, '.taskcell', 'flows', 'mine.hcl'), flow);
+    await git(origin, 'init', '-b', 'trunk');
+    await commitAll();
+    await git(root, 'clone', origin, clone);
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
   it('reads app.json from the default branch, not the checkout', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'vg-gh-flow-'));
-    const origin = join(root, 'origin');
-    const clone = join(root, 'clone');
-    const git = (cwd: string, ...args: string[]) => execa('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
-    const gh: GhRunner = async () => JSON.stringify({ defaultBranchRef: { name: 'trunk' } });
+    await writeFile(join(clone, '.taskcell', 'app.json'), '{"flow":"local"}');
+    expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
+  });
+
+  it('has no default when the default branch has no app.json', async () => {
+    await rm(join(origin, '.taskcell', 'app.json'));
+    await commitAll();
+    expect(await repoDefaultFlow(clone, 'o/r', gh)).toBeUndefined();
+  });
+
+  it('refuses a flow missing from the checkout', async () => {
+    await rm(join(clone, '.taskcell', 'flows'), { recursive: true });
+    await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/unknown flow "mine".*may be stale/s);
+  });
+
+  it('refuses a flow that differs from the default branch', async () => {
+    await writeFile(join(clone, '.taskcell', 'flows', 'mine.hcl'), flow.replace('"Mine"', '"Old"'));
+    await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/differs from the copy on origin\/trunk.*may be stale/);
+  });
+
+  it('reads the root app.json for a subdirectory repoPath', async () => {
+    await mkdir(join(clone, 'sub'));
+    await expect(repoDefaultFlow(join(clone, 'sub'), 'o/r', gh)).rejects.toThrow(/"mine"/);
+  });
+
+  it('warns about a legacy app.json shadowed on the default branch', async () => {
+    await mkdir(join(origin, '.vanguard'));
+    await writeFile(join(origin, '.vanguard', 'app.json'), '{"flow":"old"}');
+    await commitAll();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      await mkdir(join(origin, '.taskcell'), { recursive: true });
-      await git(origin, 'init', '-b', 'trunk');
-      await git(origin, 'commit', '--allow-empty', '-m', 'empty');
-      await git(root, 'clone', origin, clone);
-      expect(await repoDefaultFlow(clone, 'o/r', gh)).toBeUndefined();
-
-      await writeFile(join(origin, '.taskcell', 'app.json'), '{"flow":"mine"}');
-      await git(origin, 'add', '.');
-      await git(origin, 'commit', '-m', 'flow');
-      await mkdir(join(clone, '.taskcell'), { recursive: true });
-      await writeFile(join(clone, '.taskcell', 'app.json'), '{"flow":"local"}');
-      // `mine` is on the default branch but not in the checkout.
-      await mkdir(join(origin, '.taskcell', 'flows'), { recursive: true });
-      const flow = 'flow "mine" {\n  label = "Mine"\n  stage {\n    name = "implementer"\n  }\n}\n';
-      await writeFile(join(origin, '.taskcell', 'flows', 'mine.hcl'), flow);
-      await git(origin, 'add', '.');
-      await git(origin, 'commit', '-m', 'flow file');
-      await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/unknown flow "mine".*may be stale/s);
-
-      await mkdir(join(clone, '.taskcell', 'flows'), { recursive: true });
-      await writeFile(join(clone, '.taskcell', 'flows', 'mine.hcl'), flow.replace('"Mine"', '"Old"'));
-      await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/differs from the copy on origin\/trunk.*may be stale/);
-
-      await writeFile(join(clone, '.taskcell', 'flows', 'mine.hcl'), flow);
-      expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
-
-      // A subdirectory repoPath still reads the root app.json.
-      await mkdir(join(clone, 'sub', '.taskcell', 'flows'), { recursive: true });
-      await expect(repoDefaultFlow(join(clone, 'sub'), 'o/r', gh)).rejects.toThrow(/"mine"/);
-
-      // A legacy app.json shadowed on the ref is announced.
-      const warn = vi.spyOn(console, 'warn');
-      await mkdir(join(origin, '.vanguard'), { recursive: true });
-      await writeFile(join(origin, '.vanguard', 'app.json'), '{"flow":"old"}');
-      // The ref target and a module it imports are checked too.
-      await writeFile(join(origin, '.taskcell', 'flows', 'mine.hcl'), flow.replace('name = "implementer"', 'name = "implementer"\n    ref = "stage.ts#s"'));
-      await writeFile(join(origin, '.taskcell', 'stage.ts'), 'export const s = 1;\n');
-      await writeFile(join(origin, 'helper.ts'), 'export const h = 1;\n');
-      await git(origin, 'add', '.');
-      await git(origin, 'commit', '-m', 'ref flow');
-      await git(clone, 'fetch', '-q', 'origin');
-      await rm(join(clone, '.taskcell'), { recursive: true, force: true });
-      await git(clone, 'reset', '-q', '--hard', 'origin/trunk');
       expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('.vanguard/app.json there is ignored'));
-      warn.mockRestore();
-      for (const path of ['.taskcell/stage.ts', 'helper.ts']) {
-        await writeFile(join(clone, path), 'export const s = 2;\n');
-        await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/differs from the copy.*may be stale/);
-        await git(clone, 'checkout', '-q', '--', path);
-      }
-
-      // Any git error other than an absent app.json fails the run.
-      const blob = (await git(clone, 'rev-parse', 'origin/trunk:.taskcell/app.json')).stdout;
-      await rm(join(clone, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
-      await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/git show/);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      warn.mockRestore();
     }
+  });
+
+  it('checks the target of a ref stage, but not unrelated files', async () => {
+    await writeFile(join(origin, '.taskcell', 'flows', 'mine.hcl'), flow.replace('name = "implementer"', 'name = "implementer"\n    ref = "stage.ts#s"'));
+    await writeFile(join(origin, '.taskcell', 'stage.ts'), 'export const s = 1;\n');
+    await writeFile(join(origin, 'helper.ts'), 'export const h = 1;\n');
+    await commitAll();
+    await git(clone, 'pull', '-q', '--ff-only');
+
+    // The default branch moves on without touching the flow; the checkout is not updated.
+    await writeFile(join(origin, 'helper.ts'), 'export const h = 2;\n');
+    await writeFile(join(origin, 'package.json'), '{}\n');
+    await commitAll();
+    expect(await repoDefaultFlow(clone, 'o/r', gh)).toBe('mine');
+
+    await writeFile(join(clone, '.taskcell', 'stage.ts'), 'export const s = 2;\n');
+    await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/stage\.ts differs from the copy.*may be stale/);
+  });
+
+  it('fails on any git error other than an absent app.json', async () => {
+    const blob = (await git(clone, 'rev-parse', 'origin/trunk:.taskcell/app.json')).stdout;
+    await rm(join(clone, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+    await expect(repoDefaultFlow(clone, 'o/r', gh)).rejects.toThrow(/git show/);
   });
 });
 

@@ -189,8 +189,8 @@ export async function assertFlowResolvable(name: string, repoPath: string): Prom
 
 /**
  * Refuse a flow named on `ref` whose definition in this checkout differs from the one on `ref` (flows load from
- * the working tree): a stale checkout would run an old definition. Built-ins have no file. A flow with a `ref`
- * stage also runs checkout modules and whatever they import, so no tracked JS/TS/JSON may differ from `ref`.
+ * the working tree): a stale checkout would run an old definition. Built-ins have no file. The
+ * target file of each `ref` stage must match too; modules it imports are not checked.
  */
 export async function assertFlowMatchesRef(name: string, repoPath: string, ref: string, refLabel: string): Promise<void> {
   if (Object.hasOwn(FLOWS, name)) return;
@@ -211,13 +211,7 @@ export async function assertFlowMatchesRef(name: string, repoPath: string, ref: 
   };
   await assertSameFile(join(flowsDir(repoPath), match.file));
   const targets = match.doc.stages.flatMap((s) => (s.ref === undefined ? [] : [s.ref.split('#')[0]!]));
-  if (targets.length === 0) return;
   for (const target of targets) await assertSameFile(resolve(stateDir(repoPath), target));
-  const modules = ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'json'].map((ext) => `:/*.${ext}`);
-  const changed = (await execa('git', ['diff', '--name-only', ref, '--', ...modules], { cwd: repoPath })).stdout;
-  if (changed !== '') {
-    throw new FlowError(`flow "${name}" uses a ref, and ${changed.split('\n')[0]} differs from the copy on ${refLabel}, so ${stale}`);
-  }
 }
 
 /** Read one flow file: raw bytes + parsed doc. Returns the doc even when semantically invalid — the editor is how a broken flow gets fixed. */
