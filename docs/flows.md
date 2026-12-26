@@ -56,6 +56,10 @@ stage {
   with write access count (the rule PR comments use); without one, the run does not resume.
 - If the task's title or body changed since the gate, or the recorded changes no longer apply, the run starts from the
   first stage and says so.
+- A hub-board gate file that is damaged (cut short, or not a gate record) fails the run and the card shows why; it is not
+  taken as "no gate", which would drop the answers. A restored copy resumes the run only if the card has not changed since
+  the gate and no run has started on the card since; otherwise delete the file to start from the first stage. The warning
+  is logged once per file, until the file is next written or read cleanly.
 - An `approve` gate is never dropped with its stage: `--no-simplify` on a gated simplifier, or an issue without a trusted
   spec on a gated conformance stage, fails the run. The cheap review tier keeps a gated conformance stage.
 - Gates work for GitHub issues and hub-board tasks, not with `--commit-author`. A gated stage cannot be in a loop,

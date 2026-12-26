@@ -95,7 +95,10 @@ interface HubGate {
 
 const hubGateFile = (repoPath: string, id: string): string => join(stateDir(repoPath), 'gates', `${id.replace(/[^a-zA-Z0-9-]/g, '-')}.json`);
 
-/** The card's gate, or undefined when there is none. Warns and throws {@link DamagedGateError} for a malformed file. */
+/** Damaged gate files already warned about: the board reads each one on every poll. Cleared when the file is written or read cleanly. */
+const warnedDamaged = new Set<string>();
+
+/** The card's gate, or undefined when there is none. Warns once per damaged file and throws {@link DamagedGateError}. */
 async function readHubGate(repoPath: string, id: string): Promise<HubGate | undefined> {
   const file = hubGateFile(repoPath, id);
   await assertStatePath(repoPath, file);
@@ -109,12 +112,18 @@ async function readHubGate(repoPath: string, id: string): Promise<HubGate | unde
   try {
     const gate = JSON.parse(text) as Partial<HubGate> | null;
     if (isGateRecord(gate?.record) && typeof gate.record.hash === 'string'
-      && Array.isArray(gate.replies) && gate.replies.every((r) => typeof r === 'string')) return gate as HubGate;
+      && Array.isArray(gate.replies) && gate.replies.every((r) => typeof r === 'string')) {
+      warnedDamaged.delete(file);
+      return gate as HubGate;
+    }
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err;
   }
   const damaged = new DamagedGateError(file);
-  console.warn(`taskcell: ${id} ${damaged.message}`);
+  if (!warnedDamaged.has(file)) {
+    warnedDamaged.add(file);
+    console.warn(`taskcell: ${id} ${damaged.message}`);
+  }
   throw damaged;
 }
 
@@ -127,6 +136,7 @@ async function writeHubGate(repoPath: string, id: string, gate: HubGate): Promis
   try {
     await writeFile(tmp, JSON.stringify(gate), { encoding: 'utf8', flag: 'wx' });
     await rename(tmp, file);
+    warnedDamaged.delete(file);
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined);
     throw error;
