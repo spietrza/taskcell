@@ -72,6 +72,10 @@ export interface PipelineStage {
   effort?: ReasoningEffort;
   maxTurns?: number;
   model?: string;
+  /** A flow stage's extra instructions, added to this stage's prompt only (see withStageExtras). */
+  prompt?: string;
+  /** Skills this stage's prompt tells the agent to load and follow. */
+  skills?: string[];
   /** Set by flow lowering when the flow document itself names this stage's `model`: it beats the run-level `--provider-model` / `--review-model` / `--escalate-model`. */
   modelFromFlow?: boolean;
   /** System prompt appended for this stage (role/policy/guidelines/tradeoffs). */

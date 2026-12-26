@@ -317,3 +317,12 @@ describe('planRevision', () => {
     expect(stages.find((s) => s.name === 'implementer')?.fallback).toMatchObject({ provider: { name: 'codex' }, model: 'gpt-5' });
   });
 });
+
+describe('planIssueRun: flow stage skills', () => {
+  it('refuses a stage skill the run registry does not have, naming it', async () => {
+    const baseStages = [{ name: 'implementer', promptTemplate: 'p', skills: ['nope'] }];
+    await expect(
+      planIssueRun({ fetchedTask: { id: '1', title: 't', description: '', labels: [], comments: [] } as unknown as Task, deps: { repoPath: '/nonexistent' }, baseStages, tracker: { taskId: () => '1' }, skillIds: ['other'], cooldowns: new Map(), exhausted: new Set() }),
+    ).rejects.toThrow('Unknown skill: nope');
+  });
+});

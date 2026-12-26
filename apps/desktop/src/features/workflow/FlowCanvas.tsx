@@ -49,7 +49,7 @@ export function FlowCanvas({
         <div className="flex items-start gap-2">
           {doc.stages.map((stage, i) => {
             const unknown = stage.ref === undefined && !palette.includes(stage.name);
-            const overrides = Object.entries(stage.overrides).map(([k, v]) => `${k}=${String(v)}`);
+            const overrides = Object.entries(stage.overrides).map(([k, v]) => (k === 'prompt' ? k : `${k}=${String(v)}`));
             return (
               <div key={i} className="flex items-start gap-2">
                 <div

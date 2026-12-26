@@ -499,6 +499,7 @@ export function WorkflowEditor({ project }: { project: string }) {
               {selectedStage !== undefined && state.selected !== null ? (
                 <StageInspector
                   key={state.selected}
+                  project={project}
                   stage={selectedStage}
                   palette={palette}
                   providers={caps?.providers ?? []}

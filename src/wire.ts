@@ -149,6 +149,10 @@ export interface StageOverrides {
   maxTurns?: number;
   provider?: string;
   resumePrevious?: boolean;
+  /** Extra instructions added to this stage's prompt only. */
+  prompt?: string;
+  /** Skills this stage is told to load and follow. */
+  skills?: string[];
 }
 
 /** A stage's `gate {}` block: always wait for a human after the stage, or let the agent ask when the condition holds. */

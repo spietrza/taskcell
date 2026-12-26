@@ -4,6 +4,8 @@ import { execa } from 'execa';
 import { assertStatePath, ensureStateDir, stateDir } from '../core/state-path.js';
 import { FLOWS } from '../api/capabilities.js';
 import type { PipelineStage } from '../pipeline/pipeline.js';
+import { hubSkillsDir, skillRegistryForRun } from '../context/skill-registry.js';
+import { stagePromptProblem, stageSkillsProblem } from './stage-extras.js';
 import { emitFlowDoc } from './emit-doc.js';
 import { STAGE_LIBRARY } from './library.js';
 import { FlowLoopError, LOOP_UNTIL, loopError } from './loop.js';
@@ -42,8 +44,10 @@ const flowsDir = (repoPath: string): string => join(stateDir(repoPath), 'flows')
 /**
  * The ONE semantic validity predicate — list, write, and the run fail-fast all apply it, so a flow
  * never lists as healthy yet fails at save or run. Pure: no I/O, no lowering, no dynamic import.
+ * `skillIds` (the installed skills) adds the stage `skills` check; a run makes its own against the
+ * registry it loads (planIssueRun).
  */
-export function flowDocError(doc: FlowDoc): string | undefined {
+export function flowDocError(doc: FlowDoc, skillIds?: readonly string[]): string | undefined {
   if (!FLOW_NAME_RE.test(doc.name)) return `flow name "${doc.name}" must be lowercase [a-z0-9._-] starting with a letter or digit`;
   if (doc.stages.length === 0) return 'a flow needs at least one stage';
   for (const stage of doc.stages) {
@@ -54,6 +58,8 @@ export function flowDocError(doc: FlowDoc): string | undefined {
     if (stage.ref === undefined && !Object.hasOwn(STAGE_LIBRARY, stage.name)) {
       return `unknown stage "${stage.name}": not in the stage library and no ref given`;
     }
+    const missing = skillIds === undefined ? undefined : stage.overrides.skills?.find((id) => !skillIds.includes(id));
+    if (missing !== undefined) return `stage "${stage.name}" names unknown skill "${missing}"`;
   }
   return loopError(doc.stages, doc.loops);
 }
@@ -99,6 +105,13 @@ async function scanFlows(repoPath: string): Promise<ScanEntry[]> {
   return out;
 }
 
+const usesSkills = (doc: FlowDoc): boolean => doc.stages.some((s) => s.overrides.skills !== undefined);
+
+/** The hub's installed skills: the registry its runs load (see hubSkillsDir). */
+async function installedSkillIds(repoPath: string): Promise<string[]> {
+  return (await skillRegistryForRun(hubSkillsDir(), repoPath)).ids();
+}
+
 /** Discovery for the editor rail + run-builder dropdown (sidecar `listFlows`). */
 export async function listRepoFlows(repoPath: string): Promise<RepoFlowInfo[]> {
   const entries = await scanFlows(repoPath);
@@ -111,11 +124,22 @@ export async function listRepoFlows(repoPath: string): Promise<RepoFlowInfo[]> {
       declared.set(e.doc.name, (declared.get(e.doc.name) ?? 0) + 1);
     }
   }
+  // Loaded only when a flow names skills; a registry that cannot load is that flow's error, not the list's.
+  let skillIds: string[] | undefined;
+  let skillsError: string | undefined;
+  if (entries.some((e) => e.doc !== undefined && usesSkills(e.doc))) {
+    try {
+      skillIds = await installedSkillIds(repoPath);
+    } catch (err) {
+      skillsError = err instanceof Error ? err.message : String(err);
+    }
+  }
   return entries.map((e) => {
     if (e.doc === undefined) return { file: e.file, error: e.error ?? 'unreadable' };
     const { name, label } = e.doc;
     const error =
-      flowDocError(e.doc) ??
+      flowDocError(e.doc, skillIds) ??
+      (usesSkills(e.doc) ? skillsError : undefined) ??
       ((declared.get(name) ?? 0) > 1
         ? `duplicate flow "${name}": another file declares it too`
         : Object.hasOwn(FLOWS, name)
@@ -251,6 +275,13 @@ export async function writeRepoFlow(repoPath: string, file: string, doc: FlowDoc
     (e) => e.file !== file && e.doc !== undefined && e.doc.name === doc.name && flowDocError(e.doc) === undefined,
   );
   if (other !== undefined) throw new FlowError(`flow "${doc.name}" is already declared in ${other.file}`);
+  if (usesSkills(doc)) {
+    const ids = await installedSkillIds(repoPath).catch((e: unknown) => {
+      throw new FlowError(e instanceof Error ? e.message : String(e));
+    });
+    const problem = flowDocError(doc, ids);
+    if (problem !== undefined) throw new FlowError(problem);
+  }
   let source: string;
   try {
     source = emitFlowDoc(doc);
@@ -277,7 +308,7 @@ export async function writeRepoFlow(repoPath: string, file: string, doc: FlowDoc
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const DOC_KEYS = new Set(['name', 'label', 'stages', 'loops', 'meta']);
 const STAGE_KEYS = new Set(['name', 'ref', 'overrides', 'gate', 'meta']);
-const OVERRIDE_KEYS = new Set(['model', 'effort', 'maxTurns', 'provider', 'resumePrevious']);
+const OVERRIDE_KEYS = new Set(['model', 'effort', 'maxTurns', 'provider', 'resumePrevious', 'prompt', 'skills']);
 const LOOP_KEYS = new Set(['stages', 'until', 'max']);
 
 /**
@@ -345,6 +376,9 @@ function coerceOverrides(raw: unknown, stage: string): StageOverrides {
   if (o.resumePrevious !== undefined && typeof o.resumePrevious !== 'boolean') {
     throw new FlowError(`stage "${stage}" resumePrevious must be a boolean`);
   }
+  const problem =
+    (o.prompt !== undefined ? stagePromptProblem(o.prompt) : undefined) ?? (o.skills !== undefined ? stageSkillsProblem(o.skills) : undefined);
+  if (problem !== undefined) throw new FlowError(`stage "${stage}" ${problem}`);
   return o as StageOverrides;
 }
 

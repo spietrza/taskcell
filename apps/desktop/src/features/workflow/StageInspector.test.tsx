@@ -7,6 +7,7 @@ describe('StageInspector model pool', () => {
     const onSetOverride = vi.fn();
     render(
       <StageInspector
+        project="/repo"
         stage={{ name: 'implementer', overrides: { model: 'claude/sonnet:3, codex/gpt-6-sol:1' } }}
         palette={['implementer']}
         providers={['claude', 'codex']}
@@ -21,5 +22,28 @@ describe('StageInspector model pool', () => {
     expect(onSetOverride).toHaveBeenLastCalledWith('model', 'claude/sonnet:3, codex/gpt-6-sol:2');
     fireEvent.click(screen.getByLabelText('remove pool entry 1'));
     expect(onSetOverride).toHaveBeenLastCalledWith('model', 'codex/gpt-6-sol:2');
+  });
+});
+
+describe('StageInspector prompt and skills', () => {
+  it('shows and edits the stage prompt, and unticks a chosen skill', () => {
+    const onSetOverride = vi.fn();
+    render(
+      <StageInspector
+        project="/repo"
+        stage={{ name: 'reviewer', overrides: { prompt: 'Check auth.', skills: ['security-review'] } }}
+        palette={['reviewer']}
+        providers={['claude']}
+        onSetName={() => {}}
+        onSetRef={() => {}}
+        onSetOverride={onSetOverride}
+        onRemove={() => {}}
+      />,
+    );
+    const prompt = screen.getByDisplayValue('Check auth.');
+    fireEvent.change(prompt, { target: { value: '' } });
+    expect(onSetOverride).toHaveBeenLastCalledWith('prompt', undefined);
+    fireEvent.click(screen.getByRole('checkbox', { name: /security-review/ }));
+    expect(onSetOverride).toHaveBeenLastCalledWith('skills', undefined);
   });
 });

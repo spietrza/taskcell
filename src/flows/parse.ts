@@ -1,5 +1,6 @@
 import { parse as hcl2json } from '@cdktf/hcl2json';
 import { FlowLoopError, loopError } from './loop.js';
+import { stagePromptProblem, stageSkillsProblem } from './stage-extras.js';
 import type { FlowDoc, LoopDecl, StageDecl, StageGate, StageOverrides } from './types.js';
 
 /**
@@ -50,7 +51,7 @@ export async function parseFlowHcl(src: string): Promise<FlowDoc> {
   };
 }
 
-const OVERRIDE_KEYS = new Set(['model', 'effort', 'max_turns', 'provider', 'resume_previous']);
+const OVERRIDE_KEYS = new Set(['model', 'effort', 'max_turns', 'provider', 'resume_previous', 'prompt', 'skills']);
 const FLOW_KEYS = new Set(['label', 'meta', 'stage', 'loop']);
 const LOOP_KEYS = new Set(['stages', 'until', 'max']);
 
@@ -131,6 +132,18 @@ function applyOverride(o: StageOverrides, key: string, value: unknown, stage: st
       if (typeof value !== 'boolean') throw new Error(`stage "${stage}" resume_previous must be a boolean`);
       o.resumePrevious = value;
       return;
+    case 'prompt': {
+      const problem = stagePromptProblem(value);
+      if (problem !== undefined) throw new Error(`stage "${stage}" ${problem}`);
+      o.prompt = value as string;
+      return;
+    }
+    case 'skills': {
+      const problem = stageSkillsProblem(value);
+      if (problem !== undefined) throw new Error(`stage "${stage}" ${problem}`);
+      o.skills = value as string[];
+      return;
+    }
     default:
       throw new Error(`unknown key "${key}" in stage "${stage}"`);
   }

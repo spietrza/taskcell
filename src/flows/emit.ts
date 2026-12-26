@@ -6,7 +6,7 @@ import type { StageDecl, StageOverrides } from './types.js';
 const IDENTITY = new Set(['name', 'promptTemplate', 'systemPrompt', 'modelFromFlow']);
 
 /** Emittable override fields. HCL keys are the snake_case of these. */
-const EMITTABLE = ['model', 'effort', 'maxTurns', 'provider', 'resumePrevious'] as const;
+const EMITTABLE = ['model', 'effort', 'maxTurns', 'provider', 'resumePrevious', 'prompt', 'skills'] as const;
 
 /**
  * Emit a canonical HCL flow from lowered stages — a thin adapter over emitFlowDoc so there is
@@ -32,6 +32,8 @@ export function toDecl(stage: PipelineStage): StageDecl {
   if (stage.effort !== undefined) overrides.effort = stage.effort;
   if (stage.maxTurns !== undefined) overrides.maxTurns = stage.maxTurns;
   if (stage.resumePrevious !== undefined) overrides.resumePrevious = stage.resumePrevious;
+  if (stage.prompt !== undefined) overrides.prompt = stage.prompt;
+  if (stage.skills !== undefined) overrides.skills = stage.skills;
   if (stage.provider !== undefined) {
     const name = (stage.provider as { name?: unknown }).name;
     if (typeof name !== 'string') throw new Error('stage provider has no name to emit');
